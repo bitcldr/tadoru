@@ -69,6 +69,9 @@ pub enum Point {
     ScrubChunk,
     /// After a scrub ended.
     Scrubbed,
+    /// In the open of a reader, after the check that the log is usable and before its
+    /// connection. A read of a route waits here on its blocking thread.
+    Reader,
 }
 
 impl Point {
@@ -83,6 +86,7 @@ impl Point {
             Self::Redacted => "redacted",
             Self::ScrubChunk => "scrub-chunk",
             Self::Scrubbed => "scrubbed",
+            Self::Reader => "reader",
         }
     }
 
@@ -98,6 +102,7 @@ impl Point {
             "redacted" => Some(Self::Redacted),
             "scrub-chunk" => Some(Self::ScrubChunk),
             "scrubbed" => Some(Self::Scrubbed),
+            "reader" => Some(Self::Reader),
             _ => None,
         }
     }

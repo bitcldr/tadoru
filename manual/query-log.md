@@ -238,6 +238,9 @@ values separated by commas, 16 at most, and a row matches if it matches one of t
 curl -s --unix-socket $S -H "$A" \
   "http://localhost/api/queries?client_name=kids-tablet&name=example.com&subtree=true&failure=true"
 
+# Every name that holds "ads", such as ads.example.com. and myads.example.net.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?name_contains=ads"
+
 # Two response codes, and then the blocked rows of one group.
 curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?rcode=SERVFAIL,REFUSED"
 curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?group=kids&source=blocked"
@@ -246,9 +249,26 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?group=kids&source
 `failure=true` finds the answers that failed: a query that was not blocked, with a code other
 than NOERROR and NXDOMAIN. `name` finds the name in any case, and `subtree=true` adds the names
 under it. Send a name with letters outside ASCII in its `xn--` form, such as
-`xn--mnchen-3ya.de`: `name=münchen.de` is refused. `qtype` and `rcode` take a name, such as
+`xn--mnchen-3ya.de`: `name=münchen.de` is refused.
+
+`name_contains` finds each name that holds a text, in any case. It is a plain substring, with no
+wildcard, so `%` and `_` are characters too. It matches the name as the log shows it: in lower
+case, with its last dot, and with each byte outside ASCII as its escape. So search the ASCII
+text of the log. A name with letters outside ASCII that a client sent in its `xn--` form holds
+that form, such as `xn--mnchen-3ya.de.`. A name that a client sent with those bytes holds their
+escapes, such as `m\195\188nchen.de.`. Neither text finds the other. The text takes 1 to 255
+characters from `!` to `~`. That is a limit of the search, not of DNS: a name with many escapes
+can be longer, and to find it, send a part of it. `name_contains=.` finds every row that holds a
+name. `name_contains` combines with `name`, `subtree` and every other filter, and `name` and
+`subtree` work as before. A server of an earlier version does not know `name_contains`, and
+answers as if it was not sent. In a URL, `+` is a space, so `name_contains=a+b` is refused.
+`name_contains` uses no index, so each answer can read up to 65 536 rows. The server runs two
+such reads at once. A third waits up to a second for one of them to end, and then gets `429`
+with the type `/problems/busy` and `Retry-After: 1`: ask again a second later.
+
+`qtype` and `rcode` take a name, such as
 `AAAA` or `SERVFAIL`, or a number. A filter does not find a new row that was written with its
-privacy setting off. With `store_names` off, `name` finds no new row, and with `store_clients`
+privacy setting off. With `store_names` off, `name` and `name_contains` find no new row, and with `store_clients`
 off, `client`, `client_name` and `group` find no new row. Older rows keep those values until a
 redaction clears them, as [Privacy](#privacy) says. A row from before this version has no group,
 so `group` does not find it. A value that does not read

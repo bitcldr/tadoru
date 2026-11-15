@@ -182,6 +182,7 @@ pub(crate) mod gate {
         Redacted,
         ScrubChunk,
         Scrubbed,
+        Reader,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -196,7 +197,7 @@ pub(crate) mod gate {
     }
 }
 
-pub use filter::{Filter, MAX_VALUES, NameFilter, Values};
+pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
@@ -2276,6 +2277,7 @@ impl TelemetryStore {
         self.stage.usable()?;
         // `Ready` comes after the file is set, so this is there.
         let file = self.file.get().ok_or(StoreError::Starting)?;
+        gate::reach(gate::Point::Reader, file.path());
         // Checked against the held directory before and after the open, with the wait every
         // other connection takes (`open.rs`). A reader of a WAL database blocks for the moment a
         // writer truncates the log, and without the wait it answers `database is locked`

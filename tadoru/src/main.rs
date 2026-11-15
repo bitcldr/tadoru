@@ -3127,6 +3127,7 @@ async fn run(
         comparing: Arc::new(tokio::sync::Semaphore::new(
             api::difference::COMPARING_AT_ONCE,
         )),
+        scanning: Arc::new(tokio::sync::Semaphore::new(api::SCANNING_AT_ONCE)),
         bodies: Arc::default(),
         queries,
         query_log,

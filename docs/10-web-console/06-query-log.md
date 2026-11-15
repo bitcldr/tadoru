@@ -268,18 +268,19 @@ old buckets. The manual says so in the note of the upgrade.
 
 ### The filters
 
-| Parameter     | Takes                                 | Matches                             |
-| ------------- | ------------------------------------- | ----------------------------------- |
-| `name`        | One name                              | `name`, with the case folded        |
-| `subtree`     | `true` or `false`, `false` by default | With `name`: the names under it too |
-| `qtype`       | Types by name or number               | `qtype`                             |
-| `rcode`       | Codes by name or number               | `rcode`                             |
-| `failure`     | `true` or `false`                     | A failed answer, below              |
-| `source`      | Words of `source`                     | `source`                            |
-| `policy`      | Words of `policy`                     | `policy`                            |
-| `group`       | One group name                        | `client_group`, a new column        |
-| `client_name` | One client name                       | `client_name`                       |
-| `client`      | One address, as today                 | `client`                            |
+| Parameter       | Takes                                 | Matches                               |
+| --------------- | ------------------------------------- | ------------------------------------- |
+| `name`          | One name                              | `name`, with the case folded          |
+| `subtree`       | `true` or `false`, `false` by default | With `name`: the names under it too   |
+| `name_contains` | Part of a name, 1 to 255 characters   | `name` holds it, with the case folded |
+| `qtype`         | Types by name or number               | `qtype`                               |
+| `rcode`         | Codes by name or number               | `rcode`                               |
+| `failure`       | `true` or `false`                     | A failed answer, below                |
+| `source`        | Words of `source`                     | `source`                              |
+| `policy`        | Words of `policy`                     | `policy`                              |
+| `group`         | One group name                        | `client_group`, a new column          |
+| `client_name`   | One client name                       | `client_name`                         |
+| `client`        | One address, as today                 | `client`                              |
 
 The rules:
 
@@ -317,6 +318,31 @@ not a boundary. `xexample.com.` never passes the first step, because `?2` begins
 text that does not read as a name is under no zone. For this check `state` depends on `dns-proto`.
 In `state`, `NameFilter::exact` and `NameFilter::subtree` take a `Name`, so the filter holds no text
 that is not a name, and `subtree` refuses the root.
+
+`name_contains` finds part of a name (decision 620, `11-console-parity/04-logs-and-stats.md` task
+21). As built: `state::NamePart` holds 1 to 255 bytes from `!` to `~`, folded with
+`to_ascii_lowercase`, which are the only bytes that the presentation form writes. SQL reads it
+with `instr(name, ?) > 0`, so no character is a wildcard and the text needs no escape. A row with
+no name gives NULL there, and does not match. It is a filter of its own beside `name`, and the two
+combine with AND. It serves no index, so it applies inside the walk, as `qtype` does, and the
+bound of a page holds. The route checks the rules in this order, each with its own detail: empty,
+past 255 characters, outside ASCII, then a space or a control character. 255 is a limit of the search,
+not of DNS: the presentation of a name can reach 1,004 characters. A server before task 21 does
+not know the parameter. The console that it builds and serves does not send it (ADR-351, and
+ADR-071 of the console), and a request that sends it reads as without it.
+
+The cost was measured for review NC-P-003, on 262 144 rows of the longest names (labels of 63,
+63, 63 and 61 bytes of `\000`, 1,004 characters), with texts of 4 to 255 characters that miss by
+their last byte, on an AMD EPYC 9R14 of 16 cores that other builds also used. One page read about
+185 ms along the time, 80 ms in a window of the sort by duration, 200 ms along
+`queries_by_duration` and 215 ms by `after`. About half of it is the read of the rows: the same
+page with `qtype=99`, which matches nothing and serves no index either, read in 86 ms. Eight
+pages at once took about 1.1 seconds each, while the writer's batches stayed under 51 ms. So `ApiState::scanning`
+lets `SCANNING_AT_ONCE`, two, such reads run at once. The route takes the permit after the
+filters read and before the read starts. It waits `SCANNING_WAIT`, one second, for a permit, as
+the place of the large bodies does, and answers 429 `busy` with `Retry-After: 1` where none came
+(review NC-A-006). The permit goes into the blocking read and ends with it, so
+a caller that goes away holds it for one page at most.
 
 `group` reads a new column, `client_group`, by migration 11. `block_group` names the group of a
 blocked query alone, and before migration 11 no column named the group of a query that no rule

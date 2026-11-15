@@ -4,7 +4,7 @@
 //! parameter takes. No text of a request goes further than this: `state` binds each value.
 
 use dns_proto::{Name, Rcode, RecordType};
-use state::telemetry::{Filter, MAX_VALUES, NameFilter, Policy, Source, Values};
+use state::telemetry::{Filter, MAX_VALUES, NameFilter, NamePart, Policy, Source, Values};
 
 use super::Range;
 use crate::problem::Problem;
@@ -22,6 +22,7 @@ pub(super) fn filter_of(asked: &Range) -> Result<Filter, Problem> {
         }
         (Some(text), subtree) => Some(name_filter(text, subtree.unwrap_or(false))?),
     };
+    let name_contains = asked.name_contains.as_deref().map(name_part).transpose()?;
     let client = match asked.client.as_deref().map(str::parse) {
         None => None,
         Some(Ok(address)) => Some(address),
@@ -31,6 +32,7 @@ pub(super) fn filter_of(asked: &Range) -> Result<Filter, Problem> {
     let policies = Policy::ALL.map(Policy::label).join(", ");
     Ok(Filter {
         name,
+        name_contains,
         client,
         qtype: values("qtype", asked.qtype.as_deref(), qtype, QTYPE_TAKES)?,
         rcode: values("rcode", asked.rcode.as_deref(), rcode, RCODE_TAKES)?,
@@ -81,6 +83,37 @@ fn name_filter(text: &str, subtree: bool) -> Result<NameFilter, Problem> {
             "name: the root with subtree=true is every name, so leave name and subtree out to \
              read every row",
         )
+    })
+}
+
+/// Part of a name, as `queries` holds it. Each rule that `NamePart::new` holds is checked here
+/// first, in this order, so each one has its own detail: empty, past 255 characters, outside
+/// ASCII, then a space or a control character. The length counts characters, as its detail says,
+/// and comes before any text is echoed, so a detail echoes 255 characters at most.
+fn name_part(text: &str) -> Result<NamePart, Problem> {
+    if text.is_empty() {
+        return Err(Problem::bad_request(
+            "name_contains takes part of a name, such as ads. Leave it out for every row",
+        ));
+    }
+    if text.chars().nth(NamePart::MAX_LEN).is_some() {
+        return Err(Problem::bad_request(format!(
+            "name_contains takes {} characters at most",
+            NamePart::MAX_LEN
+        )));
+    }
+    if !text.is_ascii() {
+        return Err(Problem::bad_request(format!(
+            "name_contains: {text:?} holds letters outside ASCII. Search the ASCII text that the \
+             log shows: an internationalized name holds its xn-- form, such as xn--mnchen-3ya, \
+             and a byte outside ASCII holds its escape, such as \\195"
+        )));
+    }
+    NamePart::new(text).ok_or_else(|| {
+        Problem::bad_request(format!(
+            "name_contains: {text:?} holds a space or a control character. The log writes such \
+             a byte as its escape, such as \\032 for a space, so send the escape"
+        ))
     })
 }
 
@@ -232,6 +265,19 @@ mod tests {
         assert_eq!(filter.client_name.as_deref(), Some("kids-tablet"));
         assert_eq!(filter.client, Some([192, 0, 2, 7].into()));
 
+        assert_eq!(filter.name_contains, None);
+        let filter = filter_of(&asked("name_contains=AdS")).unwrap();
+        assert_eq!(filter.name_contains, NamePart::new("ads"));
+        assert_eq!(filter.name, None);
+        // With `name` and `subtree`, each filter is set, and both apply.
+        let filter =
+            filter_of(&asked("name=example.com&subtree=true&name_contains=_DM%25")).unwrap();
+        assert_eq!(
+            filter.name,
+            NameFilter::subtree(&Name::from_text("example.com").unwrap())
+        );
+        assert_eq!(filter.name_contains, NamePart::new("_dm%"));
+
         let filter = filter_of(&asked("name=Example.com&subtree=true&failure=false")).unwrap();
         assert_eq!(
             filter.name,
@@ -334,6 +380,101 @@ mod tests {
         assert_eq!(filter.name, Some(NameFilter::exact(&Name::root())));
     }
 
+    /// `name_contains` takes 1 to 255 characters from `!` to `~`, folded, and each other text is
+    /// refused with the detail of its first rule, in the order of `name_part`: empty, too long,
+    /// outside ASCII, then a space or a control character.
+    #[test]
+    fn name_contains_takes_part_of_a_name() {
+        let read = |query: &str| filter_of(&asked(query)).unwrap().name_contains;
+        assert_eq!(read("name_contains=%25"), NamePart::new("%"));
+        assert_eq!(read("name_contains=_"), NamePart::new("_"));
+        assert_eq!(read("name_contains=%5C195"), NamePart::new("\\195"));
+        assert_eq!(read("name_contains=."), NamePart::new("."));
+        let most = "a".repeat(255);
+        assert_eq!(read(&format!("name_contains={most}")), NamePart::new(&most));
+
+        assert!(detail("name_contains=").contains("takes part of a name"));
+        let long = detail(&format!("name_contains={}", "a".repeat(256)));
+        assert_eq!(long, "name_contains takes 255 characters at most");
+        // A name that the log can show is longer than 255 characters where it holds escapes,
+        // and the rule of the search refuses it: 63 bytes of `\000` in one label.
+        let escaped = format!("{}.example.", "\\000".repeat(63));
+        assert!(Name::from_text(&escaped).is_some());
+        let refused = detail(&format!("name_contains={}", escaped.replace('\\', "%5C")));
+        assert_eq!(refused, "name_contains takes 255 characters at most");
+        let unicode = detail("name_contains=m%C3%BCnchen");
+        assert!(
+            unicode.contains("\"münchen\" holds letters outside ASCII"),
+            "{unicode}"
+        );
+        assert!(unicode.contains("xn--mnchen-3ya"), "{unicode}");
+        assert!(unicode.contains("\\195"), "{unicode}");
+        for query in [
+            "name_contains=a%20b",
+            "name_contains=%09",
+            "name_contains=%00",
+            "name_contains=a%7F",
+        ] {
+            assert!(
+                detail(query).contains("holds a space or a control character"),
+                "{query}"
+            );
+        }
+        // The order of the rules: the length first, then the letters, then the spaces.
+        let first = detail(&format!("name_contains={}%C3%BC", "a".repeat(255)));
+        assert_eq!(first, "name_contains takes 255 characters at most");
+        assert!(detail("name_contains=%C3%BC%20").contains("outside ASCII"));
+        // The length counts characters: 130 letters of two bytes each are 260 bytes but 130
+        // characters, so they get the advice of ASCII, and 256 letters of one byte the length.
+        let wide = detail(&format!("name_contains={}", "%C3%BC".repeat(130)));
+        assert!(wide.contains("holds letters outside ASCII"), "{wide}");
+        let wide = detail(&format!("name_contains={}", "%C3%BC".repeat(256)));
+        assert_eq!(wide, "name_contains takes 255 characters at most");
+        // `subtree` is a mode of `name`, and `name_contains` is not one.
+        assert!(detail("subtree=true&name_contains=a").contains("subtree goes with name"));
+    }
+
+    /// Every one byte, and texts of every length about the cap, read or are refused by one rule
+    /// written here apart from the code: 1 to 255 bytes, each from `!` to `~`. The filter holds
+    /// the text in lower case.
+    #[test]
+    fn name_contains_reads_by_its_rule_alone() {
+        let rule = |text: &str| {
+            (1..=255).contains(&text.len())
+                && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        };
+        let mut texts: Vec<String> = (0..=255_u8)
+            .map(|byte| char::from(byte).to_string())
+            .collect();
+        for len in [0, 1, 2, 254, 255, 256, 300] {
+            texts.push("Z".repeat(len));
+        }
+        texts.push("ab cd".to_string());
+        for text in texts {
+            let mut asked = asked("");
+            asked.name_contains = Some(text.clone());
+            match filter_of(&asked) {
+                Ok(filter) => {
+                    assert!(rule(&text), "{text:?} read");
+                    let folded = text.to_ascii_lowercase();
+                    assert_eq!(filter.name_contains, NamePart::new(&folded), "{text:?}");
+                    assert!(filter.name_contains.is_some(), "{text:?}");
+                    assert_eq!(
+                        filter,
+                        Filter {
+                            name_contains: filter.name_contains.clone(),
+                            ..Filter::default()
+                        }
+                    );
+                }
+                Err(problem) => {
+                    assert!(!rule(&text), "{text:?} was refused: {}", problem.detail);
+                    assert_eq!(problem.status, 400);
+                }
+            }
+        }
+    }
+
     /// The words of each schema are the labels of `state`, in the same order.
     #[test]
     fn the_closed_words_are_enums_of_the_schema() {
@@ -353,7 +494,7 @@ mod tests {
     /// pieces of good values and of pieces that no value holds, seeded so a failure repeats.
     #[test]
     fn any_text_reads_or_is_refused() {
-        const PIECES: [&str; 14] = [
+        const PIECES: [&str; 17] = [
             ",",
             ".",
             "\\.",
@@ -368,9 +509,13 @@ mod tests {
             "group-off",
             "é",
             "\u{1f600}",
+            " ",
+            "%",
+            "_",
         ];
-        const PARAMETERS: [&str; 9] = [
+        const PARAMETERS: [&str; 10] = [
             "name",
+            "name_contains",
             "qtype",
             "rcode",
             "failure",
@@ -396,6 +541,7 @@ mod tests {
             let parameter = PARAMETERS[next(PARAMETERS.len())];
             let field = match parameter {
                 "name" => &mut asked.name,
+                "name_contains" => &mut asked.name_contains,
                 "qtype" => &mut asked.qtype,
                 "rcode" => &mut asked.rcode,
                 "failure" => &mut asked.failure,

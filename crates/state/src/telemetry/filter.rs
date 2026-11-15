@@ -21,6 +21,8 @@ pub const MAX_VALUES: usize = 16;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     pub name: Option<NameFilter>,
+    /// Part of the name: a row matches where its name holds this text.
+    pub name_contains: Option<NamePart>,
     pub client: Option<IpAddr>,
     pub qtype: Option<Values<u16>>,
     pub rcode: Option<Values<u16>>,
@@ -74,6 +76,28 @@ impl NameFilter {
             name: name.to_string().to_ascii_lowercase(),
             zone: Some(name.clone().into_owned()),
         })
+    }
+}
+
+/// Part of a name that a page asks for, as `queries` holds it: folded to lower case, and made of
+/// the characters that the presentation form writes, `!` to `~`. Not empty, and
+/// [`NamePart::MAX_LEN`] bytes at most. A row matches where its name holds the text as it is: `%`,
+/// `_` and `\` are plain characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamePart(String);
+
+impl NamePart {
+    /// The most bytes of a part. A rule of the search, not of DNS: a name with many escapes is
+    /// longer in the log.
+    pub const MAX_LEN: usize = 255;
+
+    /// `None` where `text` is empty, is longer than [`NamePart::MAX_LEN`], or holds a byte that
+    /// the column never holds: a space, a control character or a byte outside ASCII. The
+    /// presentation form writes each of those as an escape, such as `\032`.
+    pub fn new(text: &str) -> Option<Self> {
+        ((1..=Self::MAX_LEN).contains(&text.len())
+            && text.bytes().all(|byte| matches!(byte, b'!'..=b'~')))
+        .then(|| Self(text.to_ascii_lowercase()))
     }
 }
 
@@ -134,6 +158,11 @@ impl Filter {
             } else {
                 sql.and("name = ?", [text]);
             }
+        }
+        if let Some(part) = &self.name_contains {
+            // `instr` reads no character as a wildcard, so the text needs no escape. A row with no
+            // name gives NULL, and does not match.
+            sql.and("instr(name, ?) > 0", [Value::Text(part.0.clone())]);
         }
         if let Some(client) = self.client {
             sql.and("client = ?", [Value::Text(client.to_string())]);

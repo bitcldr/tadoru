@@ -4663,6 +4663,14 @@ pub struct Range {
     /// default. Not without `name`, and not with the root.
     #[param(value_type = Option<bool>)]
     pub subtree: Option<String>,
+    /// Part of a name, in any case: the rows whose name holds this text. It is a plain substring
+    /// with no wildcard, so `%` and `_` are characters too. It matches the name as the log writes
+    /// it: in lower case, with its last dot, and with a byte outside ASCII as its escape, such as
+    /// `\195`. 1 to 255 characters from `!` to `~`: a rule of the search, so a name with many
+    /// escapes can be longer. It combines with every other filter, and `name` and `subtree` work
+    /// as before. With `store_names` off, a new row holds no name, and this does not find it.
+    #[param(max_length = 255, min_length = 1)]
+    pub name_contains: Option<String>,
     /// Record types by name, such as `AAAA` or `TYPE65`, or by number, separated by commas: any of
     /// them matches. 16 at most.
     #[param(value_type = Option<Vec<String>>, style = Form, explode = false)]
@@ -4947,11 +4955,11 @@ pub struct Queries {
     params(Range),
     responses(
         (status = 200, body = Queries, description = "The rows, in the order of `sort` and `order`", example = json!({"rows": [{"id": 99, "at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0, "after": "v1.130", "caught_up": true, "limit": 100, "sort": "time", "order": "desc", "unreadable": 0})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a `name_contains` that is empty, longer than 255 characters, or holds a space, a control character or a letter outside ASCII, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Two reads with `name_contains` ran already, and none ended within 1 second (`busy`), with `Retry-After: 1`"),
     ),
 )]
 async fn queries(
@@ -5002,11 +5010,27 @@ async fn queries(
         };
     // The reader reads 0 as 1 and caps the rest at its most.
     let limit = asked.limit.unwrap_or(state::telemetry::MAX_PAGE);
+    // A read with `name_contains` serves no index, so it can read every row of the bound of a
+    // page. [`crate::SCANNING_AT_ONCE`] run at once, and one past them waits
+    // [`crate::SCANNING_WAIT`] for a place, then answers 429. The permit goes into the read and
+    // ends with it, so a caller that goes away holds it until its page is read, one page at most
+    // (reviews NC-P-003 and NC-A-006).
+    let scanning = match filter.name_contains {
+        None => None,
+        Some(_) => {
+            let taking = std::sync::Arc::clone(&state.scanning).acquire_owned();
+            match tokio::time::timeout(crate::SCANNING_WAIT, taking).await {
+                Ok(Ok(permit)) => Some(permit),
+                _ => return scanning_busy(),
+            }
+        }
+    };
 
     // On a blocking thread, and through the read-only connection: a month of
     // history is a slow query and it must not stall ingestion
     // (`08-state-stores.md`).
     let read = tokio::task::spawn_blocking(move || {
+        let _scanning = scanning;
         store
             .reader()?
             .sorted(from, to, &filter, order, cursor, limit)
@@ -6096,6 +6120,27 @@ fn hourly_window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Probl
 /// The one answer when there is no query log to aggregate.
 fn no_stats() -> Problem {
     Problem::unavailable(NOTHING_TO_AGGREGATE)
+}
+
+/// The 429 of a read with `name_contains` that found no free place within
+/// [`crate::SCANNING_WAIT`].
+fn scanning_busy() -> axum::response::Response {
+    let mut response = Problem::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "busy",
+        "Another request of this kind is running",
+        format!(
+            "{} reads with name_contains ran already, and none ended within 1 second. Try again \
+             in a second",
+            crate::SCANNING_AT_ONCE
+        ),
+    )
+    .into_response();
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("1"),
+    );
+    response
 }
 
 /// What the query log routes say when the log is not running: there is no log in this build, or
@@ -15235,6 +15280,7 @@ mod tests {
                 "client",
                 "name",
                 "subtree",
+                "name_contains",
                 "qtype",
                 "rcode",
                 "failure",
@@ -15279,6 +15325,15 @@ mod tests {
                 &["two.example.", "one.example."],
             ),
             ("name=example", &[]),
+            ("name_contains=EXAMPLE", &["two.example.", "one.example."]),
+            ("name_contains=two", &["two.example."]),
+            ("name_contains=e.ex", &["one.example."]),
+            ("name_contains=ample.", &["two.example.", "one.example."]),
+            ("name_contains=zzz", &[]),
+            (
+                "name=example&subtree=true&name_contains=on",
+                &["one.example."],
+            ),
             ("qtype=A,AAAA", &["two.example.", "one.example."]),
             ("qtype=28", &[]),
             ("rcode=NOERROR", &["two.example.", "one.example."]),
@@ -15341,6 +15396,13 @@ mod tests {
             .find(|parameter| parameter["name"] == "subtree")
             .unwrap();
         assert_eq!(subtree["schema"]["type"], "boolean", "{subtree}");
+        let contains = parameters
+            .iter()
+            .find(|parameter| parameter["name"] == "name_contains")
+            .unwrap();
+        assert_eq!(contains["schema"]["type"], "string", "{contains}");
+        assert_eq!(contains["schema"]["maxLength"], 255, "{contains}");
+        assert_eq!(contains["schema"]["minLength"], 1, "{contains}");
         // The open lists are arrays of text, written with commas too.
         for name in ["qtype", "rcode"] {
             let list = parameters
@@ -15491,6 +15553,220 @@ mod tests {
             state::telemetry::Lifecycle::Opening
         );
         gate.release();
+        drop((telemetry, writer));
+    }
+
+    /// The refusals of `name_contains` and where they come among the others: the parse of the
+    /// query first, then a log that is not running (503), then the range, then the filters, and
+    /// a log that still opens after them (503). Break: check the filters before the store, and
+    /// the absent log answers 400.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn name_contains_is_refused_in_its_place() {
+        let (_dir, router, _) = served();
+        let long = format!("name_contains={}", "a".repeat(256));
+        for (query, says) in [
+            ("name_contains=", "name_contains takes part of a name"),
+            (long.as_str(), "name_contains takes 255 characters at most"),
+            ("name_contains=m%C3%BCnchen", "holds letters outside ASCII"),
+            (
+                "name_contains=a%20b",
+                "holds a space or a control character",
+            ),
+            ("name_contains=a+b", "holds a space or a control character"),
+            (
+                "name_contains=a&name_contains=b",
+                "each parameter of the query log comes once",
+            ),
+            ("from=2&to=1&name_contains=", "is after 1"),
+        ] {
+            let (status, body) = call(&router, get(&format!("/api/queries?{query}"))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+            let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(refused["type"], "/problems/bad-request", "{query}: {body}");
+            assert!(
+                refused["detail"].as_str().unwrap().contains(says),
+                "{query}: {body}"
+            );
+        }
+
+        // No log running: 503 comes before the filter is read.
+        let (_dir, mut state, _, _) = crate::testing::served();
+        state.queries = None;
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let (status, body) = call(&router, get("/api/queries?name_contains=")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(refused["type"], "/problems/unavailable", "{body}");
+
+        // A log that still opens: the filter is read first, so its 400 comes, and a good
+        // filter gets the 503 of the open.
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        let gate = state::telemetry::gate::Gate::hold(
+            root.path(),
+            state::telemetry::gate::Point::BeforeOpen,
+        )
+        .unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert!(gate.reached(LOG_OUTER));
+        let scanning = std::sync::Arc::clone(&state.scanning);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        for (query, status, kind) in [
+            (
+                "name_contains=",
+                StatusCode::BAD_REQUEST,
+                "/problems/bad-request",
+            ),
+            (
+                "name_contains=ads",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "/problems/query-log-starting",
+            ),
+        ] {
+            let (answered, body) = call(&router, get(&format!("/api/queries?{query}"))).await;
+            assert_eq!(answered, status, "{query}: {body}");
+            let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(refused["type"], kind, "{query}: {body}");
+        }
+        // With both places held, the 429 comes before the 503 of the open, and a filter that
+        // does not read still gets its 400.
+        let held = [(); crate::SCANNING_AT_ONCE].map(|()| {
+            std::sync::Arc::clone(&scanning)
+                .try_acquire_owned()
+                .unwrap()
+        });
+        for (query, status, kind) in [
+            (
+                "name_contains=ads",
+                StatusCode::TOO_MANY_REQUESTS,
+                "/problems/busy",
+            ),
+            (
+                "name_contains=",
+                StatusCode::BAD_REQUEST,
+                "/problems/bad-request",
+            ),
+        ] {
+            let (answered, body) = call(&router, get(&format!("/api/queries?{query}"))).await;
+            assert_eq!(answered, status, "{query}: {body}");
+            let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(refused["type"], kind, "{query}: {body}");
+        }
+        drop(held);
+        gate.release();
+        drop((telemetry, writer));
+    }
+
+    /// Two reads with `name_contains` run at once. A third waits `SCANNING_WAIT` for a place, and
+    /// then answers 429 `busy` with `Retry-After: 1`. A place freed while it waits lets it read. A
+    /// read without the filter takes no place, and each read gives its place back when it ends.
+    /// Breaks: take no place, and the third read answers 200; wait for none, and the 429 comes
+    /// before `SCANNING_WAIT`.
+    #[tokio::test]
+    async fn two_reads_with_name_contains_run_at_once() {
+        let (_dir, state, _, _) = crate::testing::served();
+        let scanning = std::sync::Arc::clone(&state.scanning);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let one = std::sync::Arc::clone(&scanning)
+            .try_acquire_owned()
+            .unwrap();
+        let two = std::sync::Arc::clone(&scanning)
+            .try_acquire_owned()
+            .unwrap();
+
+        let started = tokio::time::Instant::now();
+        let response = tokio::time::timeout(
+            LOG_OUTER,
+            router
+                .clone()
+                .oneshot(get("/api/queries?name_contains=two")),
+        )
+        .await
+        .expect("the third read answers within its wait")
+        .unwrap();
+        assert!(started.elapsed() >= crate::SCANNING_WAIT);
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let refused: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(refused["type"], "/problems/busy");
+        assert_eq!(
+            refused["detail"],
+            "2 reads with name_contains ran already, and none ended within 1 second. Try again \
+             in a second"
+        );
+        // A read of another filter, and a refusal of the filter, take no place.
+        let page = page_of(&router, "/api/queries?name=two.example").await;
+        assert_eq!(names_of(&page), ["two.example."]);
+        let (status, _) = call(&router, get("/api/queries?name_contains=")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // A place freed while a read waits, or before it asks, lets it read.
+        let waiting = tokio::spawn({
+            let router = router.clone();
+            async move { call(&router, get("/api/queries?name_contains=two")).await }
+        });
+        drop(one);
+        let (status, body) = tokio::time::timeout(LOG_OUTER, waiting)
+            .await
+            .expect("the read answers")
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(scanning.available_permits(), 1);
+        drop(two);
+        assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE);
+    }
+
+    /// A read with `name_contains` keeps its place while its read runs, after its caller went
+    /// away: the blocking read is not stopped, and the place goes back when it ends (review
+    /// NC-C-001). The read waits at the gate of the reader, which a test holds. Break: drop the
+    /// place before the read, and two places are free while the gate holds.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_read_keeps_its_place_after_its_caller_goes() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert_eq!(
+            settled(&telemetry.store).await,
+            state::telemetry::Lifecycle::Ready
+        );
+        let scanning = std::sync::Arc::clone(&state.scanning);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let gate = std::sync::Arc::new(
+            state::telemetry::gate::Gate::hold(root.path(), state::telemetry::gate::Point::Reader)
+                .unwrap(),
+        );
+
+        let read = tokio::spawn({
+            let router = router.clone();
+            async move { call(&router, get("/api/queries?name_contains=ads")).await }
+        });
+        // The wait of the gate blocks, so it runs off the thread that runs the handler.
+        let reached = tokio::task::spawn_blocking({
+            let gate = std::sync::Arc::clone(&gate);
+            move || gate.reached(LOG_OUTER)
+        });
+        assert!(reached.await.unwrap(), "the read never reached the gate");
+        read.abort();
+        assert!(read.await.unwrap_err().is_cancelled());
+        assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE - 1);
+
+        // The last holder of the gate lets the read go on.
+        drop(gate);
+        let deadline = tokio::time::Instant::now() + LOG_OUTER;
+        while scanning.available_permits() < crate::SCANNING_AT_ONCE {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the place never came back"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         drop((telemetry, writer));
     }
 

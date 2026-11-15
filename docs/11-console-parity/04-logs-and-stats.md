@@ -1232,6 +1232,7 @@ a remote server sent, the message of a parser, the payload of a panic, and an ev
 | `GET`, `PATCH /api/node`, schema | As today           | `log_file_days`, `log_file_mib`, `log_resolution_errors`, `log_local_time`, `telemetry_storage`, `telemetry_memory_mib` | This node, Logging and clock tab |
 | `GET /api/health`             | As today              | `telemetry`: the requested and the effective place, and `off`, `full` or `old_copy` with the reason, in the full report alone | The status of the top bar |
 | `GET`, `PATCH /api/server`    | As today              | Nothing: `stats_retention_days` exists               | DNS, Privacy tab                      |
+| `GET /api/queries`            | As today              | Task 21: `name_contains`, a part of the name         | Monitor, Query log                    |
 
 The health gives `telemetry` only in its full report, which needs a credential or the socket. Its
 answer of liveness on a TCP door stays as it is (review LG-P-021).
@@ -1701,10 +1702,24 @@ top. The estimate of each is in brackets.
         poll by `after` reads the new lines alone
       - an `#[ignore]` test of the packaged service: a restart and a stop and a start in memory mode
         keep the query log, through systemd [about 250]
+- [x] 21. `state`, `api` and `tadoru`: `name_contains` on `GET /api/queries`, a match of part of the
+      name (decision 620, plan pass NC-P, decision 627). `state::NamePart` holds 1 to 255 bytes from `!`
+      to `~`, folded, and `Filter::name_contains` reads `instr(name, ?) > 0`, with no wildcard, inside
+      the bound of a page. `name` and `subtree` stay, and the filters combine by AND. Four refusals of
+      400: empty, past 255, outside ASCII, and a space or a control character. Two such reads run at
+      once (`ApiState::scanning`), and a third waits a second for a place, then answers 429 `busy`,
+      measured in review NC-P-003. The contract of the console: every page of a walk and every count or
+      read of new rows by `after` sends the same `name_contains`, and a change of it starts a new walk.
+      `manual/query-log.md`, `manual/troubleshooting.md`, `docs/10-web-console/06-query-log.md`. Tests:
+      the rows that each part finds (`_`, `%`, `\.`, `\195`, `xn--`, a last dot, `.`, no name), with
+      every other filter, full pages of a duration window, both property tests of the walks with a part,
+      every byte and length against a rule of its own, each refusal in its place among the 400s and 503s
+      of the route, and the third read at once refused after its wait, and the place kept after its
+      caller went [about 290, tests on top]
 
 Notes for Zeus:
 
-- 20 tasks: 2 of docs, 18 of code and tests. Of high risk: 2 (two ADRs) and 3 to 19. Tasks 12 and 13
+- 21 tasks: 2 of docs, 19 of code and tests. Of high risk: 2 (two ADRs), 3 to 19, and 21. Tasks 12 and 13
   are high, because each adds a durable setting and a rule across crates (review LG-P-019). Task 3
   lands the guard of privacy before task 8 serves the ring and task 11 writes the file (review
   LG-C-002). Of medium risk: 1 and 20. Task 20 changes no code that runs.

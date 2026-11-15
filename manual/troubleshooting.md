@@ -3749,6 +3749,30 @@ refused:
 - `subtree` without `name`. `subtree` says whether the names under `name` match too.
 - `name=.` with `subtree=true`. The root covers every name, so leave both out to read every
   row.
+- An empty `name_contains`, or one longer than 255 characters. Send a shorter part of the name.
+- A `name_contains` with letters outside ASCII, such as `name_contains=münchen`. Search the ASCII
+  text that the log shows: the `xn--` form, such as `xn--mnchen`, or the escapes of the bytes,
+  such as `\195\188nchen`.
+- A `name_contains` with a space or a control character. `+` in a URL is a space too. The log
+  writes such a byte as its escape, such as `\032` for a space, so send the escape.
+
+A read with `name_contains` can answer `429` with the type `/problems/busy` and
+`Retry-After: 1`. Two such reads ran already, perhaps from other tabs of the console, and neither
+ended within the second that the third one waits. Ask again a second later.
+
+The server checks a read of the query log in this order, and answers with the first that fails:
+
+1. Each parameter comes once, and `from`, `to` and `limit` are numbers: `400`.
+2. The query log runs: `503` with the type `/problems/unavailable`.
+3. The range holds something, so `from` is not after `to`: `400`.
+4. Each filter reads, in the order `subtree`, `name`, `name_contains`, `client`, `qtype`,
+   `rcode`, `failure`, `source`, `policy`, `group` and `client_name`: `400`.
+5. `sort` and `order` read: `400`.
+6. The cursor reads, is of this `sort` and `order`, and `before` and `after` are not both sent:
+   `400`, or `400` with the type `/problems/bad-cursor`.
+7. With `name_contains`, a place among the two such reads frees within a second: `429` with the
+   type `/problems/busy`.
+8. The log has opened its database: `503` with the type `/problems/query-log-starting`.
 
 A filter that reads but finds no row is not refused. A row written with a privacy setting off
 holds no value for that filter: with `store_names` off, `name` finds no new row. Older rows keep
