@@ -879,6 +879,21 @@ the runtime root:
    store has, and a start after a restart does not turn telemetry off.
 3. The runtime root and the state root must be two directories: two identities.
 
+**What the checks trust (Zeus decision 624, reviews SS-C-001, SS-C-002 and SS-A-003).** The
+runtime root is trusted to the account of the server and to root, as the state root is. The
+checks hold the directory of the store, and check it before and after each open. But SQLite opens
+a file by its path, so either account can still swap the directory or the file between a check
+and the open:
+
+- the writer can then open a hard link to another file of the mount;
+- a reader can open a foreign store, which a swap back hides from its second check;
+- SQLite opens `-wal` and `-shm` by path at the first statement, after the checks, so they can be
+  put elsewhere.
+
+The checks catch a mistake, such as a remount or a directory moved by hand. They are no wall
+against those two accounts, which can write the store anyway. No open of SQLite of its own is
+built for it.
+
 Where any check fails, DNS keeps running and telemetry is off: no query log, no statistics, and no
 file on the disk in its place. The health gives `telemetry: off` with the reason, and the log writes
 it at the start. There is no fallback to the disk. A memory mode that writes to the disk breaks the
@@ -997,6 +1012,19 @@ As built (task 15a2):
 - A file of the store counts as room only where it is a regular file of the user of the server,
   with one name, on the device of its directory. Anything else refuses, rather than read as
   missing. So a restart on a mount sized just past the room keeps telemetry on.
+
+As built (task 15a3):
+
+- SQLite cannot open under a descriptor: it reads each link of a path itself (`unixFullPathname`).
+  So the descriptor of the directory is held for as long as the store lives, and each open is
+  checked against it.
+  - The writer makes the empty file through the descriptor. SQLite opens it with no create, and
+    before any statement the writer checks that this process holds that file open
+    (`open_committing_within`, `process_holds`).
+  - Each read-only open checks the directory before and after: a reader, a fold and a recount.
+- On the disk no directory is held, and each open is as it was.
+- These checks catch a mistake, and no swap by the account of the server or by root: see "What
+  the checks trust" (Zeus decision 624).
 
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
@@ -1565,7 +1593,7 @@ top. The estimate of each is in brackets.
       that another user can change, a file of the store with a second name, a link or no regular
       file, and a store that fills and a restart on the same mount: it settles (review LG-A-003)
       [about 150]
-- [ ] 15a3. `state`: the held directory, 3 of 5. The open of SQLite with no create and the check
+- [x] 15a3. `state`: the held directory, 3 of 5. The open of SQLite with no create and the check
       that this process holds the file, and each read-only open checked before and after. Tests: a
       read of a directory swapped in is refused, and a file that SQLite found in a directory
       swapped in and back is refused (review SS-P-001) [about 270]

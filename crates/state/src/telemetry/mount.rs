@@ -1,6 +1,23 @@
 //! The start of the telemetry store at its place: the checks of a memory mount, the directory
 //! `telemetry-<id>`, and the held directory that every open of the store goes through (ADR-340,
 //! `11-console-parity/04-logs-and-stats.md`, "The memory mount", task 15).
+//!
+//! SQLite cannot open a file under a descriptor: its unix VFS rebuilds the text of the path and
+//! reads each link in it itself, and under `SQLITE_OPEN_NOFOLLOW` it refuses one. So the
+//! directory is held the other way round. [`settle`] keeps a descriptor of the directory of the
+//! store, and its identity, for as long as the store lives. The path to the runtime root must be
+//! a trusted path, which only root or the account of the server can change. Each open is checked
+//! against the descriptor before and after it, and the first open of the writer can create nothing
+//! in another directory ([`Held::make_file`], [`Held::holds_file`]).
+//!
+//! What the checks do not hold against (decision 624). The runtime root is trusted to the account
+//! of the server and to root, as the state root is. Between a check and the open of SQLite, either
+//! can swap the directory of the store or its file, and SQLite opens what it finds then: a hard
+//! link to another file, or a foreign store that a swap back hides from the second check of a
+//! reader (reviews SS-C-001 and SS-C-002). SQLite opens `-wal` and `-shm` by path at the first
+//! statement, after the checks, so the same accounts can put those elsewhere (review SS-A-003).
+//! The checks catch a mistake, such as a remount or a directory moved by hand. They are no wall
+//! against those two accounts, and no open of SQLite of its own is built for it.
 
 #![allow(
     dead_code,
@@ -12,7 +29,11 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rusqlite::Connection;
+use rustix::fs::{AtFlags, OFlags};
+
 use super::{FILE, Retention, Room, Storage, StoreId, Unfit};
+use crate::error::StoreError;
 
 #[cfg(target_os = "linux")]
 mod memory;
@@ -165,6 +186,63 @@ pub(crate) struct Held {
     identity: (u64, u64),
 }
 
+impl Held {
+    /// Whether the path still names the held directory, with no link, and whether the name of
+    /// the store under it names what the descriptor holds under that name.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let moved = || {
+            format!(
+                "{} is no longer the directory that the start checked",
+                self.path.display()
+            )
+        };
+        match rustix::fs::lstat(&self.path) {
+            Ok(stat) if is_directory(&stat) && identity_of(&stat) == self.identity => {}
+            _ => return Err(moved()),
+        }
+        let by_path = rustix::fs::lstat(self.path.join(FILE))
+            .ok()
+            .map(|stat| identity_of(&stat));
+        let held = rustix::fs::statat(&self.directory, FILE, AtFlags::SYMLINK_NOFOLLOW)
+            .ok()
+            .map(|stat| identity_of(&stat));
+        match by_path == held {
+            true => Ok(()),
+            false => Err(moved()),
+        }
+    }
+
+    /// Make `telemetry.sqlite` through the descriptor where it is missing, so the open of SQLite
+    /// that follows needs no create, and can make nothing in a directory that was swapped in.
+    pub(crate) fn make_file(&self) -> Result<(), String> {
+        rustix::fs::openat(
+            &self.directory,
+            FILE,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            crate::open::rustix_mode(crate::open::DATABASE_MODE),
+        )
+        .map(drop)
+        .map_err(|error| format!("making {FILE}: {}", std::io::Error::from(error)))
+    }
+
+    /// Whether this process holds open the file `telemetry.sqlite` of the held directory, and
+    /// the path still names it. Right after the first open of SQLite, and before any statement,
+    /// no other connection holds it, so this proves that SQLite opened the file of the directory
+    /// that the start checked.
+    pub(crate) fn holds_file(&self) -> Result<(), String> {
+        self.check()?;
+        let stat = rustix::fs::statat(&self.directory, FILE, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|error| format!("{FILE}: {}", std::io::Error::from(error)))?;
+        match crate::open::process_holds(identity_of(&stat))? {
+            true => Ok(()),
+            false => Err(format!(
+                "the store that SQLite opened is not {FILE} of {}",
+                self.path.display()
+            )),
+        }
+    }
+}
+
 /// The file of a store and, in memory, the directory held for it: what the writer, the readers,
 /// the fold and the recount open.
 #[derive(Debug, Clone)]
@@ -185,6 +263,39 @@ impl StoreFile {
 
     pub(crate) fn held(&self) -> Option<&Held> {
         self.held.as_deref()
+    }
+
+    /// Whether the held directory is still the one checked. A store on the disk passes.
+    pub(crate) fn check(&self) -> Result<(), StoreError> {
+        match &self.held {
+            Some(held) => held.check().map_err(|problem| StoreError::Unopenable {
+                path: self.path.clone(),
+                problem,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// A read-only connection with the wait of every connection, checked before and after the
+    /// open where a directory is held. A read-only open creates no file of the store.
+    pub(crate) fn read_only(&self) -> Result<Connection, StoreError> {
+        self.check()?;
+        let opened = match &self.held {
+            Some(_) => self.path.clone(),
+            None => crate::open::resolved(&self.path)?,
+        };
+        let connection = Connection::open_with_flags(
+            opened,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|error| StoreError::unopenable(&self.path, &error))?;
+        self.check()?;
+        connection
+            .busy_timeout(crate::open::BUSY_TIMEOUT)
+            .map_err(|error| StoreError::unopenable(&self.path, &error))?;
+        Ok(connection)
     }
 }
 
@@ -222,6 +333,10 @@ fn settle_memory(_: &Asked) -> Result<Placed, Off> {
 #[cfg(target_os = "linux")]
 fn settle_memory(asked: &Asked) -> Result<Placed, Off> {
     memory::settle(asked)
+}
+
+fn is_directory(stat: &rustix::fs::Stat) -> bool {
+    rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Directory
 }
 
 /// The device and the inode of a file.

@@ -48,6 +48,8 @@ mod fold_tests;
 mod folding;
 #[cfg(test)]
 mod folding_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod held_tests;
 #[cfg(test)]
 mod hourly_tests;
 mod latency;
@@ -2160,22 +2162,11 @@ impl TelemetryStore {
         // Before the file is touched. While it opens, the file can be missing or half way
         // through a migration, and a read of it is a 500 from a route with nothing wrong.
         self.stage.usable()?;
-        let connection = Connection::open_with_flags(
-            crate::open::resolved(&self.path)?,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|error| StoreError::unopenable(&self.path, &error))?;
-        // The same wait every other connection takes (`open.rs`). A reader of a WAL
-        // database blocks for the moment a writer truncates the log, and without this
-        // it answers `database is locked` instead: a 500 from a route that had nothing
-        // wrong with it. This connection is opened by hand rather than through `open`,
-        // because it is read-only and runs no migration, so the pragma has to be set
-        // here as well. Found by review.
-        connection
-            .busy_timeout(crate::open::BUSY_TIMEOUT)
-            .map_err(|error| StoreError::unopenable(&self.path, &error))?;
+        // Checked against a held directory before and after the open, with the wait every other
+        // connection takes (`open.rs`). A reader of a WAL database blocks for the moment a writer
+        // truncates the log, and without the wait it answers `database is locked` instead: a 500
+        // from a route that had nothing wrong with it. Found by review.
+        let connection = mount::StoreFile::at(self.path.clone()).read_only()?;
         Ok(Reader {
             connection,
             privacy: Arc::clone(&self.privacy),

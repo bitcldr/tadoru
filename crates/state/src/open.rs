@@ -138,6 +138,35 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
     Ok(directory.join(name))
 }
 
+/// Whether this process holds open the file of `identity` (its device and its inode), as
+/// `/proc/self/fd` lists the open files. Linux, as the server is.
+pub(crate) fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
+    use rustix::fs::{AtFlags, Mode, OFlags};
+
+    let listed = |error: rustix::io::Errno| {
+        format!("listing the open files: {}", std::io::Error::from(error))
+    };
+    let directory = rustix::fs::open(
+        "/proc/self/fd",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(listed)?;
+    for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
+        let entry = entry.map_err(listed)?;
+        match rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty()) {
+            Ok(open) if crate::telemetry::mount::identity_of(&open) == identity => return Ok(true),
+            Ok(_) => {}
+            // A descriptor that another thread closed between the listing and the look. Any other
+            // refusal means that the list is not complete, and "not held" would be a guess
+            // (RW-A-001).
+            Err(rustix::io::Errno::NOENT | rustix::io::Errno::BADF) => {}
+            Err(error) => return Err(listed(error)),
+        }
+    }
+    Ok(false)
+}
+
 /// Open a database, set it up, and bring it to the newest schema, with what its deletes leave as
 /// SQLite's default. For the fixtures of the tests that write a file as an older build did: a
 /// store opens with [`open_as`], which names its setting (ADR-328). Only a test build has it.
@@ -179,6 +208,7 @@ pub(crate) fn open_versioned(
             prepare: &|_, _| Ok(()),
             commit: &|commit| commit(),
         },
+        None,
     )
 }
 
@@ -213,7 +243,28 @@ pub(crate) fn open_committing_with(
     migrations: &[Migration],
     steps: &Steps<'_>,
 ) -> Result<Connection, StoreError> {
-    open_with(path, durability, freed, migrations, steps).map(|(connection, _)| connection)
+    open_with(path, durability, freed, migrations, steps, None).map(|(connection, _)| connection)
+}
+
+/// What an open with no create checks right after SQLite opened the file, before any statement
+/// reads or writes it.
+#[allow(dead_code, reason = "task 15a4 opens the writer with it")]
+pub(crate) type Opened<'a> = &'a dyn Fn() -> Result<(), StoreError>;
+
+/// [`open_committing_with`] for a file that exists already, which SQLite opens with no create:
+/// `opened` runs right after the open, before any statement, so it can refuse a file that SQLite
+/// found in another directory before anything is written to it (`telemetry::mount`).
+#[allow(dead_code, reason = "task 15a4 opens the writer with it")]
+pub(crate) fn open_committing_within(
+    path: &Path,
+    durability: Durability,
+    freed: Freed,
+    migrations: &[Migration],
+    steps: &Steps<'_>,
+    opened: Opened<'_>,
+) -> Result<Connection, StoreError> {
+    open_with(path, durability, freed, migrations, steps, Some(opened))
+        .map(|(connection, _)| connection)
 }
 
 /// The open behind [`open_versioned`] and [`open_committing_with`]: the connection, and the schema
@@ -224,10 +275,19 @@ fn open_with(
     freed: Freed,
     migrations: &[Migration],
     steps: &Steps<'_>,
+    within: Option<Opened<'_>>,
 ) -> Result<(Connection, u32), StoreError> {
-    let opened = resolved(path)?;
-    let connection = Connection::open_with_flags(&opened, flags())
+    // A file opened with no create is held under a path with no link already, which is the path
+    // that it is checked by (`telemetry::mount`).
+    let (opened, flags) = match within {
+        Some(_) => (path.to_path_buf(), flags() - OpenFlags::SQLITE_OPEN_CREATE),
+        None => (resolved(path)?, flags()),
+    };
+    let connection = Connection::open_with_flags(&opened, flags)
         .map_err(|error| StoreError::unopenable(path, &error))?;
+    if let Some(within) = within {
+        within()?;
+    }
 
     narrow_mode(path, &opened)?;
 
@@ -655,6 +715,7 @@ mod tests {
                     },
                     commit: &|commit| commit(),
                 },
+                None,
             )
             .unwrap();
             let set: i64 = connection
@@ -695,6 +756,7 @@ mod tests {
                 },
                 commit: &|commit| commit(),
             },
+            None,
         );
         assert!(
             matches!(&refused, Err(StoreError::Refused { problem }) if problem == "not step 2"),
