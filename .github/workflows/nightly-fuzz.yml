@@ -80,6 +80,7 @@ jobs:
           - { crate: config, target: clients_read }
           - { crate: api, target: settings_body }
           - { crate: api, target: dns_client_reply }
+          - { crate: api, target: secret_body }
     steps:
       - uses: actions/checkout@v5
 
