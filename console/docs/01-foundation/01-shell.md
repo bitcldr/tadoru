@@ -368,7 +368,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         the token. (about 300)
   - [x] Remove the word "dialog" for a form or a review from the manual pages, and check the
         design system. (about 100)
-- [ ] Pick from a closed list in a Combobox, never in a native select (decision 620, ADR-076).
+- [x] Pick from a closed list in a Combobox, never in a native select (decision 620, ADR-076).
       Leave out the query log, which moves to the Combobox with its column filters.
   - [x] Add `ChoiceBox` of `components/forms/choice-box.tsx`, and use it in the settings forms: a
         word of a setting, a word of an entry of a table, and Allow or Deny of an access list. A
@@ -376,10 +376,18 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         holds the pages to it. (about 350)
   - [x] Use it in the zones: the type and the registry numbers of a record, the tag of CAA, the
         key of SVCB, and the size of a page of records. (about 150)
-  - [ ] Use it in the rest: the level of the server log, the role of an account, the action and
+  - [x] Use it in the rest: the level of the server log, the role of an account, the action and
         the answer of a pattern, the answer and the choices of a group, the group of a device,
         the place and the action of a source of a blocklist, and the size of a page of the shared
         pager and of the devices. (about 250)
+  - As built: every box keeps its search box, also a box of two choices such as Allow or Deny.
+    The Base UI docs say to use a Select, not a Combobox, where no input shows, and one part for
+    every list keeps one set of keys. The search marks its first match, so Enter picks it. The
+    list of the shadcn popup is 1.75rem wider than its button, and on a phone at 360 px it made
+    the page wider, so the drawer around it drifted. The list of `ChoiceBox` is never wider
+    than the screen. A click on the label opens the list, where a select only took the focus.
+    The member word of a table that is empty shows "Not set", where the select showed its first
+    word.
 
 ## Testing
 

@@ -1,9 +1,9 @@
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { TextField } from "@/components/forms/text-field"
 import { Field, FieldLabel } from "@/components/ui/field"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type PasswordProblem, rolePhrase } from "@/features/accounts/view"
 
 type NewPasswordProps = {
@@ -58,7 +58,7 @@ export function NewPasswordFields({
   )
 }
 
-// The role of an account, as a select of the roles of roleChoices.
+// The role of an account, as a choice box of the roles of roleChoices.
 export function RoleField({
   value,
   choices,
@@ -73,16 +73,16 @@ export function RoleField({
   return (
     <Field>
       <FieldLabel htmlFor={id}>{t("accounts.role")}</FieldLabel>
-      <NativeSelect id={id} className="w-full" value={value} onChange={(event) => onChange(event.target.value)}>
-        {choices.map((role) => {
+      <ChoiceBox
+        id={id}
+        className="w-full"
+        value={value}
+        choices={choices.map((role) => {
           const word = rolePhrase(role)
-          return (
-            <NativeSelectOption key={role} value={role}>
-              {t(word.key, word.values)}
-            </NativeSelectOption>
-          )
+          return { value: role, label: t(word.key, word.values) }
         })}
-      </NativeSelect>
+        onValueChange={onChange}
+      />
     </Field>
   )
 }

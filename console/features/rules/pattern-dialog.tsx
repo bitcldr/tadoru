@@ -5,11 +5,11 @@ import { useTranslation } from "react-i18next"
 import { Loading } from "@/components/feedback/states"
 import { EditTitle } from "@/components/forms/edit-title"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { devicesQuery } from "@/lib/api/devices"
@@ -18,6 +18,7 @@ import type { Phrase } from "@/lib/phrase"
 import {
   groupChoices,
   MODES,
+  patternChoices,
   shownGroups,
   type PatternInputs,
   patternEdited,
@@ -140,17 +141,15 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
         </Field>
         <Field>
           <FieldLabel htmlFor={`${id}-action`}>{t("rules.dialog.action")}</FieldLabel>
-          <NativeSelect
+          <ChoiceBox
             id={`${id}-action`}
             value={inputs.action}
-            onChange={(event) => setInputs((old) => withAction(old, event.target.value))}
-          >
-            {["block", "allow"].map((word) => (
-              <NativeSelectOption key={word} value={word}>
-                {t(`rules.dialog.actionOf.${word}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+            choices={patternChoices(["block", "allow"], inputs.action).map((word) => ({
+              value: word.value,
+              label: word.known ? t(`rules.dialog.actionOf.${word.value}`) : word.value,
+            }))}
+            onValueChange={(word) => setInputs((old) => withAction(old, word))}
+          />
         </Field>
         <Field orientation="horizontal">
           <Switch
@@ -167,19 +166,19 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
         {block ? (
           <Field>
             <FieldLabel htmlFor={`${id}-mode`}>{t("rules.dialog.answer")}</FieldLabel>
-            <NativeSelect
+            <ChoiceBox
               id={`${id}-mode`}
               value={inputs.mode}
               aria-describedby={`${id}-answer-help`}
-              onChange={(event) => setInputs((old) => withMode(old, event.target.value))}
-            >
-              <NativeSelectOption value="">{t("rules.dialog.groupAnswer")}</NativeSelectOption>
-              {MODES.map((mode) => (
-                <NativeSelectOption key={mode} value={mode}>
-                  {t(`rules.dialog.modeOf.${mode}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+              choices={[
+                { value: "", label: t("rules.dialog.groupAnswer") },
+                ...patternChoices(MODES, inputs.mode).map((mode) => ({
+                  value: mode.value,
+                  label: mode.known ? t(`rules.dialog.modeOf.${mode.value}`) : mode.value,
+                })),
+              ]}
+              onValueChange={(mode) => setInputs((old) => withMode(old, mode))}
+            />
             {help("answer")}
           </Field>
         ) : null}

@@ -2,9 +2,9 @@ import { RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiSearchLine } from "
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { PAGE_SIZES, type PagePlace, type PageSize, pageMoves, placePhrase } from "@/features/devices/search"
 import { textOf } from "@/lib/phrase"
 
@@ -92,21 +92,17 @@ export function Pager({ place, size, onSize, onPage }: PagerProps) {
           <label htmlFor={sizeId} className="text-muted-foreground text-sm">
             {t("devices.pages.size")}
           </label>
-          <NativeSelect
+          <ChoiceBox
             id={sizeId}
             size="sm"
+            className="tabular-nums"
             value={String(size)}
-            onChange={(event) => {
-              const next = PAGE_SIZES.find((each) => String(each) === event.target.value)
+            choices={PAGE_SIZES.map((each) => ({ value: String(each), label: String(each) }))}
+            onValueChange={(word) => {
+              const next = PAGE_SIZES.find((each) => String(each) === word)
               if (next !== undefined) onSize(next)
             }}
-          >
-            {PAGE_SIZES.map((each) => (
-              <NativeSelectOption key={each} value={each}>
-                {each}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          />
         </span>
         <span className="flex items-center gap-2">
           <Button

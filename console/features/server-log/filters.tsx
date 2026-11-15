@@ -2,10 +2,10 @@ import { useNavigate } from "@tanstack/react-router"
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { NavLink } from "@/components/nav/link"
 import { RangeControl } from "@/components/polling/range-control"
 import { FieldLabel } from "@/components/ui/field"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   SERVER_LOG_LEVELS,
   SERVER_LOG_RANGES,
@@ -41,26 +41,21 @@ export function Filters({
       <div className="flex flex-col gap-2">
         <FieldLabel htmlFor={levelId}>{t("serverLog.level.label")}</FieldLabel>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <NativeSelect
+          <ChoiceBox
             id={levelId}
             className="w-40"
             value={filters.level}
             aria-describedby={givesId}
-            onChange={(event) => {
-              const level = SERVER_LOG_LEVELS.find((each) => each === event.target.value)
+            choices={SERVER_LOG_LEVELS.map((level) => ({ value: level, label: t(`serverLog.level.${level}`) }))}
+            onValueChange={(word) => {
+              const level = SERVER_LOG_LEVELS.find((each) => each === word)
               if (level !== undefined) void navigate({ ...serverLogHref({ ...filters, level }), resetScroll: false })
             }}
-          >
-            {SERVER_LOG_LEVELS.map((level) => (
-              <NativeSelectOption key={level} value={level}>
-                {t(`serverLog.level.${level}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          />
           <p id={givesId} className="text-muted-foreground text-sm">
             {t(`serverLog.gives.${filters.level}`)}
           </p>
-          {/* The poll bar, at the end of the row, in the height of the select. */}
+          {/* The poll bar, at the end of the row, in the height of the choice box. */}
           <div ref={pollPlace} className="ml-auto flex min-h-8 items-center empty:hidden" />
         </div>
         <p className="text-muted-foreground max-w-prose text-sm">

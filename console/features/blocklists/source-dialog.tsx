@@ -2,10 +2,10 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { useApi } from "@/contexts/api"
 import { BACK_WORDS } from "@/features/blocklists/catalog"
@@ -146,8 +146,8 @@ export function SourceForm({
   }
   const place: Place = places.find((item) => item === inputs.where) ?? "url"
   // A move to or from "A file from this computer" draws other fields, and a
-  // new select of the place with them. The drawer moves the focus off the
-  // select that went, so after that the focus goes to the new one.
+  // new choice box of the place with them. The drawer moves the focus off the
+  // box that went, so after that the focus goes to the new one.
   const placeMoved = useRef(false)
   useEffect(() => {
     if (!placeMoved.current) return
@@ -207,19 +207,16 @@ export function SourceForm({
     const words = SOURCE_MEMBERS.find((member) => member.key === key)?.choices ?? []
     const value = String(inputs[key] ?? "")
     return (
-      <NativeSelect
+      <ChoiceBox
         id={`${id}-${key}`}
         aria-describedby={describe(key)}
         value={value}
-        onChange={(event) => set(key, event.target.value)}
-      >
-        {words.map((word) => (
-          <NativeSelectOption key={word} value={word}>
-            {t(`blocklists.dialog.${key}Of.${word}`)}
-          </NativeSelectOption>
-        ))}
-        {value !== "" && !words.includes(value) ? <NativeSelectOption value={value}>{value}</NativeSelectOption> : null}
-      </NativeSelect>
+        choices={[
+          ...words.map((word) => ({ value: word, label: t(`blocklists.dialog.${key}Of.${word}`) })),
+          ...(value !== "" && !words.includes(value) ? [{ value, label: value }] : []),
+        ]}
+        onValueChange={(word) => set(key, word)}
+      />
     )
   }
 
@@ -235,13 +232,12 @@ export function SourceForm({
       </Field>
     ) : (
       <Row id={`${id}-where`} label={t("blocklists.dialog.where")}>
-        <NativeSelect id={`${id}-where`} value={place} onChange={(event) => set("where", event.target.value)}>
-          {places.map((item) => (
-            <NativeSelectOption key={item} value={item}>
-              {t(`blocklists.dialog.${item}`)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+        <ChoiceBox
+          id={`${id}-where`}
+          value={place}
+          choices={places.map((item) => ({ value: item, label: t(`blocklists.dialog.${item}`) }))}
+          onValueChange={(item) => set("where", item)}
+        />
       </Row>
     )
   const actionField = offered ? (
