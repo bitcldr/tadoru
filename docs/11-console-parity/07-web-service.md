@@ -942,7 +942,7 @@ brackets.
         repaired
       - a start removes a temporary file, never reads it as the value, and leaves a file it does
         not know [about 400]
-- [ ] 7c. `tadoru`: the write and the clear of `secrets/node/`, each with three results: committed,
+- [x] 7c. `tadoru`: the write and the clear of `secrets/node/`, each with three results: committed,
       uncommitted and unknown, checked by device and inode through no-follow metadata. The sync of
       the whole chain of directories at each write. A missing directory is made with mode 0700 and
       judged as every directory is, and no directory is changed or removed (decision 610). Tests:
