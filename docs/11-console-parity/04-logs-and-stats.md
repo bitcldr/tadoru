@@ -1716,6 +1716,13 @@ top. The estimate of each is in brackets.
       every byte and length against a rule of its own, each refusal in its place among the 400s and 503s
       of the route, and the third read at once refused after its wait, and the place kept after its
       caller went [about 290, tests on top]
+- [ ] 22. `api`: one limit of the reads of the query log that use no index, shared by every such
+      filter, in place of the limit of `name_contains` alone (task 21). The maintainer chose this on
+      2026-11-15, after the measures of task 21: a page of `qtype` that matches nothing uses no index
+      and takes about 86 ms, and 16 such reads at once pass one second. The places, the wait and the
+      429 `busy` follow task 21 (decision 633). `manual/api.md` and `manual/troubleshooting.md`.
+      Tests: which filters take a place and which do not, the bound, the wait, and a read that takes
+      no place. [about 150]
 
 Notes for Zeus:
 
