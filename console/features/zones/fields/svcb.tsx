@@ -2,17 +2,17 @@ import { RiAddLine, RiCloseLine } from "@remixicon/react"
 import { useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type FieldsProps, RecordInput, useFieldError, useNameWords, useRowFocus } from "@/features/zones/fields/parts"
 import type { SvcbForm } from "@/features/zones/record-forms"
 import { aliasParams, nextRow, paramNotes, SVC_KEYS, type SvcParam, withKey } from "@/features/zones/svc-params"
 
 // The help of the value of each key, which says what the key does. The
-// select shows the name of the key, which is data, as a record type is. A
-// key with no value shows a line in place of the value.
+// choice box shows the name of the key, which is data, as a record type is.
+// A key with no value shows a line in place of the value.
 const KEY_HELP = {
   mandatory: "zones.fields.mandatoryHelp",
   alpn: "zones.fields.alpnHelp",
@@ -90,32 +90,26 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
             >
               <Field data-invalid={keyError ? true : undefined} className="col-start-1 row-start-1">
                 <FieldLabel htmlFor={rowId}>{t("zones.fields.key")}</FieldLabel>
-                <NativeSelect
+                <ChoiceBox
                   id={rowId}
                   data-record-field={`form.params.${index}.key`}
                   value={row.key}
-                  onChange={(event) => {
-                    const { value } = event.target
+                  choices={[
+                    ...SVC_KEYS.map((key) => ({ value: key, label: key, mono: true })),
+                    { value: "another", label: t("zones.fields.anotherKey") },
+                  ]}
+                  onValueChange={(value) => {
                     const key = value === "another" ? value : SVC_KEYS.find((name) => name === value)
                     if (key !== undefined) setRow(index, (old) => withKey(old, key))
                   }}
-                  className={row.key === "another" ? "w-full" : "w-full font-mono"}
+                  className="w-full"
                   aria-invalid={keyError ? true : undefined}
                   aria-describedby={
                     [valueHelp === null ? `${rowId}-none` : null, keyError ? `${rowId}-key-error` : null]
                       .filter(Boolean)
                       .join(" ") || undefined
                   }
-                >
-                  {SVC_KEYS.map((key) => (
-                    <NativeSelectOption key={key} value={key} className="font-mono">
-                      {key}
-                    </NativeSelectOption>
-                  ))}
-                  <NativeSelectOption value="another" className="font-sans">
-                    {t("zones.fields.anotherKey")}
-                  </NativeSelectOption>
-                </NativeSelect>
+                />
                 {keyError ? <FieldError id={`${rowId}-key-error`}>{keyError}</FieldError> : null}
               </Field>
               {row.key === "another" ? (

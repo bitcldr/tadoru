@@ -501,7 +501,8 @@ To add a record:
 2. In "Name", write `@` for the zone itself, a name in the zone such as `www`, or a whole name
    with a final dot. If you write `www.home.arpa` with no final dot, the panel says that it
    becomes `www.home.arpa.home.arpa.`.
-3. Pick the "Type", such as `A` or `MX`.
+3. Pick the "Type", such as `A` or `MX`. To find a type fast, open the list and type its name,
+   such as `mx`, then press Enter.
 4. Leave "TTL" empty to use the TTL of the other records of the same name and type. A new name
    and type gets the default TTL of the zone. A TTL is a whole number of seconds.
 5. To put this record in the place of the records of the same name and type, turn on "Replace the

@@ -10,7 +10,7 @@ type TlsaFieldsProps = FieldsProps<FormOf<"TLSA">> & {
 }
 
 // The fields of TLSA: the certificate usage, the selector and the matching
-// type, each a select of its registry, and the certificate data in hex or
+// type, each a choice box of its registry, and the certificate data in hex or
 // PEM. The console makes the data of PEM text in the browser, and shows it
 // under the field.
 export function TlsaFields({ form, errors, onChange, onLater }: TlsaFieldsProps) {
