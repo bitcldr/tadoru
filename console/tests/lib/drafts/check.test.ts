@@ -16,6 +16,7 @@ import {
   checkStart,
   closeCheck,
   dropCheck,
+  labeledProblem,
   NO_CHECK,
   restartLine,
   shownProblem,
@@ -382,6 +383,39 @@ test("a 409 stale-revision has its own line, and is no refusal", () => {
   )
   assert.equal(checkRefusal(check), null)
   assert.equal(shownProblem(check, [change("max_retries")]), null)
+})
+
+// A stub of i18next that shows the key of each text and its values.
+function stubT(key: string, values?: Record<string, unknown>): string {
+  if (key === "settings.check.named") return `${String(values?.label)}: ${String(values?.detail)}`
+  return `<${key}>`
+}
+
+// Decision 616: the server names ecs_network when ecs_send turns off alone,
+// and its words start with a verb. The review shows the label of the field
+// before them, above the list.
+test("a refused check that names an unchanged field shows its label above the list", () => {
+  const detail = "names a network, and ecs_send is off, so no query carries it"
+  const check = checkOutcome("server", refused({ status: 422, file: "server.toml", setting: "ecs_network", detail }))
+  assert.equal(check?.kind === "refused" && check.field, "ecs_network")
+  const changes = [change("ecs_send")]
+  const shown = labeledProblem("server", check, changes, stubT)
+  assert.equal(shown?.title, "Invalid")
+  assert.equal(shown?.detail, `<settingsFields.server.ecs_network.label>: ${detail}`)
+  // The same refusal in a row of the list shows there, and not above it.
+  assert.equal(labeledProblem("server", check, [...changes, change("ecs_network")], stubT), null)
+  // With no detail, the label alone names the field under the title.
+  const bare = checkOutcome("server", refused({ status: 422, file: "server.toml", setting: "ecs_network" }))
+  assert.equal(labeledProblem("server", bare, changes, stubT)?.detail, "<settingsFields.server.ecs_network.label>")
+})
+
+test("labeledProblem keeps a problem with no field, and a failed check, as shownProblem gives them", () => {
+  const changes = [change("max_retries")]
+  const noField: Check = { kind: "refused", field: null, problem: { ...INVALID, detail: "No" }, provisional: false }
+  assert.equal(labeledProblem("server", noField, changes, stubT), noField.problem)
+  const failed: Check = { kind: "failed", problem: { ...INVALID, status: 500, detail: "Broke" } }
+  assert.equal(labeledProblem("server", failed, changes, stubT), failed.problem)
+  assert.equal(labeledProblem("server", null, changes, stubT), null)
 })
 
 test("shownProblem gives a refusal with no row in the list, and a failed check", () => {

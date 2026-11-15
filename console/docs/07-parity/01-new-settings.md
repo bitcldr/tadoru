@@ -1052,6 +1052,16 @@ Server feature 11.09:
 - [ ] 15. The section "Updates" with `update_check` and `update_prereleases`, after 11.09 task 7.
       About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
+- [x] 16. The label of a refused field above the review list (decision 616). Where a refused check
+      names a field of the form that has no row in the list, the review shows the label of the
+      field before the words of the server, as "{{label}}: {{detail}}" of `settings.check.named`.
+      An example is `ecs_network`, which the server names when `ecs_send` turns off alone, with
+      words that start with a verb. A refusal with no field and a failed check show as before.
+      About 20 lines. Tests:
+  - `tests/lib/drafts/check.test.ts`: `labeledProblem` gives the label for a refused field with
+    no row, nothing for a field in a row, and the problem as it is with no field or for a failed
+    check
+  - `tests/features/settings/words.test.ts`: the words of `settings.check.named`
 
 ## Testing
 

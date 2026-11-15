@@ -13,7 +13,14 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { ValueView } from "@/features/settings/value"
 import { Button } from "@/components/ui/button"
 import { problemMessage, problemText } from "@/lib/feedback/problem-message"
-import { type Check, checkLines, type CheckTone, restartLine, shownProblem, waitsForRestart } from "@/lib/drafts/check"
+import {
+  type Check,
+  checkLines,
+  type CheckTone,
+  labeledProblem,
+  restartLine,
+  waitsForRestart,
+} from "@/lib/drafts/check"
 import type { Change } from "@/lib/drafts/draft"
 import { fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
 import { reviewFooter, takesDone } from "@/lib/form-close"
@@ -65,8 +72,9 @@ export function Review(props: ReviewProps) {
   const lines = checkLines(check, changes.length)
   const refused = check?.kind === "refused" ? check : null
   // A refusal with no row of this list, and a failed check, show the words
-  // of the server above the list.
-  const shown = shownProblem(check, changes)
+  // of the server above the list. A refused field with no row gives its label
+  // before them.
+  const shown = labeledProblem(file, check, changes, t)
   // An unsettled check names its cause under its line: the words of the
   // server, or the words of the console for a network problem.
   const cause = check?.kind === "unsettled" ? problemMessage(check.problem, t) : null

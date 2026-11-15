@@ -8,6 +8,7 @@
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
 import type { CheckedChange, Guard, SettingsBody } from "../api/settings.ts"
+import type { Translate } from "../feedback/problem-message.ts"
 import type { Phrase } from "../phrase.ts"
 import type { Conflict } from "./conflicts.ts"
 import { type Change, type Draft, fieldOfProblem, restartPhrase } from "./draft.ts"
@@ -92,6 +93,25 @@ export function shownProblem(check: Check | null, changes: readonly Change[]): P
   if (check?.kind === "failed") return check.problem
   if (check?.kind !== "refused") return null
   return changes.some((change) => change.key === check.field) ? null : check.problem
+}
+
+// The problem of shownProblem, with the label of the refused field before the
+// words of the server, where the refusal names a field of this form with no
+// row in the list. An example is ecs_network, which the server names when
+// ecs_send turns off alone. The words of the server start with a verb, such as
+// "names a network, ...", so the label gives them their subject (decision
+// 616). Any other problem shows as shownProblem gives it.
+export function labeledProblem(
+  file: SettingsFile,
+  check: Check | null,
+  changes: readonly Change[],
+  t: Translate,
+): Problem | null {
+  const shown = shownProblem(check, changes)
+  if (shown === null || check?.kind !== "refused" || check.field === null) return shown
+  const label = t(`settingsFields.${file}.${check.field}.label`)
+  const detail = shown.detail ? t("settings.check.named", { label, detail: shown.detail }) : label
+  return { ...shown, detail }
 }
 
 // The tone of a line of the review: the state color and its icon.

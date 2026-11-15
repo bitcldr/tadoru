@@ -241,7 +241,8 @@
       "unsettled": "The server did not finish the check. You can still save the changes.",
       "stale": "Another change came first. A save reads it again and keeps your changes on top of it.",
       "waits_one": "After this save, {{count, number}} setting of This node waits for a restart of the server.",
-      "waits": "After this save, {{count, number}} settings of This node wait for a restart of the server."
+      "waits": "After this save, {{count, number}} settings of This node wait for a restart of the server.",
+      "named": "{{label}}: {{detail}}"
     },
     "savedAs": "Changes saved as revision {{revision}}",
     "showInHistory": "Show in History",

@@ -479,6 +479,11 @@ stays one click, and no new button comes.
   `shownProblem(check, changes)` gives the problem that shows above the list, with its title and
   its detail: a refusal with no row in the list, and a `failed` check. A setting of the other
   file and a 403 are examples.
+- `labeledProblem(file, check, changes, t)` gives that problem with the label of the refused
+  field before its detail, as "Fixed client network: names a network, ..." (`settings.check.named`),
+  where the refusal names a field of the form with no row. The words of the server start with a
+  verb, so the label gives them their subject (decision 616). With no field, the problem stays
+  as it is.
 - "Back" after a refused check makes it the refusal of the form, and the check goes. The words
   of the server show under the field, the tab gets the error mark, the tab opens, and the field
   takes the focus, as after a refused save.
@@ -827,7 +832,7 @@ These are the words of the frame of the form. The words of each page, section an
   `unfinished`, a 403, a 400, a 413 and a 415, each with no field. A 409 `stale-revision` and its
   line. A 503 of each type, a network problem and a timeout give `unsettled`. A 404 and a 405
   give no check and no line. A 409 `unfinished`, a 500, a 408 and a 429 give `failed`.
-  `shownProblem`, `checkRefusal`, `checkLines` of each state, and `restartLine` and
+  `shownProblem`, `labeledProblem`, `checkRefusal`, `checkLines` of each state, and `restartLine` and
   `waitsForRestart` with and without an answer of `node.toml`. `afterReadRun` runs the check again only while the review is open and the draft can save. The hook only wires these
   functions, and no test renders it.
 - `tests/lib/api/settings.test.ts` also holds the checks: each sends `POST` with the forgery
