@@ -1,11 +1,11 @@
 // The pieces that the fields of more than one record type share: the text
-// boxes, the select of a registry, and the hooks of errors, names and rows.
+// boxes, the choice box of a registry, and the hooks of errors, names and rows.
 import { type ReactNode, useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { textOf } from "@/lib/phrase"
 import type { Choice, FormErrors, RecordForm } from "@/features/zones/record-forms"
@@ -99,7 +99,7 @@ type RecordSelectProps = {
   error: string | null
 }
 
-// A native select of the numbers of a registry, each shown with its name,
+// A choice box of the numbers of a registry, each shown with its name,
 // such as ECDSAP256SHA256 (13). While no value is picked, it shows
 // "Pick one".
 export function RecordSelect({ field, label, choices, value, onChange, error }: RecordSelectProps) {
@@ -108,22 +108,17 @@ export function RecordSelect({ field, label, choices, value, onChange, error }: 
   return (
     <Field data-invalid={error ? true : undefined}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <NativeSelect
+      <ChoiceBox
         id={id}
         data-record-field={field}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        placeholder={t("zones.fields.pick")}
+        choices={choices.map((choice) => ({ value: choice.value, label: `${choice.name} (${choice.value})` }))}
+        onValueChange={onChange}
         className="w-full"
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
-      >
-        {value === "" ? <NativeSelectOption value="">{t("zones.fields.pick")}</NativeSelectOption> : null}
-        {choices.map((choice) => (
-          <NativeSelectOption key={choice.value} value={choice.value}>
-            {`${choice.name} (${choice.value})`}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
+      />
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </Field>
   )

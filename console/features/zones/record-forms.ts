@@ -41,7 +41,7 @@ export type RecordForm =
 // Parameters.
 export type SvcbForm = { type: "SVCB" | "HTTPS"; priority: string; target: string; params: SvcParam[] }
 
-// The numbers that a select offers, each with the name of its registry and,
+// The numbers that a choice box offers, each with the name of its registry and,
 // for a hash, the bytes that it makes. An empty value is "Pick one".
 export type Choice = { value: string; name: string; bytes?: number }
 
@@ -112,7 +112,7 @@ export const TLSA_MATCHING: Choice[] = [
   { value: "2", name: "SHA2-512", bytes: 64 },
 ]
 
-// The tags that the select of CAA offers. "other" is "Another tag", which
+// The tags that the choice box of CAA offers. "other" is "Another tag", which
 // takes its name from Tag name.
 export const CAA_TAGS = ["issue", "issuewild", "iodef", "issuemail", "other"] as const
 
@@ -593,8 +593,8 @@ function leading(parts: string[]): string {
   return (empty < 0 ? parts : parts.slice(0, empty)).join(" ")
 }
 
-// The value of a select, as the server writes it and on offer in the
-// select, or null.
+// The value of a choice box, as the server writes it and on offer in
+// the box, or null.
 function choiceOf(word: string | undefined, choices: Choice[]): string | null {
   return choices.find((choice) => choice.value === word)?.value ?? null
 }

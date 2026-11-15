@@ -2,10 +2,10 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordInput } from "@/features/zones/fields/parts"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import { RecordFormFields } from "@/features/zones/record-fields"
@@ -419,7 +419,7 @@ function DialogForm({
               onChange={set("name")}
               error={errors.name ? textOf(errors.name, t) : null}
             />
-            <TypeSelect value={fields.type} onChange={setType} />
+            <TypeChoice value={fields.type} onChange={setType} />
           </>
         )}
         <RecordInput
@@ -512,19 +512,18 @@ function DialogForm({
   )
 }
 
-function TypeSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+function TypeChoice({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const { t } = useTranslation()
   const id = useId()
   return (
     <Field>
       <FieldLabel htmlFor={id}>{t("zones.type")}</FieldLabel>
-      <NativeSelect id={id} value={value} onChange={(event) => onChange(event.target.value)} className="font-mono">
-        {RECORD_TYPES.map((type) => (
-          <NativeSelectOption key={type} value={type}>
-            {type}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
+      <ChoiceBox
+        id={id}
+        value={value}
+        choices={RECORD_TYPES.map((type) => ({ value: type, label: type, mono: true }))}
+        onValueChange={onChange}
+      />
     </Field>
   )
 }

@@ -1,9 +1,9 @@
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type FieldsProps, type FormOf, RecordInput, useFieldError } from "@/features/zones/fields/parts"
 import { CAA_TAGS } from "@/features/zones/record-forms"
 
@@ -16,7 +16,7 @@ const CAA_VALUE = {
   other: ["zones.fields.value", null],
 } as const
 
-// The words of each tag in the select of CAA.
+// The words of each tag in the choice box of CAA.
 const CAA_TAG_WORDS = {
   issue: "zones.fields.tagIssue",
   issuewild: "zones.fields.tagIssuewild",
@@ -49,22 +49,17 @@ export function CaaFields({ form, errors, onChange }: FieldsProps<FormOf<"CAA">>
       </Field>
       <Field>
         <FieldLabel htmlFor={`${id}-tag`}>{t("zones.fields.tag")}</FieldLabel>
-        <NativeSelect
+        <ChoiceBox
           id={`${id}-tag`}
           data-record-field="form.tag"
           value={form.tag}
-          onChange={(event) => {
-            const tag = CAA_TAGS.find((name) => name === event.target.value)
+          choices={CAA_TAGS.map((tag) => ({ value: tag, label: t(CAA_TAG_WORDS[tag]) }))}
+          onValueChange={(word) => {
+            const tag = CAA_TAGS.find((name) => name === word)
             if (tag !== undefined) onChange({ ...form, tag })
           }}
           className="w-full"
-        >
-          {CAA_TAGS.map((tag) => (
-            <NativeSelectOption key={tag} value={tag}>
-              {t(CAA_TAG_WORDS[tag])}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+        />
       </Field>
       {form.tag === "other" ? (
         <RecordInput

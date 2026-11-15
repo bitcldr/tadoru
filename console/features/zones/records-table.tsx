@@ -3,9 +3,9 @@ import { useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type DataField, dataView, durationText } from "@/features/zones/data-fields"
 import { RecordType } from "@/components/records/labeled-record"
 import { RecordActions } from "@/features/zones/record-actions"
@@ -125,24 +125,19 @@ export function RecordsTable({
             <label htmlFor={sizeId} className="text-muted-foreground text-sm">
               {t("zones.pages.size")}
             </label>
-            <NativeSelect
+            <ChoiceBox
               id={sizeId}
               size="sm"
-              className="mr-2"
+              className="mr-2 tabular-nums"
               value={String(size)}
-              onChange={(event) => {
-                const next = Number(event.target.value)
+              choices={PAGE_SIZES.map((each) => ({ value: String(each), label: String(each) }))}
+              onValueChange={(word) => {
+                const next = Number(word)
                 // The first record of the page stays on screen.
                 setPage(pageOfRecord(place.start, next))
                 onSize(next)
               }}
-            >
-              {PAGE_SIZES.map((each) => (
-                <NativeSelectOption key={each} value={each}>
-                  {each}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            />
             <Button
               variant="outline"
               size="sm"

@@ -374,7 +374,7 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         word of a setting, a word of an entry of a table, and Allow or Deny of an access list. A
         choice box takes the first focus of a form drawer. `tests/components/choice-box.test.ts`
         holds the pages to it. (about 350)
-  - [ ] Use it in the zones: the type and the registry numbers of a record, the tag of CAA, the
+  - [x] Use it in the zones: the type and the registry numbers of a record, the tag of CAA, the
         key of SVCB, and the size of a page of records. (about 150)
   - [ ] Use it in the rest: the level of the server log, the role of an account, the action and
         the answer of a pattern, the answer and the choices of a group, the group of a device,
