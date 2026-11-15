@@ -13,6 +13,26 @@ import { english, laterWord, wordsTable } from "../../helpers.ts"
 
 type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
 type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
+type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
+
+// The 15 reasons of an unreadable secret of the node (server 11.07 task 7).
+const SECRET_REASONS: SecretReason[] = [
+  "link",
+  "not_a_file",
+  "wrong_owner",
+  "wrong_mode",
+  "empty",
+  "too_large",
+  "not_utf8",
+  "bad_character",
+  "unread",
+  "directory_link",
+  "directory_not_a_directory",
+  "directory_wrong_owner",
+  "directory_wrong_mode",
+  "directory_unread",
+  "unsettled",
+]
 
 const FEATURE = "docs/02-monitor/02-overview.md"
 
@@ -76,6 +96,10 @@ test("each key that the helpers give has a text", () => {
     dnssec: { ok: false },
     last_failure: { revision: 2 } as Health["last_failure"],
     zones: [{ zone: "example.com.", reason: "no key" }] as Health["zones"],
+    secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
+      name: "tls_pkcs12_password" as const,
+      reason,
+    })),
   }
   const keys = [
     ...healthProblems(sick, 0, null).map((problem) => problem.key),
@@ -102,6 +126,10 @@ test("each key that the helpers give has a text", () => {
   for (const key of new Set(keys)) {
     assert.equal(typeof english(key), "string", key)
   }
+  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  const secrets = keys.filter((key) => key.startsWith("overview.health.secret."))
+  assert.equal(new Set(secrets).size, SECRET_REASONS.length + 1)
+  for (const key of secrets) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 
 // Decision 241: each problem of the status icon has a second line that says what it means and
@@ -126,6 +154,10 @@ test("each problem that the helpers give has its line of help", () => {
       state,
       reason: "no key",
     })) as Health["zones"],
+    secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
+      name: "tls_pkcs12_password" as const,
+      reason,
+    })),
   }
   const info = { waits_for_restart: ["listen"] } as unknown as Info
   const problems = [
@@ -163,6 +195,14 @@ test("each problem that the helpers give has its line of help", () => {
     "certificate.other",
     "zone.stopped",
     "zone.other",
+    "secret.mode",
+    "secret.owner",
+    "secret.kind",
+    "secret.directory_kind",
+    "secret.value",
+    "secret.unread",
+    "secret.unsettled",
+    "secret.other",
   ]) {
     assert.ok(helps.has(`overview.health.help.${name}`), name)
   }

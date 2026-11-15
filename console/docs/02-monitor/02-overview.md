@@ -162,6 +162,7 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 | `clock.state` is `wrong`                 | "The clock of the server is wrong" | failing  | none                                  |
 | `discovery.ok` false                     | "Encrypted DNS is not advertised"  | degraded | `/settings/node/`                     |
 | `zones[]` not empty                      | The zone and its `reason`          | degraded | none                                  |
+| `secrets[]` not empty                    | The secret and its `reason`        | degraded | none                                  |
 | `last_failure.revision` > `revision`     | "A change was refused"             | degraded | `/settings/history/`                  |
 
 - A certificate that is `expired` is failing. The states `expires_soon`, `reload_failed`,
@@ -173,6 +174,12 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
   console does not know gives `overview.health.certificate.other` with the `state`, and is
   degraded.
 - Each zone gives one problem, with the `zone` and the `reason` of the server.
+- Each secret of the node that does not read gives one problem, with its `name`. The key names its
+  `reason`, one of the 15 words of the server, such as `overview.health.secret.wrong_mode`. A reason
+  that the console does not know gives `overview.health.secret.other` with the `reason`. The line of
+  help follows the group of the reason, as in the table of the troubleshooting page of the server:
+  `mode`, `owner`, `kind`, `directory_kind`, `value`, `unread`, `unsettled`, or `other`. No page of the console edits
+  a secret yet, so the problem has no link. The server sends no value, so none can show.
 - A `last_failure` at or below the running revision is not a problem. A later change that works
   clears it.
 - A clock in the state `unconfirmed` is normal at start, and is not a problem.
@@ -1028,6 +1035,39 @@ The second line of each problem of the status icon, in the muted color under it 
 | `overview.health.help.refused`                      | A change of the configuration failed its checks, so the server kept the last good configuration. History shows the change with the state Refused.                                                                                                                                                                                                                                                                                      |
 | `overview.health.help.restart`                      | Restart the server on its machine to apply the saved settings. Until then, the server runs with their old values.                                                                                                                                                                                                                                                                                                                      |
 
+The words of a secret of the node that does not read, one problem for each reason, and the line
+of help of each group of reasons (server 11.07 task 7):
+
+| Key                                                | Text                                                                                                 |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `overview.health.secret.link`                      | The server cannot read the secret {{name}}: its file is a symbolic link                              |
+| `overview.health.secret.not_a_file`                | The server cannot read the secret {{name}}: its path is not a regular file                           |
+| `overview.health.secret.wrong_owner`               | The server cannot read the secret {{name}}: another account owns its file                            |
+| `overview.health.secret.wrong_mode`                | The server cannot read the secret {{name}}: the mode of its file is not 0600                         |
+| `overview.health.secret.empty`                     | The server cannot read the secret {{name}}: its file is empty                                        |
+| `overview.health.secret.too_large`                 | The server cannot read the secret {{name}}: its file is longer than 1024 bytes                       |
+| `overview.health.secret.not_utf8`                  | The server cannot read the secret {{name}}: its file is not UTF-8 text                               |
+| `overview.health.secret.bad_character`             | The server cannot read the secret {{name}}: its file holds a NUL or a line break                     |
+| `overview.health.secret.unread`                    | The server cannot read the secret {{name}}: its file does not open or does not read                  |
+| `overview.health.secret.directory_link`            | The server cannot read the secret {{name}}: secrets/ or secrets/node/ is a symbolic link             |
+| `overview.health.secret.directory_not_a_directory` | The server cannot read the secret {{name}}: secrets/ or secrets/node/ is not a directory             |
+| `overview.health.secret.directory_wrong_owner`     | The server cannot read the secret {{name}}: another account owns secrets/ or secrets/node/           |
+| `overview.health.secret.directory_wrong_mode`      | The server cannot read the secret {{name}}: the mode of secrets/ or secrets/node/ is not 0700        |
+| `overview.health.secret.directory_unread`          | The server cannot read the secret {{name}}: secrets/ or secrets/node/ does not open or does not read |
+| `overview.health.secret.unsettled`                 | The last change of the secret {{name}} did not end in a known state                                  |
+| `overview.health.secret.other`                     | The server cannot read the secret {{name}}, for the reason {{reason}}                                |
+
+| Key                                          | Text                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `overview.health.help.secret.mode`           | A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and secrets/node/ have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server. |
+| `overview.health.help.secret.owner`          | A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and secrets/node/. As root, give them to that account with chown, then restart the server.                                            |
+| `overview.health.help.secret.kind`           | A secret of this node, such as a password, is a regular file under secrets/node/ of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.                                                         |
+| `overview.health.help.secret.directory_kind` | The secrets of this node, such as a password, are files in the directories secrets/ and secrets/node/ of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of secrets/ or secrets/node/ clears every secret of the node. |
+| `overview.health.help.secret.value`          | A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.                                     |
+| `overview.health.help.secret.unread`         | A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.                                                            |
+| `overview.health.help.secret.unsettled`      | The last write or removal of the secret ended in a state that the server does not know, so it cannot say which value is on the disk. You do not have to do anything: a restart of the server, or the next change of the secret, reads the disk again.                                                                                                      |
+| `overview.health.help.secret.other`          | A newer server gives a reason that this console does not know. The log of the server names the file and the reason.                                                                                                                                                                                                                                        |
+
 ## Tasks
 
 - [x] Set `TZ=UTC` in the `test:run` script.
@@ -1142,6 +1182,16 @@ The second line of each problem of the status icon, in the muted color under it 
       `failures`, the line counts SERVFAIL alone, with no link, as before. A sum of `failures` and
       of the SERVFAIL of the older hours would leave out their other codes, so the line would give
       too few failed queries.
+- [x] Name each secret of the node that does not read in the popup of the status icon, from
+      `secrets` of `GET /api/health` (server 11.07 task 7). As built: the docs named no words, so
+      each of the 15 reasons has its own line, such as "The server cannot read the secret
+      tls_pkcs12_password: the mode of its file is not 0600", and the line of help follows the
+      groups of the table of the troubleshooting page of the server, since what to change is the
+      same in a group. A file and a directory of the wrong kind have two lines, because a removal of
+      a directory clears every secret of the node. A reason of a newer server shows its word, with
+      the help of `other`. A secret is degraded, because the server runs on, and has no link,
+      because no page edits a secret yet (01-new-settings.md keeps the state of a secret off the
+      pages).
 
 ## Testing
 
@@ -1156,6 +1206,10 @@ The second line of each problem of the status icon, in the muted color under it 
   server without the route. From the source: only the top blocked names and the active devices per
   hour give `WaitingPanel` their content, and the read of the top blocked names waits for
   `panelReady`.
+- `tests/features/overview/health.test.ts`: each of the 15 reasons of a secret gives its key, the
+  name and the help of its group, a reason of a newer server gives `other` with the word, an empty
+  list gives no problem, and two secrets give two problems. A zone, a secret and a refusal come in that order. `words.test.ts` holds that each key of a
+  secret and each line of its help has a text and a row in the words table.
 - `tests/features/overview/info.test.ts`: the start from the uptime, with and without a build, and
   the restart problem with settings, with none and with no info.
 - `tests/features/overview/health-status.test.ts`: the summary of each level, and from the source:

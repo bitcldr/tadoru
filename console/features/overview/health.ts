@@ -33,6 +33,31 @@ export type HealthPage =
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 
+type Secret = NonNullable<Health["secrets"]>[number]
+
+// The line of help of each reason why a secret of the node does not read,
+// in the groups of the table of the troubleshooting page of the server: what
+// to change is the same in a group. A file and a directory of the wrong kind
+// differ, because a removal of a directory clears every secret of the node.
+// A reason of a newer server gets `other`.
+const SECRET_HELP = {
+  link: "kind",
+  not_a_file: "kind",
+  wrong_owner: "owner",
+  wrong_mode: "mode",
+  empty: "value",
+  too_large: "value",
+  not_utf8: "value",
+  bad_character: "value",
+  unread: "unread",
+  directory_link: "directory_kind",
+  directory_not_a_directory: "directory_kind",
+  directory_wrong_owner: "owner",
+  directory_wrong_mode: "mode",
+  directory_unread: "unread",
+  unsettled: "unsettled",
+} satisfies Record<Secret["reason"], string>
+
 // The states of a certificate that the console has words for. An expired
 // certificate is failing. The others still serve, so they are degraded.
 const CERTIFICATE_STATES = new Set(["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"])
@@ -87,6 +112,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       help: { key: `overview.health.help.zone.${state}`, values: {} },
     })
   }
+  for (const secret of health.secrets ?? []) problems.push(secretProblem(secret))
   // A later change that works clears a refusal, so only a refusal above the
   // running revision is a problem.
   if (lastFailure && lastFailure.revision > health.revision) {
@@ -185,6 +211,19 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
     values,
     ...(certificate.problem ? { detail: certificate.problem } : {}),
     href: "/settings/node/",
+  }
+}
+
+// A secret of the node that does not read. The server still runs, so it is
+// degraded. No page of the console edits a secret yet, so it has no link.
+// The server sends the name and the reason, never the value.
+function secretProblem(secret: Secret): HealthProblem {
+  const known = Object.hasOwn(SECRET_HELP, secret.reason)
+  return {
+    key: `overview.health.secret.${known ? secret.reason : "other"}`,
+    level: "degraded",
+    values: known ? { name: secret.name } : { name: secret.name, reason: secret.reason },
+    help: { key: `overview.health.help.secret.${known ? SECRET_HELP[secret.reason] : "other"}`, values: {} },
   }
 }
 

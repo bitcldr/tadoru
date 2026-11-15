@@ -537,3 +537,88 @@ test("the line of help of a zone follows its state", () => {
     assert.deepEqual(problemHelp(problem), { key: `overview.health.help.zone.${name}`, values: {} }, state)
   }
 })
+
+// Server 11.07 task 7: each unreadable secret of the node gives one degraded problem with its name
+// and a key for its reason, with no link, because no page of the console edits a secret yet. The
+// line of help follows the group of the reason, as the table of the troubleshooting page of the
+// server does. A reason of a newer server gets the key and the help of other, with the word.
+type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
+
+const SECRET_HELP: [SecretReason, string][] = [
+  ["link", "kind"],
+  ["not_a_file", "kind"],
+  ["wrong_owner", "owner"],
+  ["wrong_mode", "mode"],
+  ["empty", "value"],
+  ["too_large", "value"],
+  ["not_utf8", "value"],
+  ["bad_character", "value"],
+  ["unread", "unread"],
+  ["directory_link", "directory_kind"],
+  ["directory_not_a_directory", "directory_kind"],
+  ["directory_wrong_owner", "owner"],
+  ["directory_wrong_mode", "mode"],
+  ["directory_unread", "unread"],
+  ["unsettled", "unsettled"],
+]
+
+test("each unreadable secret gives its name and reason as a degraded problem with no link", () => {
+  for (const [reason, group] of SECRET_HELP) {
+    const health: Health = { ...BASE, secrets: [{ name: "tls_pkcs12_password", reason }] }
+    assert.deepEqual(
+      healthProblems(health, NOW, null),
+      [
+        {
+          key: `overview.health.secret.${reason}`,
+          level: "degraded",
+          values: { name: "tls_pkcs12_password" },
+          help: { key: `overview.health.help.secret.${group}`, values: {} },
+        },
+      ],
+      reason,
+    )
+  }
+})
+
+test("a secret with a reason the console does not know names the reason", () => {
+  const secrets = [{ name: "tls_pkcs12_password" as const, reason: laterWord<SecretReason>("expired") }]
+  assert.deepEqual(healthProblems({ ...BASE, secrets }, NOW, null), [
+    {
+      key: "overview.health.secret.other",
+      level: "degraded",
+      values: { name: "tls_pkcs12_password", reason: "expired" },
+      help: { key: "overview.health.help.secret.other", values: {} },
+    },
+  ])
+})
+
+test("each secret gives its own problem, and an empty list gives none", () => {
+  assert.deepEqual(healthProblems({ ...BASE, secrets: [] }, NOW, null), [])
+  const secrets: Health["secrets"] = [
+    { name: "tls_pkcs12_password", reason: "wrong_mode" },
+    { name: laterWord<NonNullable<Health["secrets"]>[number]["name"]>("other_password"), reason: "empty" },
+  ]
+  const problems = healthProblems({ ...BASE, secrets }, NOW, null)
+  assert.deepEqual(
+    problems.map((problem) => [problem.key, problem.values.name]),
+    [
+      ["overview.health.secret.wrong_mode", "tls_pkcs12_password"],
+      ["overview.health.secret.empty", "other_password"],
+    ],
+  )
+})
+
+// The problems keep the order of the table of the status icon: a zone, then a secret, then a
+// refusal above the running revision.
+test("a secret comes after the zones and before a refusal", () => {
+  const health: Health = {
+    ...BASE,
+    zones: [{ zone: "home.arpa", reason: "The journal is stopped.", state: "stopped" }],
+    secrets: [{ name: "tls_pkcs12_password", reason: "wrong_mode" }],
+    last_failure: { at: 0, problem: "Bad rule.", revision: 8 },
+  }
+  assert.deepEqual(
+    healthProblems(health, NOW, null).map((problem) => problem.key),
+    ["overview.health.zone", "overview.health.secret.wrong_mode", "overview.health.refused"],
+  )
+})

@@ -1391,6 +1391,24 @@
         "other": "The certificate {{file}} is in the state {{state}}"
       },
       "zone": "The zone {{zone}} takes no update: {{reason}}",
+      "secret": {
+        "link": "The server cannot read the secret {{name}}: its file is a symbolic link",
+        "not_a_file": "The server cannot read the secret {{name}}: its path is not a regular file",
+        "wrong_owner": "The server cannot read the secret {{name}}: another account owns its file",
+        "wrong_mode": "The server cannot read the secret {{name}}: the mode of its file is not 0600",
+        "empty": "The server cannot read the secret {{name}}: its file is empty",
+        "too_large": "The server cannot read the secret {{name}}: its file is longer than 1024 bytes",
+        "not_utf8": "The server cannot read the secret {{name}}: its file is not UTF-8 text",
+        "bad_character": "The server cannot read the secret {{name}}: its file holds a NUL or a line break",
+        "unread": "The server cannot read the secret {{name}}: its file does not open or does not read",
+        "directory_link": "The server cannot read the secret {{name}}: secrets/ or secrets/node/ is a symbolic link",
+        "directory_not_a_directory": "The server cannot read the secret {{name}}: secrets/ or secrets/node/ is not a directory",
+        "directory_wrong_owner": "The server cannot read the secret {{name}}: another account owns secrets/ or secrets/node/",
+        "directory_wrong_mode": "The server cannot read the secret {{name}}: the mode of secrets/ or secrets/node/ is not 0700",
+        "directory_unread": "The server cannot read the secret {{name}}: secrets/ or secrets/node/ does not open or does not read",
+        "unsettled": "The last change of the secret {{name}} did not end in a known state",
+        "other": "The server cannot read the secret {{name}}, for the reason {{reason}}"
+      },
       "help": {
         "blocklists": "A list that serves no rules blocks nothing. For example, the address of the list is wrong, or the server has not read the list yet. Blocklists shows the state of each list.",
         "blockingOff": "Devices get the real answer for every name, also for ads and trackers. The switch at the top of the page turns blocking on again.",
@@ -1415,6 +1433,16 @@
           "unsettled": "A dynamic update did not finish, so the answers of the zone can hold it or not. A dynamic update is a change that a program sends over DNS, such as a DHCP server, the program that gives each device its address. Send the change again later, or restart the server.",
           "frozen": "Somebody froze the zone to edit its files. It answers as before, and refuses each dynamic update until its thaw. A dynamic update is a change that a program sends over DNS, such as a DHCP server, the program that gives each device its address. Thaw it on the Zones page.",
           "other": "A newer server gives a state of the zone that this console does not know. Zones shows the zone."
+        },
+        "secret": {
+          "mode": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the file has the mode 0600 and the directories secrets/ and secrets/node/ have the mode 0700, so no other account can read it. Run chmod 600 on the file, or chmod 700 on the directory, then restart the server.",
+          "owner": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server reads it only where the account that runs the server owns the file and the directories secrets/ and secrets/node/. As root, give them to that account with chown, then restart the server.",
+          "kind": "A secret of this node, such as a password, is a regular file under secrets/node/ of the state root of the server. The server follows no symbolic link, so no other file can take its place. Put a regular file at the path, then restart the server. Or remove it, and the secret is then not set.",
+          "directory_kind": "The secrets of this node, such as a password, are files in the directories secrets/ and secrets/node/ of the state root of the server. The server follows no symbolic link, so no other directory can take their place. Put a real directory at the path, then restart the server. A removal of secrets/ or secrets/node/ clears every secret of the node.",
+          "value": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. It holds 1 to 1024 bytes of UTF-8 text, with no NUL and no line break, also not at the end. Write the value again in that form, then restart the server. Or remove the file, and the secret is then not set.",
+          "unread": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",
+          "unsettled": "The last write or removal of the secret ended in a state that the server does not know, so it cannot say which value is on the disk. You do not have to do anything: a restart of the server, or the next change of the secret, reads the disk again.",
+          "other": "A newer server gives a reason that this console does not know. The log of the server names the file and the reason."
         },
         "refused": "A change of the configuration failed its checks, so the server kept the last good configuration. History shows the change with the state Refused.",
         "restart": "Restart the server on its machine to apply the saved settings. Until then, the server runs with their old values."
