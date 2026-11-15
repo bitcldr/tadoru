@@ -1,4 +1,5 @@
-//! The pool of connections to the encrypted upstreams: one per key, shared by every query.
+//! The pool of connections to the encrypted upstreams and to the `tcp://` ones: one per key,
+//! shared by every query.
 //!
 //! A key is the protocol, the socket address, the name and, for HTTPS, the path. A slot is a
 //! handshake that every query for the key waits on, an open connection, or a key that is down for
@@ -6,7 +7,7 @@
 //! held across an `await` (`08-encrypted-transports/04-encrypted-forwarders.md`).
 //!
 //! The pool does not know the transports. A query hands it the function that connects, and the
-//! connection type is the transport's own. So DoT, DoH and DoQ share these rules.
+//! connection type is the transport's own. So DoT, DoH, DoQ and `tcp://` share these rules.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -499,6 +500,15 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
     pub(crate) fn local_of(&self, key: &Key) -> Option<SocketAddr> {
         match self.lock().slots.get(key) {
             Some(Slot::Open { local, .. }) => Some(*local),
+            _ => None,
+        }
+    }
+
+    /// The open connection of `key`, for a test.
+    #[cfg(test)]
+    pub(crate) fn open_of(&self, key: &Key) -> Option<C> {
+        match self.lock().slots.get(key) {
+            Some(Slot::Open { connection, .. }) => Some(connection.clone()),
             _ => None,
         }
     }

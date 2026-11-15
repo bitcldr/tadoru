@@ -702,6 +702,18 @@ impl StreamConnection {
         }
     }
 
+    /// Whether the connection closed, for a test.
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.shared.lock().closed
+    }
+
+    /// The IDs of the entries that hold one, for a test.
+    #[cfg(test)]
+    pub(crate) fn ids(&self) -> Vec<u16> {
+        self.inner.shared.lock().entries.keys().copied().collect()
+    }
+
     /// Send `query`, of `length` bytes, on this connection and wait for its answer, with no
     /// deadline. The caller holds the deadline. The write of its frame can take `write_limit`. A
     /// query that stops waiting takes its entry out.

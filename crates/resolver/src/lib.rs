@@ -49,6 +49,7 @@ pub mod step;
 pub mod stub;
 pub mod subnet;
 pub mod synthesis;
+mod tcp;
 pub mod telemetry;
 #[cfg(any(test, feature = "test-signing"))]
 pub mod testing;

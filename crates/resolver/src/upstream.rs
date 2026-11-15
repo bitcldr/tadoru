@@ -26,7 +26,8 @@ use rustls::pki_types::ServerName;
 pub enum UpstreamProtocol {
     /// Plain DNS over UDP, port 53 by default.
     Udp,
-    /// Plain DNS over TCP, used when an answer does not fit a datagram.
+    /// Plain DNS over TCP: a `tcp://` forwarder, on a pooled connection, and the stream after an
+    /// answer that does not fit a datagram, on a connection of its own.
     Tcp,
     /// DNS over TLS (RFC 7858).
     Tls,
@@ -90,6 +91,11 @@ pub struct UpstreamAddress {
     server_name: Option<ServerName<'static>>,
     /// The URL path of a DoH upstream, such as `/dns-query`. `None` for every other protocol.
     path: Option<tadoru_core::UrlPath>,
+    /// Whether the queries to this address over TCP share one pooled connection. True for an
+    /// address of [`Upstream::tcp`], a `tcp://` forwarder, and false for every other: a TCP query
+    /// to such an address, the stream after a truncated datagram or a query of the walk, opens a
+    /// connection of its own.
+    reused: bool,
 }
 
 impl UpstreamAddress {
@@ -99,7 +105,13 @@ impl UpstreamAddress {
             socket,
             server_name: None,
             path: None,
+            reused: false,
         }
+    }
+
+    /// Whether a TCP query to this address goes on the pooled connection of a `tcp://` upstream.
+    pub fn reused(&self) -> bool {
+        self.reused
     }
 
     /// Where to connect.
@@ -160,9 +172,25 @@ impl Upstream {
         }
     }
 
-    /// An upstream reached over plain TCP alone, for a test of the stream path.
+    /// An upstream reached over plain TCP alone at these addresses, a `tcp://` forwarder. Its
+    /// queries share one pooled connection for each address (RFC 7766 section 6.2.1).
+    pub fn tcp(addresses: impl IntoIterator<Item = SocketAddr>) -> Self {
+        Self {
+            protocol: UpstreamProtocol::Tcp,
+            addresses: addresses
+                .into_iter()
+                .map(|socket| UpstreamAddress {
+                    reused: true,
+                    ..UpstreamAddress::plain(socket)
+                })
+                .collect(),
+        }
+    }
+
+    /// An upstream reached over plain TCP alone with a connection for each query, the path of the
+    /// stream after a truncated datagram, for a test of that path.
     #[cfg(test)]
-    pub(crate) fn tcp(addresses: impl IntoIterator<Item = SocketAddr>) -> Self {
+    pub(crate) fn tcp_per_query(addresses: impl IntoIterator<Item = SocketAddr>) -> Self {
         Self {
             protocol: UpstreamProtocol::Tcp,
             addresses: addresses.into_iter().map(UpstreamAddress::plain).collect(),
@@ -235,6 +263,7 @@ impl Upstream {
                     socket,
                     server_name: Some(name.clone()),
                     path: path.clone(),
+                    reused: false,
                 })
                 .collect(),
         }

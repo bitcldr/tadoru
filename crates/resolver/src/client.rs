@@ -586,6 +586,10 @@ pub struct UpstreamClient {
     /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
     /// an encrypted upstream then fails with `no_transport`.
     encrypted: Option<Encrypted>,
+    /// The connections to the `tcp://` upstreams, shared by the clones of this client. A builder
+    /// that changes the outbound rules or the budget gives the client a new pool, so a connection
+    /// never serves a client with other rules (`11-console-parity/05-resolver-and-forwarders.md`).
+    tcp: crate::tcp::Tcp,
     /// The servers known to refuse the OPT record, by address and transport, or `None` where this
     /// client keeps no such memory. The pipeline gives the forwarding clients one table for the
     /// life of its service. The walk's client has none.
@@ -725,6 +729,7 @@ impl UpstreamClient {
             ports: None,
             sources: std::sync::Arc::from([]),
             encrypted: None,
+            tcp: crate::tcp::Tcp::new(crate::connections::Outbound::default()),
             edns_marks: None,
             payload_marks: None,
             #[cfg(test)]
@@ -831,7 +836,7 @@ impl UpstreamClient {
     /// list is empty, the kernel picks as before.
     pub fn with_excluded_ports(mut self, excluded: &[std::ops::RangeInclusive<u16>]) -> Self {
         self.ports = PortSet::excluding(excluded).map(std::sync::Arc::new);
-        self
+        self.with_own_tcp()
     }
 
     /// Send every query from one of `sources`, chosen at random among those of the destination's
@@ -840,6 +845,16 @@ impl UpstreamClient {
     #[must_use]
     pub fn with_sources(mut self, sources: &[IpAddr]) -> Self {
         self.sources = std::sync::Arc::from(sources);
+        self.with_own_tcp()
+    }
+
+    /// The same, with a new pool of `tcp://` connections under the rules of this client, so no
+    /// clone made before shares a connection with it.
+    fn with_own_tcp(mut self) -> Self {
+        self.tcp = crate::tcp::Tcp::new(crate::connections::Outbound {
+            ports: self.ports.clone(),
+            sources: self.sources.to_vec(),
+        });
         self
     }
 
@@ -881,7 +896,7 @@ impl UpstreamClient {
     /// budgets rather than a smaller one.
     pub fn with_max_sockets(mut self, max_sockets: usize) -> Self {
         self.sockets = SocketBudget::new(max_sockets);
-        self
+        self.with_own_tcp()
     }
 
     /// Spend `budget`, which other clients can share. The client of each revision takes the
@@ -890,7 +905,7 @@ impl UpstreamClient {
     #[must_use]
     pub fn with_budget(mut self, budget: SocketBudget) -> Self {
         self.sockets = budget;
-        self
+        self.with_own_tcp()
     }
 
     /// The encrypted transports this client sends on, where it has them.
@@ -904,17 +919,26 @@ impl UpstreamClient {
     }
 
     /// Whether the first address of `upstream` has an open pooled connection, so a query to it
-    /// takes no new socket. A plain upstream has none: each of its queries binds a socket.
+    /// takes no new socket. A UDP upstream has none, and neither has a TCP address that opens a
+    /// connection for each query: each of their queries binds a socket. A `tcp://` address needs
+    /// no encrypted transport for its pool (review TF-P-002).
     pub(crate) fn is_connected(&self, upstream: &Upstream) -> bool {
-        let (Some(encrypted), Some(address)) = (&self.encrypted, upstream.addresses().first())
-        else {
+        let Some(address) = upstream.addresses().first() else {
             return false;
         };
+        let encrypted = self.encrypted.as_ref();
         match upstream.protocol() {
-            UpstreamProtocol::Udp | UpstreamProtocol::Tcp => false,
-            UpstreamProtocol::Tls => encrypted.dot.is_open(address),
-            UpstreamProtocol::Https => encrypted.doh.is_open(address),
-            UpstreamProtocol::Quic => encrypted.doq.is_open(address),
+            UpstreamProtocol::Udp => false,
+            UpstreamProtocol::Tcp => address.reused() && self.tcp.is_open(address),
+            UpstreamProtocol::Tls => {
+                encrypted.is_some_and(|encrypted| encrypted.dot.is_open(address))
+            }
+            UpstreamProtocol::Https => {
+                encrypted.is_some_and(|encrypted| encrypted.doh.is_open(address))
+            }
+            UpstreamProtocol::Quic => {
+                encrypted.is_some_and(|encrypted| encrypted.doq.is_open(address))
+            }
         }
     }
 
@@ -1587,6 +1611,17 @@ impl UpstreamClient {
                     }
                 }
             }
+            // A `tcp://` upstream, on the connection of its pool. The case sequence of such an
+            // upstream comes here too, and so does its retry without the OPT record.
+            UpstreamProtocol::Tcp if address.reused() => {
+                let before = sends.count();
+                let stream = self.marked(sending, request, protocol, address.socket());
+                let reply = self
+                    .query_tcp_pooled(request, address, deadline, stream, randomise, sends, step)
+                    .await;
+                sends.hear(&reply);
+                carrying(Exchange::sent(reply, sends, before), stream)
+            }
             UpstreamProtocol::Tcp => {
                 let mut permit = match sends.take(protocol, step) {
                     Ok(permit) => permit,
@@ -1744,10 +1779,10 @@ impl UpstreamClient {
     /// Ask over a stream, where the only size limit is what the length prefix
     /// can express.
     ///
-    /// A connection per query, closed when it returns. RFC 7766 section 6.2.1
-    /// recommends reuse, and phase 08 builds the pool that DNS over TLS needs
-    /// anyway. Building it here, where TCP is the uncommon path, would be
-    /// building it twice.
+    /// A connection per query, closed when it returns: the stream after a truncated datagram, the
+    /// case sequence of a UDP upstream, and the TCP queries of the walk. RFC 7766 section 6.2.1
+    /// says a client SHOULD reuse a connection, and a `tcp://` upstream does, through
+    /// [`Self::query_tcp_pooled`]. Here TCP is the uncommon path of a datagram upstream.
     async fn query_tcp(
         &self,
         request: &Request<'_>,
@@ -1820,6 +1855,53 @@ impl UpstreamClient {
         };
 
         stream_reply(bytes, id, request, &outbound, randomise, target)
+    }
+
+    /// Ask a `tcp://` upstream over plain TCP, on the pooled connection of `address`. The
+    /// connection writes its own ID, and the reply passes the checks of a reply over a stream: the
+    /// ID, the question, the case of the name and no TC. The query carries no padding, because
+    /// clear text hides nothing. The first query is taken under `step`.
+    #[allow(clippy::too_many_arguments)]
+    async fn query_tcp_pooled(
+        &self,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        sending: Sending,
+        randomise: bool,
+        sends: &Sends,
+        step: BoundStep,
+    ) -> Result<Message<'static>, UpstreamError> {
+        let target = address.socket();
+        let outbound = outbound_name(request, randomise);
+        let mut body = Vec::new();
+        with_name(request, &outbound)
+            .to_query(0, sending)
+            .write(&mut body)
+            .map_err(|source| UpstreamError::Unparsable {
+                address: target,
+                source,
+            })?;
+        let answer = self
+            .tcp
+            .ask(
+                address,
+                &body,
+                deadline,
+                self.timeout,
+                &self.sockets,
+                sends,
+                step,
+            )
+            .await?;
+        stream_reply(
+            answer.bytes,
+            answer.id,
+            request,
+            &outbound,
+            randomise,
+            target,
+        )
     }
 
     /// Ask over DNS over TLS, on the pooled connection of `address`. The connection writes its
@@ -2584,7 +2666,7 @@ mod tests {
         }
 
         fn upstream(&self) -> Upstream {
-            Upstream::tcp([self.address])
+            Upstream::tcp_per_query([self.address])
         }
     }
 
@@ -2668,7 +2750,7 @@ mod tests {
             stream.write_all(&bytes).await.unwrap();
         });
 
-        let upstream = Upstream::tcp([address]);
+        let upstream = Upstream::tcp_per_query([address]);
         let error = UpstreamClient::new()
             .resolve(&Request::new(question()), &upstream)
             .await
@@ -2718,7 +2800,7 @@ mod tests {
             // not. Only the log of the first reply matters here.
             let _ = UpstreamClient::new()
                 .with_case_randomisation(true)
-                .resolve(&request, &Upstream::tcp([address]))
+                .resolve(&request, &Upstream::tcp_per_query([address]))
                 .await;
         })
         .await
@@ -2779,7 +2861,7 @@ mod tests {
             stream.write_all(&bytes).await.unwrap();
         });
 
-        let upstream = Upstream::tcp([address]);
+        let upstream = Upstream::tcp_per_query([address]);
         let error = UpstreamClient::new()
             .resolve(&Request::new(question()), &upstream)
             .await

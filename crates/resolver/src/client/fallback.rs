@@ -264,7 +264,7 @@ async fn a_failure_that_is_no_lost_large_datagram_keeps_the_offer() {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
-    let stream_upstream = Upstream::tcp([listener.local_addr().unwrap()]);
+    let stream_upstream = Upstream::tcp_per_query([listener.local_addr().unwrap()]);
     tokio::spawn(async move {
         let mut held = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {

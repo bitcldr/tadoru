@@ -188,7 +188,13 @@ async fn a_mark_lowers_only_a_datagram_and_never_raises_a_setting() {
     let (client, marks) = marking(4096);
     marks.mark(lossy.address, std::time::Instant::now(), 4096);
     let offer = Offer::default();
-    let streamed = ask(&client, &Upstream::tcp([lossy.address]), &offer, true).await;
+    let streamed = ask(
+        &client,
+        &Upstream::tcp_per_query([lossy.address]),
+        &offer,
+        true,
+    )
+    .await;
     assert_eq!(streamed.reply.unwrap().answers.len(), 120);
     let datagram = ask(&client, &Upstream::udp([lossy.address]), &offer, true).await;
     assert_eq!(datagram.reply.unwrap().answers.len(), 120);
