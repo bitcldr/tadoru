@@ -3,7 +3,7 @@
 use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
-use super::{Filter, MAX_VALUES, NameFilter, Values};
+use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 use crate::telemetry::{
     Cursor, Kind, Live, Policy, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
     write_batch,
@@ -246,4 +246,180 @@ fn a_filter_that_cannot_be_asked_is_refused() {
     assert_eq!(Values::new(vec![1_u16; 17]).map(|_| ()), None);
     assert!(Values::new(vec![1_u16; MAX_VALUES]).is_some());
     assert_eq!(NameFilter::subtree(&Name::root()), None);
+}
+
+/// A part holds what the column can hold: 1 to 255 bytes, each from `!` to `~`, folded. Break: let
+/// a space or the 256th byte through, or skip the fold, and a line fails.
+#[test]
+fn a_name_part_holds_what_the_column_can_hold() {
+    for text in ["", " ", "a b", "\t", "\0", "\x7f", "m\u{fc}nchen"] {
+        assert_eq!(NamePart::new(text), None, "{text:?}");
+    }
+    assert_eq!(NamePart::new(&"a".repeat(256)), None);
+    for text in ["!", "~", "%", "_", "\\195", "."] {
+        assert!(NamePart::new(text).is_some(), "{text:?}");
+    }
+    assert!(NamePart::new(&"a".repeat(255)).is_some());
+    assert_eq!(NamePart::new("ADS"), NamePart::new("ads"));
+    assert_ne!(NamePart::new("ads"), NamePart::new("adz"));
+}
+
+/// The rows that each part finds, in the text of the name as the log writes it: in lower case,
+/// with its last dot, and with escapes. `%` and `_` are plain characters, and a row with no name
+/// matches no part. Break: compare with `LIKE '%' || ? || '%'`, and `_dm` finds `xdmarc.` and `%`
+/// finds every row; drop the fragment, and `nothing-here` finds every row.
+#[test]
+fn name_contains_matches_the_text_of_the_name() {
+    let names = [
+        Some("www.example.com."),
+        Some("_dmarc.example.com."),
+        Some("xdmarc.example.com."),
+        Some("a%b.example."),
+        Some("axb.example."),
+        Some("a\\.b.example."),
+        Some("m\\195\\188nchen.de."),
+        Some("xn--mnchen-3ya.de."),
+        Some("example.community."),
+        None,
+    ];
+    let rows: Vec<QueryRow> = (0..)
+        .zip(names)
+        .map(|(at, name)| QueryRow {
+            name: name.map(str::to_string),
+            ..row(at, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    let (_dir, reader) = written(&rows);
+    let part = |text: &str| with(|f| f.name_contains = NamePart::new(text));
+    for (text, ids) in [
+        ("example", vec![1, 2, 3, 4, 5, 6, 9]),
+        ("EXAMPLE", vec![1, 2, 3, 4, 5, 6, 9]),
+        ("_dm", vec![2]),
+        ("%", vec![4]),
+        ("\\.", vec![6]),
+        ("a.b", vec![]),
+        ("\\195", vec![7]),
+        // The two forms of an internationalized name are two texts: neither finds the other.
+        ("xn--mnchen", vec![8]),
+        ("\\188nchen", vec![7]),
+        ("de.", vec![7, 8]),
+        ("example.com.", vec![1, 2, 3]),
+        ("example.com", vec![1, 2, 3, 9]),
+        (".", vec![1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        ("nothing-here", vec![]),
+    ] {
+        assert_eq!(matched(&reader, &part(text)), ids, "{text}");
+    }
+}
+
+/// A part combines with every other filter by AND: with an exact name, with `subtree`, and with
+/// a client, whose index the walk then reads. Break: drop the fragment, and the exact name
+/// `www.example.com.` finds its row.
+#[test]
+fn name_contains_combines_with_the_other_filters() {
+    let (a, b) = ("192.0.2.1".parse().ok(), "192.0.2.2".parse().ok());
+    let rows: Vec<QueryRow> = [
+        ("ads.example.com.", a, 1),
+        ("www.example.com.", a, 28),
+        ("ads.example.net.", b, 1),
+        ("myads.example.com.", b, 28),
+    ]
+    .into_iter()
+    .zip(0..)
+    .map(|((name, client, qtype), at)| QueryRow {
+        name: Some(name.to_string()),
+        client,
+        ..row(at, qtype, 0, Source::Forwarded)
+    })
+    .collect();
+    let (_dir, reader) = written(&rows);
+    let ads = || NamePart::new("ads");
+    for (filter, ids) in [
+        (with(|f| f.name_contains = ads()), vec![1, 3, 4]),
+        (
+            with(|f| {
+                f.name_contains = ads();
+                f.name = Some(NameFilter::exact(&name("www.example.com.")));
+            }),
+            vec![],
+        ),
+        (
+            with(|f| {
+                f.name_contains = ads();
+                f.name = Some(NameFilter::exact(&name("ads.example.net.")));
+            }),
+            vec![3],
+        ),
+        (
+            with(|f| {
+                f.name_contains = ads();
+                f.name = NameFilter::subtree(&name("example.com."));
+            }),
+            vec![1, 4],
+        ),
+        (
+            with(|f| {
+                f.name_contains = ads();
+                f.client = b;
+            }),
+            vec![3, 4],
+        ),
+        (
+            with(|f| {
+                f.name_contains = ads();
+                f.qtype = Values::new(vec![28]);
+            }),
+            vec![4],
+        ),
+    ] {
+        assert_eq!(matched(&reader, &filter), ids, "{filter:?}");
+    }
+}
+
+/// A sort by duration reads a small range whole with the part in its SQL, so each page is full
+/// until the last, and the rows come slowest first. Break: check the part in `keeps` alone, after
+/// the SQL, and a page holds the rows of other names that it then drops.
+#[test]
+fn a_duration_window_with_name_contains_gives_full_pages() {
+    let rows: Vec<QueryRow> = (0..30)
+        .map(|at| QueryRow {
+            name: Some(
+                if at % 3 == 0 {
+                    "ads.example."
+                } else {
+                    "www.example."
+                }
+                .to_string(),
+            ),
+            elapsed_us: u64::try_from(at * 10).unwrap(),
+            ..row(at, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    let (_dir, reader) = written(&rows);
+    let filter = with(|f| f.name_contains = NamePart::new("ads"));
+    let order = crate::telemetry::Order {
+        sort: crate::telemetry::Sort::Duration,
+        direction: crate::telemetry::Direction::Descending,
+    };
+    let mut cursor = Cursor::Newest;
+    let mut pages = Vec::new();
+    // Five reads at most: the four pages, and one more that a walk which does not end takes.
+    for _ in 0..5 {
+        let page = reader
+            .sorted(i64::MIN, i64::MAX, &filter, order, cursor, 3)
+            .unwrap();
+        pages.push(
+            page.rows
+                .iter()
+                .map(|logged| logged.row.at)
+                .collect::<Vec<_>>(),
+        );
+        let Some(before) = page.before else { break };
+        assert_ne!(Cursor::Before(before), cursor, "the walk did not move");
+        cursor = Cursor::Before(before);
+    }
+    assert_eq!(
+        pages,
+        [vec![27, 24, 21], vec![18, 15, 12], vec![9, 6, 3], vec![0]]
+    );
 }

@@ -64,8 +64,8 @@ pub use record_times::{
     ZoneTimes,
 };
 pub use telemetry::{
-    Answered, Breakdown, Cursor, Filter, Folded, Hourly, Latency, Logged, NameFilter, Page,
-    Position, QueryLog, QueryRow, Ranked, Retention, Source, Tallied, TelemetryStore, Top,
+    Answered, Breakdown, Cursor, Filter, Folded, Hourly, Latency, Logged, NameFilter, NamePart,
+    Page, Position, QueryLog, QueryRow, Ranked, Retention, Source, Tallied, TelemetryStore, Top,
     Transports, Values,
 };
 pub use witness::{

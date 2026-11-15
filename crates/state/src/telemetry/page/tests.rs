@@ -12,8 +12,8 @@ use super::{
 };
 use crate::error::StoreError;
 use crate::telemetry::{
-    Live, NameFilter, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values,
-    write_batch,
+    Live, NameFilter, NamePart, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
+    Values, write_batch,
 };
 
 /// A query log at the schema of today, with a connection that writes and prunes as the writer
@@ -37,6 +37,10 @@ const NAMES: [Option<&str>; 5] = [
     Some("xexample."),
     None,
 ];
+
+/// The parts that the walks ask for, and the empty text twice, which is no part. `ple.` is in the
+/// first four names, `www` in one, `\\.e` in the escaped one, `.` in every name and `zz` in none.
+const PARTS: [&str; 7] = ["ple.", "www", "\\.e", ".", "zz", "", ""];
 
 fn log() -> Log {
     let dir = tempfile::tempdir().unwrap();
@@ -509,8 +513,11 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
             4 => NameFilter::subtree(&zone),
             _ => None,
         };
+        // No part, or one of a few, which `str::contains` checks on the name of each row.
+        let part = PARTS[usize::try_from(random.below(7)).unwrap()];
         let filter = Filter {
             name,
+            name_contains: NamePart::new(part),
             client,
             qtype: Values::new(vec![28]).filter(|_| aaaa),
             ..Filter::default()
@@ -532,6 +539,9 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
                     4 => place <= 1,
                     _ => true,
                 }
+                && (part.is_empty()
+                    || NAMES[usize::try_from(place).unwrap()]
+                        .is_some_and(|name| name.contains(part)))
         };
         let mut alive: BTreeMap<i64, (i64, &str)> = BTreeMap::new();
         let write = |random: &mut Seeded, alive: &mut BTreeMap<i64, (i64, &str)>| {
@@ -741,8 +751,11 @@ fn each_order_gives_every_row_once_in_its_order() {
             4 => NameFilter::subtree(&zone),
             _ => None,
         };
+        // No part, or one of a few, which `str::contains` checks on the name of each row.
+        let part = PARTS[usize::try_from(random.below(7)).unwrap()];
         let filter = Filter {
             name,
+            name_contains: NamePart::new(part),
             client,
             qtype: Values::new(vec![28]).filter(|_| aaaa),
             ..Filter::default()
@@ -766,6 +779,9 @@ fn each_order_gives_every_row_once_in_its_order() {
                     4 => place <= 1,
                     _ => true,
                 }
+                && (part.is_empty()
+                    || NAMES[usize::try_from(place).unwrap()]
+                        .is_some_and(|name| name.contains(part)))
         };
         let mut alive: BTreeMap<i64, (i64, &str, u64)> = BTreeMap::new();
         let write = |random: &mut Seeded, alive: &mut BTreeMap<i64, (i64, &str, u64)>| {

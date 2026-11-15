@@ -101,6 +101,10 @@ pub struct ApiState {
     /// How many comparisons of two revisions may read at once, `difference::COMPARING_AT_ONCE`
     /// (`10-web-console/04-revision-history.md`). Each holds the texts of one file at a time.
     pub comparing: Arc<tokio::sync::Semaphore>,
+    /// How many reads of the query log with `name_contains` may run at once:
+    /// [`SCANNING_AT_ONCE`]. Such a read serves no index, so each one can read every row of the
+    /// bound of a page. One past it is refused with 429 `busy` rather than slowing the others.
+    pub scanning: Arc<tokio::sync::Semaphore>,
     /// The two budgets of request bodies in flight (`guard::Budgets`).
     pub bodies: Arc<guard::Budgets>,
     /// The query log's reader, when there is one. `None` is a build with no query log, such as
@@ -491,6 +495,15 @@ pub const WRITING_AT_ONCE: usize = 8;
 /// answered `too-many-changes`. The plan pass and the review of `POST /api/blocking/check` found
 /// it.
 pub const CHECKING_AT_ONCE: usize = WRITING_AT_ONCE / 2;
+
+/// How many reads of the query log with `name_contains` run at once. On the longest names, one
+/// page of such a read took about 200 milliseconds, and eight at once about 1.1 seconds each
+/// (review NC-P-003). Two keep each page near the time of one.
+pub const SCANNING_AT_ONCE: usize = 2;
+
+/// How long a read with `name_contains` waits for a place of [`SCANNING_AT_ONCE`] before it
+/// answers 429 `busy`: about five pages of the worst case (review NC-A-006).
+pub const SCANNING_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How many passwords this server hashes at once.
 ///
@@ -1126,6 +1139,7 @@ pub(crate) mod testing {
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
+            scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
             queries: None,
             query_log: None,
@@ -1404,6 +1418,7 @@ pub(crate) mod testing {
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
+            scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
             query_log: Some(telemetry.log.clone()),
             blocking: None,
