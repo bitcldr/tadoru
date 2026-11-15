@@ -97,8 +97,8 @@ function ServerLog() {
   )
 }
 
-// The choice of a size. `focus` says that the user just picked a size, so the select of the new
-// panel takes the focus, and `onFocused` ends that.
+// The choice of a size. `focus` says that the user just picked a size, so the choice box of the
+// new panel takes the focus, and `onFocused` ends that.
 type Sizing = { focus: boolean; onFocused: () => void; onSize: (size: ServerLogSize) => void }
 
 type LogPanelProps = { filters: ServerLogFilters; pollPlace: HTMLDivElement | null; sizing: Sizing }

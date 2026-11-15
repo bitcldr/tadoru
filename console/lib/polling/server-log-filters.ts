@@ -7,7 +7,7 @@ import type { LogLevel } from "../api/logs.ts"
 export type ServerLogLevel = LogLevel
 export type ServerLogRange = "15m" | "1h" | "24h" | "all"
 
-// The levels from the most serious to the quietest, as the select lists them.
+// The levels from the most serious to the quietest, as the choice box lists them.
 export const SERVER_LOG_LEVELS: readonly ServerLogLevel[] = ["error", "warn", "info", "debug", "trace"]
 
 export const SERVER_LOG_RANGES: readonly ServerLogRange[] = ["15m", "1h", "24h", "all"]

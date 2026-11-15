@@ -358,11 +358,11 @@ export function undoAllowed(state: ListsState, list: "client" | "group", key: st
   return list === "group" || group === DEFAULT_GROUP || takenNames(state, "group", null).includes(group)
 }
 
-// One choice of the select "Group" of the form of a device. `inFile` is
+// One choice of the box "Group" of the form of a device. `inFile` is
 // false for a group that the draft does not hold.
 export type GroupChoice = { name: string; inFile: boolean }
 
-// The choices of the select "Group": `default` first, then the groups of the
+// The choices of the box "Group": `default` first, then the groups of the
 // draft in the order of the file. A removed group is not one. The group that
 // the device names stays where the draft lacks it, and the server names the
 // refusal.

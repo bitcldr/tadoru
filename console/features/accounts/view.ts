@@ -49,7 +49,7 @@ export function rolePhrase(role: string): Phrase {
   return { key: "accounts.roleOther", values: { role } }
 }
 
-// The roles of the select of a form. A role of the server that the console
+// The roles of the choice box of a form. A role of the server that the console
 // does not know stays a choice, so "Edit" does not change it by mistake.
 export function roleChoices(current?: string): string[] {
   return current === undefined || ROLES.has(current) ? [...ROLE_NAMES] : [...ROLE_NAMES, current]

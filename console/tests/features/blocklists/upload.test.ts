@@ -547,7 +547,7 @@ test("the form of the upload puts the wait first, and moves the focus after Back
   assert.match(form, /blocked=\{blocked\}/)
   const dialog = readFileSync(`${ROOT}/features/blocklists/source-dialog.tsx`, "utf8")
   assert.match(dialog, /where === "path" && places\.includes\("upload"\) \? "Upload" : ""/)
-  // A move of the place puts the focus on the new select of the place (UP-A-004).
+  // A move of the place puts the focus on the new choice box of the place (UP-A-004).
   assert.match(dialog, /if \(key === "where"\) placeMoved\.current = true/)
   assert.match(dialog, /document\.getElementById\(`\$\{id\}-where`\)\?\.focus\(\)/)
   assert.equal(

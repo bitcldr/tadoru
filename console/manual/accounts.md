@@ -61,7 +61,7 @@ password and the time of the last change are on the second line. Each one has it
 2. Type the name in "Name". The name holds lower case letters, digits, `-`, `_` and `.`, and at
    most 64 characters.
 3. If you want a shown name, type it in "Shown as". It holds at most 128 characters.
-4. Select the role in "Role". The role is "Viewer" until you change it.
+4. Pick the role in "Role". The role is "Viewer" until you change it.
 5. Type the password in "Password", and again in "Password again".
 6. Click "Make account", or "Cancel" to stop.
 

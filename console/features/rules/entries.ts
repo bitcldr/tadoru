@@ -74,6 +74,18 @@ export function patternInputs(entry: Entry = {}): PatternInputs {
   }
 }
 
+// The choices of the action or the answer of a pattern: the words of the
+// console, then the word of the entry where it is none of them, such as a
+// word of a newer server. The form shows that word by its own name, and a
+// save keeps it. An empty word is the answer of the group, which the form
+// names itself.
+export type PatternChoice = { value: string; known: boolean }
+
+export function patternChoices(words: readonly string[], value: string): PatternChoice[] {
+  const choices = words.map((word) => ({ value: word, known: true }))
+  return value === "" || words.includes(value) ? choices : [...choices, { value, known: false }]
+}
+
 // A change of the action. The inputs keep the mode and the addresses, so a
 // switch to "Allow" and back loses nothing. patternOf leaves them out of an
 // allow rule, because the server refuses them there.

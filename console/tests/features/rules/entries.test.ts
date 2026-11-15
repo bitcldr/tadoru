@@ -11,10 +11,12 @@ import {
   shownGroups,
   toggleGroup,
   type MemberKind,
+  MODES,
   NAME_MEMBERS,
   PATTERN_MEMBERS,
   patternEdited,
   patternInputs,
+  patternChoices,
   patternOf,
   type RuleMember,
   withAction,
@@ -293,4 +295,28 @@ test("the groups of a pattern compare as a set, both ways", () => {
   assert.equal(patternEdited(opened, { ...opened, groups: ["kids", "guests"] }), true)
   assert.equal(patternEdited({ ...opened, groups: ["kids", "guests"] }, opened), true)
   assert.equal(patternEdited(opened, { ...opened, groups: ["kids"] }), false)
+})
+
+// A word that a newer server wrote stays one more choice, by its own name, so
+// the form never shows an empty answer, and a save keeps the word (CB-A-002).
+test("the choices of a pattern keep an unknown action or mode of the entry", () => {
+  const entry = { pattern: "ads", action: "redirect", mode: "refused" }
+  const inputs = patternInputs(entry)
+  assert.deepEqual(patternChoices(["block", "allow"], inputs.action), [
+    { value: "block", known: true },
+    { value: "allow", known: true },
+    { value: "redirect", known: false },
+  ])
+  assert.deepEqual(
+    patternChoices(MODES, inputs.mode).map((choice) => choice.value),
+    ["zero", "nodata", "nxdomain", "address", "refused"],
+  )
+  assert.equal(patternChoices(MODES, inputs.mode).at(-1)?.known, false)
+  assert.deepEqual(patternOf(inputs, entry), { ok: true, entry })
+})
+
+test("the choices of a pattern add nothing for a known word or the answer of the group", () => {
+  assert.equal(patternChoices(MODES, "nxdomain").length, MODES.length)
+  assert.equal(patternChoices(MODES, "").length, MODES.length)
+  assert.ok(patternChoices(MODES, "").every((choice) => choice.known))
 })

@@ -2,17 +2,17 @@ import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 
 type PagerProps<Size extends number> = {
-  // The words of the page: the label of the <nav> and the label of the select of the size.
+  // The words of the page: the label of the <nav> and the label of the choice of the size.
   words: { label: string; size: string }
   sizes: readonly Size[]
   size: Size
   onSize: (size: Size) => void
-  // The user just picked a size, and the panel mounted again, so the select
-  // takes the focus. `onFocused` ends that.
+  // The user just picked a size, and the panel mounted again, so the choice
+  // box of the size takes the focus. `onFocused` ends that.
   focus: boolean
   onFocused: () => void
   // The rows come newest first, so the buttons say "Newer" and "Older".
@@ -51,23 +51,19 @@ export function Pager<Size extends number>({
         <label htmlFor={sizeId} className="text-muted-foreground text-sm">
           {words.size}
         </label>
-        <NativeSelect
+        <ChoiceBox
           id={sizeId}
           size="sm"
+          className="tabular-nums"
           value={String(size)}
           autoFocus={focus}
           onFocus={onFocused}
-          onChange={(event) => {
-            const next = sizes.find((each) => String(each) === event.target.value)
+          choices={sizes.map((each) => ({ value: String(each), label: String(each) }))}
+          onValueChange={(word) => {
+            const next = sizes.find((each) => String(each) === word)
             if (next !== undefined) onSize(next)
           }}
-        >
-          {sizes.map((each) => (
-            <NativeSelectOption key={each} value={each}>
-              {each}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+        />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button

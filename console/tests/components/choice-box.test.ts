@@ -15,19 +15,8 @@ const NATIVE_SELECT = /\bNativeSelect\b|components\/ui\/native-select|<select\b/
 const FOLDERS = ["app", "components", "features", "hooks"]
 
 // The files that still draw a native select. The query log moves to the
-// Combobox in its own task (decision 620), and the rest of the pages follow
-// in the next commit of this task.
-const WAITING = [
-  "components/tables/pager.tsx",
-  "features/accounts/form.tsx",
-  "features/blocklists/source-dialog.tsx",
-  "features/devices/device-form.tsx",
-  "features/devices/group-form.tsx",
-  "features/devices/parts.tsx",
-  "features/query-log/filters.tsx",
-  "features/rules/pattern-dialog.tsx",
-  "features/server-log/filters.tsx",
-].map((path) => path.split("/").join(sep))
+// Combobox in its own task (decision 620).
+const WAITING = ["features/query-log/filters.tsx"].map((path) => path.split("/").join(sep))
 
 function scanned(): string[] {
   return FOLDERS.flatMap((folder) => sourceFiles(join(ROOT, folder)))

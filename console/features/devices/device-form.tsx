@@ -3,10 +3,10 @@ import { useTranslation } from "react-i18next"
 
 import { EditTitle } from "@/components/forms/edit-title"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { type DeviceInputs, deviceEdited, deviceInputs, deviceOf } from "@/features/devices/entries"
 import type { GroupChoice } from "@/features/devices/view"
@@ -113,18 +113,16 @@ function DeviceFields({ entry, taken, groups, onDone }: Omit<DeviceFormProps, "o
           {entry ? <FieldDescription id={`${id}-rename-help`}>{t("devices.form.renameHelp")}</FieldDescription> : null}
         </Row>
         <Row id={`${id}-group`} label={t("devices.group")}>
-          <NativeSelect
+          <ChoiceBox
             id={`${id}-group`}
-            className="font-mono"
             value={inputs.group}
-            onChange={(event) => set("group", event.target.value)}
-          >
-            {groups(opened.group).map((choice) => (
-              <NativeSelectOption key={choice.name} value={choice.name}>
-                {choice.inFile ? choice.name : t("devices.form.notInFile", { name: choice.name })}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+            choices={groups(opened.group).map((choice) => ({
+              value: choice.name,
+              label: choice.inFile ? choice.name : t("devices.form.notInFile", { name: choice.name }),
+              mono: true,
+            }))}
+            onValueChange={(group) => set("group", group)}
+          />
         </Row>
         {LISTS.map((key) => (
           <Row

@@ -5,12 +5,12 @@ import { useTranslation } from "react-i18next"
 import { Loading } from "@/components/feedback/states"
 import { EditTitle } from "@/components/forms/edit-title"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -220,21 +220,16 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
         {names("block", t("devices.form.blocked"))}
         {names("allow", t("devices.form.allowed"))}
         <Row id={`${id}-mode`} label={t("devices.form.answer")}>
-          <NativeSelect
+          <ChoiceBox
             id={`${id}-mode`}
             value={inputs.mode}
-            onChange={(event) => setInputs((old) => withMode(old, event.target.value))}
-          >
-            <NativeSelectOption value="">{t("devices.form.answerFile")}</NativeSelectOption>
-            {MODES.map((mode) => (
-              <NativeSelectOption key={mode} value={mode}>
-                {t(`devices.answer.${mode}`)}
-              </NativeSelectOption>
-            ))}
-            {known(inputs.mode, MODES) ? null : (
-              <NativeSelectOption value={inputs.mode}>{inputs.mode}</NativeSelectOption>
-            )}
-          </NativeSelect>
+            choices={[
+              { value: "", label: t("devices.form.answerFile") },
+              ...MODES.map((mode) => ({ value: mode, label: t(`devices.answer.${mode}`) })),
+              ...(known(inputs.mode, MODES) ? [] : [{ value: inputs.mode, label: inputs.mode }]),
+            ]}
+            onValueChange={(mode) => setInputs((old) => withMode(old, mode))}
+          />
         </Row>
         {inputs.mode === "address" ? (
           <div className="flex flex-col gap-2">
@@ -249,21 +244,18 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
           <div className="flex flex-col gap-4 pt-3">
             {MORE.map((part) => (
               <Row key={part.key} id={`${id}-${part.key}`} label={t(part.label)}>
-                <NativeSelect
+                <ChoiceBox
                   id={`${id}-${part.key}`}
                   value={inputs[part.key]}
-                  onChange={(event) => set(part.key, event.target.value)}
-                >
-                  <NativeSelectOption value="">{t("devices.form.asFile")}</NativeSelectOption>
-                  {part.choices.map((choice) => (
-                    <NativeSelectOption key={choice} value={choice}>
-                      {t(`devices.form.choice.${choice}`)}
-                    </NativeSelectOption>
-                  ))}
-                  {known(inputs[part.key], part.choices) ? null : (
-                    <NativeSelectOption value={inputs[part.key]}>{inputs[part.key]}</NativeSelectOption>
-                  )}
-                </NativeSelect>
+                  choices={[
+                    { value: "", label: t("devices.form.asFile") },
+                    ...part.choices.map((choice) => ({ value: choice, label: t(`devices.form.choice.${choice}`) })),
+                    ...(known(inputs[part.key], part.choices)
+                      ? []
+                      : [{ value: inputs[part.key], label: inputs[part.key] }]),
+                  ]}
+                  onValueChange={(word) => set(part.key, word)}
+                />
               </Row>
             ))}
           </div>
