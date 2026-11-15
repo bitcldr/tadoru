@@ -80,6 +80,7 @@ pub(crate) fn register() {
         pipeline::FORGED_PEERS => "Peers dropped because their source uses the IPv4-mapped IPv6 form, by transport.",
         resolver::UPSTREAM_QUERIES => "Questions asked of an upstream, one per attempt, by protocol. Fallback exchanges within one attempt do not count separately.",
         resolver::UPSTREAM_ANSWERS => "Answers accepted from an upstream, by protocol.",
+        resolver::DNS_CLIENT_ATTEMPTS => "Attempts of the DNS client of the API, one per exchange, by transport and outcome. A target refused before any attempt does not count.",
         resolver::UPSTREAM_FAILURES => "Upstream attempts that fail, by protocol and reason.",
         resolver::UPSTREAM_REJECTIONS => "Replies that report an upstream failure and cause another upstream to be asked, by response code.",
         resolver::UPSTREAM_RETRIES => "Retries after the first upstream attempt fails.",
