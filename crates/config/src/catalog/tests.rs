@@ -1,5 +1,8 @@
 //! The rules of the table that a test can hold (`11-console-parity/02-allow-and-block-lists.md`,
 //! "The catalog"). `faults` is the check, and each rule has a broken entry that it refuses.
+//!
+//! The test of the public forwarders reads the same rules of a page, a date and a rival name, so
+//! those helpers are `pub(super)`.
 
 use std::net::Ipv6Addr;
 use std::path::Path;
@@ -19,7 +22,7 @@ const TESTS: &str = include_str!("tests.rs");
 
 /// How a rival name is found in a text.
 #[derive(Debug, Clone, Copy)]
-enum Match {
+pub(super) enum Match {
     /// Inside a word, or across two words that a space, a hyphen or a digit splits.
     Inside,
     /// As a whole word alone, because it is a word of English too.
@@ -28,7 +31,7 @@ enum Match {
 
 /// The rival products that the maintainer named, each letter one on (`a` is written `b`). So this
 /// file does not spell them either: AGENTS.md says that no text names them, tests included.
-const RIVALS: &[(&str, Match)] = &[
+pub(super) const RIVALS: &[(&str, Match)] = &[
     ("ufdiojujvn", Match::Inside),
     ("qjipmf", Match::Inside),
     ("behvbse", Match::Inside),
@@ -41,7 +44,7 @@ const RIVALS: &[(&str, Match)] = &[
 ];
 
 /// The name of `RIVALS[index]`, in lower case.
-fn rival(index: usize) -> String {
+pub(super) fn rival(index: usize) -> String {
     RIVALS[index]
         .0
         .chars()
@@ -104,7 +107,7 @@ fn checked(list: &KnownList) -> Result<Blocking, crate::ConfigError> {
 
 /// Whether `text` is an address of `https` with a host: no space, after `https://` a name or an
 /// IPv6 address in brackets, and a port of 1 to 65535 where it names one.
-fn https(text: &str) -> bool {
+pub(super) fn https(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("https://") else {
         return false;
     };
@@ -146,7 +149,7 @@ fn https(text: &str) -> bool {
 }
 
 /// Today, `YYYY-MM-DD` in UTC.
-fn today() -> String {
+pub(super) fn today() -> String {
     crate::moment::to_datetime(SystemTime::now())
         .date
         .map(|date| format!("{:04}-{:02}-{:02}", date.year, date.month, date.day))
@@ -154,7 +157,7 @@ fn today() -> String {
 }
 
 /// Whether `text` is a real date, `YYYY-MM-DD`.
-fn real_date(text: &str) -> bool {
+pub(super) fn real_date(text: &str) -> bool {
     let number = |at: std::ops::Range<usize>| {
         text.get(at)
             .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
@@ -176,7 +179,7 @@ fn real_date(text: &str) -> bool {
 }
 
 /// The index of each rival name in `text`.
-fn rivals_in(text: &str) -> Vec<usize> {
+pub(super) fn rivals_in(text: &str) -> Vec<usize> {
     let lower = text.to_lowercase();
     // A run of letters and a run of digits are two words, so a name with a version after it is
     // found.
@@ -287,7 +290,7 @@ const GOOD: KnownList = KnownList {
     as_of: "2026-10-01",
 };
 
-fn leak(text: String) -> &'static str {
+pub(super) fn leak(text: String) -> &'static str {
     text.leak()
 }
 

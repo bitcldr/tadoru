@@ -1037,7 +1037,6 @@ the name on the upstream's certificate and the addresses to connect to:
 forwarders = [
   "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
   "https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)",
-  "quic://dns.adguard-dns.com (94.140.14.14, 94.140.15.15)",
 ]
 ```
 
