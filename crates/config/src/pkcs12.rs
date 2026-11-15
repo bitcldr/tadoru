@@ -1,17 +1,18 @@
 //! The reader of a PKCS #12 file: the container of a certificate chain and its key (RFC 7292).
 //!
 //! The format logic is ours, over the parts of RustCrypto (ADR-001, ADR-343). `der` decodes, the
-//! types of `pkcs12` name the fields, and the KDF of `pkcs12` and `hmac` check the MAC. This file
-//! holds the rules of `11-console-parity/07-web-service.md` that come before the decryption: the
-//! PFX in DER (rule 1), its MAC (rules 2 and 3) and the count and type of the safes (rule 4). The
-//! reader does no IO, and it judges no certificate: `tadoru/src/certificates.rs` does that.
+//! types of `pkcs12`, `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check
+//! the MAC. This file holds the rules of `11-console-parity/07-web-service.md` that come before the
+//! decryption: the PFX in DER (rule 1), its MAC (rules 2 and 3), the count and type of the safes
+//! (rule 4) and the scheme of each encrypted safe (rules 5 and 7). The reader does no IO, and it
+//! judges no certificate: `tadoru/src/certificates.rs` does that.
 //!
-//! **The order.** A preflight reads the values of the MAC and the count and type of each safe. It
-//! checks each one against its rule and against the budget of the KDFs, before any KDF runs. Then
-//! the MAC runs. A file that a rule of the preflight refuses costs no KDF. Nothing of the preflight
-//! is trusted before the MAC passes. Task 11b adds the scheme of each encrypted safe to the
-//! preflight, and task 12 the scheme of each shrouded key in a plain safe. The second half of rule
-//! 4, rule 6 and rules 8 to 11 read what only the MAC makes trusted, so they come after it.
+//! **The order.** A preflight reads the values of the MAC, the count and type of each safe, and the
+//! scheme, salt and iterations of each encrypted safe. It checks each one against its rule and
+//! against the budget of the KDFs, before any KDF runs. Then the MAC runs. A file that a rule of
+//! the preflight refuses costs no KDF. Nothing of the preflight is trusted before the MAC passes.
+//! Task 12 adds the scheme of each shrouded key in a plain safe to the preflight. The second half
+//! of rule 4, rule 6 and rules 8 to 11 read what only the MAC makes trusted, so they come after it.
 //!
 //! **The budget.** It counts the iterations of each call of a KDF, and a key and its IV are two
 //! calls. It does not count the blocks of output of a call. A key longer than one digest costs up
@@ -29,8 +30,10 @@ use ::pkcs12::digest_info::DigestInfo;
 use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use ::pkcs12::pfx::Version;
 use der::asn1::{AnyRef, ContextSpecific, ObjectIdentifier, OctetStringRef};
-use der::{Decode, Reader, SliceReader, TagNumber};
+use der::{Decode, Reader, SliceReader, TagMode, TagNumber};
 use hmac::{Hmac, Mac};
+use pkcs5::pbes2::EncryptionScheme;
+use spki::AlgorithmIdentifierRef;
 use zeroize::Zeroizing;
 
 #[cfg(test)]
@@ -48,6 +51,15 @@ const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.
 const ENCRYPTED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.6");
 const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
 const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+const PBES2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.13");
+const PBKDF2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.12");
+const HMAC_SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.7");
+const HMAC_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.9");
+const AES_128_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.2");
+const AES_256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
+const PBE_SHA1_3DES: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.3");
+const PBE_SHA1_RC2_40: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.6");
+
 /// The bounds of rule 7: the iterations of one KDF, and of all the KDFs of one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Bounds {
@@ -159,6 +171,13 @@ pub enum Unopened {
     TooManySafes { count: usize },
     #[error("it holds a safe of type {oid}, and a safe is data or encrypted data")]
     SafeType { oid: ObjectIdentifier },
+    #[error(
+        "a safe is encrypted with {oid}, and the server reads PBES2 with PBKDF2 and AES-CBC, \
+         pbeWithSHAAnd3-KeyTripleDES-CBC or pbeWithSHAAnd40BitRC2-CBC"
+    )]
+    Scheme { oid: ObjectIdentifier },
+    #[error("a safe asks PBKDF2 for a key of {length} bytes, and its cipher takes {takes}")]
+    KeyLength { length: i128, takes: u16 },
 }
 
 impl Unopened {
@@ -175,7 +194,7 @@ impl Unopened {
 }
 
 /// What passed the rules of this file and the MAC. The next part of the reader decrypts its safes,
-/// with the budget that is left.
+/// with the scheme that the preflight checked and charged, and the budget that is left.
 pub struct Opened<'a> {
     safes: Vec<Safe<'a>>,
     #[cfg_attr(
@@ -201,8 +220,62 @@ impl std::fmt::Debug for Opened<'_> {
 enum Safe<'a> {
     /// A safe of type data: the DER of its bags, which can hold a key in the clear.
     Plain(&'a [u8]),
-    /// A safe of type encryptedData: its content, which the next part checks and decrypts.
-    Encrypted(AnyRef<'a>),
+    /// A safe of type encryptedData, with the scheme that the preflight checked.
+    Encrypted(Sealed<'a>),
+}
+
+/// An encrypted safe: its checked scheme and its ciphertext.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
+struct Sealed<'a> {
+    scheme: Scheme<'a>,
+    ciphertext: &'a [u8],
+}
+
+/// A scheme of rule 5, with the values that rule 7 checked and the budget charged.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
+enum Scheme<'a> {
+    /// PBES2: one call of PBKDF2, then AES-CBC with the IV of the file.
+    Pbes2 {
+        prf: Prf,
+        cipher: Aes,
+        salt: &'a [u8],
+        rounds: Rounds,
+        iv: &'a [u8; 16],
+    },
+    /// A scheme of PBES1 of PKCS #12: two calls of its KDF, the key and the IV.
+    Pbes1 {
+        cipher: Pbes1Cipher,
+        salt: &'a [u8],
+        rounds: Rounds,
+    },
+}
+
+/// The pseudorandom function of PBKDF2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prf {
+    HmacSha1,
+    HmacSha256,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aes {
+    Aes128,
+    Aes256,
+}
+
+impl Aes {
+    const fn key_length(self) -> u16 {
+        match self {
+            Self::Aes128 => 16,
+            Self::Aes256 => 32,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pbes1Cipher {
+    TripleDes,
+    Rc2_40,
 }
 
 /// The bytes that the KDF of PKCS #12 takes from the password.
@@ -264,7 +337,7 @@ struct Preflight<'a> {
     safes: Vec<Safe<'a>>,
 }
 
-/// Rules 1 to 4, over every value in the clear, with the MAC charged and not run.
+/// Rules 1 to 5 and 7, over every value in the clear, with each KDF charged and none run.
 fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, Unopened> {
     if file.len() > MAX_FILE {
         return Err(Unopened::TooLarge { size: file.len() });
@@ -302,7 +375,7 @@ fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, U
     check_salt(salt)?;
     let iterations = mac_data.iterations;
     let rounds = budget.charge(iterations)?;
-    // Rule 4.
+    // Rule 4, then rules 5 and 7 for each encrypted safe.
     let infos = read_safes(content).map_err(Unopened::of_der)?;
     if infos.is_empty() {
         return Err(Unopened::NoSafe);
@@ -319,7 +392,7 @@ fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, U
                     .map_err(Unopened::of_der)?
                     .as_bytes(),
             ),
-            ENCRYPTED_DATA => Safe::Encrypted(content),
+            ENCRYPTED_DATA => Safe::Encrypted(seal(content, budget)?),
             oid => return Err(Unopened::SafeType { oid }),
         };
         safes.push(safe);
@@ -408,6 +481,153 @@ fn read_safes(content: &[u8]) -> der::Result<Vec<(ObjectIdentifier, AnyRef<'_>)>
         Ok(safes)
     })?;
     reader.finish(safes)
+}
+
+/// An `EncryptedData` of RFC 5652 whose scheme passes rules 5 and 7, with its KDFs charged.
+fn seal<'a>(content: AnyRef<'a>, budget: &mut Budget) -> Result<Sealed<'a>, Unopened> {
+    // The version, then the `EncryptedContentInfo`. A safe with unprotected attributes, which no
+    // exporter writes, does not decode, so its version is 0 (RFC 5652 section 8).
+    let (version, content_type, algorithm, ciphertext) = content
+        .sequence(|data| {
+            let version = i128::decode(data)?;
+            data.sequence(|info| {
+                let content_type = ObjectIdentifier::decode(info)?;
+                let algorithm = AlgorithmIdentifierRef::decode(info)?;
+                let ciphertext = info
+                    .context_specific::<OctetStringRef<'a>>(TagNumber::N0, TagMode::Implicit)?
+                    .ok_or_else(|| der::Tag::OctetString.value_error())?;
+                Ok((version, content_type, algorithm, ciphertext.as_bytes()))
+            })
+        })
+        .map_err(Unopened::of_der)?;
+    if version != 0 {
+        return Err(Unopened::Unreadable {
+            reason: format!("an encrypted safe of version {version}, where 0 is the only version"),
+        });
+    }
+    if content_type != DATA {
+        return Err(Unopened::SafeType { oid: content_type });
+    }
+    let scheme = match algorithm.oid {
+        PBES2 => pbes2(algorithm, budget)?,
+        PBE_SHA1_3DES => pbes1(algorithm, Pbes1Cipher::TripleDes, budget)?,
+        PBE_SHA1_RC2_40 => pbes1(algorithm, Pbes1Cipher::Rc2_40, budget)?,
+        oid => return Err(Unopened::Scheme { oid }),
+    };
+    Ok(Sealed { scheme, ciphertext })
+}
+
+/// PBES2 with PBKDF2, HMAC-SHA-1 or HMAC-SHA-256, and AES-128-CBC or AES-256-CBC. The reader reads
+/// the fields of PBKDF2 itself, and checks the identifier of the cipher before `pkcs5` reads its IV,
+/// so no PRF and no cipher outside the set reaches a decoder of `pkcs5`.
+fn pbes2<'a>(
+    algorithm: AlgorithmIdentifierRef<'a>,
+    budget: &mut Budget,
+) -> Result<Scheme<'a>, Unopened> {
+    let parameters = parameters_of(algorithm)?;
+    let (kdf, encryption) = parameters
+        .sequence(|parameters| {
+            Ok((
+                AlgorithmIdentifierRef::decode(parameters)?,
+                AlgorithmIdentifierRef::decode(parameters)?,
+            ))
+        })
+        .map_err(Unopened::of_der)?;
+    if kdf.oid != PBKDF2 {
+        return Err(Unopened::Scheme { oid: kdf.oid });
+    }
+    let cipher = match encryption.oid {
+        AES_128_CBC => Aes::Aes128,
+        AES_256_CBC => Aes::Aes256,
+        oid => return Err(Unopened::Scheme { oid }),
+    };
+    // PBKDF2-params of RFC 8018 appendix A.2. The count is read as wide as DER writes it, so a
+    // count past `u32` is refused by its bound.
+    let (salt, iterations, key_length, prf) = parameters_of(kdf)?
+        .sequence(|fields| {
+            Ok((
+                OctetStringRef::decode(fields)?.as_bytes(),
+                i128::decode(fields)?,
+                Option::<i128>::decode(fields)?,
+                Option::<AlgorithmIdentifierRef<'a>>::decode(fields)?,
+            ))
+        })
+        .map_err(Unopened::of_der)?;
+    // The PRF is HMAC-SHA-1 where the file leaves it out (its DEFAULT), and it has NULL
+    // parameters where it is written.
+    let prf = match prf {
+        None => Prf::HmacSha1,
+        Some(prf)
+            if !prf
+                .parameters
+                .is_some_and(|parameters| parameters.is_null()) =>
+        {
+            return Err(Unopened::Scheme { oid: prf.oid });
+        }
+        Some(prf) => match prf.oid {
+            HMAC_SHA1 => Prf::HmacSha1,
+            HMAC_SHA256 => Prf::HmacSha256,
+            oid => return Err(Unopened::Scheme { oid }),
+        },
+    };
+    if let Some(length) = key_length
+        && length != i128::from(cipher.key_length())
+    {
+        return Err(Unopened::KeyLength {
+            length,
+            takes: cipher.key_length(),
+        });
+    }
+    check_salt(salt)?;
+    let iv = match EncryptionScheme::try_from(encryption).map_err(Unopened::of_der)? {
+        EncryptionScheme::Aes128Cbc { iv } | EncryptionScheme::Aes256Cbc { iv } => iv,
+        _ => {
+            return Err(Unopened::Scheme {
+                oid: encryption.oid,
+            });
+        }
+    };
+    let rounds = budget.charge(iterations)?;
+    Ok(Scheme::Pbes2 {
+        prf,
+        cipher,
+        salt,
+        rounds,
+        iv,
+    })
+}
+
+/// A scheme of PBES1 of PKCS #12. Its KDF runs twice, for the key and for the IV, so the budget
+/// pays twice.
+fn pbes1<'a>(
+    algorithm: AlgorithmIdentifierRef<'a>,
+    cipher: Pbes1Cipher,
+    budget: &mut Budget,
+) -> Result<Scheme<'a>, Unopened> {
+    let parameters = parameters_of(algorithm)?;
+    let (salt, iterations) = parameters
+        .sequence(|parameters| {
+            Ok((
+                OctetStringRef::decode(parameters)?.as_bytes(),
+                i128::decode(parameters)?,
+            ))
+        })
+        .map_err(Unopened::of_der)?;
+    check_salt(salt)?;
+    let rounds = budget.charge(iterations)?;
+    budget.charge(iterations)?;
+    Ok(Scheme::Pbes1 {
+        cipher,
+        salt,
+        rounds,
+    })
+}
+
+/// The parameters of an algorithm that needs them.
+fn parameters_of<'a>(algorithm: AlgorithmIdentifierRef<'a>) -> Result<AnyRef<'a>, Unopened> {
+    algorithm.parameters.ok_or_else(|| Unopened::Unreadable {
+        reason: format!("the parameters of {} are missing", algorithm.oid),
+    })
 }
 
 fn check_salt(salt: &[u8]) -> Result<(), Unopened> {

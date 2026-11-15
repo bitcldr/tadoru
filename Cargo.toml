@@ -98,12 +98,22 @@ blake3 = "1"
 chacha20poly1305 = "0.11"
 # The reader of a PKCS #12 file in `config/src/pkcs12.rs` (ADR-343). The format logic is ours, and
 # these give its parts, which ADR-001 allows: the types of the file and its KDF, the MAC, and the
-# decoder of DER. Each one is a release. A move to another line is a task of its own, with an ADR
-# (point 4 of ADR-343).
+# types of the schemes. Each one is a release. A move to another line is a task of its own, with an
+# ADR (point 4 of ADR-343). `pkcs5` reads only the IV of a cipher that rule 5 names. Its feature
+# `3des` stays off: it would slice the IV of Triple DES of PBES2 without a check of its length.
 pkcs12 = { version = "0.1.0", default-features = false, features = ["kdf"] }
+pkcs5 = { version = "0.7.1", default-features = false, features = [
+  "pbes2",
+  "alloc",
+  "sha1-insecure",
+] }
 hmac = "0.12.1"
 sha1 = "0.10.7"
 der = { version = "0.7.10", features = ["alloc", "oid"] }
+spki = "0.7.3"
+# The types of an encrypted safe, for the encoder of the tests of the reader, which writes the files
+# that no exporter writes.
+cms = "0.2.3"
 
 # Benchmarks, for a question about a data structure rather than about a server
 # (`docs/04-blocking-and-first-deploy/14-benchmark-harness.md`). Development only, and

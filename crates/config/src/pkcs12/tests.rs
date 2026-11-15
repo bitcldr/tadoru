@@ -4,12 +4,15 @@
 
 use ::pkcs12::authenticated_safe::AuthenticatedSafe;
 use ::pkcs12::pfx::Pfx;
+use cms::encrypted_data::EncryptedData;
 use der::asn1::{Any, ObjectIdentifier, OctetString};
 use der::{Decode, Encode};
+use spki::AlgorithmIdentifierOwned;
 use tadoru_core::Secret;
 
 use super::{
-    Bounds, Budget, DATA, Form, MAX_FILE, Opened, Safe, Unopened, open, open_within, password_bytes,
+    Aes, Bounds, Budget, DATA, ENCRYPTED_DATA, Form, MAX_FILE, Opened, Pbes1Cipher, Prf, Rounds,
+    Safe, Scheme, Unopened, open, open_within, password_bytes,
 };
 
 mod files;
@@ -59,6 +62,18 @@ const PBMAC1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.
 const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 const ENVELOPED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.3");
 const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
+const PBES2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.13");
+const PBKDF2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.12");
+const SCRYPT: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11591.4.11");
+const HMAC_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.9");
+const HMAC_MD5: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.5");
+const HMAC_SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.11");
+const AES_256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
+const AES_192_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.22");
+const DES_EDE3_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.3.7");
+const PBE_SHA1_3DES: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.3");
+const PBE_SHA1_RC4_128: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.1");
+
 fn secret(text: &str) -> Secret {
     Secret::new(text)
 }
@@ -127,6 +142,26 @@ impl Edit {
         self.pfx.auth_safe.content = Any::encode_from(&OctetString::new(content).unwrap()).unwrap();
         self.pfx.to_der().unwrap()
     }
+
+    /// The index of the first encrypted safe.
+    fn encrypted(&self) -> usize {
+        self.safes
+            .iter()
+            .position(|safe| safe.content_type == ENCRYPTED_DATA)
+            .unwrap()
+    }
+
+    /// The first encrypted safe with this algorithm in place of its scheme.
+    fn with_scheme(mut self, algorithm: AlgorithmIdentifierOwned) -> Self {
+        let index = self.encrypted();
+        let mut data = self.safes[index]
+            .content
+            .decode_as::<EncryptedData>()
+            .unwrap();
+        data.enc_content_info.content_enc_alg = algorithm;
+        self.safes[index].content = Any::encode_from(&data).unwrap();
+        self
+    }
 }
 
 /// The MAC of a content: the KDF of PKCS #12, then HMAC. Of the tests' own, from RFC 7292.
@@ -163,6 +198,66 @@ fn any<T: der::EncodeValue + der::Tagged>(value: &T) -> Option<Any> {
     Some(Any::encode_from(value).unwrap())
 }
 
+/// An algorithm of PBES2, with each part that a test changes.
+fn pbes2(
+    kdf: ObjectIdentifier,
+    salt: &[u8],
+    iterations: u32,
+    key_length: Option<u16>,
+    prf: ObjectIdentifier,
+    cipher: ObjectIdentifier,
+    iv: &[u8],
+) -> AlgorithmIdentifierOwned {
+    let kdf_parameters = ::pkcs12::pbe_params::Pbkdf2Params {
+        salt: OctetString::new(salt).unwrap(),
+        iteration_count: iterations,
+        key_length,
+        prf: AlgorithmIdentifierOwned {
+            oid: prf,
+            parameters: Some(Any::null()),
+        },
+    };
+    let parameters = ::pkcs12::pbe_params::Pbes2Params {
+        kdf: AlgorithmIdentifierOwned {
+            oid: kdf,
+            parameters: any(&kdf_parameters),
+        },
+        encryption: AlgorithmIdentifierOwned {
+            oid: cipher,
+            parameters: any(&OctetString::new(iv).unwrap()),
+        },
+    };
+    AlgorithmIdentifierOwned {
+        oid: PBES2,
+        parameters: any(&parameters),
+    }
+}
+
+/// A valid algorithm of PBES2 with SHA-256 and AES-256-CBC, with these iterations and salt.
+fn aes(salt: &[u8], iterations: u32) -> AlgorithmIdentifierOwned {
+    pbes2(
+        PBKDF2,
+        salt,
+        iterations,
+        None,
+        HMAC_SHA256,
+        AES_256_CBC,
+        &[7; 16],
+    )
+}
+
+/// An algorithm of PBES1 of PKCS #12.
+fn pbes1(oid: ObjectIdentifier, salt: &[u8], iterations: i32) -> AlgorithmIdentifierOwned {
+    let parameters = ::pkcs12::pbe_params::Pkcs12PbeParams {
+        salt: OctetString::new(salt).unwrap(),
+        iterations,
+    };
+    AlgorithmIdentifierOwned {
+        oid,
+        parameters: any(&parameters),
+    }
+}
+
 /// A TLV of DER, with a length in its short or long form.
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut bytes = vec![tag];
@@ -182,6 +277,35 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// An algorithm of PBES2 with AES-256-CBC, whose PBKDF2-params hold these fields, written by hand.
+fn pbes2_by_hand(fields: &[u8]) -> AlgorithmIdentifierOwned {
+    let kdf = tlv(
+        0x30,
+        &[PBKDF2.to_der().unwrap(), tlv(0x30, fields)].concat(),
+    );
+    let cipher = AlgorithmIdentifierOwned {
+        oid: AES_256_CBC,
+        parameters: any(&OctetString::new([7; 16]).unwrap()),
+    };
+    let parameters = tlv(0x30, &[kdf, cipher.to_der().unwrap()].concat());
+    AlgorithmIdentifierOwned {
+        oid: PBES2,
+        parameters: Some(Any::from_der(&parameters).unwrap()),
+    }
+}
+
+/// The first encrypted safe of `openssl3.p12` with its version written by hand.
+fn with_safe_version(version: &[u8]) -> Vec<u8> {
+    let mut edit = Edit::of(OPENSSL3);
+    let index = edit.encrypted();
+    let inner = edit.safes[index].content.value();
+    // The INTEGER 0 of the version leads the SEQUENCE.
+    assert_eq!(&inner[..3], &[0x02, 0x01, 0x00]);
+    let inner = [version, &inner[3..]].concat();
+    edit.safes[index].content = Any::new(der::Tag::Sequence, inner).unwrap();
+    edit.write(&terminated(SECRET))
+}
+
 // ----- Files that open -----
 
 #[test]
@@ -190,24 +314,55 @@ fn a_file_of_openssl_3_opens_with_its_two_safes_and_its_budget() {
     let opened = result.unwrap();
     assert_eq!(calls, vec![2048]);
     assert_eq!(opened.form, Form::Terminated);
-    // The MAC, one call. The schemes of the safes come with task 11b.
-    assert_eq!(left(&opened), 400_000 - 2048);
+    // The MAC and PBKDF2 of the encrypted safe, one call each.
+    assert_eq!(left(&opened), 400_000 - 2048 - 2048);
     let [Safe::Encrypted(sealed), Safe::Plain(plain)] = opened.safes.as_slice() else {
         panic!("an encrypted safe, then a plain one");
     };
-    assert!(!sealed.value().is_empty() && !plain.is_empty());
+    let Scheme::Pbes2 {
+        prf,
+        cipher,
+        salt,
+        rounds,
+        ..
+    } = &sealed.scheme
+    else {
+        panic!("PBES2");
+    };
+    assert_eq!(
+        (*prf, *cipher, salt.len(), *rounds),
+        (
+            Prf::HmacSha256,
+            Aes::Aes256,
+            16,
+            Rounds(2048.try_into().unwrap())
+        )
+    );
+    assert!(!sealed.ciphertext.is_empty() && !plain.is_empty());
 }
 
 #[test]
-fn a_file_of_openssl_1_1_opens_with_a_mac_of_sha1() {
+fn a_file_of_openssl_1_1_opens_with_a_mac_of_sha1_and_rc2_on_its_certificates() {
     let (result, calls) = opened(OPENSSL11, SECRET);
     let opened = result.unwrap();
     assert_eq!(calls, vec![2048]);
-    assert_eq!(left(&opened), 400_000 - 2048);
-    assert!(matches!(
-        opened.safes.as_slice(),
-        [Safe::Encrypted(_), Safe::Plain(_)]
-    ));
+    // A scheme of PBES1 pays twice, for the key and for the IV.
+    assert_eq!(left(&opened), 400_000 - 2048 - 2 * 2048);
+    let [Safe::Encrypted(sealed), Safe::Plain(_)] = opened.safes.as_slice() else {
+        panic!("an encrypted safe, then a plain one");
+    };
+    let Scheme::Pbes1 {
+        cipher,
+        salt,
+        rounds,
+    } = &sealed.scheme
+    else {
+        panic!("PBES1");
+    };
+    assert_eq!(
+        (*cipher, salt.len(), rounds.as_i32()),
+        (Pbes1Cipher::Rc2_40, 8, 2048)
+    );
 }
 
 #[test]
@@ -240,26 +395,44 @@ fn the_empty_password_opens_in_each_form() {
     let (result, calls) = opened(BARE_EMPTY, "");
     let opened = result.unwrap();
     assert_eq!((opened.form, calls), (Form::Bare, vec![2048, 2048]));
-    assert_eq!(left(&opened), 400_000 - 2 * 2048);
+    assert_eq!(left(&opened), 400_000 - 3 * 2048);
+    // OpenSSL 3 writes AES of PBES2 for the empty password too.
     assert!(matches!(
         opened.safes.as_slice(),
-        [Safe::Encrypted(_), Safe::Plain(_)]
+        [
+            Safe::Encrypted(super::Sealed {
+                scheme: Scheme::Pbes2 {
+                    cipher: Aes::Aes256,
+                    ..
+                },
+                ..
+            }),
+            Safe::Plain(_)
+        ]
     ));
 }
 
 #[test]
 fn a_password_outside_ascii_opens_files_of_pbes1_and_pbes2() {
-    for (name, file) in [
-        ("openssl3-wide", file!("openssl3-wide.p12")),
-        ("openssl3-wide-pbes1", file!("openssl3-wide-pbes1.p12")),
-        ("openssl11-wide", file!("openssl11-wide.p12")),
-        ("openssl11-wide-aes", file!("openssl11-wide-aes.p12")),
+    for (name, file, pbes2) in [
+        ("openssl3-wide", file!("openssl3-wide.p12"), true),
+        (
+            "openssl3-wide-pbes1",
+            file!("openssl3-wide-pbes1.p12"),
+            false,
+        ),
+        ("openssl11-wide", file!("openssl11-wide.p12"), false),
+        ("openssl11-wide-aes", file!("openssl11-wide-aes.p12"), true),
     ] {
         let (result, calls) = opened(file, WIDE);
         let opened = result.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        assert_eq!(calls, vec![2048], "{name}");
+        let Some(Safe::Encrypted(sealed)) = opened.safes.first() else {
+            panic!("{name}: an encrypted safe first");
+        };
         assert_eq!(
-            (calls, opened.form),
-            (vec![2048], Form::Terminated),
+            matches!(sealed.scheme, Scheme::Pbes2 { .. }),
+            pbes2,
             "{name}"
         );
     }
@@ -303,7 +476,7 @@ fn the_mac_takes_both_digests_and_both_forms_of_its_parameters() {
     let (result, calls) = opened(&file, SECRET);
     assert_eq!(
         (result.map(|opened| (opened.form, left(&opened))), calls),
-        (Ok((Form::Terminated, 400_000 - 2048)), vec![2048])
+        (Ok((Form::Terminated, 400_000 - 2048 - 2048)), vec![2048])
     );
     // Parameters that are not NULL.
     let mut edit = Edit::of(OPENSSL3);
@@ -335,7 +508,7 @@ fn a_file_with_four_safes_opens() {
     let (result, calls) = opened(&file, SECRET);
     let opened = result.unwrap();
     assert_eq!((opened.safes.len(), calls), (4, vec![2048]));
-    assert_eq!(left(&opened), 400_000 - 2048);
+    assert_eq!(left(&opened), 400_000 - 3 * 2048);
 }
 
 #[test]
@@ -494,7 +667,7 @@ fn a_mac_past_its_bounds_is_refused_before_its_kdf() {
     let (result, calls) = opened(file!("openssl3-iter-100000.p12"), SECRET);
     assert_eq!(
         (result.map(|opened| left(&opened)), calls),
-        (Ok(400_000 - 100_000), vec![100_000])
+        (Ok(400_000 - 200_000), vec![100_000])
     );
 }
 
@@ -596,6 +769,352 @@ fn a_safe_of_another_type_is_refused() {
             oid: ENVELOPED_DATA
         }
     );
+    // An encrypted safe whose content is not data.
+    let mut edit = Edit::of(OPENSSL3);
+    let index = edit.encrypted();
+    let mut data = edit.safes[index]
+        .content
+        .decode_as::<EncryptedData>()
+        .unwrap();
+    data.enc_content_info.content_type = SIGNED_DATA;
+    edit.safes[index].content = Any::encode_from(&data).unwrap();
+    assert_eq!(
+        refused_before_any_kdf(&edit.write(&terminated(SECRET)), SECRET),
+        Unopened::SafeType { oid: SIGNED_DATA }
+    );
+}
+
+#[test]
+fn a_scheme_outside_the_set_is_refused_before_the_mac() {
+    let salt = [3; 8];
+    for (name, algorithm, oid) in [
+        (
+            "scrypt",
+            pbes2(
+                SCRYPT,
+                &salt,
+                2048,
+                None,
+                HMAC_SHA256,
+                AES_256_CBC,
+                &[7; 16],
+            ),
+            SCRYPT,
+        ),
+        (
+            "AES-192",
+            pbes2(
+                PBKDF2,
+                &salt,
+                2048,
+                None,
+                HMAC_SHA256,
+                AES_192_CBC,
+                &[7; 16],
+            ),
+            AES_192_CBC,
+        ),
+        (
+            "SHA-512",
+            pbes2(
+                PBKDF2,
+                &salt,
+                2048,
+                None,
+                HMAC_SHA512,
+                AES_256_CBC,
+                &[7; 16],
+            ),
+            HMAC_SHA512,
+        ),
+        // `pkcs5` with its feature `3des`, which the build leaves off, slices the IV of Triple DES
+        // without a check of its length, so a short IV there would panic. The reader refuses the
+        // cipher before `pkcs5` reads it.
+        (
+            "Triple DES of PBES2",
+            pbes2(
+                PBKDF2,
+                &salt,
+                2048,
+                None,
+                HMAC_SHA256,
+                DES_EDE3_CBC,
+                &[7; 3],
+            ),
+            DES_EDE3_CBC,
+        ),
+        (
+            "RC4",
+            pbes1(PBE_SHA1_RC4_128, &salt, 2048),
+            PBE_SHA1_RC4_128,
+        ),
+    ] {
+        let file = Edit::of(OPENSSL3)
+            .with_scheme(algorithm)
+            .write(&terminated(SECRET));
+        assert_eq!(
+            refused_before_any_kdf(&file, SECRET),
+            Unopened::Scheme { oid },
+            "{name}"
+        );
+    }
+    let algorithm = pbes2(
+        PBKDF2,
+        &salt,
+        2048,
+        Some(16),
+        HMAC_SHA256,
+        AES_256_CBC,
+        &[7; 16],
+    );
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(algorithm)
+        .write(&terminated(SECRET));
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::KeyLength {
+            length: 16,
+            takes: 32
+        }
+    );
+    let algorithm = pbes2(
+        PBKDF2,
+        &salt,
+        2048,
+        None,
+        HMAC_SHA256,
+        AES_256_CBC,
+        &[7; 15],
+    );
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(algorithm)
+        .write(&terminated(SECRET));
+    assert!(matches!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::Unreadable { .. }
+    ));
+}
+
+#[test]
+fn a_prf_outside_the_set_or_with_no_parameters_is_a_scheme_outside_the_set() {
+    let salt = OctetString::new([3; 8]).unwrap().to_der().unwrap();
+    let count = 2048u32.to_der().unwrap();
+    let prf = |oid, parameters| {
+        AlgorithmIdentifierOwned { oid, parameters }
+            .to_der()
+            .unwrap()
+    };
+    for (name, fields, oid) in [
+        (
+            "HMAC-MD5",
+            [
+                salt.clone(),
+                count.clone(),
+                prf(HMAC_MD5, Some(Any::null())),
+            ]
+            .concat(),
+            HMAC_MD5,
+        ),
+        (
+            "HMAC-SHA-256 with no parameters",
+            [salt.clone(), count.clone(), prf(HMAC_SHA256, None)].concat(),
+            HMAC_SHA256,
+        ),
+        (
+            "HMAC-SHA-256 with an OID as parameters",
+            [salt.clone(), count.clone(), prf(HMAC_SHA256, any(&SHA1))].concat(),
+            HMAC_SHA256,
+        ),
+    ] {
+        let file = Edit::of(OPENSSL3)
+            .with_scheme(pbes2_by_hand(&fields))
+            .write(&terminated(SECRET));
+        assert_eq!(
+            refused_before_any_kdf(&file, SECRET),
+            Unopened::Scheme { oid },
+            "{name}"
+        );
+    }
+    // The control: no PRF at all is HMAC-SHA-1, its DEFAULT.
+    let fields = [salt, count].concat();
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(pbes2_by_hand(&fields))
+        .write(&terminated(SECRET));
+    let (result, calls) = opened(&file, SECRET);
+    let opened = result.unwrap();
+    assert_eq!(calls, vec![2048]);
+    let Some(Safe::Encrypted(sealed)) = opened.safes.first() else {
+        panic!("an encrypted safe first");
+    };
+    assert!(matches!(
+        sealed.scheme,
+        Scheme::Pbes2 {
+            prf: Prf::HmacSha1,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_count_past_32_bits_in_a_safe_is_refused_by_its_rule() {
+    let salt = OctetString::new([3; 8]).unwrap().to_der().unwrap();
+    // PBKDF2 holds its count in a `u32` in `pkcs5`: 2^32 is 02 05 01 00 00 00 00.
+    let fields = [salt.clone(), vec![0x02, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00]].concat();
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(pbes2_by_hand(&fields))
+        .write(&terminated(SECRET));
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::Iterations {
+            iterations: 4_294_967_296,
+            bound: 100_000
+        }
+    );
+    // PBES1 holds it in an `i32` in `pkcs12`: 2^31 is 02 05 00 80 00 00 00.
+    let parameters = tlv(
+        0x30,
+        &[salt, vec![0x02, 0x05, 0x00, 0x80, 0x00, 0x00, 0x00]].concat(),
+    );
+    let algorithm = AlgorithmIdentifierOwned {
+        oid: PBE_SHA1_3DES,
+        parameters: Some(Any::from_der(&parameters).unwrap()),
+    };
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(algorithm)
+        .write(&terminated(SECRET));
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::Iterations {
+            iterations: 2_147_483_648,
+            bound: 100_000
+        }
+    );
+}
+
+#[test]
+fn an_encrypted_safe_of_a_version_but_0_is_refused() {
+    for version in [
+        &[0x02, 0x01, 0x01][..],
+        &[0x02, 0x01, 0x02],
+        &[0x02, 0x02, 0x00, 0xFF],
+    ] {
+        let file = with_safe_version(version);
+        assert!(
+            matches!(
+                refused_before_any_kdf(&file, SECRET),
+                Unopened::Unreadable { .. }
+            ),
+            "{version:02x?}"
+        );
+    }
+    // The control: the same file with the version 0 written the same way opens.
+    let file = with_safe_version(&[0x02, 0x01, 0x00]);
+    assert_eq!(opened(&file, SECRET).1, vec![2048]);
+    assert!(opened(&file, SECRET).0.is_ok());
+}
+
+#[test]
+fn a_safe_past_the_bounds_of_its_kdf_is_refused_before_the_mac() {
+    for (name, algorithm, refusal) in [
+        (
+            "PBES2 salt",
+            aes(&[3; 65], 2048),
+            Unopened::Salt { length: 65 },
+        ),
+        (
+            "PBES2 iterations",
+            aes(&[3; 8], 100_001),
+            Unopened::Iterations {
+                iterations: 100_001,
+                bound: 100_000,
+            },
+        ),
+        (
+            "PBES1 salt",
+            pbes1(PBE_SHA1_3DES, &[3; 65], 2048),
+            Unopened::Salt { length: 65 },
+        ),
+        (
+            "PBES1 iterations",
+            pbes1(PBE_SHA1_3DES, &[3; 8], 0),
+            Unopened::Iterations {
+                iterations: 0,
+                bound: 100_000,
+            },
+        ),
+    ] {
+        let file = Edit::of(OPENSSL3)
+            .with_scheme(algorithm)
+            .write(&terminated(SECRET));
+        assert_eq!(refused_before_any_kdf(&file, SECRET), refusal, "{name}");
+    }
+    // The control at the bounds: the scheme passes, and the MAC of the new content opens.
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(aes(&[3; 64], 100_000))
+        .write(&terminated(SECRET));
+    let (result, calls) = opened(&file, SECRET);
+    let at_bounds = result.unwrap();
+    assert_eq!(
+        (left(&at_bounds), calls),
+        (400_000 - 2048 - 100_000, vec![2048])
+    );
+    let Some(Safe::Encrypted(sealed)) = at_bounds.safes.first() else {
+        panic!("an encrypted safe first");
+    };
+    let Scheme::Pbes2 {
+        salt, rounds, iv, ..
+    } = &sealed.scheme
+    else {
+        panic!("PBES2");
+    };
+    assert_eq!(
+        (*salt, rounds.as_i32(), *iv),
+        (&[3; 64][..], 100_000, &[7; 16])
+    );
+    let file = Edit::of(OPENSSL3)
+        .with_scheme(pbes1(PBE_SHA1_3DES, &[3; 64], 100_000))
+        .write(&terminated(SECRET));
+    let (result, _) = opened(&file, SECRET);
+    assert_eq!(
+        result.map(|opened| left(&opened)),
+        Ok(400_000 - 2048 - 200_000)
+    );
+}
+
+#[test]
+fn the_kdfs_of_the_safes_are_charged_before_the_mac_runs() {
+    let iter_8 = file!("openssl3-iter-8.p12");
+    // The MAC takes 8 and leaves 4, and the safe asks for 8: refused, and the MAC never ran.
+    let (result, calls) = opened_within(
+        iter_8,
+        SECRET,
+        Bounds {
+            iterations: 16,
+            budget: 12,
+        },
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        Unopened::OverBudget {
+            asked: 8,
+            left: 4,
+            budget: 12
+        }
+    );
+    assert_eq!(calls, Vec::<u32>::new());
+    // The control: two more iterations of budget than the two calls take.
+    let (result, calls) = opened_within(
+        iter_8,
+        SECRET,
+        Bounds {
+            iterations: 16,
+            budget: 18,
+        },
+    );
+    assert_eq!(
+        (result.map(|opened| left(&opened)), calls),
+        (Ok(2), vec![8])
+    );
 }
 
 #[test]
@@ -612,7 +1131,7 @@ fn the_bounds_of_a_fuzz_build_hold() {
     let (result, calls) = opened_within(file!("openssl3-iter-8.p12"), SECRET, Bounds::FUZZ);
     assert_eq!(
         (result.map(|opened| left(&opened)), calls),
-        (Ok(64 - 8), vec![8])
+        (Ok(64 - 16), vec![8])
     );
 }
 
@@ -673,10 +1192,8 @@ fn a_changed_byte_is_refused() {
     let Some(Safe::Encrypted(sealed)) = result.unwrap().safes.into_iter().next() else {
         panic!("an encrypted safe first");
     };
-    // A byte near the end of the encrypted safe, which is its ciphertext, from the slice that the
-    // preflight took of it.
-    let at =
-        sealed.value().as_ptr() as usize - OPENSSL3.as_ptr() as usize + sealed.value().len() - 5;
+    // The place of the ciphertext in the file, from the slice that the preflight took of it.
+    let at = sealed.ciphertext.as_ptr() as usize - OPENSSL3.as_ptr() as usize + 5;
     let mut file = OPENSSL3.to_vec();
     file[at] ^= 0x01;
     let (result, calls) = opened(&file, SECRET);
@@ -700,13 +1217,13 @@ fn a_changed_byte_is_refused() {
 
 #[test]
 fn the_second_try_of_the_empty_password_stops_where_the_budget_ends() {
-    // The first try takes 2048, so the bare try needs 2048 more.
+    // The MAC and the safe take 2 × 2048, so the bare try needs 2048 more.
     let (result, calls) = opened_within(
         BARE_EMPTY,
         "",
         Bounds {
             iterations: 2048,
-            budget: 2 * 2048 - 1,
+            budget: 3 * 2048 - 1,
         },
     );
     assert_eq!(
@@ -714,7 +1231,7 @@ fn the_second_try_of_the_empty_password_stops_where_the_budget_ends() {
         Unopened::OverBudget {
             asked: 2048,
             left: 2047,
-            budget: 2 * 2048 - 1
+            budget: 3 * 2048 - 1
         }
     );
     assert_eq!(calls, vec![2048], "the bare try never ran");
@@ -723,7 +1240,7 @@ fn the_second_try_of_the_empty_password_stops_where_the_budget_ends() {
         "",
         Bounds {
             iterations: 2048,
-            budget: 2 * 2048,
+            budget: 3 * 2048,
         },
     );
     assert_eq!(
@@ -813,6 +1330,31 @@ fn every_refusal(password: &str) -> Vec<Unopened> {
         budget: 2047,
     };
     refusals.push(opened_within(OPENSSL3, password, tight).0.unwrap_err());
+    for algorithm in [
+        pbes2(
+            SCRYPT,
+            &[3; 8],
+            2048,
+            None,
+            HMAC_SHA256,
+            AES_256_CBC,
+            &[7; 16],
+        ),
+        pbes2(
+            PBKDF2,
+            &[3; 8],
+            2048,
+            Some(16),
+            HMAC_SHA256,
+            AES_256_CBC,
+            &[7; 16],
+        ),
+    ] {
+        let file = Edit::of(OPENSSL3)
+            .with_scheme(algorithm)
+            .write(&terminated(SECRET));
+        refusals.push(opened(&file, password).0.unwrap_err());
+    }
     refusals
 }
 
@@ -832,11 +1374,13 @@ fn kind(refusal: &Unopened) -> usize {
         Unopened::NoSafe => 11,
         Unopened::TooManySafes { .. } => 12,
         Unopened::SafeType { .. } => 13,
+        Unopened::Scheme { .. } => 14,
+        Unopened::KeyLength { .. } => 15,
     }
 }
 
 /// The count of the kinds of `Unopened`.
-const KINDS: usize = 14;
+const KINDS: usize = 16;
 
 #[test]
 fn no_refusal_holds_the_password_and_no_debug_holds_a_safe() {
