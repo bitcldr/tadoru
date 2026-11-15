@@ -24,13 +24,17 @@ use std::sync::{Arc, Mutex};
 use arc_swap::ArcSwap;
 use config::Snapshot;
 use pipeline::DnsService;
+use tadoru_core::Transport;
 use tokio::task::JoinHandle;
 
 use crate::certificates;
 
 mod device;
+mod dns_leases;
 mod help;
 mod watch;
+
+use dns_leases::{DnsLeases, Hold, Lease, Leased};
 
 pub(crate) use watch::watch_certificates;
 
@@ -415,6 +419,9 @@ struct Running {
     /// because a handle keeps its socket open: the task that serves holds the strong one, so the
     /// sockets close when it ends, however it ends.
     handles: Handles,
+    /// The ids of the leases of its tasks in the list of DNS listeners, which a revision that
+    /// drops it withdraws before it aborts them. Empty for a listener that holds none.
+    leases: Vec<u64>,
 }
 
 /// The handles on the sockets of one running listener (`11-console-parity/06-transport-settings.md`).
@@ -636,6 +643,9 @@ pub struct Listeners {
     /// here, and the kernel holds its first clients meanwhile. Behind an `Arc`, so a door holds
     /// the read lock of the channel for the copy of a pointer alone.
     api: tokio::sync::watch::Sender<Option<Arc<api::ApiState>>>,
+    /// The DNS listeners that serve now, for the rule of the target of the DNS client
+    /// (`11-console-parity/03-dns-client.md`). Each task that serves DNS holds its lease.
+    dns: Arc<DnsLeases>,
 }
 
 impl Listeners {
@@ -673,6 +683,7 @@ impl Listeners {
                 stopped,
                 serves: Arc::default(),
                 api: tokio::sync::watch::Sender::new(None),
+                dns: DnsLeases::new(),
             }),
             stopping,
         )
@@ -1043,14 +1054,26 @@ impl Listeners {
             let handles = Handles::of(&prepared.sockets);
             let device = prepared.device;
             let mut udp_workers = None;
+            // The leases of the tasks of this address in the list of DNS listeners, each made once
+            // its socket is bound and just before its task starts.
+            let mut leases = Vec::new();
+            let mut lease = |transport| {
+                let lease = self.dns_lease(address, transport, device.as_ref());
+                leases.extend(lease.as_ref().map(Lease::id));
+                lease
+            };
             let tasks = match prepared.sockets {
                 Sockets::Plain { udp, tcp, workers } => {
                     udp_workers = Some(workers);
                     tracing::info!(%address, transport = "UDP", "listening");
                     tracing::info!(%address, transport = "TCP", "listening");
+                    // Each hold owns the lease and strong handles of its sockets before the task
+                    // starts, so a lease goes before the last handle closes, however it ends.
+                    let udp_hold = Hold::new(lease(Transport::Udp), udp.handles().to_vec());
+                    let tcp_hold = Hold::new(lease(Transport::Tcp), tcp.handle().clone());
                     vec![
-                        self.spawn_udp(address, udp, service.clone()),
-                        self.spawn_tcp(address, tcp, service.clone()),
+                        self.spawn_udp(address, udp, service.clone(), udp_hold),
+                        self.spawn_tcp(address, tcp, service.clone(), tcp_hold),
                     ]
                 }
                 Sockets::Tls(tcp) => {
@@ -1062,7 +1085,8 @@ impl Listeners {
                         continue;
                     };
                     tracing::info!(%address, transport = "TLS", "listening");
-                    vec![self.spawn_tls(address, tcp, lives.dot, service.clone())]
+                    let hold = Hold::new(lease(Transport::Tls), tcp.handle().clone());
+                    vec![self.spawn_tls(address, tcp, lives.dot, service.clone(), hold)]
                 }
                 Sockets::Https(tcp) => {
                     // The same reason as TLS: `https_listen` needs both files.
@@ -1071,7 +1095,8 @@ impl Listeners {
                         continue;
                     };
                     tracing::info!(%address, transport = "HTTPS", "listening");
-                    vec![self.spawn_https(address, tcp, lives.doh, service.clone())]
+                    let hold = Hold::new(lease(Transport::Https), tcp.handle().clone());
+                    vec![self.spawn_https(address, tcp, lives.doh, service.clone(), hold)]
                 }
                 Sockets::Http(tcp) => {
                     let transport = match holds(snapshot.node.http_listen(), address) {
@@ -1094,8 +1119,18 @@ impl Listeners {
                         Kind::Quic => server::quic::Protocol::Doq,
                         _ => server::quic::Protocol::Http3,
                     };
+                    // DNS over HTTP/3 has no lease: the DNS client has no such transport, and an
+                    // attempt over `https` goes over TCP.
+                    let lease = match protocol {
+                        server::quic::Protocol::Doq => lease(Transport::Quic),
+                        server::quic::Protocol::Http3 => None,
+                    };
+                    // Built before the start of the endpoint, which drops the socket where it
+                    // fails, so the lease still goes before the last handle closes (review
+                    // CT-K-001).
+                    let hold = Hold::new(lease, udp.handle().clone());
                     let Some((task, endpoint)) =
-                        self.spawn_quic(address, udp, protocol, tuning, service.clone())
+                        self.spawn_quic(address, udp, protocol, tuning, service.clone(), hold)
                     else {
                         continue;
                     };
@@ -1108,6 +1143,7 @@ impl Listeners {
                             udp_workers: None,
                             device,
                             handles,
+                            leases,
                         },
                     );
                     continue;
@@ -1129,6 +1165,7 @@ impl Listeners {
                             udp_workers: None,
                             device,
                             handles,
+                            leases: Vec::new(),
                         },
                     );
                     continue;
@@ -1143,6 +1180,7 @@ impl Listeners {
                     udp_workers,
                     device,
                     handles,
+                    leases,
                 },
             );
         }
@@ -1170,9 +1208,17 @@ impl Listeners {
             .collect();
         for key in gone {
             if let Some(Running {
-                tasks, quic, stop, ..
+                tasks,
+                quic,
+                stop,
+                leases,
+                ..
             }) = running.remove(&key)
             {
+                // Out of the list of DNS listeners before any socket of it starts to close.
+                for id in leases {
+                    self.dns.withdraw(id);
+                }
                 if let Some((endpoint, protocol)) = quic {
                     self.forget_endpoint(&endpoint);
                     endpoint.close(protocol.no_error(), b"");
@@ -1410,6 +1456,35 @@ impl Listeners {
     /// Whether a certificate serves now, which this set keeps current.
     pub fn certificate_serves(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.serves)
+    }
+
+    /// A reader of the DNS listeners that serve now, which the rule of the target of the DNS
+    /// client reads before each socket of a query opens (`11-console-parity/03-dns-client.md`,
+    /// step 4 of "The rule of the target").
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the task of the DNS client reads it in task 14c")
+    )]
+    pub(crate) fn dns_listeners(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Arc<[tadoru_core::destination::DnsListener]>> {
+        self.dns.subscribe()
+    }
+
+    /// The lease of a task that serves `transport` at `address`, or none for a listener bound to a
+    /// device, `lo` included. With `SO_BINDTODEVICE`, a socket takes only the packets of its device,
+    /// and another process can bind the same port on another device. The rule cannot tell which
+    /// device a query to loopback reaches, so no listener with a device opens the exception.
+    fn dns_lease(
+        &self,
+        address: SocketAddr,
+        transport: Transport,
+        device: Option<&tadoru_core::Device>,
+    ) -> Option<Lease> {
+        device.is_none().then(|| {
+            self.dns
+                .lease(tadoru_core::destination::DnsListener { address, transport })
+        })
     }
 
     /// How many addresses are being served, for the startup log and a test.
@@ -1818,11 +1893,18 @@ impl Listeners {
         address: SocketAddr,
         bound: server::udp::Bound,
         service: DnsService,
+        hold: Hold<Vec<server::handle::Udp>>,
     ) -> JoinHandle<()> {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
+        // Built before the spawn, so an abort before the first poll still withdraws the lease
+        // before the last handle of a socket closes.
+        let leased = Leased::new(
+            hold,
+            server::udp::serve_bound(bound, service, max_udp_payload),
+        );
         self.runtime.spawn(async move {
-            let outcome = server::udp::serve_bound(bound, service, max_udp_payload).await;
+            let outcome = leased.await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the UDP listener on {address} stopped"),
                 Err(error) => format!("the UDP listener on {address} failed: {error}"),
@@ -1835,12 +1917,17 @@ impl Listeners {
         address: SocketAddr,
         bound: server::tcp::Bound,
         service: DnsService,
+        hold: Hold<server::handle::Tcp>,
     ) -> JoinHandle<()> {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
         let waits = Arc::clone(&self.waits);
+        let leased = Leased::new(
+            hold,
+            server::tcp::serve_bound(bound, service, max_udp_payload, waits),
+        );
         self.runtime.spawn(async move {
-            let outcome = server::tcp::serve_bound(bound, service, max_udp_payload, waits).await;
+            let outcome = leased.await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TCP listener on {address} stopped"),
                 Err(error) => format!("the TCP listener on {address} failed: {error}"),
@@ -1854,21 +1941,23 @@ impl Listeners {
         bound: server::tcp::Bound,
         certificate: server::tls::Live,
         service: DnsService,
+        hold: Hold<server::handle::Tcp>,
     ) -> JoinHandle<()> {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
         let http = Arc::clone(&self.http);
         let challenges = Arc::clone(&self.challenges);
+        let serving = server::https::serve_bound(
+            bound,
+            certificate,
+            challenges,
+            http,
+            service,
+            max_udp_payload,
+        );
+        let leased = Leased::new(hold, serving);
         self.runtime.spawn(async move {
-            let outcome = server::https::serve_bound(
-                bound,
-                certificate,
-                challenges,
-                http,
-                service,
-                max_udp_payload,
-            )
-            .await;
+            let outcome = leased.await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the HTTPS listener on {address} stopped"),
                 Err(error) => format!("the HTTPS listener on {address} failed: {error}"),
@@ -1925,6 +2014,7 @@ impl Listeners {
         protocol: server::quic::Protocol,
         tuning: server::quic::Tuning,
         service: DnsService,
+        hold: Hold<server::handle::Udp>,
     ) -> Option<(JoinHandle<()>, server::quic::Listening)> {
         let mut slots = self.slots();
         let served = &mut slots.served;
@@ -1932,9 +2022,6 @@ impl Listeners {
             tracing::error!(%address, "no certificate for a QUIC listener");
             return None;
         };
-        // The strong handle of the socket, which the accept task below holds, as the workers and
-        // the accept loops of the other listeners hold theirs.
-        let handle = bound.handle().clone();
         // quinn starts the task that drives the socket, so this runs inside the runtime.
         let entered = self.runtime.enter();
         let crypto = served.quic.as_ref().map(|quic| quic.of(protocol));
@@ -1955,8 +2042,11 @@ impl Listeners {
         let max_udp_payload = self.max_udp_payload;
         let http = Arc::clone(&self.http);
         let serving = service.clone();
-        let task = self.runtime.spawn(async move {
-            let _handle = handle;
+        // The future is built before the spawn, with the hold that the caller made before the start
+        // of the endpoint, so the lease goes before the strong handle of the socket closes, an
+        // abort before the first poll included. quinn's endpoint holds the socket too, until the
+        // endpoint closes.
+        let accepts = async move {
             match protocol {
                 server::quic::Protocol::Doq => {
                     server::quic::accept(
@@ -1994,6 +2084,10 @@ impl Listeners {
                     .await;
                 }
             }
+        };
+        let leased = Leased::new(hold, accepts);
+        let task = self.runtime.spawn(async move {
+            leased.await;
             let _ = stopped.send(format!(
                 "the {} listener on {address} stopped",
                 protocol.label()
@@ -2008,21 +2102,23 @@ impl Listeners {
         bound: server::tcp::Bound,
         certificate: server::tls::Live,
         service: DnsService,
+        hold: Hold<server::handle::Tcp>,
     ) -> JoinHandle<()> {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
         let challenges = Arc::clone(&self.challenges);
         let waits = Arc::clone(&self.waits);
+        let serving = server::tls::serve_bound(
+            bound,
+            certificate,
+            challenges,
+            service,
+            max_udp_payload,
+            waits,
+        );
+        let leased = Leased::new(hold, serving);
         self.runtime.spawn(async move {
-            let outcome = server::tls::serve_bound(
-                bound,
-                certificate,
-                challenges,
-                service,
-                max_udp_payload,
-                waits,
-            )
-            .await;
+            let outcome = leased.await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TLS listener on {address} stopped"),
                 Err(error) => format!("the TLS listener on {address} failed: {error}"),
