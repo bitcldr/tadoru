@@ -1648,6 +1648,9 @@ A task that needs an ADR says so.
 
 ## Testing
 
+Log capture keeps a second dispatcher alive, so a parallel test cannot cache a debug line as unwanted.
+A regression first reaches one callsite on a thread without a subscriber, then requires the capture to hear its own event.
+
 - **A stranger gets nothing.** With no rule, `dig @127.0.0.1 -p 5300 example.com ixfr=1 +tcp` gets
   REFUSED with code 18 and no record, and so does the same query with `+notcp`.
 - **One change, one difference.** A dynamic zone at serial 41 takes one update to 42.

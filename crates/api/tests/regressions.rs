@@ -535,16 +535,57 @@ fn a_body_of_no_settings_is_refused() {
     }
 }
 
-/// Every file under `regressions/settings_body/` holds the rules of the target. The target has
-/// found no crash, so the directory holds no input, and this says so rather than passing on
-/// nothing. When the first crash file arrives with its named test, replace the first assertion
-/// with the one of the other crates: at least one input.
+/// A reserved raw-value tag can fail while its JSON value is deserialized. The route answers
+/// with a data refusal, even where the rest of the body also holds a syntax error.
+#[test]
+fn a_raw_value_data_error_is_a_422() {
+    let bytes = include_bytes!(
+        "../fuzz/regressions/settings_body/crash-305854ca0cf8b061161913a5cb66b9f907a3abe1"
+    );
+    let input = settings_body::decode(bytes).expect("the recorded input");
+    let problem = settings_body::check(&input).expect_err("a data error");
+    assert_eq!(problem.status, 422);
+    assert_eq!(problem.kind, "/problems/unreadable-body");
+}
+
+/// A raw-value tag whose string cannot hold a JSON value is a data refusal too. The error
+/// occurs inside the tagged string, rather than at its place in the outer body.
+#[test]
+fn an_invalid_value_inside_a_raw_value_tag_is_a_422() {
+    let bytes = include_bytes!(
+        "../fuzz/regressions/settings_body/crash-f8a12bab23375c5f51c13fecf47d0506c5f31fda"
+    );
+    let input = settings_body::decode(bytes).expect("the recorded input");
+    let problem = settings_body::check(&input).expect_err("a data error");
+    assert_eq!(problem.status, 422);
+    assert_eq!(problem.kind, "/problems/unreadable-body");
+}
+
+/// The reserved tag is read as a raw JSON value. A null value names no settings. The content
+/// type is still read before the body, so the same body sent as text is a 415.
+#[test]
+fn a_raw_value_tag_keeps_the_body_and_content_type_refusals() {
+    for (body, status) in [
+        (r#"{"$serde_json::private::RawValue":{}}"#, 422),
+        (r#"{"$serde_json::private::RawValue":"null"}"#, 400),
+    ] {
+        for (choice, wanted) in [(SERVER, status), (TEXT_PLAIN, 415)] {
+            let input = settings_body::decode(&[[choice].as_slice(), body.as_bytes()].concat())
+                .expect("an input");
+            let problem = settings_body::check(&input).expect_err("refused");
+            assert_eq!(problem.status, wanted, "{body}");
+        }
+    }
+}
+
+/// Every recorded crash holds the rules of the target, so a fixed model failure stays fixed
+/// between fuzz runs. The directory must hold at least one input.
 #[test]
 fn every_regression_holds() {
     let dir = fuzz_dir("regressions");
     assert!(
-        inputs(&dir).is_empty(),
-        "flip this assertion with the first crash file"
+        !inputs(&dir).is_empty(),
+        "the regression directory must hold an input"
     );
     for (name, bytes) in inputs(&dir) {
         if let Some(input) = settings_body::decode(&bytes) {
