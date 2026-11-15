@@ -154,7 +154,7 @@ jobs:
               setting_write blocking_read clients_read
           - crate: api
             targets: >-
-              settings_body dns_client_reply
+              settings_body dns_client_reply secret_body
     steps:
       - uses: actions/checkout@v5
 

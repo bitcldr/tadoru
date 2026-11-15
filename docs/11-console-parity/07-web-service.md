@@ -1018,6 +1018,22 @@ brackets.
       - a `DELETE` of a secret that is not set: 200 and `reload: none`
       - an operator reads the list and cannot write. A viewer reads nothing
       - a session write with no forgery token is refused, and a `GET` needs none [about 400]
+
+      It lands in four parts, as one stack (decisions 618 and 623):
+- [x] 8a. `api`: the reader of the body of a write, a visitor of a map alone, and the fuzz target
+      `secret_body` with its oracle, its seeds and its lines of CI. No route reads it yet. Tests:
+      the seeds, the oracle and the replay of the regressions. [about 150]
+- [ ] 8b. `api`: the channel to the secret task, `SecretControl` with its one permit, the asks and
+      the answers in words, and the schemas of the answers, dormant until 8c. [about 250]
+- [ ] 8c. `api`: the three routes, their problems and their rows of the guard, dormant until 8d:
+      the binary passes no channel, so the three answer 503 `unavailable`. `manual/api.md` and
+      `manual/accounts.md`. Tests: the grammar of a body apart from the redaction, the marker at
+      `trace` over a real connection, the roles, the forgery token and the checks of each handler
+      with no guard, and each answer of a scripted task. [about 550]
+- [ ] 8d. `tadoru`: the task that hands the asks of the routes to the secret task, with its stop
+      and its log line with the actor, and the wiring of the start. `manual/troubleshooting.md`.
+      Tests: each answer of the real task, a held write past the wait of its route, a client that
+      goes away, and the stop with a held write. [about 300]
 - [ ] 9. `api` and `tadoru`: the grant of the socket for the three routes, and `tadoru secret set`,
       `clear` and `list` over the socket. `manual/cli.md`. Tests:
       - the socket writes and reads, and a bearer token or a cookie on the socket decides instead of

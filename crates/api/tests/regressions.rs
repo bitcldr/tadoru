@@ -559,3 +559,7 @@ fn every_regression_holds() {
 /// own, as `crates/outbound/tests/regressions.rs` keeps its second target.
 #[path = "regressions/dns_client_reply.rs"]
 mod dns_client_reply;
+
+/// The seeds, the replay and the oracle of the fuzz target `secret_body`, in a file of their own.
+#[path = "regressions/secret_body.rs"]
+mod secret_body;
