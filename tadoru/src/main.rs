@@ -16,6 +16,7 @@ mod clock;
 mod commit;
 mod designation;
 mod dns01_wait;
+mod dns_client_route;
 mod expiry_sweep;
 mod learned;
 mod listeners;

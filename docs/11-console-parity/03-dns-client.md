@@ -867,6 +867,15 @@ never used twice. So no publish brings back a descriptor that the end of its tas
 socket that the preflight bound and no commit served has no lease. `Listeners::dns_listeners`
 gives the reader of the list.
 
+**As built in task 14b.** The task hands back an `Unconverted` built from the `ClientReply` of
+`ask`, in `tadoru/src/dns_client_route.rs`. The server is the pinned address and port, with the
+name of the certificate and the path of DoH. Each attempt keeps its transport, the word of its
+outcome, its problem whole, its times in microseconds, the size of an answer, the status and the
+type of an `http` reply, the dropped datagrams of UDP, and the `Age` of DoH. An answered DoH attempt
+shows the status 200 and no `content_type`, because the attempt does not keep the header of an
+answer. The message is the octets of the last attempt that answered. Otherwise the outcome of the
+query is that of its attempts.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1420,7 +1429,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a query that panics answers `503`, and the next query runs
       - [x] 14a. `tadoru`: the leases of the DNS listeners and the list that the rule reads, with
             the end of a task at a return, a panic and an abort, UDP and TCP apart (review CT-P-002)
-      - [ ] 14b. `tadoru`: the shape of the answer from what the attempts of `ask` gave: the
+      - [x] 14b. `tadoru`: the shape of the answer from what the attempts of `ask` gave: the
             server, each attempt and the outcome of the query, with no task yet
       - [ ] 14c. `tadoru`: the task, with the rule, the acceptance, the network part in a task of
             its own, the cleanup that keeps the permit until the sockets close, the drain warning
