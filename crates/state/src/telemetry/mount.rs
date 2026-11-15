@@ -19,7 +19,7 @@ mod memory;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use memory::fake::AfterMake;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use memory::{Figures, fake};
+pub(crate) use memory::{Entry, Figures, credit, fake, untrusted};
 
 /// Where a start asks the store to run, read from the running revision (`node.toml` and the
 /// retention of `server.toml`), with the two roots.

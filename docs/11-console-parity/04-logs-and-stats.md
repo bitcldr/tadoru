@@ -989,6 +989,15 @@ As built (task 15a1, plan pass SS-P, reviews SS-C and SS-A, Zeus decisions 617, 
   must be a tmpfs itself. So a bind of the state root, or of a disk directory, is refused. A bind
   from the same tmpfs is taken: it is memory, on the same room.
 
+As built (task 15a2):
+
+- The path to the runtime root is trusted where root or the user of the server owns each
+  directory of it, and no group or other user can write one that is not sticky. So only those two
+  can swap the directory of the store.
+- A file of the store counts as room only where it is a regular file of the user of the server,
+  with one name, on the device of its directory. Anything else refuses, rather than read as
+  missing. So a restart on a mount sized just past the room keeps telemetry on.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1552,7 +1561,7 @@ top. The estimate of each is in brackets.
       - memory mode whose counts of `stats_retention_days` do not fit the room: `Unfit` (review
         SP-A-001)
       - a directory replaced right after the make: refused, and kept (review SS-C-003) [about 650]
-- [ ] 15a2. `state`: the trusted path and the store that the mount holds, 2 of 5. Tests: a path
+- [x] 15a2. `state`: the trusted path and the store that the mount holds, 2 of 5. Tests: a path
       that another user can change, a file of the store with a second name, a link or no regular
       file, and a store that fills and a restart on the same mount: it settles (review LG-A-003)
       [about 150]
