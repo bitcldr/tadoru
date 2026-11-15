@@ -13,8 +13,17 @@
 //! that its publisher keeps it, or that its license lets a server read it. So the comment above
 //! each entry records the evidence, and the review of a change to the table reads it
 //! (`docs/11-console-parity/02-allow-and-block-lists.md`, "The catalog").
+//!
+//! Beside it, [`FORWARDERS`] is the table of public forwarders that the console offers in "Add a
+//! public forwarder", with its own rules (`forwarders.rs`).
 
 use blocklist::{Action, Format};
+
+mod forwarders;
+
+pub use forwarders::{
+    FORWARDERS, Filter, ForwarderProfile, MAX_PROFILES, Stated, TransportEntries,
+};
 
 /// The most entries the table may hold. The console shows them all in one picker.
 pub const MAX_LISTS: usize = 40;

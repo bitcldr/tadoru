@@ -970,7 +970,7 @@ profile, not an operator. Each `ForwarderProfile` holds:
 | ------------ | --------------------------------------------------------------------------- |
 | `id`         | A name of the profile, unique in the table, such as `quad9-secure`          |
 | `operator`   | Who runs it                                                                 |
-| `service`    | The name of the service, as its operator writes it                          |
+| `service`    | The name of the service, from its operator's page: its label, after the heading of the product where the page puts the label under one, as in `1.1.1.1 for Families, Block malware` |
 | `filters`    | What it refuses to answer: a set of `malware`, `adult` and `ads`. Empty is none |
 | `dnssec`     | `yes`, `no` or `unknown`: whether it does DNSSEC validation                 |
 | `ecs`        | `yes`, `no` or `unknown`: whether it sends EDNS Client Subnet onward        |
@@ -1009,6 +1009,36 @@ entry answers, and nothing about its policy.
 - At most 60 profiles, at most 6 transports for each, and at most 4 entries for each transport.
 - Each text field is at most 200 bytes.
 - The response of the route, with every `in_use`, is at most 64 KiB.
+
+#### As built (task 19)
+
+- `config::catalog::FORWARDERS` holds 14 profiles of five operators, read on 2026-11-15: three of
+  Cloudflare, one of Google, three of Quad9, four of DNS4EU, which Whalebone runs, and three of the
+  free resolvers of Control D. Each of the first eleven offers plain DNS, DoT and DoH. No profile
+  lists `tcp://`, because no page that was read names DNS over TCP alone as a transport of the
+  service. `h3://` waits for task 17.
+- The three profiles of Control D list plain entries alone. Its page gives a host name for its
+  encrypted service and no address of it, and an encrypted entry needs its addresses (review
+  FC-A-002). So no profile offers DoQ, and the DoQ line of the example of encrypted forwarders in
+  `manual/configuration.md` is gone: no service of the table publishes the addresses of its DoQ.
+- A transport is a `tadoru_core::Transport`. A plain entry is `udp`, and it falls back to TCP for an
+  answer cut short. `TransportEntries` holds the entries of one transport. When task 21 adds
+  `Transport::Http3`, a profile can list `h3://` entries.
+- Where the pages do not say a value, or two pages of one operator say two things, the profile says
+  `unknown`. Quad9 shows the second case. Its page of addresses says that every address validates
+  DNSSEC, and its FAQ says that two of its three services do. So `quad9-unsecured` says `unknown`.
+- The test holds more than the rules above. Each entry is of the transport that it is listed under,
+  and an encrypted transport lists one entry. No entry reaches the destination of another entry of
+  the table, by the sameness of `in_use`, so a list that is in use names one profile. An id is
+  lower-case letters and digits, with a hyphen only between them. The operator and the service are
+  not empty, and each filter is listed once. The bound of the response waits for the route of task
+  20.
+- The table keeps each entry on one line, with `#[rustfmt::skip]`, so that a reader can hold each
+  entry against its page. Without it, rustfmt puts each address of a plain list on a line of its
+  own, and the table is about twice as long.
+- Two services stay out. The page of the free encrypted service of Mullvad says that it ended on
+  2026-11-02. The page of DoH of OpenDNS refused the read, and its other pages do not say which
+  filters each of its services applies.
 
 #### `in_use`
 
@@ -1620,7 +1650,7 @@ top. The estimate of each is in brackets.
         EN-P-004)
       - a plain answer answers where no tailored one is stored, and a tailored one wins (review
         EN-P-005) [about 400]
-- [ ] 19. `config`: `config::catalog::FORWARDERS` and `ForwarderProfile`, with the evidence of each
+- [x] 19. `config`: `config::catalog::FORWARDERS` and `ForwarderProfile`, with the evidence of each
       profile and the tests of the rules that a test can hold. The manual example of encrypted
       forwarders names a service whose name is a rival product today, and this task replaces it. The
       review reads the evidence. [about 350]
