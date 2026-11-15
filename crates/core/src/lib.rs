@@ -24,6 +24,7 @@ pub mod identity;
 pub mod key;
 pub mod listen_entry;
 pub mod negative;
+pub mod node_secret;
 pub mod prefetch;
 pub mod rates;
 pub mod rebinding;
@@ -69,6 +70,9 @@ pub use identity::{Delegated, Derived, Identity, Observed, PeerAddress};
 pub use key::{CacheKey, Generation, PartRoute, Partition};
 pub use listen_entry::{Device, ListenEntry, ListenEntryProblem, ListenList};
 pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
+pub use node_secret::{
+    BadValue, NodeSecret, Refusal, Reload, ReloadFailure, SecretFault, SecretProblem,
+};
 pub use prefetch::Prefetch;
 pub use rates::RateLimits;
 pub use rebinding::{Reach, Rebinding};
