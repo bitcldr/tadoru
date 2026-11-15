@@ -4803,6 +4803,69 @@ mod tests {
         );
     }
 
+    /// An `h3://` entry is refused in `forwarders` and in the `to` of a `[[forward]]`, so no
+    /// revision holds one before a client of HTTP/3 exists (11.05 task 16). The refusal names its
+    /// place, starts with the scheme and the host, says what to write, and shows no user, password
+    /// or path token. A wrong `h3://` entry gets the refusal of its rule. Break: let
+    /// `Forwarder::parse` take an `h3` entry that reads.
+    #[test]
+    fn an_h3_entry_is_refused_in_both_lists() {
+        let said = |file: &str, setting: &str| {
+            let error = parse(file).expect_err(file);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{error}");
+            error.to_string()
+        };
+        let listed = said(
+            "forwarders = [\"192.0.2.1\", \"h3://dns.example/tok3n (192.0.2.1)\"]\n",
+            "forwarders[1]",
+        );
+        let forward = said(
+            "[[forward]]\nsuffix = \"corp.example\"\n\
+             to = [\"h3://dns.example/tok3n (192.0.2.1)\"]\n",
+            "forward[0].to[0]",
+        );
+        for message in [&listed, &forward] {
+            assert!(
+                message.ends_with(
+                    "h3://dns.example asks over HTTP/3, which this version of Tadoru does not \
+                     send. If the resolver supports HTTP/2, replace the h3:// prefix with https://"
+                ),
+                "{message}"
+            );
+            assert!(!message.contains("tok3n"), "{message}");
+        }
+        let user = said(
+            "forwarders = [\"h3://user:hunter2@dns.example/dns-query (192.0.2.1)\"]\n",
+            "forwarders[0]",
+        );
+        assert!(user.contains("names a port that does not read"), "{user}");
+        assert!(!user.contains("hunter2"), "{user}");
+        let no_path = said(
+            "forwarders = [\"h3://dns.example (192.0.2.1)\"]\n",
+            "forwarders[0]",
+        );
+        assert!(
+            no_path.contains("h3://dns.example has no path"),
+            "{no_path}"
+        );
+        // The control: the `https://` twin is taken, as the entry it names.
+        let twin = parse("forwarders = [\"https://dns.example/tok3n (192.0.2.1)\"]\n")
+            .expect("the https twin");
+        let [tadoru_core::Forwarder::Encrypted(entry)] = twin.forwarders() else {
+            panic!("{:?}", twin.forwarders());
+        };
+        assert_eq!(
+            entry.protocol(),
+            &tadoru_core::Encryption::https("/tok3n").unwrap()
+        );
+        assert_eq!(entry.name().to_string(), "dns.example");
+        assert_eq!(entry.port(), 443);
+        assert_eq!(
+            entry.addresses().listed(),
+            ["192.0.2.1".parse::<std::net::IpAddr>().unwrap()]
+        );
+    }
+
     /// Every plain entry of phase 02 reads as before, and a plain list holds no encrypted entry.
     #[test]
     fn a_plain_list_reads_as_before() {

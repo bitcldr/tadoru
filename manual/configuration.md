@@ -1058,6 +1058,9 @@ encrypted query never goes out in plain text. If every encrypted upstream fails,
 These entries are refused, and the refusal names the entry:
 
 1. A scheme other than `tcp`, `tls`, `https` or `quic`. `tcp://` is plain DNS over TCP, above.
+   An `h3://` entry, DNS over HTTPS on HTTP/3, is refused too, because this version does not send
+   HTTP/3. The server checks it by the rules of an `https` entry first, so a wrong one gets the
+   refusal of its rule. If the resolver supports HTTP/2, write `https://` in place of `h3://`.
 2. A name with no addresses in parentheses after it.
 3. An `https` entry with no path, or a `tls` or `quic` entry with one.
 4. An `https` path with a query in it. A trailing `{?dns}`, the form operators publish, is dropped

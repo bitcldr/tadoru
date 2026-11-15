@@ -1,6 +1,10 @@
 //! One destination of `forwarders` or of the `to` of a `[[forward]]`: a plain resolver, one asked
 //! over plain TCP alone, or one reached over TLS, HTTPS or QUIC.
 //!
+//! The reader knows `h3://` too, DNS over HTTPS on HTTP/3. It reads such an entry by every rule of
+//! an `https://` entry and then refuses it with [`ForwarderError::Http3NotYet`], because no
+//! client of HTTP/3 sends it yet (`11-console-parity/05-resolver-and-forwarders.md`, task 16).
+//!
 //! In `core` because `config` checks a written entry and `resolver::Upstream::of` turns it into
 //! upstreams, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
 //! [`crate::Forwards`] (`08-encrypted-transports/04-encrypted-forwarders.md`).
@@ -293,7 +297,8 @@ pub struct EncryptedForwarder {
 /// `tls://dns.example.net:53 names port 53, which carries plain DNS`. The message of a plain entry
 /// starts with its own words. [`ForwarderError::follows_entry`] says which. A variant named
 /// `Plain...` refuses a plain entry or the address of a `tcp://` one, `TcpNotAnAddress` refuses
-/// the rest of a `tcp://` entry, and the others refuse an encrypted one.
+/// the rest of a `tcp://` entry, `Http3NotYet` refuses an `h3://` entry that reads, and the others
+/// refuse an encrypted one.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ForwarderError {
     /// The entry names no address to connect to.
@@ -343,7 +348,8 @@ pub enum ForwarderError {
          leave the port out to use {1}"
     )]
     PlainPortZero(SocketAddr, u16),
-    /// The scheme is not `tcp`, `tls`, `https` or `quic`.
+    /// The scheme is not `tcp`, `tls`, `https`, `quic` or `h3`. The words name the first four alone,
+    /// because `h3` has a refusal of its own, [`ForwarderError::Http3NotYet`].
     /// The text names no part of it: the text before `://` can hold a user and a password
     /// (review LS1F-002).
     #[error(
@@ -351,6 +357,14 @@ pub enum ForwarderError {
          not encrypted, and tls://, https:// and quic:// are the encrypted forms"
     )]
     BadScheme(Withheld),
+    /// An `h3://` entry, DNS over HTTPS on HTTP/3, that passes every rule of an `https://` entry.
+    /// This version has no client of HTTP/3, so no file and no target of the DNS client holds
+    /// one. The text names no part of the entry, whose path can hold a token.
+    #[error(
+        "asks over HTTP/3, which this version of Tadoru does not send. If the resolver supports \
+         HTTP/2, replace the h3:// prefix with https://"
+    )]
+    Http3NotYet,
     /// The entry has no list of addresses in parentheses.
     #[error(
         "names no addresses. The server never looks a forwarder up, because at a cold start the \
@@ -446,7 +460,8 @@ impl ForwarderError {
             | Self::BadPort(_)
             | Self::ParenthesisInPath(_)
             | Self::BadName(_)
-            | Self::TcpNotAnAddress(_) => true,
+            | Self::TcpNotAnAddress(_)
+            | Self::Http3NotYet => true,
         }
     }
 }
@@ -455,6 +470,10 @@ impl Forwarder {
     /// Read one entry of `forwarders`: a plain address, with a port or without, `tcp://` and such
     /// an address, or an encrypted entry that starts with a scheme,
     /// `scheme://name[:port][/path] (address, address)`.
+    ///
+    /// An `h3://` entry is read by the rules of `https://` and then refused with
+    /// [`ForwarderError::Http3NotYet`], so an entry that breaks a rule gets the refusal of that
+    /// rule first.
     ///
     /// The checks of one entry alone are here: no wildcard, no port zero. The checks that need
     /// the listeners of the revision stay in `config`.
@@ -540,13 +559,52 @@ pub(crate) fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
     }
 }
 
-/// Read an encrypted entry, `scheme://name[:port][/path] (address, address)`. `scheme` and `rest`
-/// are the two sides of `://`.
-fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderError> {
-    // The scheme is refused before the list is read, so its refusal wins over the others.
-    if !matches!(scheme, "tls" | "https" | "quic") {
-        return Err(ForwarderError::BadScheme(scheme.into()));
+/// The scheme of an entry with a list of addresses, as the text before `://` names it, in lower
+/// case alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    Tls,
+    Https,
+    Quic,
+    /// DoH over HTTP/3, read by the rules of [`Scheme::Https`] and refused after them.
+    Http3,
+}
+
+impl Scheme {
+    /// The scheme `text` names, or the refusal of any other text, which it does not show.
+    fn read(text: &str) -> Result<Self, ForwarderError> {
+        match text {
+            "tls" => Ok(Self::Tls),
+            "https" => Ok(Self::Https),
+            "quic" => Ok(Self::Quic),
+            "h3" => Ok(Self::Http3),
+            other => Err(ForwarderError::BadScheme(other.into())),
+        }
     }
+}
+
+/// Read an encrypted entry, `scheme://name[:port][/path] (address, address)`. `scheme` and `rest`
+/// are the two sides of `://`. An `h3` entry that passes every rule is refused last.
+fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderError> {
+    match encrypted_entry(scheme, rest)? {
+        (Scheme::Http3, _) => Err(ForwarderError::Http3NotYet),
+        (Scheme::Tls | Scheme::Https | Scheme::Quic, entry) => Ok(entry),
+    }
+}
+
+/// The entry that [`encrypted`] reads, with its scheme. The entry of an `h3` scheme is the
+/// `https` entry of the same text, because `h3://` takes the form and the URI of `https://`
+/// (decision 297), and [`encrypted`] refuses it.
+///
+/// The checks run in this order, for each scheme: the scheme, the list and each address in it, a
+/// space or nothing where the name goes, the path, the port as text, the name, the port as a
+/// number, the count of addresses, and an address twice.
+fn encrypted_entry(
+    scheme: &str,
+    rest: &str,
+) -> Result<(Scheme, EncryptedForwarder), ForwarderError> {
+    // The scheme is refused before the list is read, so its refusal wins over the others.
+    let scheme = Scheme::read(scheme)?;
     // The addresses: the server never looks the name up, so they are written here. The list
     // is the last parenthesis, because a DoH path can hold one and an address cannot. Found by
     // review.
@@ -568,24 +626,37 @@ fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderEr
         }
         addresses.push(address);
     }
-    let (protocol, name, port) = encrypted_head(scheme, head_text)?;
-    EncryptedForwarder::new(protocol, name, port, addresses)
+    let (protocol, name, port) = head(scheme, head_text)?;
+    EncryptedForwarder::new(protocol, name, port, addresses).map(|entry| (scheme, entry))
 }
 
 /// Read the part of an encrypted entry before its list of addresses, `name[:port][/path]`, for a
-/// `scheme` of `tls`, `https` or `quic`. The port is `None` where the part names none.
+/// `scheme` of `tls`, `https`, `quic` or `h3`. The port is `None` where the part names none.
 ///
 /// The reader of an entry of `forwarders` and the reader of a target of the DNS client share it,
 /// so a name, a port and a path mean one thing in both (`crate::client_target`).
+///
+/// An `h3` part is read as an `https` part, and its port is checked as the port of `https`, which
+/// the DNS client checks after this for the other schemes. Then it is refused with
+/// [`ForwarderError::Http3NotYet`] (review H3-P-001). The DNS client reads an `h3://` target as its
+/// `https://` twin, so it does not pass `h3` here: the refusal guards any later caller.
 pub(crate) fn encrypted_head(
     scheme: &str,
-    head: &str,
+    head_text: &str,
 ) -> Result<(Encryption, PeerName, Option<u16>), ForwarderError> {
-    let https = match scheme {
-        "tls" | "quic" => false,
-        "https" => true,
-        other => return Err(ForwarderError::BadScheme(other.into())),
-    };
+    let scheme = Scheme::read(scheme)?;
+    let (protocol, name, port) = head(scheme, head_text)?;
+    match scheme {
+        Scheme::Http3 => {
+            encrypted_port(&protocol, port)?;
+            Err(ForwarderError::Http3NotYet)
+        }
+        Scheme::Tls | Scheme::Https | Scheme::Quic => Ok((protocol, name, port)),
+    }
+}
+
+/// [`encrypted_head`] with the scheme read: the protocol of an `h3` part is `https`, with its path.
+fn head(scheme: Scheme, head: &str) -> Result<(Encryption, PeerName, Option<u16>), ForwarderError> {
     // A space can stand before the parenthesis, and nowhere else in this part.
     let head = head.trim_end();
     if head.contains(char::is_whitespace) || head.is_empty() {
@@ -595,14 +666,13 @@ pub(crate) fn encrypted_head(
         Some(at) => (&head[..at], Some(&head[at..])),
         None => (head, None),
     };
-    let protocol = match (https, path) {
-        (false, None) => match scheme {
-            "tls" => Encryption::Tls,
-            _ => Encryption::Quic,
-        },
-        (false, Some(_)) => return Err(ForwarderError::PathOnNonHttps(scheme.to_owned())),
-        (true, None) => return Err(ForwarderError::NoPath),
-        (true, Some(path)) => {
+    let protocol = match (scheme, path) {
+        (Scheme::Tls, None) => Encryption::Tls,
+        (Scheme::Quic, None) => Encryption::Quic,
+        (Scheme::Tls, Some(_)) => return Err(ForwarderError::PathOnNonHttps("tls".to_owned())),
+        (Scheme::Quic, Some(_)) => return Err(ForwarderError::PathOnNonHttps("quic".to_owned())),
+        (Scheme::Https | Scheme::Http3, None) => return Err(ForwarderError::NoPath),
+        (Scheme::Https | Scheme::Http3, Some(path)) => {
             // Operators publish the template of RFC 8484 with `{?dns}` at the end, so it is
             // dropped. Any other query is refused, because the server writes the query itself.
             let path = path.strip_suffix("{?dns}").unwrap_or(path);
@@ -775,6 +845,10 @@ impl std::fmt::Display for Forwarder {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod http3_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1294,6 +1368,7 @@ mod tests {
             ),
             (Encryption::https("dns").unwrap_err(), true),
             (Forwarder::parse("tcp://dns.example").unwrap_err(), true),
+            (Forwarder::parse("h3://x/q (192.0.2.1)").unwrap_err(), true),
             (
                 EncryptedForwarder::by_proxy(https("/q(v1)"), host_name("x.example"), None)
                     .unwrap_err(),

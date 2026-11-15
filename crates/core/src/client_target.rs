@@ -156,9 +156,27 @@ impl ClientTarget {
     /// a parenthesis that is not closed, or a list with an address in it keeps the refusal of the
     /// list.
     ///
+    /// An `h3://` target, with addresses or without, is read as its `https://` twin, with every
+    /// check of a target, and then refused with [`ForwarderError::Http3NotYet`], because the DNS
+    /// client has no transport of HTTP/3 (review H3-C-001). A refusal of the twin that names its
+    /// scheme names `h3`. The transport is not compared, because no transport names HTTP/3 yet.
+    ///
     /// A name under `onion` is refused in every form, with addresses or without, because such a
     /// name is reached through Tor alone and the DNS client goes direct (ADR-346, RFC 7686).
     pub fn parse(text: &str, transport: Option<Transport>) -> Result<Self, ClientTargetError> {
+        if let Some(rest) = text.strip_prefix("h3://") {
+            return match Self::parse(&format!("https://{rest}"), None) {
+                Ok(_) => Err(ForwarderError::Http3NotYet.into()),
+                Err(ClientTargetError::AddressWithNoList { address, port, .. }) => {
+                    Err(ClientTargetError::AddressWithNoList {
+                        scheme: "h3",
+                        address,
+                        port,
+                    })
+                }
+                Err(other) => Err(other),
+            };
+        }
         let target = match Forwarder::parse(text) {
             Ok(Forwarder::Plain(address)) => match transport {
                 None | Some(Transport::Udp) => Self::Plain(PlainTarget {
@@ -370,15 +388,19 @@ fn example(transport: Transport) -> &'static str {
 }
 
 /// The entry of the message of [`ClientTargetError::AddressWithNoList`]: the address after the
-/// scheme, with the port where the text named one, and `/dns-query` for the path of an `https`
-/// entry, so no part of the path that the text wrote comes back.
+/// scheme, with the port where the text named one, and `/dns-query` for the path of an `https` or
+/// an `h3` entry, so no part of the path that the text wrote comes back.
 fn address_example(scheme: &str, address: IpAddr, port: Option<u16>) -> String {
     let host = match address {
         IpAddr::V4(four) => four.to_string(),
         IpAddr::V6(six) => format!("[{six}]"),
     };
     let port = port.map(|port| format!(":{port}")).unwrap_or_default();
-    let path = if scheme == "https" { "/dns-query" } else { "" };
+    let path = if matches!(scheme, "https" | "h3") {
+        "/dns-query"
+    } else {
+        ""
+    };
     format!("{scheme}://{host}{port}{path} ({address})")
 }
 
