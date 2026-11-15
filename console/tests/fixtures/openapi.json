@@ -12202,7 +12202,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to send a query for a name inside the suffix. Each destination takes a form of\n`forwarders`. A plain address takes a port after it, or defaults to 53. A `tls://`,\n`https://` or `quic://` entry holds its addresses in parentheses. One destination is\nrequired, and 8 addresses in all. One forward holds plain destinations or encrypted ones,\nnot both. A wildcard address and a port of zero are refused. So is one of this machine's own\nlisteners, because a query to it comes back here and waits for itself.",
+            "description": "Where to send a query for a name inside the suffix. Each destination takes a form of\n`forwarders`. A plain address takes a port after it, or defaults to 53, and so does\n`tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://`\nentry holds its addresses in parentheses. One destination is\nrequired, and 8 addresses in all. One forward holds plain destinations or encrypted ones,\nnot both. A wildcard address and a port of zero are refused. So is one of this machine's own\nlisteners, because a query to it comes back here and waits for itself.",
             "maxItems": 8,
             "minItems": 1
           }
@@ -12344,6 +12344,13 @@
             "format": "int64",
             "description": "The generation the query path is using.",
             "minimum": 0
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretHealth"
+            },
+            "description": "Each secret of the node that is unreadable, not absent, with the word of why. No setting reads\na secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where\nevery secret is set or not set, and on the answer that needs no credential."
           },
           "upstreams": {
             "type": "integer",
@@ -15289,6 +15296,47 @@
           }
         }
       },
+      "SecretHealth": {
+        "type": "object",
+        "description": "A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing\nof the file: no value, path, mode or user.",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/SecretName",
+            "description": "The name of the secret."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SecretHealthReason",
+            "description": "Why it is unreadable."
+          }
+        }
+      },
+      "SecretHealthReason": {
+        "type": "string",
+        "description": "Why a secret of the node is unreadable. The words that start with `directory_` are about\n`secrets/` or `secrets/node/` under the state root, and then every secret has the same word.",
+        "enum": [
+          "link",
+          "not_a_file",
+          "wrong_owner",
+          "wrong_mode",
+          "empty",
+          "too_large",
+          "not_utf8",
+          "bad_character",
+          "unread",
+          "directory_link",
+          "directory_not_a_directory",
+          "directory_wrong_owner",
+          "directory_wrong_mode",
+          "directory_unread",
+          "unsettled"
+        ]
+      },
+      "SecretName": {
+        "type": "string",
+        "description": "A secret of the node, by its name. The set is closed.",
+        "enum": ["tls_pkcs12_password"]
+      },
       "SerialScheme": {
         "type": "string",
         "description": "How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).",
@@ -15430,7 +15478,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. 8 addresses at most, counting each address in the\nparentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
+            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. 8 addresses at most, counting each address in the\nparentheses of an encrypted entry. `tcp://` and an address, such as `tcp://192.0.2.1`,\nasks over TCP alone on one kept connection, and comes back as `tcp://192.0.2.1:53`. It is\nnot encrypted. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
             "default": [],
             "maxItems": 8
           },
@@ -15537,10 +15585,16 @@
             "maximum": 1000,
             "minimum": 0
           },
+          "rate_prefix": {
+            "type": ["string", "null"],
+            "description": "The two prefix lengths that group the clients of the limits, as `\"V4/V6\"`, such as\n`\"24/56\"`, which is the default. The subnet of those lengths around each client address is\nallowed eight times the limits of one address. IPv4 takes 8 to 32, and IPv6 takes 32 to 128.\n`\"32/128\"` makes the subnet the address, so two addresses are never counted together. A\nchange applies at once: each subnet starts its window again from the counts of its\naddresses, and the failures held off for a second are let go. The limits of a zone\ntransfer keep a /24 and a /56.",
+            "default": "24/56",
+            "pattern": "^[0-9]{1,3}/[0-9]{1,3}$"
+          },
           "rate_queries_per_minute": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How many queries one client address can send in a minute, times `rate_window_minutes` in\nits window, before this server drops the rest until the window ends. 0 to 1000000, and\n1000 by default. Zero turns the limit off.\nThe subnet around the address, a /24 or a /56, is allowed eight times as many.",
+            "description": "How many queries one client address can send in a minute, times `rate_window_minutes` in\nits window, before this server drops the rest until the window ends. 0 to 1000000, and\n1000 by default. Zero turns the limit off.\nThe subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight\ntimes as many.",
             "default": 1000,
             "maximum": 1000000,
             "minimum": 0
@@ -15840,7 +15894,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. 8 addresses at most, counting each address in the\nparentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
+            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. 8 addresses at most, counting each address in the\nparentheses of an encrypted entry. `tcp://` and an address, such as `tcp://192.0.2.1`,\nasks over TCP alone on one kept connection, and comes back as `tcp://192.0.2.1:53`. It is\nnot encrypted. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
             "maxItems": 8
           },
           "hedge": {
@@ -15932,10 +15986,15 @@
             "maximum": 1000,
             "minimum": 0
           },
+          "rate_prefix": {
+            "type": ["string", "null"],
+            "description": "The two prefix lengths that group the clients of the limits, as `\"V4/V6\"`, such as\n`\"24/56\"`, which is the default. The subnet of those lengths around each client address is\nallowed eight times the limits of one address. IPv4 takes 8 to 32, and IPv6 takes 32 to 128.\n`\"32/128\"` makes the subnet the address, so two addresses are never counted together. A\nchange applies at once: each subnet starts its window again from the counts of its\naddresses, and the failures held off for a second are let go. The limits of a zone\ntransfer keep a /24 and a /56.",
+            "pattern": "^[0-9]{1,3}/[0-9]{1,3}$"
+          },
           "rate_queries_per_minute": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How many queries one client address can send in a minute, times `rate_window_minutes` in\nits window, before this server drops the rest until the window ends. 0 to 1000000, and\n1000 by default. Zero turns the limit off.\nThe subnet around the address, a /24 or a /56, is allowed eight times as many.",
+            "description": "How many queries one client address can send in a minute, times `rate_window_minutes` in\nits window, before this server drops the rest until the window ends. 0 to 1000000, and\n1000 by default. Zero turns the limit off.\nThe subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight\ntimes as many.",
             "maximum": 1000000,
             "minimum": 0
           },

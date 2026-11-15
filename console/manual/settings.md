@@ -356,7 +356,7 @@ The sections hold these settings:
 - "Client subnet": whether a query carries a part of the address of the client.
 - "Rebinding protection": the server refuses an answer from the internet that points to an address
   of your network.
-- "Rate limits": how many queries and connections one client address can use.
+- "Rate limits": how many queries and connections one client address and its network can use.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
 - "Zone defaults": the values of a zone that nobody wrote a value for, such as the lifetime of its
   NS records.
@@ -565,6 +565,45 @@ question of each client of its family, and so can anyone who watches that traffi
 leaves through a tunnel, the query tells that server what the tunnel hides. The servers of the
 root, of the top-level domains, of the public suffixes and of "Zones without client subnet" never
 get it. Leave the list empty if the servers of each zone must not learn where your clients are.
+
+### The count and the network of the rate limits
+
+"Rate limits" on the Safety tab ends with two settings that change what each limit counts:
+
+- "Minutes in one count" is the length of one count of a client, from 1 to 60 minutes, 1 by
+  default. The count starts at the first query of the client. Each limit "per minute" stays an
+  average, so with 5 a client can send five times "Queries per minute" in its five minutes. The
+  new connections of "TCP connections", five times its value in a minute, count the same way.
+- "Network of a client" is two prefix lengths, IPv4 first and IPv6 second, `24/56` by default.
+  IPv4 takes 8 to 32, and IPv6 takes 32 to 128. The server counts the network of those lengths
+  around each address beside the address, and the network can use eight times each limit.
+  `32/128` counts each address alone, and `16/48` counts a larger network as one.
+
+A client can spend its whole count at once. With 60 minutes and 1000 queries per minute, a client
+can send 60000 queries in its first minute, and then nothing for an hour. These limits act past
+the end of a count:
+
+- Past "Queries per minute" of the address, the server drops the queries of that client until the
+  count of the address ends. Past eight times it for the network, the server drops the queries of
+  each address of that network until the count of the network ends.
+- Past "Resolutions per minute", the server drops only the questions that the cache cannot
+  answer. The client still gets the answers that the cache holds.
+- Past the new connections of "TCP connections", the server closes each new connection before it
+  reads it, until the count ends.
+
+The limits of what runs at the same time, the resolutions that wait and the TCP connections that
+are open, do not change with the count.
+
+Neither change needs a restart, and each applies to every client at once:
+
+- A longer count extends each count that runs, with what the client sent in it. A shorter one ends
+  each count that is already older than the new length.
+- A new network starts the count of each network again, from the counts of its addresses. So a
+  network that keeps many queries of its addresses can refuse queries until that count ends.
+
+If the server refuses a value of "Network of a client", such as `40/56`, the review gives the reason
+under its row. The limits of a zone transfer and of the TLS sessions keep a /24 and a /56, whatever
+"Network of a client" says.
 
 ### The lifetime of the NS records
 

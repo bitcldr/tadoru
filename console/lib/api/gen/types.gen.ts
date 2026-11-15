@@ -1802,8 +1802,9 @@ export type Forward = {
     suffix?: string | null;
     /**
      * Where to send a query for a name inside the suffix. Each destination takes a form of
-     * `forwarders`. A plain address takes a port after it, or defaults to 53. A `tls://`,
-     * `https://` or `quic://` entry holds its addresses in parentheses. One destination is
+     * `forwarders`. A plain address takes a port after it, or defaults to 53, and so does
+     * `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://`
+     * entry holds its addresses in parentheses. One destination is
      * required, and 8 addresses in all. One forward holds plain destinations or encrypted ones,
      * not both. A wildcard address and a port of zero are refused. So is one of this machine's own
      * listeners, because a query to it comes back here and waits for itself.
@@ -1883,6 +1884,12 @@ export type Health = {
      * The generation the query path is using.
      */
     revision: number;
+    /**
+     * Each secret of the node that is unreadable, not absent, with the word of why. No setting reads
+     * a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where
+     * every secret is set or not set, and on the answer that needs no credential.
+     */
+    secrets?: Array<SecretHealth>;
     /**
      * How many upstreams are configured.
      */
@@ -4564,6 +4571,32 @@ export type SearchRule = {
 };
 
 /**
+ * A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
+ * of the file: no value, path, mode or user.
+ */
+export type SecretHealth = {
+    /**
+     * The name of the secret.
+     */
+    name: SecretName;
+    /**
+     * Why it is unreadable.
+     */
+    reason: SecretHealthReason;
+};
+
+/**
+ * Why a secret of the node is unreadable. The words that start with `directory_` are about
+ * `secrets/` or `secrets/node/` under the state root, and then every secret has the same word.
+ */
+export type SecretHealthReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'empty' | 'too_large' | 'not_utf8' | 'bad_character' | 'unread' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled';
+
+/**
+ * A secret of the node, by its name. The set is closed.
+ */
+export type SecretName = 'tls_pkcs12_password';
+
+/**
  * How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).
  */
 export type SerialScheme = 'increment' | 'unixtime' | 'date';
@@ -4717,7 +4750,9 @@ export type Server = {
      * are refused as well: neither is somewhere to send a query, and a wildcard means
      * this machine. An entry that is one of this machine's own listening addresses is
      * refused as the change is applied. 8 addresses at most, counting each address in the
-     * parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for
+     * parentheses of an encrypted entry. `tcp://` and an address, such as `tcp://192.0.2.1`,
+     * asks over TCP alone on one kept connection, and comes back as `tcp://192.0.2.1:53`. It is
+     * not encrypted. Empty by default, which answers NXDOMAIN for
      * every name this server does not hold.
      */
     forwarders?: Array<string> | null;
@@ -4815,10 +4850,21 @@ export type Server = {
      */
     rate_connections?: number | null;
     /**
+     * The two prefix lengths that group the clients of the limits, as `"V4/V6"`, such as
+     * `"24/56"`, which is the default. The subnet of those lengths around each client address is
+     * allowed eight times the limits of one address. IPv4 takes 8 to 32, and IPv6 takes 32 to 128.
+     * `"32/128"` makes the subnet the address, so two addresses are never counted together. A
+     * change applies at once: each subnet starts its window again from the counts of its
+     * addresses, and the failures held off for a second are let go. The limits of a zone
+     * transfer keep a /24 and a /56.
+     */
+    rate_prefix?: string | null;
+    /**
      * How many queries one client address can send in a minute, times `rate_window_minutes` in
      * its window, before this server drops the rest until the window ends. 0 to 1000000, and
      * 1000 by default. Zero turns the limit off.
-     * The subnet around the address, a /24 or a /56, is allowed eight times as many.
+     * The subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight
+     * times as many.
      */
     rate_queries_per_minute?: number | null;
     /**
@@ -5106,7 +5152,9 @@ export type ServerPatch = {
      * are refused as well: neither is somewhere to send a query, and a wildcard means
      * this machine. An entry that is one of this machine's own listening addresses is
      * refused as the change is applied. 8 addresses at most, counting each address in the
-     * parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for
+     * parentheses of an encrypted entry. `tcp://` and an address, such as `tcp://192.0.2.1`,
+     * asks over TCP alone on one kept connection, and comes back as `tcp://192.0.2.1:53`. It is
+     * not encrypted. Empty by default, which answers NXDOMAIN for
      * every name this server does not hold.
      */
     forwarders?: Array<string> | null;
@@ -5204,10 +5252,21 @@ export type ServerPatch = {
      */
     rate_connections?: number | null;
     /**
+     * The two prefix lengths that group the clients of the limits, as `"V4/V6"`, such as
+     * `"24/56"`, which is the default. The subnet of those lengths around each client address is
+     * allowed eight times the limits of one address. IPv4 takes 8 to 32, and IPv6 takes 32 to 128.
+     * `"32/128"` makes the subnet the address, so two addresses are never counted together. A
+     * change applies at once: each subnet starts its window again from the counts of its
+     * addresses, and the failures held off for a second are let go. The limits of a zone
+     * transfer keep a /24 and a /56.
+     */
+    rate_prefix?: string | null;
+    /**
      * How many queries one client address can send in a minute, times `rate_window_minutes` in
      * its window, before this server drops the rest until the window ends. 0 to 1000000, and
      * 1000 by default. Zero turns the limit off.
-     * The subnet around the address, a /24 or a /56, is allowed eight times as many.
+     * The subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight
+     * times as many.
      */
     rate_queries_per_minute?: number | null;
     /**

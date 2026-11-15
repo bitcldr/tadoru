@@ -215,6 +215,12 @@ export const FIELDS: readonly Field[] = [
     whole("rate_resolutions_per_minute"),
     whole("rate_resolutions_in_flight"),
     whole("rate_connections"),
+    // The minutes that one count of a client runs over, and the two prefix
+    // lengths of the network around a client, such as 24/56. The range and
+    // the defaults come from the schema. The form checks no prefix length:
+    // the check of the server refuses one out of its range.
+    whole("rate_window_minutes", "minutes"),
+    text("rate_prefix"),
   ]),
   ...section("server", "privacy", [
     flag("store_names"),

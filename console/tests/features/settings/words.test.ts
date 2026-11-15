@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 67, node: 55, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 69, node: 55, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -223,6 +223,8 @@ const LANDED_FIELDS = [
   "server.edns_upstream_payload",
   "server.denial_without_soa_ttl",
   "server.ecs_network",
+  "server.rate_window_minutes",
+  "server.rate_prefix",
   "node.tcp_idle_timeout_seconds",
   "node.tcp_read_timeout_seconds",
   "node.tcp_write_timeout_seconds",
@@ -405,6 +407,25 @@ test("the help of ecs_network and of ecs_send quote the labels of the settings t
   }
   const network = english("settingsFields.server.ecs_network.label")
   assert.ok(String(english("settingsFields.server.ecs_send.help")).includes(`"${network}"`))
+})
+
+// 07.01 task 10a: the window and the network of a client change what the
+// limits "per minute" mean, so the help of each such limit names the window
+// by its label, and the help of the two limits of questions names the network
+// too. The help of the window names the limits that it multiplies.
+test("the help of the rate limits quotes the labels of the window and of the network of a client", () => {
+  const label = (key: string) => `"${english(`settingsFields.server.${key}.label`)}"`
+  const help = (key: string) => String(english(`settingsFields.server.${key}.help`))
+  for (const key of ["rate_queries_per_minute", "rate_resolutions_per_minute", "rate_connections"]) {
+    assert.ok(help(key).includes(label("rate_window_minutes")), `${key}: rate_window_minutes`)
+  }
+  for (const key of ["rate_queries_per_minute", "rate_resolutions_per_minute"]) {
+    assert.ok(help(key).includes(label("rate_prefix")), `${key}: rate_prefix`)
+    assert.ok(!help(key).includes("until the minute ends"), key)
+  }
+  for (const key of ["rate_queries_per_minute", "rate_connections"]) {
+    assert.ok(help("rate_window_minutes").includes(label(key)), `rate_window_minutes: ${key}`)
+  }
 })
 
 // Decision 616: above the list of the review, a refused field with no row
