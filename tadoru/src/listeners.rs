@@ -1461,10 +1461,6 @@ impl Listeners {
     /// A reader of the DNS listeners that serve now, which the rule of the target of the DNS
     /// client reads before each socket of a query opens (`11-console-parity/03-dns-client.md`,
     /// step 4 of "The rule of the target").
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the task of the DNS client reads it in task 14c")
-    )]
     pub(crate) fn dns_listeners(
         &self,
     ) -> tokio::sync::watch::Receiver<Arc<[tadoru_core::destination::DnsListener]>> {
@@ -5613,6 +5609,7 @@ pub(crate) mod tests {
             switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
             search: None,
+            dns_client: None,
             signatures: None,
             clock: None,
             zone_clock: None,

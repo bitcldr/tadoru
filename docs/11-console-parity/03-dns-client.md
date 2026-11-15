@@ -876,6 +876,24 @@ shows the status 200 and no `content_type`, because the attempt does not keep th
 answer. The message is the octets of the last attempt that answered. Otherwise the outcome of the
 query is that of its attempts.
 
+**As built in task 14c.** `tadoru/src/dns_client_route.rs` answers the channel. A loop spawns the
+task of each ask into a `JoinSet`, and a task that panics or is cancelled gives the line "a query of
+the DNS client failed" with its id alone, never the message of the panic (review CT-P-004). The
+task reads the snapshot that runs, and runs the rule of the target on the addresses of the request,
+for the transport of the first attempt, against the list of the leases. It refuses, or it pins the
+first address that passes, and accepts. A host name is accepted and answers `unresolved` with no
+attempt and no address, and keeps its name and its port, until task 15 looks it up. The network
+part runs in a task of its own, with the query, the gate of the route, the `Transports` of the run
+with the outbound rules of the snapshot, a new `Lingering`, and the deadline less the second of the
+conversion. The `Transports` of the run hold the socket budget of the forwarders and their TLS
+clients. A backstop at the deadline answers `timeout` with no attempt and the problem "the query
+did not end by its deadline" (review CT-P-005). The task of the ask keeps the share of the cleanup
+until the network part ends, by a return or a panic, and then until `Lingering::closed`. Past the
+deadline and 10 seconds, it says once that a socket is still open, and waits on with the permit
+(review CT-P-006). `resolver` lends `Lingering::hold_for_tests` with
+the feature `test-lingering` and debug assertions, so the tests of the binary hold a socket of a
+query open through the real register (review CT-P-003).
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1431,7 +1449,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
             the end of a task at a return, a panic and an abort, UDP and TCP apart (review CT-P-002)
       - [x] 14b. `tadoru`: the shape of the answer from what the attempts of `ask` gave: the
             server, each attempt and the outcome of the query, with no task yet
-      - [ ] 14c. `tadoru`: the task, with the rule, the acceptance, the network part in a task of
+      - [x] 14c. `tadoru`: the task, with the rule, the acceptance, the network part in a task of
             its own, the cleanup that keeps the permit until the sockets close, the drain warning
             and the supervisor of each task (reviews CT-P-003 to CT-P-006)
       - [ ] 14d. `tadoru`: the log lines with an allowlist of their problems, and

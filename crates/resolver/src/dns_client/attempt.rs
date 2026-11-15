@@ -395,6 +395,13 @@ impl Lingering {
         Closes(Arc::clone(&self.0))
     }
 
+    /// `Lingering::hold`, for a test of another crate that holds a socket of a query open
+    /// (feature `test-lingering`, with debug assertions).
+    #[cfg(all(debug_assertions, feature = "test-lingering"))]
+    pub fn hold_for_tests(&self) -> Closes {
+        self.hold()
+    }
+
     /// End once no socket of the register is open, those that register meanwhile included. A
     /// cancel of this wait loses nothing: a later wait sees the same count.
     pub async fn closed(&self) {
@@ -404,7 +411,15 @@ impl Lingering {
     }
 }
 
+/// One open socket of a [`Lingering`]: the count goes down when this drops. Only this crate makes
+/// one. With the feature `test-lingering` and debug assertions, the type is public, for
+/// `Lingering::hold_for_tests`, whose caller holds it.
+#[cfg(all(debug_assertions, feature = "test-lingering"))]
+#[derive(Debug)]
+pub struct Closes(Arc<watch::Sender<usize>>);
+
 /// One open socket of a [`Lingering`]: the count goes down when this drops.
+#[cfg(not(all(debug_assertions, feature = "test-lingering")))]
 #[derive(Debug)]
 pub(crate) struct Closes(Arc<watch::Sender<usize>>);
 

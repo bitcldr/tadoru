@@ -140,6 +140,10 @@ pub struct ApiState {
     /// (`10-web-console/05-blocking-and-clients.md`). `None` where nothing answers it, and the
     /// route then answers 503 `search-unavailable`.
     pub search: Option<search::SearchControl>,
+    /// The channel to the task of the binary that asks a server for the DNS client, with the one
+    /// permit and the one window of the server (`11-console-parity/03-dns-client.md`). `None`
+    /// where nothing answers it.
+    pub dns_client: Option<dns_client::DnsClientControl>,
     /// Which routes answer without the DNSSEC signatures, from the probe of the last reload
     /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` where nothing probes at all, which is
     /// every test that builds this state by hand.
@@ -1147,6 +1151,7 @@ pub(crate) mod testing {
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
             search: None,
+            dns_client: None,
             signatures: None,
             clock: None,
             zone_clock: None,
@@ -1426,6 +1431,7 @@ pub(crate) mod testing {
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
             search: None,
+            dns_client: None,
             signatures: None,
             clock: None,
             zone_clock: None,

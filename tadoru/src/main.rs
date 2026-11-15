@@ -1502,6 +1502,28 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // (`10-web-console/05-blocking-and-clients.md`).
     let (search_control, search_asks) = api::search::SearchControl::channel();
     runtime.spawn(search_route::answer(service.clone(), search_asks));
+    // The DNS client, whose task asks a server with the socket budget of the run and the TLS
+    // clients of the forwarders, after the rule of the target (`11-console-parity/03-dns-client.md`).
+    let (dns_client_control, dns_client_asks) = api::dns_client::DnsClientControl::channel();
+    {
+        let sockets = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sockets
+            .clone();
+        let transports = resolver::dns_client::Transports::new(sockets);
+        let transports = match reload.trust.clients() {
+            Some(clients) => transports.with_tls(clients),
+            None => transports,
+        };
+        let asking = dns_client_route::Asking {
+            live: Arc::clone(&live),
+            listeners: listeners.dns_listeners(),
+            transports,
+        };
+        runtime.spawn(dns_client_route::answer(asking, dns_client_asks));
+    }
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
     let (secrets, secret_task, secret_health) =
@@ -1525,6 +1547,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 loaded,
                 cache: cache_control,
                 search: search_control,
+                dns_client: dns_client_control,
                 signatures: &signatures,
                 clock: &clock,
                 lifted: &lifted,
@@ -2965,6 +2988,8 @@ struct Parts<'a> {
     cache: api::cache::CacheControl,
     /// The API's end of the channel the blocking search travels over.
     search: api::search::SearchControl,
+    /// The API's end of the channel of the DNS client.
+    dns_client: api::dns_client::DnsClientControl,
     /// What the probe of the last reload found about the signatures of each route.
     signatures: &'a Arc<tadoru_core::Signatures>,
     /// The clock gate, for the `clock` object of the health report.
@@ -3043,6 +3068,7 @@ async fn run(
         loaded,
         cache,
         search,
+        dns_client,
         signatures,
         clock,
         lifted,
@@ -3141,6 +3167,7 @@ async fn run(
         switch: Arc::clone(switch),
         cache: Some(cache),
         search: Some(search),
+        dns_client: Some(dns_client),
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
         zone_clock: Some(Arc::clone(&zone_clock.shared)),
