@@ -31,6 +31,7 @@ pub mod dns_client;
 pub mod dry_run;
 mod entity_tag;
 pub mod expiry;
+pub mod forwarder_catalog;
 pub mod guard;
 pub mod info;
 pub mod list_upload;

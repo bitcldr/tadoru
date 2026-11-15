@@ -106,6 +106,10 @@ pub fn router() -> Router<ApiState> {
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
         .route("/blocking/catalog", get(crate::catalog::read_catalog))
+        .route(
+            "/forwarders/catalog",
+            get(crate::forwarder_catalog::read_forwarder_catalog),
+        )
         .route("/blocking/sources", get(blocking_sources))
         .route(
             "/blocking/sources/{id}/refresh",
@@ -213,6 +217,7 @@ pub const PATHS: &[&str] = &[
     "/api/stats/latency",
     "/api/logs",
     "/api/blocking/catalog",
+    "/api/forwarders/catalog",
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
@@ -7848,6 +7853,7 @@ pub(crate) fn now_seconds() -> i64 {
     paths(
         health,
         crate::catalog::read_catalog,
+        crate::forwarder_catalog::read_forwarder_catalog,
         blocking_sources,
         refresh_blocklist_source,
         crate::blocking_refresh::refresh_all,
@@ -7989,6 +7995,11 @@ pub(crate) fn now_seconds() -> i64 {
         crate::list_upload::problem::ListCounts,
         crate::catalog::CatalogTopic,
         crate::catalog::CatalogFormat,
+        crate::forwarder_catalog::ForwarderCatalogEntry,
+        crate::forwarder_catalog::ForwarderTransportEntries,
+        crate::forwarder_catalog::ForwarderTransport,
+        crate::forwarder_catalog::ForwarderFilter,
+        crate::forwarder_catalog::ForwarderStated,
         crate::search::Search,
         crate::search::SearchRule,
         crate::search::SearchMatch,

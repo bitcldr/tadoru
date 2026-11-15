@@ -294,6 +294,8 @@ pub const ROUTES: &[Route] = &[
     read("/api/revisions/{revision}/difference", Needs::Viewer, true),
     // No socket: no command of the command line reads the table of known lists.
     read("/api/blocking/catalog", Needs::Viewer, false),
+    // No socket, as the catalog of lists: `in_use` is for the console picker.
+    read("/api/forwarders/catalog", Needs::Viewer, false),
     read("/api/blocking/sources", Needs::Viewer, true),
     // No socket: no command of the command line reads a list file (ADR-093 point 2).
     read(crate::list_upload::route::PATH, Needs::Viewer, false),
@@ -1857,6 +1859,7 @@ mod tests {
             ("post", "/api/blocking/refresh", &["401", "403", "429"]),
             ("get", "/api/blocking/search", &["401", "429"]),
             ("get", "/api/blocking/catalog", &["401", "429"]),
+            ("get", "/api/forwarders/catalog", &["401", "429"]),
             (
                 "put",
                 "/api/accounts/{account}/password",

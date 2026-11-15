@@ -1,7 +1,8 @@
 name: Extended checks
 
-# Manual runs select one suite or all three. The daily schedule reads the published
-# blocklists alone, so a publisher change does not fail a push or a pull request.
+# Manual runs select one suite or all four. The daily schedule reads the published
+# blocklists and asks the public forwarders of the catalog, so a change at a publisher or an
+# operator does not fail a push or a pull request.
 on:
   workflow_dispatch:
     inputs:
@@ -15,6 +16,7 @@ on:
           - bench
           - differential
           - blocklists
+          - forwarders
   schedule:
     - cron: "0 4 * * *"
 
@@ -216,3 +218,19 @@ jobs:
         env:
           TADORU_REAL_LISTS: ${{ github.workspace }}/lists
         run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture
+
+  forwarders:
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'forwarders')) }}
+    name: ask the public forwarders
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Asks each public forwarder of the catalog one question over each transport that the catalog
+      # lists (`docs/11-console-parity/05-resolver-and-forwarders.md`, task 20). It shows that an
+      # entry answers, and nothing about its policy.
+      - name: Ask the public forwarders
+        run: cargo test -p tadoru --test catalog_forwarders_answer -- --ignored --nocapture

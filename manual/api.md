@@ -810,6 +810,70 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/forwarders/catalog
+
+The public forwarders, in the order that the console shows them.
+
+Role: any role, as the other reads of the settings. The table is fixed by the release, and
+`in_use` is the one field that reads the running revision. The socket proves nobody here.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | array of [`ForwarderCatalogEntry`](#schema-forwardercatalogentry) as `application/json` | Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/forwarders/catalog
+```
+
+```json
+[
+  {
+    "as_of": "2026-11-15",
+    "dnssec": "yes",
+    "ecs": "no",
+    "entries": [
+      {
+        "entries": [
+          "1.1.1.1",
+          "1.0.0.1",
+          "2606:4700:4700::1111",
+          "2606:4700:4700::1001"
+        ],
+        "transport": "udp"
+      },
+      {
+        "entries": [
+          "tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
+        ],
+        "transport": "tls"
+      },
+      {
+        "entries": [
+          "https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
+        ],
+        "transport": "https"
+      }
+    ],
+    "filters": [],
+    "homepage": "https://developers.cloudflare.com/1.1.1.1/",
+    "id": "cloudflare",
+    "in_use": [
+      "tls"
+    ],
+    "operator": "Cloudflare",
+    "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
+    "service": "1.1.1.1"
+  }
+]
+```
+
 ### GET /api/node
 
 What this machine does.
@@ -4872,6 +4936,61 @@ itself.
 | `rebind_protection` | boolean | no | Whether an answer from this destination that points at a private address is refused. On by default, the same as the setting of that name. Turn it off for a forward to a resolver on your own network, which answers private addresses for the names it handed out. It then applies to the names of this suffix alone, and a name outside the suffix in the same answer is still refused. |
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `home.lan` or `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because that is what `forwarders` already means, and so are `localhost` and `invalid`. |
 | `to` | array of string | no | Where to send a query for a name inside the suffix. Each destination takes a form of `forwarders`. A plain address takes a port after it, or defaults to 53, and so does `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://` entry holds its addresses in parentheses. One destination is required, and 8 addresses in all. One forward holds plain destinations or encrypted ones, not both. A wildcard address and a port of zero are refused. So is one of this machine's own listeners, because a query to it comes back here and waits for itself. |
+
+<a id="schema-forwardercatalogentry"></a>
+
+### ForwarderCatalogEntry
+
+One public service, a profile of one operator.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string | yes | The date that the operator's pages were read, `YYYY-MM-DD`. |
+| `dnssec` | [`ForwarderStated`](#schema-forwarderstated) | yes | Whether it validates DNSSEC. |
+| `ecs` | [`ForwarderStated`](#schema-forwarderstated) | yes | Whether it sends EDNS Client Subnet onward. |
+| `entries` | array of [`ForwarderTransportEntries`](#schema-forwardertransportentries) | yes | For each transport that it offers, the entries that reach it. |
+| `filters` | array of [`ForwarderFilter`](#schema-forwarderfilter) | yes | What it refuses to answer. Empty where it filters nothing. |
+| `homepage` | string | yes | The page of the service, `https`. |
+| `id` | string | yes | The name of the profile, unique in the table, such as `quad9-secure`. |
+| `in_use` | array of [`ForwarderTransport`](#schema-forwardertransport) | yes | The transports whose every entry stands in one list of the running revision: the `forwarders` list, or the `to` of one `[[forward]]`. Two entries are the same where they read to the same transport, name, port, path and set of addresses. The order does not count. |
+| `operator` | string | yes | Who runs the service. |
+| `privacy` | string | yes | The page of its privacy policy, `https`. |
+| `service` | string | yes | The name of the service, from the page of its operator. |
+
+<a id="schema-forwarderfilter"></a>
+
+### ForwarderFilter
+
+What a service refuses to answer.
+
+One of `malware`, `adult`, `ads`.
+
+<a id="schema-forwarderstated"></a>
+
+### ForwarderStated
+
+What the pages of the operator say about a property of a service.
+
+One of `yes`, `no`, `unknown`.
+
+<a id="schema-forwardertransport"></a>
+
+### ForwarderTransport
+
+The transport of an entry of `forwarders`.
+
+One of `udp`, `tcp`, `tls`, `https`, `quic`.
+
+<a id="schema-forwardertransportentries"></a>
+
+### ForwarderTransportEntries
+
+The entries of `forwarders` that reach a service over one transport.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `entries` | array of string | yes | The entries, each as an entry of `forwarders` is written. A plain service has one entry for each address. An encrypted one has one entry, with its addresses in parentheses. |
+| `transport` | [`ForwarderTransport`](#schema-forwardertransport) | yes | The transport of every entry of the list. |
 
 <a id="schema-frozen"></a>
 
