@@ -5,7 +5,6 @@ import { type FormEvent, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import {
   Combobox,
   ComboboxCollection,
@@ -18,7 +17,7 @@ import {
   ComboboxList,
   ComboboxTrigger,
 } from "@/components/ui/combobox"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
@@ -418,17 +417,16 @@ function useOfferedDevices(range: LogRange): OfferedDevice[] {
 
 const NO_ADDRESSES: string[] = []
 
-// "Name": a popup with the name field, the box of the names under it and
-// "Apply". The name is an exact match, so the box adds the names under it.
-// Enter in the field and "Apply" apply both. An empty field gives any name. A
-// close without "Apply" drops what the popup holds.
+// "Name": a popup with the field of a part of a name and "Apply". The server
+// finds each name that holds the text, in any case. Enter in the field and
+// "Apply" apply it. An empty field gives any name. A close without "Apply"
+// drops what the popup holds.
 function NameHead({ filters, refusals, focus, chip }: HeadProps) {
   const { t } = useTranslation()
   const apply = useApply(filters, "name", focus)
   const id = useId()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(filters.name ?? "")
-  const [subtree, setSubtree] = useState(filters.subtree)
   const filtered = headFiltered("name", filters)
   const label = headName(t, t("queries.name"), filtered)
   const errorId = refusals.name
@@ -436,7 +434,7 @@ function NameHead({ filters, refusals, focus, chip }: HeadProps) {
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setOpen(false)
-    apply({ name: nameOf(name), subtree })
+    apply({ name: nameOf(name) })
   }
 
   return (
@@ -444,9 +442,7 @@ function NameHead({ filters, refusals, focus, chip }: HeadProps) {
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
-        if (next) return
-        setName(filters.name ?? "")
-        setSubtree(filters.subtree)
+        if (!next) setName(filters.name ?? "")
       }}
     >
       <PopoverTrigger
@@ -469,12 +465,9 @@ function NameHead({ filters, refusals, focus, chip }: HeadProps) {
               spellCheck={false}
               className="font-mono"
               aria-invalid={errorId === null ? undefined : true}
-              aria-describedby={errorId ?? undefined}
+              aria-describedby={errorId === null ? `${id}-help` : `${id}-help ${errorId}`}
             />
-          </Field>
-          <Field orientation="horizontal">
-            <Checkbox id={`${id}-subtree`} checked={subtree} onCheckedChange={(next) => setSubtree(next === true)} />
-            <FieldLabel htmlFor={`${id}-subtree`}>{t("queries.subtree")}</FieldLabel>
+            <FieldDescription id={`${id}-help`}>{t("queries.nameHelp")}</FieldDescription>
           </Field>
           <Button type="submit" size="sm" className="self-end">
             {t("queries.deviceApply")}

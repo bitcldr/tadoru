@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { afterProblem, pageRead } from "../../../features/query-log/paging.ts"
+import { afterProblem, nameRefused, pageRead } from "../../../features/query-log/paging.ts"
 import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { QueryFilter } from "../../../lib/api/queries.ts"
 import { QUERY_TYPES, typeName, typeNumber } from "../../../lib/query-rows.ts"
@@ -42,20 +42,29 @@ test("a sort sends its sort and order on each page, and newest first sends neith
   assert.deepEqual(pageRead(oldest, null, NOW), { limit: 100, sort: "time", order: "asc" })
 })
 
-test("the name goes with each page, and the subtree adds the names under it", () => {
-  assert.deepEqual(pageRead(filters({ range: "all", name: "example.com" }), null, NOW), {
-    name: "example.com",
+// NC-P-002: every page of a walk sends the same part of the name, so the
+// server filters each page by it.
+test("the part of the name goes with each page as name_contains, and never as name", () => {
+  assert.deepEqual(pageRead(filters({ range: "all", name: "ads" }), null, NOW), { nameContains: "ads", limit: 100 })
+  assert.deepEqual(pageRead(filters({ range: "all", name: "ads" }), "v1.3", NOW), {
+    nameContains: "ads",
     limit: 100,
+    before: "v1.3",
   })
-  const under = filters({ range: "all", name: "example.com", subtree: true })
-  assert.deepEqual(pageRead(under, "v1.3", NOW), { name: "example.com", subtree: true, limit: 100, before: "v1.3" })
+  // A dot is in every name, and the server takes it as any other text.
+  assert.deepEqual(pageRead(filters({ range: "all", name: "." }), null, NOW), { nameContains: ".", limit: 100 })
 })
 
-// Every name is under the root, and the server refuses the root with
-// subtree: the read leaves the name out.
-test("the root with the subtree sends no name, and the root alone sends it", () => {
-  assert.deepEqual(pageRead(filters({ range: "all", name: ".", subtree: true }), null, NOW), { limit: 100 })
-  assert.deepEqual(pageRead(filters({ range: "all", name: "." }), null, NOW), { name: ".", limit: 100 })
+// The page checks the text by the rules of the server, so a 400 of the
+// server with a part of the name is about that text. It shows under the
+// field, in the place of the rows, as the refusal of the page does.
+test("nameRefused takes a bad request of a read with a part of the name", () => {
+  const bad: Problem = { type: "/problems/bad-request", title: "Bad request", status: 400, detail: "name_contains" }
+  assert.equal(nameRefused(filters({ name: "ads" }), bad), true)
+  assert.equal(nameRefused(filters({}), bad), false)
+  assert.equal(nameRefused(filters({ name: "ads" }), null), false)
+  assert.equal(nameRefused(filters({ name: "ads" }), { ...bad, status: 503 }), false)
+  assert.equal(nameRefused(filters({ name: "ads" }), problem(BAD_CURSOR_PROBLEM_TYPE)), false)
 })
 
 // The server does not know each name of the table, such as SPF, but it
@@ -98,7 +107,7 @@ test("the filters go together with the device, the sort and the cursor", () => {
   assert.deepEqual(read, {
     from: NOW - 3_600_000,
     device: "10.0.0.7",
-    name: "a.example",
+    nameContains: "a.example",
     types: ["1"],
     sources: ["cache"],
     failure: false,

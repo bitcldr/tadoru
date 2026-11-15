@@ -104,18 +104,22 @@ test("readQueries sends the sort, the order and a cursor", async () => {
 })
 
 // The server takes a list as one value, with commas between the parts.
-test("readQueries sends the name, the subtree, the types, the sources and the failure", async () => {
+test("readQueries sends the part of the name, the types, the sources and the failure", async () => {
   const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
-  await readQueries(
-    { name: "example.com", subtree: true, types: ["AAAA"], sources: ["local", "synthesized"] },
-    undefined,
-    send,
-  )
+  await readQueries({ nameContains: "ads", types: ["AAAA"], sources: ["local", "synthesized"] }, undefined, send)
   await readQueries({ failure: false, sources: ["cache"] }, undefined, send)
   await readQueries({ failure: true }, undefined, send)
-  assert.equal(calls[0]?.url, "/api/queries?name=example.com&subtree=true&qtype=AAAA&source=local,synthesized")
+  assert.equal(calls[0]?.url, "/api/queries?name_contains=ads&qtype=AAAA&source=local,synthesized")
   assert.equal(calls[1]?.url, "/api/queries?failure=false&source=cache")
   assert.equal(calls[2]?.url, "/api/queries?failure=true")
+})
+
+// In a URL, + is a space, and the server refuses a space. So the text goes
+// with its signs escaped.
+test("readQueries escapes the signs of the part of the name", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries({ nameContains: "a+b&c=d%_" }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/queries?name_contains=a%2Bb%26c%3Dd%25_")
 })
 
 test("readQueries sends the codes, the policies and the group", async () => {

@@ -26,8 +26,11 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
   with no `to` there is no upper end. Both ends are inside the range. `client` is one IP address.
   `limit` is 1,000 at most, and 1,000 by default. A bad parameter answers 400. A query log that
   does not run answers 503.
-- The filters of the rows: `name` is one name in any case, in ASCII, and `subtree=true` adds the
-  names under it. The server refuses `subtree` without `name` or with the root. `qtype`, `rcode`,
+- The filters of the rows: `name_contains` finds each name that holds a text, in any case, as a
+  plain substring with no wildcard. It takes 1 to 255 characters from `!` to `~`, and a bad text
+  answers 400 of type `/problems/bad-request`. It uses no index, so two such reads run at once on
+  the server. A third waits up to one second for a place, and then answers 429 of type
+  `/problems/busy` with `Retry-After: 1`. `name` with `subtree` is the exact match, which the console no longer sends. `qtype`, `rcode`,
   `source` and `policy` take a list with commas, and any value of the list matches. `group` is
   one group, as the row names it in `client_group`. `failure=true` finds the failed answers: a
   query, not blocked, with a code other than NOERROR and NXDOMAIN.
@@ -71,8 +74,9 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 
 ### The route functions
 
-- `readQueries({ from, to, device, name, subtree, types, codes, failure, sources, policies, group,
-limit }, signal?, send?)` in `lib/api/queries.ts`. It sends `device` as `client`, `types` as
+- `readQueries({ from, to, device, nameContains, types, codes, failure, sources, policies, group,
+limit }, signal?, send?)` in `lib/api/queries.ts`. It sends `device` as `client`, `nameContains`
+  as `name_contains`, `types` as
   `qtype`, `codes` as `rcode`, `sources` as `source` and `policies` as `policy`, and leaves out
   each parameter that the caller does not give.
 - `readDevices(signal?, send?)` in `lib/api/devices.ts`.
@@ -119,9 +123,8 @@ not scroll to the side at 360 px.
 - `logSpan(range, now)` gives the span of the read of the top devices. The server counts whole
   hours, from the first bucket that starts at or after `from`. So `from` goes down to the start of
   its UTC hour, and the devices of the whole range count.
-- `?name=` is one name, and `?subtree=true` adds the names under it. `isLogName(text)` in
-  `lib/polling/log-filters.ts` checks that the name is ASCII with no space before a read ("The
-  name field"). `?subtree=` holds only with a name.
+- `?name=` is a part of a name. `isNamePart(text)` in `lib/polling/log-filters.ts` checks it by
+  the rules of the server before a read ("The name field"). An old `?subtree=` is dropped.
 - `?type=` is one record type of `QUERY_TYPES` in `lib/query-rows.ts`, by its name, such as
   `AAAA`. `?result=` is one result word: `answered`, `cached`, `local`, `blocked`, `failed` or
   `stale`. `?code=` is one name of `LOG_CODES`, such as `NXDOMAIN`, and `?policy=` one of
@@ -178,21 +181,35 @@ head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them.
 ### The name field
 
 - The head "Name" opens a popover with the field "Name", the placeholder "Any name", the mono
-  face, the box "Include subdomains (www.example.com for example.com)" and "Apply". Enter in the
-  field and "Apply" apply the name and the box together. An empty field applies "Any name". A close
-  without "Apply" drops what the popover holds, and the next open shows the applied filter.
-- The name is an exact match, because the server has no match of a part of a name yet. A later
-  task of the server adds one, and then the console replaces the box (decision 620,
-  `server-requests.md`).
-- The text goes to the server as typed, without the spaces around it. The server folds the case,
-  and takes a name with or without its last dot.
-- `isLogName` takes letters, digits and signs of ASCII, with no space. A name in other letters
-  marks the field invalid, and the error "Type one name with no space, such as example.com.
-  Write a name with other letters in its xn-- form." shows in the place of the rows, as the error
-  of the device does. The server checks the rest, such as the length of a label, and its 400 shows
-  in the place of the rows.
-- The box sends `subtree=true` with the name. The root `.` with the box covers every name, and
-  the server refuses it, so the read sends no name at all.
+  face, the line "Shows each name that holds this text, in any case. For example, ads finds
+  ads.example.com and myads.example.net." and "Apply". Enter in the field and "Apply" apply the
+  text. An empty field applies "Any name". A close without "Apply" drops what the popover holds,
+  and the next open shows the applied filter.
+- The text is a part of a name (decision 620). Each page, each count with `after` and each page
+  after "Older" sends it as `name_contains` (`pageRead`, plan finding NC-P-002), so the count holds
+  only rows that the page can show. The text is in the key of the panel and of each page, so a new
+  text starts a new walk, and a count of the old text that ends late fills only the old page.
+- The text goes to the server as typed, without the spaces around it. The server folds the case.
+- `isNamePart` takes 1 to 255 letters, digits and signs of ASCII, with no space, as the server
+  does. Another text marks the field invalid, and the error "Type part of a name with no space,
+  255 characters at most, such as ads. Write letters outside ASCII as the log shows them: in the
+  xn-- form, or as escapes such as \195." shows in the place of the rows, as the error of the
+  device does. The log writes a name with letters outside ASCII as the device sent it: in its
+  `xn--` form, or with each byte outside ASCII as an escape, such as `m\195\188nchen.de.`. The
+  field finds either text, and neither text finds the other.
+- A 400 of type `/problems/bad-request` of a read with a text is a refusal of that text, because
+  the page checks every other filter itself (`nameRefused` in `features/query-log/paging.ts`).
+  Its words show under the head in the place of the rows, as a refusal of the page does, and the
+  field names them with `aria-describedby`.
+- A 429 of type `/problems/busy` reads the page once more after one second, the second of
+  `Retry-After` (`busyRetryMs` of `lib/busy-retry.ts`). A second one shows "The server already runs
+  two searches by part of a name. Try again in a moment." with "Try again" (`shownProblem` in
+  `features/query-log/reads.ts`). A count that gets it shows the same words in the poll bar, and
+  the next poll counts again. A 429 of the guard of the credentials has another type, and shows as
+  it comes.
+- The page does not probe for `name_contains`. The server builds and embeds its console
+  (ADR-071), so the console always runs with a server that has it. Only `pnpm dev` against an older
+  server reads every row for a text.
 
 ### The choices
 
@@ -675,7 +692,6 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.deviceApply`               | Apply                                                    |
 | `queries.name`                      | Name                                                     |
 | `queries.nameAny`                   | Any name                                                 |
-| `queries.subtree`                   | Include subdomains (www.example.com for example.com)     |
 | `queries.type`                      | Type                                                     |
 | `queries.typeAny`                   | Any type                                                 |
 | `queries.resultLabel`               | Result                                                   |
@@ -833,7 +849,9 @@ The lines that say what a result, a code or a step of the path means, with an ex
 
 | Key                                  | Text                                                                                                                                                                             |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queries.nameInvalid`                | Type one name with no space, such as example.com. Write a name with other letters in its xn-- form.                                                                              |
+| `queries.nameHelp`                   | Shows each name that holds this text, in any case. For example, ads finds ads.example.com and myads.example.net.                                                                 |
+| `queries.nameInvalid`                | Type part of a name with no space, 255 characters at most, such as ads. Write letters outside ASCII as the log shows them: in the xn-- form, or as escapes such as \195.         |
+| `queries.busy`                       | The server already runs two searches by part of a name. Try again in a moment.                                                                                                   |
 | `queries.dropped`                    | The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.               |
 | `queries.dropped_one`                | The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.                         |
 | `queries.resultInfo.answered`        | Another server gave the answer: an upstream server that this server asks, or the name servers that it walks to from the root.                                                    |
@@ -961,6 +979,16 @@ The lines that say what a result, a code or a step of the path means, with an ex
       head holds the filter. Result goes to `w-36` and Device to `w-40`, and the table to
       `min-w-4xl`, so the name keeps room. A failure still says its code in Result, because the
       phone shows Result and no column Code.
+- [x] Find each name that holds a text in "Name", with `name_contains` of `GET /api/queries`, in
+      place of the box "Include subdomains" (decision 620, task 21 of server 11.04). As built: the
+      field keeps its place in the popover of the head, and a line under it says what it finds,
+      because the box went and a user who knew the exact match needs to learn the new one. The
+      address keeps `?name=`, now the part of a name, and drops an old `?subtree=`, because a part
+      finds every name that the old name and box found. The page checks the text by the rules of
+      the server and refuses it in the place of the rows. A 400 of the server shows there too, and
+      a 429 busy reads once more after its second. There is no probe of the parameter, because
+      the server builds and embeds its console (ADR-071), so an older server exists only under
+      `pnpm dev`. A probe would also read every row when the OpenAPI document does not load.
 
 ## Testing
 
@@ -969,18 +997,20 @@ The lines that say what a result, a code or a step of the path means, with an ex
 - `tests/features/query-log/clear.test.ts`: the words of each column, the toast with and without newer
   rows, and when the page reads the rows again.
 - `tests/lib/polling/log-filters.test.ts`: the filters of the query string, `logSpan` and
-  `logHref`. `?name=`, `?subtree=`, `?type=`, `?result=`, `?code=`, `?policy=` and `?group=` read
+  `logHref`. `?name=`, `?type=`, `?result=`, `?code=`, `?policy=` and `?group=` read
   and write back, a value that the
-  page does not offer gives any, `?subtree=` needs a name, `isLogName` and `nameOf`, and the order
-  of `QUERY_TYPES` and `LOG_CODES`.
+  page does not offer gives any, an old `?subtree=` goes, `isNamePart` at 255 and 256
+  characters and `nameOf`, and the order of `QUERY_TYPES` and `LOG_CODES`.
 - Filters: `tests/lib/api/queries.test.ts` checks the words of the request, with commas in a
-  list. `tests/features/query-log/paging.test.ts` checks the name with and without the box, the
-  root with the box, the type, the request of each result word, and the code, the policy and the
+  list. `tests/features/query-log/paging.test.ts` checks the part of the name on each page,
+  `nameRefused`, the type, the request of each result word, and the code, the policy and the
   group. `tests/features/query-log/choices.test.ts` checks `groupNames`, `codeInfoKey` and the
   words of each result and policy.
   `choices.test.ts` also checks `itemMatches`, `movesFilters` and the meaning of each result of the
   head Result.
-  `tests/features/query-log/heads.test.ts` reads the source: the filters in the heads and over the
+  `tests/features/query-log/heads.test.ts` reads the source: the head Name with no box and its
+  help line, the refusal of the server under the head, the busy words in the place of the rows
+  and in the poll bar, the filters in the heads and over the
   rows of a phone, the dot and the name "filtered", the popups that open on a click, and no native
   select of a column filter, the focus of a head after a move, the column Code with the code of each row, and
   the state under the head. `choices.test.ts` checks `headFiltered` for each head.
@@ -1014,7 +1044,10 @@ The lines that say what a result, a code or a step of the path means, with an ex
 - `tests/features/query-log/reads.test.ts`: a page with a cursor shows again with no read. The poll
   at the top reads the newest page and joins a read in flight. The poll further down counts, and a
   full count stops the next read. A count after a new read of the newest page changes nothing. A
-  refused cursor of a count gives `refused` and reads nothing more. `restartLog`, with the page of
+  refused cursor of a count gives `refused` and reads nothing more. A count of a part of a name
+  moves `after` past the rows that miss and counts a match once. A new part reads its own newest
+  page, and a late count of the old part stays out. The first busy reads once more after a second,
+  a second busy and a 429 of the guard give the problem, and `shownProblem` gives the busy words. `restartLog`, with the page of
   the refused cursor still enabled, reads the newest page again and never sends that cursor
   again, and the next "Older" sends the new `before`. `leaveNewest`
   keeps the newest page that the walk started from. A clear reads the newest page again, and a
@@ -1041,7 +1074,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
   each move. On the newest page at the top, new rows come on top. Further down and on an older page,
   the rows stay, and the line counts. A page with no row and `before`, the last page with no row, a
   failed read of a page, and a refused cursor after a restore of the query log.
-- By hand, the filters: a name with and without the box, a name in other letters, Enter in the
+- By hand, the filters: a part of a name, a whole name, a text in other letters, a text of 256
+  characters, Enter in the
   name field, each of the five choices, the search of a head, a group that the file does not hold,
   a close of a popup with a text that is not applied, and a filter that leaves no row, with its
   head still there. Each one at 360 px and wide, in both themes.

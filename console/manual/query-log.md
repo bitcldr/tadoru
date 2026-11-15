@@ -59,29 +59,38 @@ applies the address of that device. If two devices of the list have that name, o
 filter takes the text as an address.
 
 The address of the page keeps the filters, for example `/queries/?range=24h&device=192.168.1.20`
-or `/queries/?name=example.com&type=AAAA&group=kids`.
+or `/queries/?name=ads&type=AAAA&group=kids`.
 A link or a bookmark to that address opens the same filters. If your session ended, a link or a
 bookmark first asks you to log in. After the login, the page opens with the same filters. On the overview, a click on a device
 in "Top devices" opens the query log with that device.
 
-## Show the queries of one name
+## Show the queries of a name
 
 1. Click "Name", the name of the column.
-2. In the field, type the whole name, for example `example.com`. Capital letters and small letters
-   match the same name, and the last dot does not matter. A part of a name finds nothing.
-3. To also show the names under it, such as `www.example.com` and `cdn.example.com`, select
-   "Include subdomains (www.example.com for example.com)".
-4. Click "Apply", or press Enter.
+2. In the field, type a name or a part of a name, for example `ads`. The page shows each name
+   that holds this text, such as `ads.example.com` and `myads.example.net`. Capital letters and
+   small letters match the same text. The text is plain: `*`, `%` and `_` are characters, not
+   wildcards.
+3. Click "Apply", or press Enter.
 
-The page then shows only the queries for that name. To show the queries of all names again, open
-"Name", clear the field, and click "Apply". A text that you did not apply goes when the filter
-closes.
+The page then shows only the queries whose name holds the text. A whole name, such as
+`www.example.com`, also shows the names that hold it, such as `cdn.www.example.com`. To show the
+queries of all names again, open "Name", clear the field, and click "Apply". A text that you did
+not apply goes when the filter closes.
 
-The field takes one name with no space. A name with letters outside ASCII, such as
-`bücher.example`, goes in its `xn--` form, here `xn--bcher-kva.example`. Otherwise the page says
-what is wrong in the place of the rows, and reads nothing until you fix the name. If the server
-cannot read the name, for example because one of its labels is longer than 63 letters, the page
-shows the words of the server in the place of the rows.
+The field takes 1 to 255 letters, digits and signs, with no space. The log keeps a name with
+letters outside ASCII as the device sent it, so type the text that the log shows. A name that a
+device sent in its `xn--` form stays in that form: `xn--bcher-kva` finds `xn--bcher-kva.example`,
+the name `bücher.example`. A name that a device sent in other bytes shows each such byte as an
+escape, such as `\195`: `m\195\188nchen` finds `m\195\188nchen.de.`. The field finds that text
+too, but one form does not find the other. For another text, the page says what is wrong in the
+place of the rows, and reads nothing until you fix the text. If the server refuses the text, the
+page shows the words of the server in the same place.
+
+The server reads at most two searches by a part of a name at a time, for every tab and user
+together. If two run already, the page waits a second and asks again. If the server is still
+busy, the page says "The server already runs two searches by part of a name. Try again in a
+moment." Click "Try again".
 
 A privacy setting of the server can stop it from keeping the names. A query that the server
 wrote while that setting was on has no name, so the field does not find it.
@@ -115,9 +124,8 @@ again, pick the first item of the list, such as "Any type" or "Any group".
 A filter that leaves no row keeps the names of the columns on the page, so you can open it again
 and change it.
 
-The filters work together. For example, the device `192.168.1.20`, the name `example.com` with
-the names under it, and "Blocked" show the names under `example.com` that the server blocked for
-that device. The server filters the whole time range, not only the rows on the page. A change of
+The filters work together. For example, the device `192.168.1.20`, the name `example.com` and
+"Blocked" show the names that hold `example.com` and that the server blocked for that device. The server filters the whole time range, not only the rows on the page. A change of
 the time range keeps the filters.
 
 ## The rows

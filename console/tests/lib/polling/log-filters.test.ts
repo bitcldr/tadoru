@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { parseSearch, stringifySearch } from "../../../lib/nav-target.ts"
 import {
-  isLogName,
+  isNamePart,
   LOG_CODES,
   LOG_POLICIES,
   type LogFilters,
@@ -47,7 +47,6 @@ test("parseFilters gives the last hour, any device, name, type and result by def
     range: "1h",
     device: null,
     name: null,
-    subtree: false,
     type: null,
     result: null,
     code: null,
@@ -104,7 +103,7 @@ test("logHref keeps the filters in the query string, and leaves out the defaults
 test("logHref gives back the filters that parseFilters reads", () => {
   const filters = withParts({ range: "7d", device: "2001:db8::7", size: 250 })
   assert.deepEqual(read(stringifySearch(logHref(filters).search)), filters)
-  const named = withParts({ name: "example.com", subtree: true, type: "AAAA", result: "blocked", sort: "duration" })
+  const named = withParts({ name: "ads", type: "AAAA", result: "blocked", sort: "duration" })
   assert.deepEqual(read(stringifySearch(logHref(named).search)), named)
   const coded = withParts({ code: "NXDOMAIN", policy: "group-off", group: "kids" })
   assert.deepEqual(read(stringifySearch(logHref(coded).search)), coded)
@@ -145,26 +144,23 @@ test("a click on the column that sorts turns its order round, and another column
   assert.deepEqual(nextSort({ sort: "time", order: "asc" }, "duration"), { sort: "duration", order: "desc" })
 })
 
-test("the name, the subtree, the type and the result live in the query string", () => {
-  const filters = read("name=example.com&subtree=true&type=AAAA&result=failed")
-  assert.deepEqual(filters, withParts({ name: "example.com", subtree: true, type: "AAAA", result: "failed" }))
-  assert.equal(stringifySearch(logHref(filters).search), "?name=example.com&subtree=true&type=AAAA&result=failed")
-  assert.equal(
-    stringifySearch(logHref({ ...filters, subtree: false }).search),
-    "?name=example.com&type=AAAA&result=failed",
-  )
+test("the part of the name, the type and the result live in the query string", () => {
+  const filters = read("name=ads&type=AAAA&result=failed")
+  assert.deepEqual(filters, withParts({ name: "ads", type: "AAAA", result: "failed" }))
+  assert.equal(stringifySearch(logHref(filters).search), "?name=ads&type=AAAA&result=failed")
 })
 
 // The defaults stay out, so a link never writes them.
 test("any name, type and result stay out of the query string", () => {
-  assert.equal(stringifySearch(logHref(withParts({ name: null, subtree: true, type: null, result: null })).search), "")
+  assert.equal(stringifySearch(logHref(withParts({ name: null, type: null, result: null })).search), "")
 })
 
-test("the subtree holds only with a name", () => {
-  assert.equal(read("subtree=true").subtree, false)
-  assert.equal(read("name=&subtree=true").subtree, false)
-  assert.equal(read("name=example.com").subtree, false)
-  assert.equal(read("name=example.com&subtree=1").subtree, false)
+// The box of the names under a name went with the match of a part of the
+// name, so an old address with ?subtree= reads the part alone.
+test("an old subtree in the address is dropped", () => {
+  assert.deepEqual(logSearch({ name: "example.com", subtree: "true" }), { name: "example.com" })
+  assert.equal("subtree" in read("name=example.com&subtree=true"), false)
+  assert.equal(stringifySearch(logHref(read("name=example.com&subtree=true")).search), "?name=example.com")
 })
 
 test("a type or a result that the page does not offer gives any", () => {
@@ -188,15 +184,16 @@ test("the type filter offers the named types in the order of the alphabet, witho
   for (const type of QUERY_TYPES) assert.ok(recordTypeInfoKey(type) !== null, type)
 })
 
-test("a name keeps its text, and the page checks that it is ASCII with no space", () => {
+// The rules of name_contains on the server: 1 to 255 characters from ! to ~.
+test("a part of a name keeps its text, and the page checks it by the rules of the server", () => {
   assert.equal(read("name=Example.COM.").name, "Example.COM.")
   assert.equal(nameOf("  example.com "), "example.com")
   assert.equal(nameOf("   "), null)
-  for (const name of ["example.com", "xn--bcher-kva.example", ".", "_dmarc.example.com", "a-b.c"]) {
-    assert.ok(isLogName(name), name)
+  for (const part of ["ads", "xn--bcher-kva", ".", "_dmarc", "a-b.c", "\\195\\188", "%_~!", "a".repeat(255)]) {
+    assert.ok(isNamePart(part), part)
   }
-  for (const name of ["b\u00fccher.example", "two words", "tab\there", ""]) {
-    assert.ok(!isLogName(name), name)
+  for (const part of ["b\u00fccher", "two words", "tab\there", "", "a".repeat(256), "line\n", "\u007f"]) {
+    assert.ok(!isNamePart(part), part)
   }
 })
 

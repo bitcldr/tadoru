@@ -4926,6 +4926,354 @@
         }
       }
     },
+    "/api/node/secrets": {
+      "get": {
+        "tags": ["configuration"],
+        "summary": "Which secrets of the node are set and readable. No value: no route returns one.",
+        "operationId": "read_node_secrets",
+        "responses": {
+          "200": {
+            "description": "Every secret of the node, set or not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSecrets"
+                },
+                "example": {
+                  "secrets": [
+                    {
+                      "changed_at": 1763100000,
+                      "name": "tls_pkcs12_password",
+                      "readable": true,
+                      "set": true
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/node/secrets/{name}": {
+      "put": {
+        "tags": ["configuration"],
+        "summary": "Write a secret of the node. The value is tried first on a source of the running revision that\nreads it, and the answer says what its reload did. No route returns the value.",
+        "description": "A change is idempotent: the same value again ends in the same state. A retry after a change\nwhose answer did not come writes the value of the retry, also over a change that another admin\nmade in between.",
+        "operationId": "write_node_secret",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The name of the secret",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SecretName"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "One member, `value`, and no other",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretValue"
+              },
+              "example": {
+                "value": "the password of the file"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The value is in place and durable, with what its reload did",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretChanged"
+                },
+                "example": {
+                  "reload": "served"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No secret of the node has this name",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["configuration"],
+        "summary": "Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a\nretry of a clear whose answer was lost ends with the secret not set, also over a write that\nanother admin made in between. The guard reads a body of at most 16 KiB and drops it.",
+        "operationId": "clear_node_secret",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The name of the secret",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SecretName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The secret is not set, and durable, with what its reload did",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretChanged"
+                },
+                "example": {
+                  "reload": "none"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No secret of the node has this name",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`secret-refused`: a running source does not open its file with no password, and the value stays",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/openapi.json": {
       "get": {
         "tags": ["health"],
@@ -5010,6 +5358,17 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "name_contains",
+            "in": "query",
+            "description": "Part of a name, in any case: the rows whose name holds this text. It is a plain substring\nwith no wildcard, so `%` and `_` are characters too. It matches the name as the log writes\nit: in lower case, with its last dot, and with a byte outside ASCII as its escape, such as\n`\\195`. 1 to 255 characters from `!` to `~`: a rule of the search, so a name with many\nescapes can be longer. It combines with every other filter, and `name` and `subtree` work\nas before. With `store_names` off, a new row holds no name, and this does not find it.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 255,
+              "minLength": 1
             }
           },
           {
@@ -5181,7 +5540,7 @@
             }
           },
           "400": {
-            "description": "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a `name_contains` that is empty, longer than 255 characters, or holds a space, a control character or a letter outside ASCII, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5201,7 +5560,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "Two reads with `name_contains` ran already, and none ended within 1 second (`busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14158,6 +14517,53 @@
         },
         "additionalProperties": false
       },
+      "NodeSecretEntry": {
+        "type": "object",
+        "description": "One secret of the node. It holds no value, and no route returns one.",
+        "required": ["name", "set", "readable"],
+        "properties": {
+          "changed_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The time of the last change of the file, in Unix seconds. Absent where no value is set, or\nwhere the time does not read."
+          },
+          "name": {
+            "$ref": "#/components/schemas/SecretName"
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether the server read the value. `false` comes with `reason`."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SecretHealthReason",
+                "description": "Why the secret is unreadable, the word of the health. Absent where it reads."
+              }
+            ]
+          },
+          "set": {
+            "type": "boolean",
+            "description": "Whether a value is set. `true` with `readable: false` means that a file is there or may be\nthere: `unsettled` does not prove that a file exists."
+          }
+        }
+      },
+      "NodeSecrets": {
+        "type": "object",
+        "description": "What `GET /api/node/secrets` answers: every name of the closed set, in its order.",
+        "required": ["secrets"],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeSecretEntry"
+            }
+          }
+        }
+      },
       "NoteItem": {
         "type": "object",
         "description": "The notes of one record: its comment and its expiry time.",
@@ -15296,6 +15702,27 @@
           }
         }
       },
+      "SecretChanged": {
+        "type": "object",
+        "description": "What a change that is in place and durable answers.",
+        "required": ["reload"],
+        "properties": {
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SecretReloadReason",
+                "description": "Why the reload failed. Present with `reload: failed` alone."
+              }
+            ]
+          },
+          "reload": {
+            "$ref": "#/components/schemas/SecretReload"
+          }
+        }
+      },
       "SecretHealth": {
         "type": "object",
         "description": "A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing\nof the file: no value, path, mode or user.",
@@ -15336,6 +15763,27 @@
         "type": "string",
         "description": "A secret of the node, by its name. The set is closed.",
         "enum": ["tls_pkcs12_password"]
+      },
+      "SecretReload": {
+        "type": "string",
+        "description": "What the reload after a change did.",
+        "enum": ["served", "failed", "next_request", "none"]
+      },
+      "SecretReloadReason": {
+        "type": "string",
+        "description": "Why the reload after a change failed.",
+        "enum": ["does_not_open", "moved"]
+      },
+      "SecretValue": {
+        "type": "object",
+        "description": "The body of a write: one JSON object with the one member `value`, and no other member.",
+        "required": ["value"],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break."
+          }
+        }
       },
       "SerialScheme": {
         "type": "string",

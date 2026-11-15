@@ -81,7 +81,6 @@ export function movesFilters(filters: LogFilters, next: Partial<LogFilters>): bo
 }
 
 // Whether the filter of a header holds a value, so its header has the dot.
-// The box of the names under a name counts only with the name.
 export function headFiltered(head: FilterHead, filters: LogFilters): boolean {
   return filters[head] !== null
 }

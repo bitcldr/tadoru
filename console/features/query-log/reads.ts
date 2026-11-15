@@ -14,6 +14,8 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
 import { type Cleared, clearColumn, type ClearColumn, readQueries } from "../../lib/api/queries.ts"
 import { readTop } from "../../lib/api/stats.ts"
+import { busyRetryMs } from "../../lib/busy-retry.ts"
+import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { type LogFilters, type LogRange, logSpan } from "../../lib/polling/log-filters.ts"
 import { topRows } from "../../lib/top-rows.ts"
 import { readsAgain } from "./clear.ts"
@@ -26,8 +28,25 @@ export function pageKey(filters: LogFilters, before: string | null) {
   return keys.queryPage({ ...filters, before })
 }
 
+// The problem type of a 429 of a read with a part of a name, while two such reads run. The guard
+// of the credentials answers 429 too, with another type, and a second try at once does not help it.
+const NAMES_BUSY = "/problems/busy"
+
+// Whether two other reads with a part of a name run on the server (decision 633).
+function isNamesBusy(problem: Problem): boolean {
+  return problem.status === 429 && problem.type === NAMES_BUSY
+}
+
+// The words of the page for two other reads with a part of a name. Any other problem shows as it
+// comes.
+export function shownProblem(problem: Problem, t: Translate): Problem {
+  return isNamesBusy(problem) ? { ...problem, title: t("queries.busy"), detail: undefined } : problem
+}
+
 // The query of one page. A page with a cursor gives the same rows at each read, so it is never
-// stale, and "Newer" shows it again with no read while the walk keeps it in the cache.
+// stale, and "Newer" shows it again with no read while the walk keeps it in the cache. The first
+// busy gets one more read after a second (busyRetryMs), the second that the server asks for in
+// Retry-After. busyRetryMs reads any 429, so the type is checked first.
 export function pageQuery(filters: LogFilters, before: string | null, send?: typeof fetch) {
   // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -36,6 +55,8 @@ export function pageQuery(filters: LogFilters, before: string | null, send?: typ
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LogPage> =>
       firstLog(unwrap(await readQueries(pageRead(filters, before, Date.now()), signal, send))),
     staleTime: before === null ? 0 : Infinity,
+    retry: (failures: number, problem: Problem) => isNamesBusy(problem) && busyRetryMs(problem, failures) !== null,
+    retryDelay: (failures: number, problem: Problem) => busyRetryMs(problem, failures) ?? 0,
   }
 }
 

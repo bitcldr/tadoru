@@ -20,8 +20,9 @@ export type ClearColumn = "name" | "client"
 // get. With no `to`, the server reads up to its own clock. `device` is one IP
 // address, and the server calls it `client`. `sort` and `order` give another
 // order than newest first, and `before` is the cursor of the next page in
-// that order. `after` reads the rows written since an answer. `name` is one
-// name, and `subtree` adds the names under it. The server calls the types
+// that order. `after` reads the rows written since an answer. `nameContains`
+// finds each name that holds the text, in any case, and the server calls it
+// `name_contains`. The server calls the types
 // `qtype`, the codes `rcode`, the sources `source` and the policies `policy`:
 // any value of a list matches. `failure` true finds the failed answers, and
 // false every other row. `group` is one group of clients.toml.
@@ -29,8 +30,7 @@ export type QueryFilter = {
   from?: number
   to?: number
   device?: string
-  name?: string
-  subtree?: boolean
+  nameContains?: string
   types?: string[]
   codes?: string[]
   failure?: boolean
@@ -45,14 +45,18 @@ export type QueryFilter = {
 }
 
 export function readQueries(
-  { from, to, device, name, subtree, types, codes, failure, sources, policies, group, ...page }: QueryFilter,
+  { from, to, device, nameContains, types, codes, failure, sources, policies, group, ...page }: QueryFilter,
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Queries>> {
-  const query = { from, to, client: device, name, subtree, qtype: types, rcode: codes, failure, source: sources }
+  const query = { from, to, client: device, name_contains: nameContains, qtype: types, rcode: codes, failure }
   const { limit, sort, order, before, after } = page
   return call(
-    queries({ query: { ...query, policy: policies, group, limit, sort, order, before, after }, signal, fetch: send }),
+    queries({
+      query: { ...query, source: sources, policy: policies, group, limit, sort, order, before, after },
+      signal,
+      fetch: send,
+    }),
   )
 }
 
