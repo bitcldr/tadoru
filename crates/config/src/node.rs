@@ -184,6 +184,8 @@ pub struct Node {
     log_file_mib: u32,
     log_local_time: bool,
     log_resolution_errors: bool,
+    telemetry_storage: state::telemetry::Storage,
+    telemetry_memory_mib: state::telemetry::Room,
 }
 
 impl Node {
@@ -226,6 +228,33 @@ impl Node {
     /// resolution").
     pub fn log_resolution_errors(&self) -> bool {
         self.log_resolution_errors
+    }
+
+    /// Where this node asks the telemetry store to run (`11-console-parity/04-logs-and-stats.md`,
+    /// "Statistics in memory"). The disk for every file until the setting comes (task 19).
+    pub fn telemetry_storage(&self) -> state::telemetry::Storage {
+        self.telemetry_storage
+    }
+
+    /// The room of the mount that a store in memory may take. 64 MiB for every file until the
+    /// setting comes (task 19).
+    pub fn telemetry_memory_mib(&self) -> state::telemetry::Room {
+        self.telemetry_memory_mib
+    }
+
+    /// This node with the place of the telemetry store that a file of task 19 asks for, so a test
+    /// of the write path judges one before the settings exist.
+    #[cfg(test)]
+    pub(crate) fn with_telemetry(
+        self,
+        storage: state::telemetry::Storage,
+        room: state::telemetry::Room,
+    ) -> Self {
+        Self {
+            telemetry_storage: storage,
+            telemetry_memory_mib: room,
+            ..self
+        }
     }
 
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
@@ -806,6 +835,7 @@ impl Node {
         held: crate::Held,
     ) -> Result<Self, ConfigError> {
         let defaults = Self::default();
+        let (telemetry_storage, telemetry_memory_mib) = requested_place(&raw);
 
         let name = match raw.name {
             None => defaults.name,
@@ -1345,8 +1375,23 @@ impl Node {
             log_resolution_errors: raw
                 .log_resolution_errors
                 .unwrap_or(defaults.log_resolution_errors),
+            telemetry_storage,
+            telemetry_memory_mib,
         })
     }
+}
+
+/// The place of the telemetry store that a `node.toml` asks for: `telemetry_storage` and
+/// `telemetry_memory_mib`. No key reads them yet, so every file asks for the disk and 64 MiB. Task
+/// 19 of `11-console-parity/04-logs-and-stats.md` reads the keys here, which [`Node::validate`]
+/// and the write path both read (`cross_file::telemetry_counts_fit`).
+pub(crate) fn requested_place(
+    _: &raw::Node,
+) -> (state::telemetry::Storage, state::telemetry::Room) {
+    (
+        state::telemetry::Storage::default(),
+        state::telemetry::Room::DEFAULT,
+    )
 }
 
 impl Default for Node {
@@ -1458,6 +1503,9 @@ impl Default for Node {
             log_local_time: false,
             // The four lines have always been written.
             log_resolution_errors: true,
+            // The state root, where the store has always been (ADR-340).
+            telemetry_storage: state::telemetry::Storage::Disk,
+            telemetry_memory_mib: state::telemetry::Room::DEFAULT,
         }
     }
 }

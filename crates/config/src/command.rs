@@ -517,6 +517,9 @@ mod skipped_names;
 mod statement;
 mod stub_restore;
 mod stub_trace;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod telemetry_place;
 mod thaw;
 mod updates;
 pub mod view;
@@ -611,6 +614,10 @@ pub struct ConfigManager {
     /// ([`ConfigManager::older_build_for_tests`]).
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     older_build: std::sync::atomic::AtomicBool,
+    /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write path
+    /// before the keys of task 19 exist ([`ConfigManager::places_for_tests`]).
+    #[cfg(test)]
+    places_for_tests: std::sync::OnceLock<PlaceOfText>,
     /// What makes the new generation the one being served.
     ///
     /// Called with the lock still held, **before** the publish. That is what makes
@@ -861,6 +868,8 @@ impl ConfigManager {
             check: None,
             #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
             older_build: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            places_for_tests: std::sync::OnceLock::new(),
             commit: None,
             zones_commit: None,
             updates_waiting: None,
@@ -930,6 +939,18 @@ impl ConfigManager {
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn older_build_for_tests(&self) {}
+
+    /// Read the place of the telemetry store that a `node.toml` asks for through `place`, in the
+    /// running revision and in the revision that a command makes, as the keys of task 19 will
+    /// (`11-console-parity/04-logs-and-stats.md`). `None` from it is a file whose place does not
+    /// read. Only in the tests of this crate, so no build of the server holds it.
+    #[cfg(test)]
+    pub(crate) fn places_for_tests(&self, place: PlaceOfText) {
+        assert!(
+            self.places_for_tests.set(place).is_ok(),
+            "one reader of the place for each manager"
+        );
+    }
 
     /// Read this gate before a new or changed negative trust anchor is written.
     #[must_use]
@@ -2441,7 +2462,7 @@ impl ConfigManager {
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
         // A checkpoint builds its file from the journal of its zone, which no payload carries.
-        let (files, checkpoint, serial_notes, put_back_stops) = match &command.payload {
+        let (files, checkpoint, serial_notes, put_back_stops, base_node) = match &command.payload {
             Payload::Checkpoint { zone, head } => {
                 let built = self.checkpointed(zone, *head, current)?;
                 (
@@ -2449,13 +2470,14 @@ impl ConfigManager {
                     Some((built.zone, built.head)),
                     Vec::new(),
                     Vec::new(),
+                    BaseNode::NotBuilt,
                 )
             }
             // A change of a frozen zone meets the freeze first, even where its files do not build,
             // such as a `Set` of a key that the file cannot hold (`06-freeze-thaw.md`). Review found
             // such a change answered as a configuration that does not validate.
             _ => match self.next_files(command, current, now) {
-                Ok((files, notes, stops)) => (files, None, notes, stops),
+                Ok((files, notes, stops, base_node)) => (files, None, notes, stops, base_node),
                 Err(error) => {
                     self.check_frozen_touched(&command.payload, current)?;
                     return Err(error);
@@ -2496,6 +2518,7 @@ impl ConfigManager {
             checkpoint,
             serial_notes,
             put_back_stops,
+            base_node,
         })
     }
 
@@ -2522,6 +2545,7 @@ impl ConfigManager {
             files,
             checkpoint,
             put_back_stops,
+            base_node,
             ..
         } = next;
         // Validating **is** building what the server will run. A generation that
@@ -2538,7 +2562,15 @@ impl ConfigManager {
         // earlier line with a warning and refuses an LF case of a later one, so the first such line
         // is the one named (review RECC-001).
         escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
-        let checked = validate(files, &self.roots, revision)?;
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut checked = validate(files, &self.roots, revision)?;
+        #[cfg(test)]
+        if let Some(place) = self.places_for_tests.get()
+            && let Some((contents, _)) = files.get(Path::new(crate::node::FILE))
+            && let Some((storage, room)) = place(contents)
+        {
+            checked.node = checked.node.with_telemetry(storage, room);
+        }
         // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
         // rollback is the way out of a bad revision. The NTA task publishes no entry while the
@@ -2561,6 +2593,23 @@ impl ConfigManager {
                 wall,
                 clock,
                 &self.roots.config.path.join(crate::server::FILE),
+            )
+            .map_err(CommandError::Invalid)?;
+        }
+        // The counts of `stats_retention_days` in the room of a store in memory, judged on the node
+        // where the command changes the place that `node.toml` asks for (ADR-340 point 3). Not for
+        // `Adopt` and a rollback, for the reasons of the anchors above: the start will judge the
+        // place of such a revision (task 15), and turn telemetry off where it does not fit. A
+        // rollback builds no set on the running one (`BaseNode::NotBuilt`), so `running_place`
+        // passes it.
+        if !matches!(command.payload, Payload::Adopt)
+            && let Some(running) = self.running_place(base_node, files)
+        {
+            crate::cross_file::telemetry_counts_fit(
+                &self.roots.config.path,
+                running,
+                &checked.node,
+                &checked.server,
             )
             .map_err(CommandError::Invalid)?;
         }
@@ -3049,7 +3098,8 @@ impl ConfigManager {
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
             // takes the zone that the rollback puts back (`08-zone-defaults.md`).
-            return Ok(self.rollback_serials(files, current, now));
+            let (files, notes, stops) = self.rollback_serials(files, current, now);
+            return Ok((files, notes, stops, BaseNode::NotBuilt));
         }
 
         // A name that the walk of the config root skips, before the base is read: the stage would
@@ -3082,6 +3132,15 @@ impl ConfigManager {
             Some(_) => files.keys().cloned().collect(),
             None => Vec::new(),
         };
+        // The `node.toml` of the base, kept here, for the place of the telemetry store.
+        let base_node = match current {
+            Some(_) => BaseNode::Running(
+                files
+                    .get(Path::new(crate::node::FILE))
+                    .map(|(contents, _)| contents.clone()),
+            ),
+            None => BaseNode::NoRevision,
+        };
         apply_payload(&command.payload, &mut files, &self.roots)?;
         // No new name that a volume can take for another, over the whole set that the stage would
         // write (task 17a3 of `12-zone-replication/01-serial-witness.md`). After the record of the
@@ -3095,7 +3154,49 @@ impl ConfigManager {
             )
             .map_err(CommandError::Invalid)?;
         }
-        Ok((files, Vec::new(), Vec::new()))
+        Ok((files, Vec::new(), Vec::new(), base_node))
+    }
+
+    /// The place of the telemetry store that the running revision asks for, which the set `files`
+    /// built on `base` is compared with (`cross_file::telemetry_counts_fit`). `None` where the
+    /// command changes no place to judge: a set not built on the running one, or a `node.toml`
+    /// that holds the bytes of the base. It reads nothing more than the base that was read.
+    fn running_place(
+        &self,
+        base: &BaseNode,
+        files: &FileSet,
+    ) -> Option<crate::cross_file::RunningPlace> {
+        use crate::cross_file::RunningPlace;
+        let ran = match base {
+            BaseNode::NotBuilt => return None,
+            BaseNode::NoRevision => return Some(RunningPlace::NoRevision),
+            BaseNode::Running(ran) => ran.as_deref(),
+        };
+        let next = files
+            .get(Path::new(crate::node::FILE))
+            .map(|(contents, _)| contents.as_slice());
+        if ran == next {
+            return None;
+        }
+        Some(match ran.and_then(|text| self.place_asked_by(text)) {
+            Some((storage, room)) => RunningPlace::Asked(storage, room),
+            None => RunningPlace::Unknown,
+        })
+    }
+
+    /// The place of the telemetry store that the bytes of a `node.toml` ask for, where they read as
+    /// the TOML of `node.toml`. A value of the file that does not validate leaves the place known.
+    fn place_asked_by(
+        &self,
+        text: &[u8],
+    ) -> Option<(state::telemetry::Storage, state::telemetry::Room)> {
+        #[cfg(test)]
+        if let Some(place) = self.places_for_tests.get() {
+            return place(text);
+        }
+        let text = std::str::from_utf8(text).ok()?;
+        let raw: crate::raw::Node = toml::from_str(text).ok()?;
+        Some(crate::node::requested_place(&raw))
     }
 
     /// Refuse a generation that is not what was recorded for it.
@@ -3796,14 +3897,36 @@ struct NextSet {
     /// what the apex served, or its text cannot take it (ADR-194 Decision 7). The serve gate of
     /// the generation holds it, where no stronger stop holds the zone.
     put_back_stops: Vec<(zone::ZoneId, String)>,
+    /// The `node.toml` that the set was built on, for the place of the telemetry store.
+    base_node: BaseNode,
 }
 
-/// The file set of a rollback, what it logs of the serials, and each zone that it stops
-/// ([`NextSet`]).
+/// The `node.toml` that a command builds its set on, from the base that
+/// [`ConfigManager::next_files`] read. The place of the telemetry store of the running revision is
+/// read from it, and a set whose `node.toml` holds the same bytes changes no place.
+#[derive(Debug)]
+enum BaseNode {
+    /// No revision runs, and the set is the config root of a first boot.
+    NoRevision,
+    /// The bytes of `node.toml` of the running revision, `None` where it holds none.
+    Running(Option<Vec<u8>>),
+    /// The set is not built on the running one: a rollback, which passes the rule of the place,
+    /// and a checkpoint, which writes a zone file alone.
+    NotBuilt,
+}
+
+/// What reads the place of the telemetry store from the bytes of a `node.toml`, in a test.
+#[cfg(test)]
+pub(crate) type PlaceOfText =
+    fn(&[u8]) -> Option<(state::telemetry::Storage, state::telemetry::Room)>;
+
+/// The file set of a command, what a rollback logs of the serials, each zone that it stops, and
+/// the `node.toml` that the set was built on ([`NextSet`]).
 type NextFiles = (
     FileSet,
     Vec<rollback::SerialNote>,
     Vec<(zone::ZoneId, String)>,
+    BaseNode,
 );
 
 /// Whether [`ConfigManager::judge`] judges for a save or for a dry run, which keeps nothing in
