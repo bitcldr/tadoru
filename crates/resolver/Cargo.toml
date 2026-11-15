@@ -52,6 +52,10 @@ test-signing = ["dep:rcgen", "hyper/server"]
 # `InFlight::after_send`, for the tests of the pipeline that join a flight between the send of its
 # answer and its leader leaving. It needs debug assertions as well, so no release build carries it.
 test-flight = []
+# `Lingering::hold_for_tests`, and `dns_client::Closes` in public, for the tests of the binary that
+# hold a socket of a query of the DNS client open while they ask again. Only a dev-dependency turns
+# it on, and the hook needs debug assertions as well, so no release build carries it.
+test-lingering = []
 
 [dev-dependencies]
 # A certificate for the handshake tests of the TLS clients, made in the test.

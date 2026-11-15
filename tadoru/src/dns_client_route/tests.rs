@@ -1,12 +1,23 @@
-//! The shape of the answer, from what the attempts gave.
+//! The task of the DNS client: the rule, the acceptance, the cleanup of the permit, the drain and
+//! the supervisor. Only the network part is given by a test, and the decision, the acceptance, the
+//! cleanup and the register of the sockets are those of production (review CT-P-003). Each wait has
+//! a bound: a paused clock that only `advance` or an idle runtime moves, or five seconds that fail
+//! rather than hang.
 
 use super::*;
 
-use api::dns_client::{DnsClientOutcome, DnsClientQuery};
+use std::net::SocketAddr;
+use std::sync::Mutex;
+
+use api::dns_client::{
+    Answered, DnsClientActor, DnsClientControl, DnsClientOutcome, DnsClientQuery, DnsClientReply,
+    NotAsked,
+};
+#[cfg(debug_assertions)]
+use resolver::dns_client::Closes;
 use resolver::dns_client::Timeout;
 use serde_json::json;
 use tadoru_core::destination::{Refusal, Unsendable};
-use tokio::time::Instant;
 
 /// The request of `body`, checked as the route checks it.
 fn request(body: serde_json::Value) -> DnsClientRequest {
@@ -21,6 +32,10 @@ fn to(server: &str, name: &str) -> DnsClientRequest {
     request(json!({"server": server, "name": name}))
 }
 
+fn actor() -> DnsClientActor {
+    DnsClientActor::account("operator")
+}
+
 /// The reply of `query` to its first attempt: the query with QR set, which answers it.
 fn reply_of(query: &ClientQuery, transport: Transport) -> ClientReply {
     let sent = query.first().unwrap();
@@ -32,6 +47,384 @@ fn reply_of(query: &ClientQuery, transport: Transport) -> ClientReply {
         AttemptOutcome::Answered(answer),
         Duration::from_micros(900),
     ))
+}
+
+/// The sockets that the fake network part holds open, which the test closes by dropping them. The
+/// hook of the register is there in a debug build alone.
+#[cfg(debug_assertions)]
+type Held = Arc<Mutex<Vec<Closes>>>;
+#[cfg(not(debug_assertions))]
+type Held = Arc<Mutex<Vec<()>>>;
+
+/// A network part that answers each query at once, and by the name of its question:
+/// `hold.test.` registers a socket first and keeps it in `held`, `panic.test.` registers one and
+/// panics, `wait.test.` registers one and waits for `go`, and `never.test.` never ends.
+fn fake(
+    held: &Held,
+    go: &Arc<tokio::sync::Semaphore>,
+) -> impl Fn(Network) -> std::pin::Pin<Box<dyn Future<Output = ClientReply> + Send>>
++ Clone
++ Send
++ Sync
++ 'static {
+    let (held, go) = (Arc::clone(held), Arc::clone(go));
+    move |network: Network| {
+        let (held, go) = (Arc::clone(&held), Arc::clone(&go));
+        Box::pin(async move {
+            let name = network.query.question.name().to_string();
+            // The hook of the register is there in a debug build alone, and the tests that need
+            // a held socket are too.
+            let hold = || {
+                #[cfg(not(debug_assertions))]
+                let _ = (&held, &network.lingering);
+                #[cfg(debug_assertions)]
+                held.lock()
+                    .unwrap()
+                    .push(network.lingering.hold_for_tests());
+            };
+            match name.as_str() {
+                "hold.test." => hold(),
+                "panic.test." => {
+                    hold();
+                    panic!("a network part that panics");
+                }
+                "wait.test." => {
+                    hold();
+                    let _ = go.acquire().await;
+                }
+                "never.test." => std::future::pending::<()>().await,
+                _ => {}
+            }
+            let transport = network.query.server.protocol().transport();
+            reply_of(&network.query, transport)
+        })
+    }
+}
+
+/// A task with `listeners` in its list, and the fake network part. The snapshot is the start's.
+fn started(
+    listeners: Vec<DnsListener>,
+) -> (
+    DnsClientControl,
+    watch::Sender<Arc<[DnsListener]>>,
+    Held,
+    Arc<tokio::sync::Semaphore>,
+) {
+    started_with(listeners, Arc::new(config::Live::starting()))
+}
+
+/// The same, on `live`.
+fn started_with(
+    listeners: Vec<DnsListener>,
+    live: Arc<config::Live>,
+) -> (
+    DnsClientControl,
+    watch::Sender<Arc<[DnsListener]>>,
+    Held,
+    Arc<tokio::sync::Semaphore>,
+) {
+    let (control, asks) = DnsClientControl::channel();
+    let (publish, reader) = watch::channel(Arc::<[DnsListener]>::from(listeners));
+    let held: Held = Arc::default();
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let asking = Asking {
+        live,
+        listeners: reader,
+        transports: Transports::new(resolver::SocketBudget::new(8)),
+    };
+    tokio::spawn(answer_with(asking, asks, fake(&held, &go)));
+    (control, publish, held, go)
+}
+
+/// The answer of `asked`, converted as the handler converts it.
+async fn converted(asked: Result<Answered, NotAsked>) -> DnsClientReply {
+    match asked {
+        Ok(Answered::Asked {
+            reply,
+            permit,
+            deadline,
+        }) => reply.convert(deadline, permit).await.unwrap(),
+        other => panic!("not asked: {other:?}"),
+    }
+}
+
+/// Ask `request` until the permit is free, for five seconds at most.
+async fn ask_when_free(
+    control: &DnsClientControl,
+    request: impl Fn() -> DnsClientRequest,
+) -> Result<Answered, NotAsked> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match control.ask(request(), actor()).await {
+            Err(NotAsked::Busy) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the permit did not come back in five seconds"
+                );
+                tokio::task::yield_now().await;
+            }
+            asked => return asked,
+        }
+    }
+}
+
+/// A dispatcher that keeps what is logged at `INFO` and above on this thread, and its reader. A
+/// second dispatcher stays alive for the test binary, so a callsite that another test's thread
+/// meets first is still wanted here (decision 607, `crates/config/src/zones.rs`).
+pub(super) fn capture() -> (tracing::subscriber::DefaultGuard, impl Fn() -> String) {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let read = move || String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned();
+    (guard, read)
+}
+
+/// The UDP listener of this server at `address`.
+fn udp_at(address: &str) -> DnsListener {
+    DnsListener {
+        address: address.parse().unwrap(),
+        transport: Transport::Udp,
+    }
+}
+
+/// A loopback address that no listener holds is refused with its rule, and nothing is charged:
+/// after sixty more refusals, a query that the rule takes is accepted. Break: charge the window
+/// before the rule (the query after the refusals is `Rate`).
+#[tokio::test]
+async fn a_refused_target_charges_nothing() {
+    let (control, _publish, _held, _go) = started(Vec::new());
+    for _ in 0..=DnsClientControl::PLACES {
+        let asked = control.ask(to("127.0.0.1:5353", "a.test"), actor()).await;
+        let Ok(Answered::Refused(refused)) = asked else {
+            panic!("not refused: {asked:?}");
+        };
+        assert_eq!(
+            refused,
+            vec![RefusedAddress {
+                address: "127.0.0.1".parse().unwrap(),
+                refusal: Refusal::Address(Unsendable::Loopback),
+            }]
+        );
+    }
+    let answered = converted(control.ask(to("192.0.2.53", "a.test"), actor()).await).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Answered);
+}
+
+/// A loopback address passes where a listener of this server holds it for the transport of the
+/// attempt, and only then. Break: ignore the transport of the listener.
+#[tokio::test]
+async fn the_listeners_of_this_server_pass_for_their_own_transport() {
+    let tcp = DnsListener {
+        address: "127.0.0.1:5353".parse().unwrap(),
+        transport: Transport::Tcp,
+    };
+    let (control, publish, _held, _go) = started(vec![tcp]);
+    let asked = control.ask(to("127.0.0.1:5353", "a.test"), actor()).await;
+    assert!(matches!(asked, Ok(Answered::Refused(_))), "{asked:?}");
+    publish.send_replace(Arc::from([udp_at("127.0.0.1:5353")]));
+    let answered = converted(control.ask(to("127.0.0.1:5353", "a.test"), actor()).await).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Answered);
+    assert_eq!(answered.server.address, Some("127.0.0.1".parse().unwrap()));
+}
+
+/// An entry with three addresses is asked at the first that the rule takes. Break: ask the first
+/// address of the entry.
+#[tokio::test]
+async fn the_first_allowed_address_is_asked() {
+    let (control, _publish, _held, _go) = started(Vec::new());
+    let entry = request(json!({
+        "server": "tls://dns.example (127.0.0.1, 169.254.0.9, 192.0.2.7)",
+        "name": "a.test",
+    }));
+    let answered = converted(control.ask(entry, actor()).await).await;
+    assert_eq!(answered.server.address, Some("192.0.2.7".parse().unwrap()));
+    assert_eq!(answered.server.port, 853);
+    assert_eq!(
+        answered.server.certificate_name.as_deref(),
+        Some("dns.example")
+    );
+}
+
+/// A network part that panics with a socket of its query open. The handler gets `Failed`, and the
+/// permit stays taken while the socket is open: a second ask is `Busy`. Once it closes, the next
+/// query is answered. Break: drop the share of the cleanup before the wait for the register (the
+/// second ask is answered).
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_permit_outlives_a_panic_while_a_socket_is_open() {
+    let (control, _publish, held, _go) = started(Vec::new());
+    let (_guard, read) = capture();
+    let asked = control.ask(to("192.0.2.53", "panic.test"), actor()).await;
+    assert_eq!(asked.unwrap_err(), NotAsked::Failed);
+    assert_eq!(held.lock().unwrap().len(), 1, "the socket was registered");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !read().contains("a query of the DNS client failed") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the line of the panic within five seconds");
+    let busy = control.ask(to("192.0.2.53", "a.test"), actor()).await;
+    assert_eq!(busy.unwrap_err(), NotAsked::Busy);
+    assert!(!read().contains("a network part that panics"), "{}", read());
+    held.lock().unwrap().clear();
+    let answered = converted(ask_when_free(&control, || to("192.0.2.53", "a.test")).await).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Answered);
+}
+
+/// A handler that goes away after the acceptance leaves the query to the task. The permit stays
+/// taken while a socket of the query is open, and comes back once it closes. Break: the same as
+/// above.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_permit_outlives_a_handler_that_goes_away() {
+    let (control, _publish, held, go) = started(Vec::new());
+    let handler = {
+        let control = control.clone();
+        tokio::spawn(async move { control.ask(to("192.0.2.53", "wait.test"), actor()).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while held.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the network part starts within five seconds");
+    handler.abort();
+    assert!(handler.await.unwrap_err().is_cancelled());
+    go.add_permits(1);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let busy = control.ask(to("192.0.2.53", "a.test"), actor()).await;
+    assert_eq!(busy.unwrap_err(), NotAsked::Busy);
+    held.lock().unwrap().clear();
+    let answered = converted(ask_when_free(&control, || to("192.0.2.53", "a.test")).await).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Answered);
+}
+
+/// A socket that stays open past the deadline and ten seconds: one warning at that moment and no
+/// earlier, the permit still taken a minute later with no second warning, and free once the
+/// socket closes. On a paused clock that only `advance` moves, because nothing here parks. Break:
+/// give the permit back at the warning, or warn before its time.
+#[cfg(debug_assertions)]
+#[tokio::test(start_paused = true)]
+async fn a_socket_that_stays_open_warns_once_and_keeps_the_permit() {
+    let (control, _publish, held, _go) = started(Vec::new());
+    let (_guard, read) = capture();
+    let warning = "a socket of a query of the DNS client is still open";
+    let Ok(Answered::Asked { deadline, .. }) =
+        control.ask(to("192.0.2.53", "hold.test"), actor()).await
+    else {
+        panic!("not asked");
+    };
+    let settle = || async {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::advance(deadline + DRAIN_WARNING - Instant::now() - Duration::from_millis(1))
+        .await;
+    settle().await;
+    assert!(!read().contains(warning), "{}", read());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    settle().await;
+    assert_eq!(read().matches(warning).count(), 1, "{}", read());
+    tokio::time::advance(Duration::from_secs(60)).await;
+    settle().await;
+    let busy = control.ask(to("192.0.2.53", "a.test"), actor()).await;
+    assert_eq!(busy.unwrap_err(), NotAsked::Busy);
+    assert_eq!(read().matches(warning).count(), 1, "{}", read());
+    held.lock().unwrap().clear();
+    settle().await;
+    let free = control.ask(to("192.0.2.53", "a.test"), actor()).await;
+    assert!(matches!(free, Ok(Answered::Asked { .. })), "{free:?}");
+}
+
+/// A network part that never ends is ended by the backstop at the deadline: `timeout` with no
+/// attempt and the problem of the backstop, and an error line. Break: take the backstop away (the
+/// handler waits until the deadline and a second, and gives `Late`).
+#[tokio::test(start_paused = true)]
+async fn the_backstop_ends_a_query_at_its_deadline() {
+    let (control, _publish, _held, _go) = started(Vec::new());
+    let (_guard, read) = capture();
+    let answered = converted(control.ask(to("192.0.2.53", "never.test"), actor()).await).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Timeout);
+    assert!(answered.attempts.is_empty());
+    assert!(answered.message.is_none());
+    assert_eq!(answered.problem.as_deref(), Some(NOT_ENDED));
+    assert_eq!(answered.server.address, Some("192.0.2.53".parse().unwrap()));
+    assert!(read().contains("did not end by its deadline"), "{}", read());
+}
+
+/// A host name, until task 15 looks it up: `unresolved` with no attempt, no address, and the name
+/// and the port kept. Break: give it an address.
+#[tokio::test]
+async fn a_host_name_is_unresolved_until_its_lookup_comes() {
+    let (control, _publish, _held, _go) = started(Vec::new());
+    let named = request(json!({"server": "tls://dns.example", "name": "a.test"}));
+    let answered = converted(control.ask(named, actor()).await).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Unresolved);
+    assert!(answered.attempts.is_empty());
+    assert_eq!(answered.problem.as_deref(), Some(NOT_LOOKED_UP));
+    assert_eq!(answered.server.address, None);
+    assert_eq!(answered.server.port, 853);
+    assert_eq!(answered.server.host_name.as_deref(), Some("dns.example"));
+    assert_eq!(
+        answered.server.certificate_name.as_deref(),
+        Some("dns.example")
+    );
+}
+
+/// A panic of the task of an ask, before its acceptance and after it, before the network part
+/// starts. Each gives the line of the supervisor with no message of the panic, the handler gets
+/// `Failed`, and the next query is answered. Break: spawn each ask with no supervisor (no line).
+#[tokio::test]
+async fn a_panic_of_the_task_of_an_ask_is_logged_and_the_next_query_runs() {
+    let (control, _publish, _held, _go) = started(Vec::new());
+    let (_guard, read) = capture();
+    for at in [Trip::BeforeAccept, Trip::AfterAccept] {
+        let before = read().matches("a query of the DNS client failed").count();
+        let name = at.name().trim_end_matches('.');
+        let asked = ask_when_free(&control, || to("192.0.2.53", name)).await;
+        assert_eq!(asked.unwrap_err(), NotAsked::Failed);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while read().matches("a query of the DNS client failed").count() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the line of the supervisor within five seconds");
+        assert!(!read().contains("trips the task"), "{}", read());
+        let answered =
+            converted(ask_when_free(&control, || to("192.0.2.53", "a.test")).await).await;
+        assert_eq!(answered.outcome, DnsClientOutcome::Answered);
+    }
 }
 
 /// The attempts as the answer shows them, for each outcome. Break: map `Tls` to `http`, lose
@@ -235,4 +628,88 @@ async fn each_outcome_reaches_the_answer_as_its_word() {
     assert_eq!(transports, vec![json!("udp"), json!("tcp")]);
     let message = reply.message.expect("the UDP answer with TC");
     assert!(message.flags.tc, "the message is the UDP answer with TC");
+}
+
+/// A server of this test on loopback over UDP, which answers each query with its own octets and QR
+/// set, and its address.
+async fn echo_over_udp() -> SocketAddr {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buffer = [0; 4096];
+        while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+            buffer[2] |= 0x80;
+            let _ = socket.send_to(&buffer[..length], from).await;
+        }
+    });
+    address
+}
+
+/// The whole task with the real `ask`: a server of the test on loopback, in the list as a UDP
+/// listener of this server, answers, and the message comes back with its time.
+#[tokio::test]
+async fn the_real_ask_answers_over_udp() {
+    let address = echo_over_udp().await;
+    let (control, asks) = DnsClientControl::channel();
+    let (_publish, reader) = watch::channel(Arc::<[DnsListener]>::from([DnsListener {
+        address,
+        transport: Transport::Udp,
+    }]));
+    let asking = Asking {
+        live: Arc::new(config::Live::starting()),
+        listeners: reader,
+        transports: Transports::new(resolver::SocketBudget::new(8)),
+    };
+    tokio::spawn(answer(asking, asks));
+    let answered = converted(
+        control
+            .ask(to(&address.to_string(), "a.test"), actor())
+            .await,
+    )
+    .await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Answered, "{answered:?}");
+    assert_eq!(answered.attempts.len(), 1);
+    assert!(answered.message.is_some());
+}
+
+/// Over DoQ, whose socket can outlive its answer, on a budget of one socket. Each query waits for
+/// the permit, and none finds the socket of the one before still open. Tests above hold the order
+/// without timing. This one shows the real drain in use.
+#[tokio::test]
+async fn the_real_ask_over_quic_never_runs_out_of_its_one_socket() {
+    let peer = resolver::testing::Peer::over_quic(|query| {
+        let mut reply = query.to_vec();
+        reply[2] |= 0x80;
+        reply
+    })
+    .await;
+    let (control, asks) = DnsClientControl::channel();
+    let (_publish, reader) = watch::channel(Arc::<[DnsListener]>::from([DnsListener {
+        address: peer.socket,
+        transport: Transport::Quic,
+    }]));
+    let clients = resolver::TlsClients::new(peer.roots.clone()).unwrap();
+    let asking = Asking {
+        live: Arc::new(config::Live::starting()),
+        listeners: reader,
+        transports: Transports::new(resolver::SocketBudget::new(1)).with_tls(&clients),
+    };
+    tokio::spawn(answer(asking, asks));
+    let server = format!(
+        "quic://{}:{} (127.0.0.1)",
+        resolver::testing::Peer::NAME,
+        peer.socket.port()
+    );
+    for round in 0..20 {
+        let asked = ask_when_free(&control, || {
+            request(json!({"server": server, "name": "a.test"}))
+        })
+        .await;
+        let answered = converted(asked).await;
+        assert_eq!(
+            answered.outcome,
+            DnsClientOutcome::Answered,
+            "round {round}: {answered:?}"
+        );
+    }
 }

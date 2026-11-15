@@ -81,6 +81,7 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
         switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
         cache: None,
         search: None,
+        dns_client: None,
         signatures: None,
         clock: None,
         zone_clock: None,

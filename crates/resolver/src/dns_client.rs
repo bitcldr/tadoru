@@ -40,6 +40,8 @@ mod transports;
 mod udp;
 
 pub use ask::ask;
+#[cfg(all(debug_assertions, feature = "test-lingering"))]
+pub use attempt::Closes;
 pub use attempt::{
     Attempt, AttemptOutcome, ClientReply, Lingering, Local, NoRetry, NotRetried, Timeout,
 };
