@@ -1,5 +1,6 @@
-//! The files of `secrets/node/` under the state root: the checks, the read, and the removal of a
-//! write that stopped (`11-console-parity/07-web-service.md`, "The secrets of a node", ADR-343).
+//! The files of `secrets/node/` under the state root: the checks, the read, the order of a write
+//! and of a clear, and the removal of a write that stopped (`11-console-parity/07-web-service.md`,
+//! "The order of a write", ADR-343).
 //!
 //! Synchronous, and the one code that touches the directory, so the secret task calls it on a
 //! blocking thread and `tadoru secret set` with the server stopped calls it as it is. Either way
@@ -10,7 +11,7 @@
 //! in an error: a failure is a [`Step`] and a code of the system, or a [`SecretFault`].
 
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
@@ -121,6 +122,20 @@ impl std::fmt::Display for Failed {
     }
 }
 
+/// How a write or a clear ended. Only `Committed` and `Uncommitted` are known. `Unknown` is a step
+/// that failed where a look at the disk could not tell whether it took.
+#[derive(Debug)]
+pub(crate) enum Outcome<T> {
+    Committed {
+        done: T,
+        /// The sync after the commit. A failure leaves the change in place, and a crash can still
+        /// lose it.
+        synced: Result<(), Failed>,
+    },
+    Uncommitted(Failed),
+    Unknown(Failed),
+}
+
 /// The three directories of an operation, each judged on its descriptor, and kept for the whole
 /// operation.
 struct Walk {
@@ -162,7 +177,7 @@ impl Files {
             removed: Vec::new(),
             left: Vec::new(),
         };
-        let walk = match self.walk() {
+        let walk = match self.walk(false) {
             Ok(Found::Missing) => return opened,
             Ok(Found::Walked(walk)) => walk,
             Err(failed) => {
@@ -189,9 +204,23 @@ impl Files {
         opened
     }
 
+    /// Whether a file is at the name, for a clear to tell a change from nothing to do. A missing
+    /// directory holds nothing.
+    pub(crate) fn present(&self, secret: NodeSecret) -> Result<bool, Failed> {
+        let Found::Walked(walk) = self.walk(false)? else {
+            return Ok(false);
+        };
+        self.before(Step::Look)?;
+        match rustix::fs::statat(&walk.node, secret.name(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(errno) => Err(Failed::system(Step::Look, errno)),
+        }
+    }
+
     /// Read one name again, as a start does, with no removal.
     pub(crate) fn read(&self, secret: NodeSecret) -> Held {
-        match self.walk() {
+        match self.walk(false) {
             Ok(Found::Missing) => Held::Unset,
             Ok(Found::Walked(walk)) => read(&walk, secret),
             Err(Failed {
@@ -202,9 +231,104 @@ impl Files {
         }
     }
 
+    /// Write `value` as the secret, in the order of the feature file: a temporary file, synced, then
+    /// renamed over the name, which is the commit, then the sync of `node/`, `secrets/` and the
+    /// state root. The chain is synced at each write, so a directory that an earlier attempt made is
+    /// durable before this one says that it is. `done` is the time of the change of the file.
+    pub(crate) fn write(&self, secret: NodeSecret, value: &Secret) -> Outcome<Option<SystemTime>> {
+        let walk = match self.walk(true) {
+            Ok(Found::Walked(walk)) => walk,
+            Ok(Found::Missing) => {
+                return Outcome::Uncommitted(Failed {
+                    step: Step::OpenDirectory,
+                    cause: Cause::System(None),
+                });
+            }
+            Err(failed) => return Outcome::Uncommitted(failed),
+        };
+        let staged = match self.stage(&walk, secret, value) {
+            Ok(staged) => staged,
+            Err(failed) => {
+                self.clean_up(&walk, secret);
+                return Outcome::Uncommitted(failed);
+            }
+        };
+        let temporary = temporary_name(secret);
+        let renamed = self.before(Step::Rename).and_then(|()| {
+            rustix::fs::renameat(&walk.node, &temporary, &walk.node, secret.name())
+                .map_err(|errno| Failed::system(Step::Rename, errno))?;
+            self.after(Step::Rename)
+        });
+        if let Err(failed) = renamed {
+            match self.took(&walk, secret, &staged) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.clean_up(&walk, secret);
+                    return Outcome::Uncommitted(failed);
+                }
+                Err(_) => return Outcome::Unknown(failed),
+            }
+        }
+        Outcome::Committed {
+            done: staged.changed_at,
+            synced: self.sync_chain(&walk),
+        }
+    }
+
+    /// Remove the secret. The removal is the commit, then `node/` syncs. The sync runs where
+    /// nothing was there too, so a retry of a clear whose sync failed ends with an answer that a
+    /// crash cannot undo. `done` says whether a file was removed.
+    pub(crate) fn clear(&self, secret: NodeSecret) -> Outcome<bool> {
+        let walk = match self.walk(false) {
+            Ok(Found::Walked(walk)) => walk,
+            Ok(Found::Missing) => {
+                return Outcome::Committed {
+                    done: false,
+                    synced: Ok(()),
+                };
+            }
+            Err(failed) => return Outcome::Uncommitted(failed),
+        };
+        let removed = self.before(Step::Remove).and_then(|()| {
+            match rustix::fs::unlinkat(&walk.node, secret.name(), AtFlags::empty()) {
+                Ok(()) => self.after(Step::Remove).map(|()| true),
+                Err(Errno::NOENT) => Ok(false),
+                Err(errno) => Err(Failed::system(Step::Remove, errno)),
+            }
+        });
+        let removed = match removed {
+            Ok(removed) => removed,
+            // Only an absence proves that the removal took.
+            Err(failed) => match self.before(Step::Look).and_then(|()| {
+                match rustix::fs::statat(&walk.node, secret.name(), AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(_) => Ok(false),
+                    Err(Errno::NOENT) => Ok(true),
+                    Err(errno) => Err(Failed::system(Step::Look, errno)),
+                }
+            }) {
+                Ok(true) => true,
+                Ok(false) => return Outcome::Uncommitted(failed),
+                Err(_) => return Outcome::Unknown(failed),
+            },
+        };
+        Outcome::Committed {
+            done: removed,
+            synced: self.sync(&walk.node, Step::SyncNode),
+        }
+    }
+
+    /// Sync `node/` alone, for a clear that has nothing to remove.
+    pub(crate) fn sync_node(&self) -> Result<(), Failed> {
+        match self.walk(false)? {
+            Found::Missing => Ok(()),
+            Found::Walked(walk) => self.sync(&walk.node, Step::SyncNode),
+        }
+    }
+
     /// Open `secrets/` and `secrets/node/`, each relative to the one above and judged on its
-    /// descriptor before the next step.
-    fn walk(&self) -> Result<Found, Failed> {
+    /// descriptor before the next step. With `create`, a missing one is made with mode 0700. No
+    /// directory has its mode changed or is removed here.
+    fn walk(&self, create: bool) -> Result<Found, Failed> {
         self.before(Step::OpenRoot)?;
         let root = rustix::fs::open(
             &self.state_root,
@@ -212,10 +336,10 @@ impl Files {
             Mode::empty(),
         )
         .map_err(|errno| Failed::system(Step::OpenRoot, errno))?;
-        let Some(secrets) = self.directory(&root, "secrets")? else {
+        let Some(secrets) = self.directory(&root, "secrets", create)? else {
             return Ok(Found::Missing);
         };
-        let Some(node) = self.directory(&secrets, "node")? else {
+        let Some(node) = self.directory(&secrets, "node", create)? else {
             return Ok(Found::Missing);
         };
         Ok(Found::Walked(Walk {
@@ -225,9 +349,12 @@ impl Files {
         }))
     }
 
-    /// A directory that is not there is `None`. One that is there is judged as it is, and never
-    /// repaired.
-    fn directory(&self, above: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, Failed> {
+    fn directory(
+        &self,
+        above: &OwnedFd,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<OwnedFd>, Failed> {
         let open = || {
             self.before(Step::OpenDirectory)?;
             rustix::fs::openat(
@@ -249,20 +376,84 @@ impl Files {
             Err(Failed {
                 cause: Cause::System(Some(code)),
                 ..
+            }) if create && code == Errno::NOENT.raw_os_error() => {
+                self.make_directory(above, name)?;
+                open()?
+            }
+            Err(Failed {
+                cause: Cause::System(Some(code)),
+                ..
             }) if code == Errno::NOENT.raw_os_error() => return Ok(None),
             Err(failed) => return Err(failed),
         };
+        // A directory is judged on the descriptor that was opened, whoever made it, and never
+        // changed (decision 610). One that a umask narrowed, or that another process put at the
+        // name after the mkdir, is refused with its word and left as it is.
         let directory = File::from(descriptor);
         let metadata = directory
             .metadata()
             .map_err(|error| Failed::io(Step::OpenDirectory, &error))?;
-        if let Err(fault) = judge_directory(metadata.uid(), metadata.mode(), service()) {
-            return Err(Failed {
-                step: Step::OpenDirectory,
-                cause: Cause::Judged(fault),
-            });
-        }
+        judge(&metadata)?;
         Ok(Some(OwnedFd::from(directory)))
+    }
+
+    /// Make a directory with mode 0700. One that another process made first is taken as found, and
+    /// is judged as every directory is.
+    fn make_directory(&self, above: &OwnedFd, name: &str) -> Result<(), Failed> {
+        self.before(Step::MakeDirectory)?;
+        match rustix::fs::mkdirat(above, name, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(errno) => return Err(Failed::system(Step::MakeDirectory, errno)),
+        }
+        self.after(Step::MakeDirectory)
+    }
+
+    /// Steps W2 to W5: the leftover removed, the temporary file made with mode 0600, written,
+    /// synced, and its identity read.
+    fn stage(&self, walk: &Walk, secret: NodeSecret, value: &Secret) -> Result<Staged, Failed> {
+        self.remove_leftover(walk, secret)?;
+        self.before(Step::Create)?;
+        let descriptor = rustix::fs::openat(
+            &walk.node,
+            temporary_name(secret),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|errno| Failed::system(Step::Create, errno))?;
+        // The umask can only narrow it, and a start reads a file of exactly 0600.
+        rustix::fs::fchmod(&descriptor, Mode::from_raw_mode(0o600))
+            .map_err(|errno| Failed::system(Step::Create, errno))?;
+        let mut file = File::from(descriptor);
+        self.before(Step::Write)?;
+        file.write_all(value.expose().as_bytes())
+            .map_err(|error| Failed::io(Step::Write, &error))?;
+        self.before(Step::SyncFile)?;
+        file.sync_all()
+            .map_err(|error| Failed::io(Step::SyncFile, &error))?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| Failed::io(Step::SyncFile, &error))?;
+        Ok(Staged {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed_at: metadata.modified().ok(),
+        })
+    }
+
+    /// Whether the rename took after it gave an error: the name holds the staged file, by its
+    /// device and inode. Any other file there, or none, proves that it did not. An error of the
+    /// look proves nothing.
+    fn took(&self, walk: &Walk, secret: NodeSecret, staged: &Staged) -> Result<bool, Failed> {
+        self.before(Step::Look)?;
+        match rustix::fs::statat(&walk.node, secret.name(), AtFlags::SYMLINK_NOFOLLOW) {
+            // The widths differ between systems, so the casts are not needless everywhere.
+            #[allow(clippy::unnecessary_cast)]
+            Ok(stat) => {
+                Ok(stat.st_dev as u64 == staged.device && stat.st_ino as u64 == staged.inode)
+            }
+            Err(Errno::NOENT) => Ok(false),
+            Err(errno) => Err(Failed::system(Step::Look, errno)),
+        }
     }
 
     /// Remove the temporary file of `secret`, and answer whether one was there.
@@ -275,6 +466,25 @@ impl Files {
         }
     }
 
+    /// Best effort: a file that stays is removed by the next write and the next start, and never
+    /// read as the value.
+    fn clean_up(&self, walk: &Walk, secret: NodeSecret) {
+        if self.before(Step::CleanUp).is_ok() {
+            let _ = rustix::fs::unlinkat(&walk.node, temporary_name(secret), AtFlags::empty());
+        }
+    }
+
+    fn sync_chain(&self, walk: &Walk) -> Result<(), Failed> {
+        self.sync(&walk.node, Step::SyncNode)?;
+        self.sync(&walk.secrets, Step::SyncSecrets)?;
+        self.sync(&walk.root, Step::SyncRoot)
+    }
+
+    fn sync(&self, directory: &OwnedFd, step: Step) -> Result<(), Failed> {
+        self.before(step)?;
+        rustix::fs::fsync(directory).map_err(|errno| Failed::system(step, errno))
+    }
+
     #[cfg(test)]
     fn before(&self, step: Step) -> Result<(), Failed> {
         self.faults.before(step)
@@ -285,6 +495,17 @@ impl Files {
     fn before(&self, _step: Step) -> Result<(), Failed> {
         Ok(())
     }
+
+    #[cfg(test)]
+    fn after(&self, step: Step) -> Result<(), Failed> {
+        self.faults.after(step)
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    fn after(&self, _step: Step) -> Result<(), Failed> {
+        Ok(())
+    }
 }
 
 /// What a start found.
@@ -293,6 +514,13 @@ pub(crate) struct Opened {
     pub(crate) held: [Held; NodeSecret::ALL.len()],
     pub(crate) removed: Vec<NodeSecret>,
     pub(crate) left: Vec<(NodeSecret, Failed)>,
+}
+
+/// The identity of a staged file, which proves a rename that gave an error.
+struct Staged {
+    device: u64,
+    inode: u64,
+    changed_at: Option<SystemTime>,
 }
 
 /// The one temporary name of a secret.
@@ -376,6 +604,14 @@ fn not_a_directory(above: &OwnedFd, name: &str) -> SecretFault {
 /// The user that runs the server, which owns every file and directory of the secrets.
 fn service() -> u32 {
     rustix::process::geteuid().as_raw()
+}
+
+/// The rule of a directory, on its metadata, as a failure of the walk.
+fn judge(metadata: &std::fs::Metadata) -> Result<(), Failed> {
+    judge_directory(metadata.uid(), metadata.mode(), service()).map_err(|fault| Failed {
+        step: Step::OpenDirectory,
+        cause: Cause::Judged(fault),
+    })
 }
 
 /// The rule of a directory of the secrets: the owner runs the server, and the mode is 0700.
