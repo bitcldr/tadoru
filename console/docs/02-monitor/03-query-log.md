@@ -152,9 +152,9 @@ head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them.
 - "Device", "Type", "Result" and "Code" are the combobox of shadcn in its pattern "Popup": the
   head is the trigger, and the search field is at the top of the list (`ComboboxInput` with
   `showTrigger={false}` in `ComboboxContent`). "Name" is a popover with a text field.
-- "Code" is the response code. It has no column, so it sits in the head of Result, beside it,
-  because the column Result names the code of a failure ("Failed: SERVFAIL"). Its button says
-  "Code", and its name is "Response code". The column Result is `w-48`, so both fit.
+- "Code" is the response code, in a column of its own after Result. Each row names its code,
+  such as NOERROR or NXDOMAIN, in the mono face, as "Type" names the record type. Its button says
+  "Code", and its name is "Response code".
 - "Time" and "Time taken" sort, and have no filter.
 - A popup opens on a click, a tap, Enter or Space, never on a resting pointer. Escape closes it and
   gives the focus back to the head.
@@ -165,8 +165,8 @@ head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them.
   (`movesFilters` of `choices.ts`), and the closed list gives the focus back to its head. The
   same holds for a move between a refused and a valid text, because the refused table has the
   heads too.
-- The head of Result holds two buttons, so the header cell takes its name, "Result", from
-  `aria-label`.
+- Each head holds one button, so the header cell takes its name from the name of its button, such
+  as "Response code" for Code.
 - The table shows its head in every state: loading, empty, failed and refused. So a filter that
   leaves no row can change again. The state fills one row under the head.
 - A phone has no head, so the five filters are small outline buttons in one row over the rows,
@@ -438,8 +438,9 @@ The server sorts the rows (10.06 of the server). `GET /api/queries` takes `sort`
 
 ### The table
 
-- Columns: time, device (its name, and the address on hover), name, type, result, time taken.
-  Names and addresses use the mono face.
+- Columns: time, device (its name, and the address on hover), name, type, result, code, time
+  taken. Names, addresses, types and codes use the mono face. The table is at least `min-w-4xl`
+  wide, so the name keeps room beside the fixed widths of the other columns.
 - The table is TanStack Table over TanStack Virtual, in a real `<table>`. Spacer rows above and
   below the visible rows hold the scroll height.
 - `useDomHeight(height)` in `hooks/use-dom-height.ts` gives a ref callback. It sets the height
@@ -951,6 +952,15 @@ The lines that say what a result, a code or a step of the path means, with an ex
         groups in the mono face, as every other choice of the console is (ADR-076). The heads take
         the words of its search field and its first match on Enter, so the page has one way to
         pick from a list.
+- [x] Show the response code of each row in the column Code, at the request of the maintainer
+      (2026-11-15: "on the Query log page Code column is empty all the time"). As built: the
+      server sent `rcode` in every row, and the console read it, but no cell drew it. The head
+      "Code" was the filter of the code alone, beside "Result" in its head, so it stood over the
+      empty right part of the column Result, and an NXDOMAIN or a NOERROR row showed no code at
+      all. Code is now a column of its own, `w-28`, with `rcodeName(rcode)` in each row, and its
+      head holds the filter. Result goes to `w-36` and Device to `w-40`, and the table to
+      `min-w-4xl`, so the name keeps room. A failure still says its code in Result, because the
+      phone shows Result and no column Code.
 
 ## Testing
 
@@ -972,7 +982,7 @@ The lines that say what a result, a code or a step of the path means, with an ex
   head Result.
   `tests/features/query-log/heads.test.ts` reads the source: the filters in the heads and over the
   rows of a phone, the dot and the name "filtered", the popups that open on a click, and no native
-  select of a column filter, the focus of a head after a move, the name of the head Result, and
+  select of a column filter, the focus of a head after a move, the column Code with the code of each row, and
   the state under the head. `choices.test.ts` checks `headFiltered` for each head.
   `tests/features/query-log/log.test.ts` checks that a count sends the filters, and
   `tests/features/query-log/reads.test.ts` that a page and its count send them and that each

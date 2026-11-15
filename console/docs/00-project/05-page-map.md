@@ -150,8 +150,8 @@ and the alias chain.
 
 ### The table
 
-- Columns: time, device (its name, and the address on hover), name, type, result, time taken.
-  Names and addresses use the mono face.
+- Columns: time, device (its name, and the address on hover), name, type, result, code, time
+  taken. Names, addresses, types and codes use the mono face.
 - The result is a word and a color: Answered, Cached, Local, Blocked, Failed. A failed row names
   its response code, such as SERVFAIL.
 - The table is virtual, so ten thousand rows scroll as fast as ten.
