@@ -336,7 +336,7 @@ fn redact_aside(
 fn a_redaction_leaves_no_byte(column: Column, cleared: &[&str], kept: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = started(dir.path());
-    let path = telemetry.store.path().to_path_buf();
+    let path = telemetry.store.path().unwrap().to_path_buf();
     // Half folded into the file, and half in the write-ahead log.
     record(&telemetry, 0..20, true);
     fold_in(&path);
@@ -725,7 +725,7 @@ fn a_file_without_auto_vacuum_ends_limited_and_says_so() {
 fn a_failed_redaction_changes_nothing_and_folds_its_log() {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = started(dir.path());
-    let path = telemetry.store.path().to_path_buf();
+    let path = telemetry.store.path().unwrap().to_path_buf();
     record(&telemetry, 0..1000, true);
     fold_in(&path);
     Connection::open(&path)
@@ -1503,7 +1503,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
 fn a_backup_that_a_redaction_overtakes_ends_with_the_cleared_log() {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = started(dir.path());
-    let path = telemetry.store.path().to_path_buf();
+    let path = telemetry.store.path().unwrap().to_path_buf();
     record(&telemetry, 0..40, true);
     let place = tempfile::tempdir().unwrap();
     let source =

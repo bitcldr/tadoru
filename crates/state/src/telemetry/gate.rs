@@ -42,8 +42,16 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 /// Where a gate holds the writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Point {
-    /// Before the database is opened. No file is made until the gate is released.
+    /// On the writer thread, with the place of the store asked, before it settles: before any
+    /// check of a mount. The gate is found by the state root, whatever the place.
+    Settle,
+    /// Before the database is opened. On the disk no file is made until the gate is released. In
+    /// memory, the empty file is made through the held directory before it, and its directory
+    /// checked.
     BeforeOpen,
+    /// After the open and its migrations, before the last check of a held directory and the move
+    /// to `Ready`.
+    BeforeReady,
     /// Inside the transaction of a migration step, after its statements and its row in
     /// `schema_version`, and before its `COMMIT`.
     InStep,
@@ -66,7 +74,9 @@ pub enum Point {
 impl Point {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Settle => "settle",
             Self::BeforeOpen => "before-open",
+            Self::BeforeReady => "before-ready",
             Self::InStep => "in-step",
             Self::Commit => "commit",
             Self::GiveBack => "give-back",
@@ -79,7 +89,9 @@ impl Point {
     /// The point a label names, or `None` for one this build does not know.
     pub fn from_label(label: &str) -> Option<Self> {
         match label {
+            "settle" => Some(Self::Settle),
             "before-open" => Some(Self::BeforeOpen),
+            "before-ready" => Some(Self::BeforeReady),
             "in-step" => Some(Self::InStep),
             "commit" => Some(Self::Commit),
             "give-back" => Some(Self::GiveBack),

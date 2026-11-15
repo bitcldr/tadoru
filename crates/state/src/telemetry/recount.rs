@@ -62,6 +62,8 @@ impl std::fmt::Debug for Running {
 pub(super) struct Recount {
     running: Option<Running>,
     on_the_writer: u64,
+    /// The store that a recount reads, with its held directory, where the writer gave one.
+    file: Option<super::mount::StoreFile>,
     /// The points where a test holds the next thread.
     #[cfg(test)]
     held: Points,
@@ -77,9 +79,16 @@ impl Recount {
         Self {
             running: None,
             on_the_writer,
+            file: None,
             #[cfg(test)]
             held: None,
         }
+    }
+
+    /// This recount, reading `file` in place of the path that it is given.
+    pub(super) fn holding(mut self, file: super::mount::StoreFile) -> Self {
+        self.file = Some(file);
+        self
     }
 
     /// Whether a recount ended and waits for the writer to read it.
@@ -177,7 +186,10 @@ impl Recount {
 
     /// Start a recount on its own thread and its own read-only connection.
     fn start(&mut self, path: &Path) -> Result<(), StoreError> {
-        let connection = super::mount::StoreFile::at(path.to_path_buf()).read_only()?;
+        let connection = match &self.file {
+            Some(file) => file.read_only()?,
+            None => super::mount::StoreFile::at(path.to_path_buf()).read_only()?,
+        };
         let interrupt = connection.get_interrupt_handle();
         let (sender, answer) = std::sync::mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));

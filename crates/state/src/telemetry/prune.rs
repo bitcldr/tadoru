@@ -207,6 +207,12 @@ impl Pruning {
         }
     }
 
+    /// This pruning, with its recount reading `file`, the store with its held directory.
+    pub(super) fn holding(mut self, file: super::mount::StoreFile) -> Self {
+        self.recount = self.recount.holding(file);
+        self
+    }
+
     /// [`Self::new`], with `recount` in place of the one it makes, so a test can hold its thread.
     #[cfg(test)]
     pub(super) fn with_recount(recount: Recount) -> Self {

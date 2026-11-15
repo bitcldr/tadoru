@@ -1026,6 +1026,25 @@ As built (task 15a3):
 - These checks catch a mistake, and no swap by the account of the server or by root: see "What
   the checks trust" (Zeus decision 624).
 
+As built (task 15a4):
+
+- `TelemetryStore::start_unplaced` and `Writer::place`. The writer waits for its place and
+  settles it on its own thread, after the gate point `settle`. A stop before the place ends the
+  wait at once. `TelemetryStore::start` is the two with the disk.
+- The directory is checked again before `Ready`, after the gate point `before-ready`. Only then
+  does the log write `the query log is open`, which names the directory.
+- In memory `Limits` bounds `max_bytes` to three quarters of the room, from the place on and
+  through every reload. A reload before the place keeps its retention and its switches.
+- `TelemetryStore::off` gives the reason for every log that is off, but not for a stop:
+  - a refused place, or a directory that moved, which log `telemetry is off at this start` with
+    the reason;
+  - an open that failed, or a writer that did not start, which log the line of before, `the
+    query log could not be opened, so nothing is recorded`;
+  - a writer that panicked before the open (`Panicked`).
+
+  The store error `Off` keeps its shape, so the routes do not change.
+- Telemetry does not turn off at a prune yet. Task 19 does that.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1597,7 +1616,7 @@ top. The estimate of each is in brackets.
       that this process holds the file, and each read-only open checked before and after. Tests: a
       read of a directory swapped in is refused, and a file that SQLite found in a directory
       swapped in and back is refused (review SS-P-001) [about 270]
-- [ ] 15a4. `state`: the writer settles its place, 4 of 5. `start_unplaced`, `Writer::place`, the
+- [x] 15a4. `state`: the writer settles its place, 4 of 5. `start_unplaced`, `Writer::place`, the
       check before `Ready`, the bound of the data in memory, and `off`. Tests: the log waits while
       its place settles, a directory swapped before the open and before `Ready` (reviews SS-P-001
       and SS-P-002), a restart that keeps its rows (review LG-A-003), two state roots with their
