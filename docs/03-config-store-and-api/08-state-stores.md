@@ -301,12 +301,16 @@ followed, the claim of `owner.sqlite`, the mark of a restore, and `auth.gate` an
 exclusive where `auth.sqlite` is chosen. The command never makes a root. Run as root over a root of
 another user, it refuses at the open, before any lock or sweep, as a restore does, because a lock
 file that it made would be root's. The claim, the mark of a restore and the locks of the accounts
-go through the descriptor of the opened root, by `/proc/self/fd/N`, which the kernel follows to the
-directory that the descriptor holds wherever it went (maintainer decision 178). SQLite resolves
-each link of a path in its own code, so `owner.sqlite` is made through the descriptor where it is
-missing, opened with no create, and after the open this process must hold the file of the opened
-root open. A directory above the root that moves by accident after the open therefore sends no lock,
-and makes no file, in another root. Once the locks are held, the path that the operator gave, with
+go through the descriptor of the opened root (maintainer decision 178). The lock files of the
+accounts are made and held with `openat` under that descriptor, with no link followed
+(`Root::take_accounts_waiting`, decision 621), and the start of the server takes them the same way
+in its sweep. SQLite opens a file by a path, so for `owner.sqlite` alone the root gives
+`/proc/self/fd/N`, which the kernel follows to the directory that the descriptor holds wherever it
+went. The file is made through the descriptor where it is missing, opened with no create, and after
+the open this process must hold the file of the opened root open, which it reads from
+`/proc/self/fd`: a listing that cannot be read is an error, never "not held". A directory above the
+root that moves by accident after the open therefore sends no lock, and makes no file, in another
+root. Once the locks are held, the path that the operator gave, with
 its links followed, and the path with no link in it must both still name the opened root.
 
 For each store, the steps are these:

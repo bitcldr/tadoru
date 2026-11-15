@@ -53,3 +53,43 @@ fn a_failed_flush_after_the_sweep_says_so() {
     assert!(words.contains("after deleting the copies"), "{words}");
     assert!(!words.contains("rename"), "{words}");
 }
+
+/// RW-A-002. The gate and the lock of the accounts are made and held in the directory that the
+/// root opened, though a path above it names another directory by the time they are taken: the
+/// other directory gets no file, and the opened one gets both. This is the lock that the sweep of
+/// the start takes. Break: the lock by a path (the files go to the directory that the path names).
+#[test]
+fn the_accounts_lock_of_an_opened_root_is_made_in_that_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let (one, other) = (dir.path().join("one"), dir.path().join("other"));
+    for root in [&one, &other] {
+        std::fs::create_dir_all(root.join("state")).unwrap();
+    }
+    let root = Root::open(&one.join("state")).unwrap().unwrap();
+    // The parent now names the other directory.
+    std::fs::rename(&one, dir.path().join("one-moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &one).unwrap();
+
+    let waited = std::cell::Cell::new(false);
+    let lock = root.take_accounts_waiting(|| waited.set(true)).unwrap();
+
+    assert!(!waited.get(), "nobody held the lock");
+    let names = |directory: &std::path::Path| {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&other.join("state")), Vec::<String>::new());
+    assert_eq!(
+        names(&dir.path().join("one-moved").join("state")),
+        [crate::auth_lock::GATE, crate::auth_lock::FILE]
+    );
+    // The hold is the one in the opened directory: an account command there finds it busy.
+    let busy =
+        crate::auth_lock::AuthLock::share_now(&dir.path().join("one-moved").join("state")).unwrap();
+    assert!(matches!(busy, crate::auth_lock::Shared::Busy));
+    drop(lock);
+}

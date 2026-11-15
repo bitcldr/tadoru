@@ -963,6 +963,36 @@ what it adds too.
         later changes (decision 191). The command trusts its own process and the folders of the
         state root; a hostile process with write access to them is outside its promise.
         `manual/cli.md`, `manual/troubleshooting.md` and `manual/databases.md`.
+      - [x] The tests `a_parent_replaced_and_put_back_keeps_the_locks_of_the_opened_root` and
+            `a_path_that_names_another_root_after_the_locks_is_refused` of `tadoru/src/cli/rewrite.rs`
+            failed in about one run in two of the tests of `cli::rewrite::tests` (decisions 614
+            and 621): "the rewrite waits for the lock of the opened root: Disconnected", and
+            "/proc/self/fd/5: Permission denied (os error 13)". Find why, lock the accounts in
+            the opened root with no path, and make the first test say how the rewrite ended.
+            - As built. The rewrite ended because the open of the path
+              `/proc/self/fd/N` itself, with `O_RDONLY | O_DIRECTORY` or `O_PATH`, was refused with
+              `EACCES` while the tests ran on four threads. It failed again at once on retries,
+              while `/proc/PID/fd/N` and `/proc/PID/task/TID/fd/N` opened in the same thread at the
+              same moment, and `/proc/self/fd/N/<name>` was still walked. The claim and the list
+              of `/proc/self/fd` of the same thread had worked just before. The refusal ended the
+              rewrite before it took the lock, so the thread of the test dropped its sender and
+              the test saw "Disconnected". The cause of that refusal remains unknown. The trace
+              could not be made: `strace` is not on the machine, and in more than 40 runs under
+              `gdb` the refusal did not come. What the machine shows, apart from the cause: Linux 5.10.273-289.1133.amzn2int, with the security
+              modules `capability, lockdown, yama, selinux, bpf`, `ptrace_scope` 0, no `selinuxfs`,
+              one seccomp filter and `NoNewPrivs`, and the audit log is not readable by the user
+              of the lane. So the code no longer opens that path. The gate and the lock of the
+              accounts are made and held with `openat` under the descriptor of the opened root,
+              with no link followed (`Root::take_accounts_waiting`, `AuthLock::take_waiting_in`,
+              `flock::make_in` and `flock::hold_in`), by the command and by the sweep of the
+              start. Only SQLite keeps `/proc/self/fd/N`, for `owner.sqlite`, which it opens by a
+              path. `holds_open` returns an error for a refusal of the look at a descriptor, other
+              than a descriptor that closed, in place of "not held" (RW-A-001). The first test
+              joins the rewrite where its sender is gone, so it prints how the rewrite ended
+              (RW-C-003), and a test holds that. A test of `state` holds that the lock files go
+              to the opened directory, though a path above it names another one. Under a busy loop
+              on each core, the five tests of `cli::rewrite::tests` failed 16 of 30 runs with the
+              lock files opened by `/proc/self/fd/N`, and passed 30 of 30 runs with this change.
 - [x] A check of the room of a redaction before its `UPDATE`, with a refusal that names the
       figures, as the migrations have. The `UPDATE` can write about as much as the table, and `ON`
       adds the pages that it frees. ADR-333, decisions 169, 186 to 189 and 194, plan pass RC-P-001

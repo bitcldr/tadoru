@@ -265,13 +265,33 @@ impl Root {
         &self.path
     }
 
-    /// A path that names the opened directory through its descriptor, `/proc/self/fd/N`. The
-    /// kernel follows it to the directory that the descriptor holds, wherever that directory went,
-    /// so a lock file opened under it is the one in the pinned root (RW-R2-002). Linux, as the
-    /// server is.
+    /// A path that names the opened directory through its descriptor, `/proc/self/fd/N`, for
+    /// SQLite, which opens a file by a path. The kernel follows it to the directory that the
+    /// descriptor holds, wherever that directory went, so the file opened under it is the one in
+    /// the pinned root (RW-R2-002). Linux, as the server is. Nothing else uses it: a lock file is
+    /// opened under the descriptor itself ([`Self::take_accounts_waiting`]), because the open of
+    /// this path with nothing under it was refused in some runs (decision 621).
     pub fn descriptor_path(&self) -> PathBuf {
         use std::os::fd::AsRawFd as _;
         PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
+    }
+
+    /// Take the gate and the lock of the accounts, exclusive, in the pinned root: each file is
+    /// made and held with `openat` under the descriptor of the root, with no link followed, so no
+    /// directory that moved above the root sends one to another root. `waiting` runs once where
+    /// an account command holds either, before the wait. See [`crate::auth_lock::AuthLock`].
+    pub fn take_accounts_waiting(
+        &self,
+        waiting: impl FnMut(),
+    ) -> Result<crate::auth_lock::AuthLock, StoreError> {
+        use std::os::fd::AsFd as _;
+        crate::auth_lock::AuthLock::take_waiting_in(
+            crate::flock::Place {
+                directory: self.handle.as_fd(),
+                shown: &self.path,
+            },
+            waiting,
+        )
     }
 
     /// Whether the pinned root holds the mark of a restore that did not finish, read through its
@@ -341,10 +361,14 @@ impl Root {
         .map_err(listed)?;
         for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
             let entry = entry.map_err(listed)?;
-            if let Ok(open) = rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty())
-                && identity_of(&open) == wanted
-            {
-                return Ok(true);
+            match rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty()) {
+                Ok(open) if identity_of(&open) == wanted => return Ok(true),
+                Ok(_) => {}
+                // A descriptor that another thread closed between the listing and the look. Any
+                // other refusal means that the list is not complete, and "not held" would be a
+                // guess (RW-A-001).
+                Err(rustix::io::Errno::NOENT | rustix::io::Errno::BADF) => {}
+                Err(error) => return Err(listed(error)),
             }
         }
         Ok(false)

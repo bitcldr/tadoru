@@ -173,10 +173,7 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
     let mut deleted = Vec::new();
     for store in Store::ALL {
         let _accounts = match store == Store::Auth && root.holds_aside(store.file())? {
-            true => Some(crate::auth_lock::AuthLock::take_waiting(
-                &root.descriptor_path(),
-                || {},
-            )?),
+            true => Some(root.take_accounts_waiting(|| {})?),
             false => None,
         };
         deleted.extend(sweep(&root, store)?);

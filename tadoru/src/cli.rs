@@ -3333,7 +3333,9 @@ fn restore_reporting(
     // change that it made during the staging or the checks would go when the files are replaced,
     // so this waits for one that runs. The gate keeps a new one out while this waits. Nothing
     // until the return starts another process, which would keep them past this one.
-    let _accounts = accounts_lock(roots, "restore", &roots.state.path)?;
+    let _accounts = accounts_lock(roots, "restore", |waiting| {
+        state::auth_lock::AuthLock::take_waiting(&roots.state.path, waiting)
+    })?;
     restore_step("after the claim")?;
     // The state root, held open with no link followed. The mark, the preflight, the sweep and the
     // restored files go through it, so a state root swapped for a link since it was opened sends
@@ -3752,16 +3754,16 @@ fn restore_reporting(
 }
 
 /// The gate and the lock of the accounts, exclusive, for a restore or a rewrite, the `command`,
-/// taken by the path `at` of the state root: it waits for an account command that holds the lock,
-/// and says so once on standard error. A rewrite takes them through the descriptor of the root
-/// that it opened (`state::rewrite::Root::descriptor_path`).
+/// as `take` takes them: it waits for an account command that holds the lock, and says so once on
+/// standard error. A restore takes them by the path of the state root. A rewrite takes them under
+/// the descriptor of the root that it opened (`state::rewrite::Root::take_accounts_waiting`).
 fn accounts_lock(
     roots: &Roots,
     command: &str,
-    at: &Path,
+    take: impl FnOnce(&mut dyn FnMut()) -> Result<state::auth_lock::AuthLock, state::StoreError>,
 ) -> Result<state::auth_lock::AuthLock, String> {
     let lock = roots.state.path.join(state::auth_lock::FILE);
-    state::auth_lock::AuthLock::take_waiting(at, || {
+    take(&mut || {
         #[cfg(test)]
         RESTORE_WAITS.with(|told| {
             if let Some(told) = told.borrow_mut().take() {

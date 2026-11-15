@@ -24,11 +24,11 @@
 //!
 //! See `docs/03-config-store-and-api/14-backup-restore.md`.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
 
 use crate::error::StoreError;
-use crate::flock::{Found, Hold, LockFile};
+use crate::flock::{Found, Hold, LockFile, Place};
 
 /// The name of the lock file, in the state root.
 pub const FILE: &str = "auth.lock";
@@ -100,25 +100,42 @@ impl AuthLock {
     /// account command starts, and this waits only for the commands that hold the lock. It makes
     /// the files where they are missing. `waiting` runs once where another process holds either,
     /// before the first wait, so the caller can say why it waits.
-    pub fn take_waiting(state_root: &Path, mut waiting: impl FnMut()) -> Result<Self, StoreError> {
-        crate::flock::make(state_root, GATE_FILE)?;
-        crate::flock::make(state_root, LOCK)?;
+    pub fn take_waiting(state_root: &Path, waiting: impl FnMut()) -> Result<Self, StoreError> {
+        let directory = crate::flock::directory(state_root)?;
+        Self::take_waiting_in(
+            Place {
+                directory: directory.as_fd(),
+                shown: state_root,
+            },
+            waiting,
+        )
+    }
+
+    /// [`Self::take_waiting`] in a state root that is already open, for a caller that pinned its
+    /// directory: each file is made and held under that descriptor, so a path above the directory
+    /// that moved after the open cannot send one to another root.
+    pub(crate) fn take_waiting_in(
+        place: Place<'_>,
+        mut waiting: impl FnMut(),
+    ) -> Result<Self, StoreError> {
+        crate::flock::make_in(place, GATE_FILE)?;
+        crate::flock::make_in(place, LOCK)?;
         let mut said = false;
         let mut once = || {
             if !std::mem::replace(&mut said, true) {
                 waiting();
             }
         };
-        let gate = match crate::flock::hold(state_root, GATE_FILE, Hold::Exclusive, &mut once)? {
+        let gate = match crate::flock::hold_in(place, GATE_FILE, Hold::Exclusive, &mut once)? {
             Found::Held(gate) => gate,
-            Found::Busy | Found::Missing => return Err(missing(state_root, GATE_FILE)),
+            Found::Busy | Found::Missing => return Err(missing(place.shown, GATE_FILE)),
         };
-        match crate::flock::hold(state_root, LOCK, Hold::Exclusive, &mut once)? {
+        match crate::flock::hold_in(place, LOCK, Hold::Exclusive, &mut once)? {
             Found::Held(file) => Ok(Self {
                 _file: file,
                 _gate: Some(gate),
             }),
-            Found::Busy | Found::Missing => Err(missing(state_root, LOCK)),
+            Found::Busy | Found::Missing => Err(missing(place.shown, LOCK)),
         }
     }
 }

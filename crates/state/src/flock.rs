@@ -17,7 +17,7 @@
 //! The file is empty, and it is opened read only, which a `flock` needs and nothing more. So the
 //! user of the server and root can both lock it, whoever made it.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use crate::error::StoreError;
@@ -66,6 +66,21 @@ pub(crate) enum Found {
     Missing,
 }
 
+/// The state root that a lock file is made and opened in: the descriptor of its directory, and the
+/// path that an error shows.
+///
+/// A caller that opened the root once and keeps it, as `tadoru rewrite` does, gives its own
+/// descriptor, so every lock file is the one in that directory, wherever the directory has gone
+/// since. A caller with a path only gives [`directory`] of it. Each lock file is opened with
+/// `openat` under the descriptor, with no link followed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place<'a> {
+    /// The directory that each lock file is opened in.
+    pub(crate) directory: BorrowedFd<'a>,
+    /// The path of the directory, for the words of an error.
+    pub(crate) shown: &'a Path,
+}
+
 #[cfg(test)]
 thread_local! {
     /// Told once, where a test set it, when a hold of this thread finds the lock busy and is about
@@ -85,13 +100,25 @@ thread_local! {
 /// that dies leaves the new file under its own name, empty, and deleting it costs nothing. Found by
 /// review (RAL-003).
 pub(crate) fn make(state_root: &Path, lock: LockFile) -> Result<(), StoreError> {
-    let path = state_root.join(lock.name);
     let directory = directory(state_root)?;
-    if there(&directory, &path, lock)? {
+    make_in(
+        Place {
+            directory: directory.as_fd(),
+            shown: state_root,
+        },
+        lock,
+    )
+}
+
+/// [`make`] in a state root that is already open.
+pub(crate) fn make_in(place: Place<'_>, lock: LockFile) -> Result<(), StoreError> {
+    let Place { directory, shown } = place;
+    let path = shown.join(lock.name);
+    if there(directory, &path, lock)? {
         return Ok(());
     }
-    publish(&directory, &path, lock)?;
-    if there(&directory, &path, lock)? {
+    publish(directory, &path, lock)?;
+    if there(directory, &path, lock)? {
         return Ok(());
     }
     Err(StoreError::Unopenable {
@@ -104,7 +131,7 @@ pub(crate) fn make(state_root: &Path, lock: LockFile) -> Result<(), StoreError> 
 }
 
 /// Whether the lock file is there, a regular file, with mode 0644 where this user owns it.
-fn there(directory: &OwnedFd, path: &Path, lock: LockFile) -> Result<bool, StoreError> {
+fn there(directory: BorrowedFd<'_>, path: &Path, lock: LockFile) -> Result<bool, StoreError> {
     use rustix::fs::{Mode, OFlags};
     let file = match rustix::fs::openat(
         directory,
@@ -128,7 +155,7 @@ fn there(directory: &OwnedFd, path: &Path, lock: LockFile) -> Result<bool, Store
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Put a new lock file with mode 0644 under the name, where nothing took the name first.
-fn publish(directory: &OwnedFd, path: &Path, lock: LockFile) -> Result<(), StoreError> {
+fn publish(directory: BorrowedFd<'_>, path: &Path, lock: LockFile) -> Result<(), StoreError> {
     use rustix::fs::{AtFlags, OFlags};
     let fresh = format!(
         "{}.{}-{}.new",
@@ -235,7 +262,7 @@ fn link_for_tests() -> rustix::io::Result<()> {
 }
 
 /// The state root, opened as a directory to open the lock file in.
-fn directory(state_root: &Path) -> Result<OwnedFd, StoreError> {
+pub(crate) fn directory(state_root: &Path) -> Result<OwnedFd, StoreError> {
     use rustix::fs::{Mode, OFlags};
     rustix::fs::open(
         state_root,
@@ -252,12 +279,31 @@ pub(crate) fn hold(
     how: Hold,
     waiting: &mut dyn FnMut(),
 ) -> Result<Found, StoreError> {
-    use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
-    let path = state_root.join(lock.name);
     let directory = directory(state_root)?;
+    hold_in(
+        Place {
+            directory: directory.as_fd(),
+            shown: state_root,
+        },
+        lock,
+        how,
+        waiting,
+    )
+}
+
+/// [`hold`] in a state root that is already open.
+pub(crate) fn hold_in(
+    place: Place<'_>,
+    lock: LockFile,
+    how: Hold,
+    waiting: &mut dyn FnMut(),
+) -> Result<Found, StoreError> {
+    use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
+    let Place { directory, shown } = place;
+    let path = shown.join(lock.name);
     for _ in 0..TRIES {
         let file = match rustix::fs::openat(
-            &directory,
+            directory,
             lock.name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
@@ -302,7 +348,7 @@ pub(crate) fn hold(
         }
         // The name has to name the inode that this locked. A file put in its place while this
         // waited is another lock, which another process can hold at the same time.
-        match rustix::fs::statat(&directory, lock.name, AtFlags::SYMLINK_NOFOLLOW) {
+        match rustix::fs::statat(directory, lock.name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(named) if (named.st_dev, named.st_ino) == (locked.st_dev, locked.st_ino) => {
                 return Ok(Found::Held(file));
             }
