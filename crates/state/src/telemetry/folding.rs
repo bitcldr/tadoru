@@ -26,7 +26,8 @@
 //! the start of the pass, up to the allowance ([`Folding::held_log`], decision 141): the deletes of
 //! the prune grow that log too, so a prune that counted it removed rows for its own deletes.
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -83,7 +84,8 @@ pub(super) enum Cancel {
 /// The fold of the writer: the pass that runs on its own thread, and when the next one is due.
 #[derive(Debug)]
 pub(super) struct Folding {
-    path: PathBuf,
+    /// The store, with its held directory where it is in memory.
+    file: super::mount::StoreFile,
     state: State,
     /// One more at every redaction, purge and fold of the writer, whatever their answer. A pass
     /// that started at another generation is dropped: a value that a redaction cleared or a purge
@@ -182,9 +184,15 @@ enum Published {
 impl Folding {
     /// The fold of a writer that starts: its first pass is due at once, so a restart catches up
     /// what the last run left.
+    #[cfg(test)]
     pub(super) fn new(path: &Path, limits: Arc<Limits>) -> Self {
+        Self::of(super::mount::StoreFile::at(path.to_path_buf()), limits)
+    }
+
+    /// [`Self::new`] for `file`, the store with its held directory, which each pass opens.
+    pub(super) fn of(file: super::mount::StoreFile, limits: Arc<Limits>) -> Self {
         Self {
-            path: path.to_path_buf(),
+            file,
             state: State::Idle,
             generation: 0,
             last: Instant::now()
@@ -269,7 +277,7 @@ impl Folding {
         if running.answered.is_some() || running.thread.is_finished() {
             return;
         }
-        let wal = wal_bytes(&self.path);
+        let wal = wal_bytes(self.file.path());
         running.wal_low = running.wal_low.min(wal);
         let grown = wal.saturating_sub(running.wal_low);
         let why = if grown > allowance {
@@ -385,7 +393,7 @@ impl Folding {
             return;
         };
         let _ = running.thread.join();
-        checkpoint_without_waiting(connection, &self.path);
+        checkpoint_without_waiting(connection, self.file.path());
         // The latest word on the schedule, a cancel or a fold of the writer, stands.
         if let Some(more) = self.after_release.take() {
             self.last = Instant::now();
@@ -503,7 +511,7 @@ impl Folding {
             }
         };
         // The snapshot is released, so the log that it held is cut now, not at the next prune.
-        checkpoint_without_waiting(connection, &self.path);
+        checkpoint_without_waiting(connection, self.file.path());
         written
     }
 
@@ -604,13 +612,13 @@ impl Folding {
         self.more = false;
         let reading = privacy.reading();
         let (sender, answer) = std::sync::mpsc::channel();
-        let path = self.path.clone();
+        let file = self.file.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let interrupt = Arc::new(Mutex::new(None));
         let (stops, interrupts) = (Arc::clone(&cancel), Arc::clone(&interrupt));
-        let wal_low = wal_bytes(&self.path);
+        let wal_low = wal_bytes(self.file.path());
         #[cfg(test)]
-        let points = held::take(&self.path);
+        let points = held::take(self.file.path());
         let thread = std::thread::Builder::new().name("query-log-fold".to_owned());
         #[cfg(test)]
         let thread = held::fail_a_start().map_or(Ok(thread), Err);
@@ -620,7 +628,7 @@ impl Folding {
             thread.spawn(move || {
                 #[cfg(test)]
                 held::install(points, Arc::clone(&stops));
-                let read = read_pass(&path, reading, &stops, &interrupts);
+                let read = read_pass(&file, reading, &stops, &interrupts);
                 #[cfg(test)]
                 let worked = read.is_ok();
                 // A writer that stopped needs no answer.
@@ -740,12 +748,12 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), StoreError> {
 /// The thread opens the connection, so the writer does no work of the pass. The connection is
 /// closed before the answer goes, so an answer proves that the snapshot is released.
 fn read_pass(
-    path: &Path,
+    file: &super::mount::StoreFile,
     reading: Reading,
     cancel: &Arc<AtomicBool>,
     interrupt: &Mutex<Option<rusqlite::InterruptHandle>>,
 ) -> Result<Option<Read>, StoreError> {
-    let connection = super::mount::StoreFile::at(path.to_path_buf()).read_only()?;
+    let connection = file.read_only()?;
     // A statement that runs when the cancel comes ends within `CHECK_EVERY` steps.
     let watching = Arc::clone(cancel);
     connection.progress_handler(CHECK_EVERY, Some(move || watching.load(Ordering::Acquire)));

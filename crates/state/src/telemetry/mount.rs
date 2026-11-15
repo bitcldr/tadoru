@@ -19,11 +19,6 @@
 //! The checks catch a mistake, such as a remount or a directory moved by hand. They are no wall
 //! against those two accounts, and no open of SQLite of its own is built for it.
 
-#![allow(
-    dead_code,
-    reason = "task 15a4 starts the store at its place, which calls these"
-)]
-
 use std::fmt;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};

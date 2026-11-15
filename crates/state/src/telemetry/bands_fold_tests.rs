@@ -88,7 +88,7 @@ fn the_bands_follow_the_bucket_and_no_redaction() {
         });
     }
     telemetry.store.fold_now(&telemetry.log).unwrap();
-    let raw = Connection::open(telemetry.store.path()).unwrap();
+    let raw = Connection::open(telemetry.store.path().unwrap()).unwrap();
     let first = stored(&raw, HOUR).unwrap();
     assert_eq!(Bands::decode(&first), Ok(of_times(&times)));
     assert_eq!(telemetry.store.fold_now(&telemetry.log).unwrap().hours, 0);

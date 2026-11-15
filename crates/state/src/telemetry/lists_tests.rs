@@ -415,7 +415,12 @@ fn served(state_root: &Path) -> Telemetry {
 
 /// A connection of the test's own to the file of `telemetry`, beside its writer.
 fn beside(telemetry: &Telemetry) -> Connection {
-    open(telemetry.store.path(), Durability::Relaxed, MIGRATIONS).unwrap()
+    open(
+        telemetry.store.path().unwrap(),
+        Durability::Relaxed,
+        MIGRATIONS,
+    )
+    .unwrap()
 }
 
 /// A question of `hour` with this type, code, source and name.

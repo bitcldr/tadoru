@@ -13,7 +13,7 @@ use crate::telemetry::{
 fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    let path = telemetry.store.path().to_path_buf();
+    let path = telemetry.store.path().unwrap().to_path_buf();
     drop(telemetry);
     let privacy = Privacy::default();
     privacy.set(true, true);

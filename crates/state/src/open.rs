@@ -248,13 +248,11 @@ pub(crate) fn open_committing_with(
 
 /// What an open with no create checks right after SQLite opened the file, before any statement
 /// reads or writes it.
-#[allow(dead_code, reason = "task 15a4 opens the writer with it")]
 pub(crate) type Opened<'a> = &'a dyn Fn() -> Result<(), StoreError>;
 
 /// [`open_committing_with`] for a file that exists already, which SQLite opens with no create:
 /// `opened` runs right after the open, before any statement, so it can refuse a file that SQLite
 /// found in another directory before anything is written to it (`telemetry::mount`).
-#[allow(dead_code, reason = "task 15a4 opens the writer with it")]
 pub(crate) fn open_committing_within(
     path: &Path,
     durability: Durability,

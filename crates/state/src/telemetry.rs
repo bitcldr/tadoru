@@ -17,7 +17,9 @@
 
 use std::borrow::Cow;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -67,6 +69,8 @@ mod measure_tests;
 pub(crate) mod mount;
 #[cfg(all(test, target_os = "linux"))]
 mod mount_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod place_start_tests;
 
 /// A hook of the tests between the read of the buckets and the read of their lists in
 /// [`Reader::hourly`], so a test can commit a fold there and show that the read does not see it.
@@ -169,7 +173,9 @@ pub(crate) mod gate {
     /// Where a gate holds the writer, in a build that has none.
     #[derive(Debug, Clone, Copy)]
     pub(crate) enum Point {
+        Settle,
         BeforeOpen,
+        BeforeReady,
         InStep,
         Commit,
         GiveBack,
@@ -394,10 +400,25 @@ pub struct Limits {
     current: std::sync::Mutex<Current>,
 }
 
+impl Current {
+    /// The retention asked, with `max_bytes` held to the bound of a store in memory.
+    fn bounded(self) -> Retention {
+        Retention {
+            max_bytes: self.bound.map_or(self.retention.max_bytes, |bound| {
+                self.retention.max_bytes.min(bound)
+            }),
+            ..self.retention
+        }
+    }
+}
+
 /// The bounds, and whether a generation gave them.
 #[derive(Debug, Clone, Copy)]
 struct Current {
     retention: Retention,
+    /// Three quarters of the room of a store in memory, which bounds `max_bytes` from its place on
+    /// (ADR-340 point 3). `None` on the disk.
+    bound: Option<u64>,
     /// False until the first [`Limits::set`]. The store opens before the configuration is read,
     /// with bounds that stand in for it, and a prune with those could delete what a larger
     /// configured bound keeps (plan pass RET-P-002).
@@ -409,6 +430,7 @@ impl Limits {
         Self {
             current: std::sync::Mutex::new(Current {
                 retention,
+                bound: None,
                 given: false,
             }),
         }
@@ -416,21 +438,26 @@ impl Limits {
 
     /// Use these from the next pass on.
     pub fn set(&self, retention: Retention) {
-        *self.locked() = Current {
-            retention,
-            given: true,
-        };
+        let mut current = self.locked();
+        current.retention = retention;
+        current.given = true;
+    }
+
+    /// Bound the data to three quarters of `room` from now on, whatever a later [`Self::set`]
+    /// asks: the store is in memory.
+    fn bound(&self, room: Room) {
+        self.locked().bound = Some(room.data_bytes());
     }
 
     fn get(&self) -> Retention {
-        self.locked().retention
+        self.locked().bounded()
     }
 
     /// The bounds of one pass, read once, or `None` while no generation has given any. No pass
     /// prunes with the bounds that stand in until then.
     fn for_a_pass(&self) -> Option<Retention> {
         let current = *self.locked();
-        current.given.then_some(current.retention)
+        current.given.then_some(current.bounded())
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Current> {
@@ -1312,7 +1339,9 @@ const MIGRATIONS: &[Migration] = &[
 /// store itself is the reader.
 #[derive(Clone, Debug)]
 pub struct TelemetryStore {
-    path: PathBuf,
+    /// The file of the store, set once by the writer when its place settles, before `Ready`
+    /// (`telemetry::mount`).
+    file: Arc<std::sync::OnceLock<mount::StoreFile>>,
     /// What the writer prunes to. Shared, so a configuration change moves it
     /// without a restart (`07-hot-reload.md`).
     limits: Arc<Limits>,
@@ -1354,6 +1383,8 @@ struct Stage {
     /// under the lock too, with the `COMMIT` of each step of a migration
     /// ([`Stage::commit_unless_given_up`]).
     cancelled: std::sync::atomic::AtomicBool,
+    /// Why the log is `Failed`, set once before it gets there. Empty for a stop.
+    off: std::sync::OnceLock<Off>,
 }
 
 impl Stage {
@@ -1362,7 +1393,14 @@ impl Stage {
             now: std::sync::Mutex::new(now),
             moved: std::sync::Condvar::new(),
             cancelled: std::sync::atomic::AtomicBool::new(false),
+            off: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Keep why the log is off, and move it to `Failed`.
+    fn turn_off(&self, off: Off) {
+        let _ = self.off.set(off);
+        self.reach(Lifecycle::Failed);
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Lifecycle> {
@@ -1468,6 +1506,10 @@ struct OpeningGuard(Arc<Stage>);
 
 impl Drop for OpeningGuard {
     fn drop(&mut self) {
+        // A panic gives a reason, so the health says why the log is off. A stop gives none.
+        if std::thread::panicking() && self.0.now() == Lifecycle::Opening {
+            let _ = self.0.off.set(Off::Panicked);
+        }
         self.0.reach(Lifecycle::Failed);
     }
 }
@@ -1478,10 +1520,11 @@ impl Drop for OpeningGuard {
 /// `log_off`. The next start runs the upgrade again (`10-web-console/06-query-log.md`).
 const OPENING_STOP_WAIT: Duration = Duration::from_secs(5);
 
-/// Whether the writer thread gets an open connection or opens one itself.
+/// Whether the writer thread gets an open connection, or waits for its place and opens one
+/// itself.
 enum Opened {
-    Now(Connection),
-    InThread,
+    Now(Box<Connection>, mount::StoreFile),
+    InThread(std::sync::mpsc::Receiver<Asked>),
 }
 
 /// What a caller needs to write rows, and what it needs to read them.
@@ -1932,6 +1975,9 @@ pub struct Writer {
     /// surviving handle held the join for ever. Found by review.
     stopping: Arc<std::sync::atomic::AtomicBool>,
     stage: Arc<Stage>,
+    /// Where the place of the store goes, once. Dropped at the stop, so a writer that waits for
+    /// its place ends at once.
+    places: Option<std::sync::mpsc::SyncSender<Asked>>,
 }
 
 impl Drop for Writer {
@@ -1950,8 +1996,12 @@ impl Writer {
     /// (`10-web-console/06-query-log.md`, Q1).
     fn stop_within(&mut self, limit: Duration) {
         self.stopping.store(true, Ordering::Relaxed);
+        // First, so a writer that still waits for its place ends now, and not after `limit`.
+        self.places = None;
         if let Some(thread) = self.thread.take() {
             if self.stage.give_up_after(limit) == Lifecycle::Opening {
+                #[cfg(test)]
+                gave_up::record();
                 tracing::warn!(
                     "the query log was still opening at the stop. A step of its upgrade that had \
                      not committed runs again at the next start, a give-back of free space that \
@@ -1962,6 +2012,41 @@ impl Writer {
             }
             let _ = thread.join();
         }
+    }
+}
+
+impl Writer {
+    /// Settle the place of the store on the writer thread, and open it there: `asked` is read
+    /// from the running revision. The start never waits for it, and a place that does not settle
+    /// turns telemetry off with its reason, while DNS runs. Only the first call counts.
+    pub fn place(&mut self, asked: Asked) {
+        if let Some(places) = self.places.take() {
+            let _ = places.send(asked);
+        }
+    }
+}
+
+/// Whether a stop took the path that gives up on an open, for the tests of a stop (review
+/// SS-P-010).
+#[cfg(test)]
+pub(crate) mod gave_up {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GAVE_UP: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn record() {
+        GAVE_UP.with(|gave_up| gave_up.set(true));
+    }
+
+    /// Whether a stop on this thread gave up since the last call.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "its test runs on Linux")
+    )]
+    pub(crate) fn take() -> bool {
+        GAVE_UP.with(|gave_up| gave_up.replace(false))
     }
 }
 
@@ -1987,8 +2072,9 @@ impl TelemetryStore {
             },
         )?;
         room::give_back(&connection, &path, &|| false);
-        let (telemetry, spawned) = Self::spawn(path, retention, Opened::Now(connection));
-        spawned.map_err(|error| StoreError::unopenable(&telemetry.store.path, &error))?;
+        let file = mount::StoreFile::at(path.clone());
+        let (telemetry, spawned) = Self::spawn(retention, Opened::Now(Box::new(connection), file));
+        spawned.map_err(|error| StoreError::unopenable(&path, &error))?;
         Ok(telemetry)
     }
 
@@ -2001,9 +2087,23 @@ impl TelemetryStore {
     /// [`StoreError::Off`]. The server answers DNS in every state
     /// (`10-web-console/06-query-log.md`).
     pub fn start(state_root: &Path, retention: Retention) -> Telemetry {
-        let (telemetry, spawned) = Self::spawn(state_root.join(FILE), retention, Opened::InThread);
-        if let Err(error) = spawned {
-            tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
+        let mut telemetry = Self::start_unplaced(retention);
+        telemetry.writer.place(Asked::disk(state_root, retention));
+        telemetry
+    }
+
+    /// [`Self::start`] for a store whose place is not known yet: the writer waits for
+    /// [`Writer::place`], and the log is [`Lifecycle::Opening`] until its place settles and its
+    /// database opens. Rows wait in the queue meanwhile (task 15 of
+    /// `11-console-parity/04-logs-and-stats.md`).
+    pub fn start_unplaced(retention: Retention) -> Telemetry {
+        let (places, waiting) = std::sync::mpsc::sync_channel(1);
+        let (mut telemetry, spawned) = Self::spawn(retention, Opened::InThread(waiting));
+        match spawned {
+            Ok(()) => telemetry.writer.places = Some(places),
+            Err(error) => {
+                tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
+            }
         }
         telemetry
     }
@@ -2011,11 +2111,7 @@ impl TelemetryStore {
     /// The queue, the shared state and the writer thread, whichever way the database opens.
     ///
     /// A thread that does not spawn leaves the log `Failed`, with a queue that nothing reads.
-    fn spawn(
-        path: PathBuf,
-        retention: Retention,
-        opened: Opened,
-    ) -> (Telemetry, Result<(), std::io::Error>) {
+    fn spawn(retention: Retention, opened: Opened) -> (Telemetry, Result<(), std::io::Error>) {
         let (rows, waiting) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
         let dropped = Arc::new(Dropped::default());
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2023,9 +2119,13 @@ impl TelemetryStore {
         let privacy = Arc::new(Privacy::default());
         let live = Arc::new(Live::default());
         let stage = Arc::new(Stage::new(match opened {
-            Opened::Now(_) => Lifecycle::Ready,
-            Opened::InThread => Lifecycle::Opening,
+            Opened::Now(..) => Lifecycle::Ready,
+            Opened::InThread(_) => Lifecycle::Opening,
         }));
+        let file = Arc::new(std::sync::OnceLock::new());
+        if let Opened::Now(_, at) = &opened {
+            let _ = file.set(at.clone());
+        }
 
         let thread = {
             let dropped = Arc::clone(&dropped);
@@ -2034,30 +2134,34 @@ impl TelemetryStore {
             let privacy = Arc::clone(&privacy);
             let live = Arc::clone(&live);
             let stage = Arc::clone(&stage);
-            let path = path.clone();
+            let file = Arc::clone(&file);
             std::thread::Builder::new()
                 .name("query-log".into())
                 .spawn(move || {
                     let _guard = OpeningGuard(Arc::clone(&stage));
-                    let connection = match opened {
-                        Opened::Now(connection) => connection,
-                        Opened::InThread => match open_in_thread(&path, &stage, &stopping) {
-                            Some(connection) => connection,
-                            None => {
-                                count_while_off(&waiting, &dropped, &stopping);
-                                return;
+                    let (connection, at) = match opened {
+                        Opened::Now(connection, at) => (*connection, at),
+                        Opened::InThread(places) => {
+                            match place_in_thread(&places, &stage, &stopping, &limits, &file) {
+                                Some(opened) => opened,
+                                None => {
+                                    count_while_off(&waiting, &dropped, &stopping);
+                                    return;
+                                }
                             }
-                        },
+                        }
                     };
                     write_rows(
-                        connection, &waiting, &dropped, &limits, &privacy, &live, &path, &stopping,
+                        connection, &waiting, &dropped, &limits, &privacy, &live, &at, &stopping,
                     );
                 })
         };
         let (thread, spawned) = match thread {
             Ok(thread) => (Some(thread), Ok(())),
             Err(error) => {
-                stage.reach(Lifecycle::Failed);
+                stage.turn_off(Off::NoThread {
+                    problem: error.to_string(),
+                });
                 (None, Err(error))
             }
         };
@@ -2070,7 +2174,7 @@ impl TelemetryStore {
                 live: Arc::clone(&live),
             },
             store: Self {
-                path,
+                file,
                 limits,
                 privacy,
                 stage: Arc::clone(&stage),
@@ -2080,6 +2184,7 @@ impl TelemetryStore {
                 thread,
                 stopping,
                 stage,
+                places: None,
             },
         };
         (telemetry, spawned)
@@ -2096,8 +2201,15 @@ impl TelemetryStore {
         self.stage.glimpse()
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The file of the store, once its place settled.
+    pub fn path(&self) -> Option<&Path> {
+        self.file.get().map(mount::StoreFile::path)
+    }
+
+    /// Why the log is off, where it is `Failed` for a reason other than a stop: a place that did
+    /// not settle, a directory that moved, an open that failed, or a writer that did not start.
+    pub fn off(&self) -> Option<Off> {
+        self.stage.off.get().cloned()
     }
 
     /// Keep rows to these bounds from the next pass on, and write these columns
@@ -2162,11 +2274,13 @@ impl TelemetryStore {
         // Before the file is touched. While it opens, the file can be missing or half way
         // through a migration, and a read of it is a 500 from a route with nothing wrong.
         self.stage.usable()?;
-        // Checked against a held directory before and after the open, with the wait every other
-        // connection takes (`open.rs`). A reader of a WAL database blocks for the moment a writer
-        // truncates the log, and without the wait it answers `database is locked` instead: a 500
-        // from a route that had nothing wrong with it. Found by review.
-        let connection = mount::StoreFile::at(self.path.clone()).read_only()?;
+        // `Ready` comes after the file is set, so this is there.
+        let file = self.file.get().ok_or(StoreError::Starting)?;
+        // Checked against the held directory before and after the open, with the wait every
+        // other connection takes (`open.rs`). A reader of a WAL database blocks for the moment a
+        // writer truncates the log, and without the wait it answers `database is locked`
+        // instead: a 500 from a route that had nothing wrong with it. Found by review.
+        let connection = file.read_only()?;
         Ok(Reader {
             connection,
             privacy: Arc::clone(&self.privacy),
@@ -2347,15 +2461,16 @@ fn write_rows(
     retention: &Arc<Limits>,
     privacy: &Arc<Privacy>,
     live: &Live,
-    path: &Path,
+    file: &mount::StoreFile,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
 ) {
+    let path = file.path();
     let mut batch = Vec::with_capacity(BATCH);
-    let mut pruning = prune::Pruning::new();
+    let mut pruning = prune::Pruning::new().holding(file.clone());
     // Due at once, so a restart catches up whatever the last run left, and a dashboard opened a
     // minute after a start has something to draw. A pass that stops at its bound is followed at
     // once, so a server catching up on a month of rows does not take days to do it.
-    let mut folding = folding::Folding::new(path, Arc::clone(retention));
+    let mut folding = folding::Folding::of(file.clone(), Arc::clone(retention));
     // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
     // while a reader held the log, is scrubbed now (ADR-324).
     let mut scrub = scrub::Scrub::owed_at_start();
@@ -2469,18 +2584,71 @@ fn write_rows(
     }
 }
 
-/// Open the database on the writer thread, and say where it is then.
+/// Wait for the place of the store, settle it, and open the store there, on the writer thread.
 ///
-/// `None` is a database that did not open, or a stop that came first. The guard of the thread
-/// sets `Failed` for the second.
+/// `None` is a place that did not settle, a database that did not open, or a stop that came
+/// first: the stop drops the sender, so a writer that waits for its place ends at once. The
+/// reason of each but the stop is kept for the health (`Stage::turn_off`).
+fn place_in_thread(
+    places: &std::sync::mpsc::Receiver<Asked>,
+    stage: &Stage,
+    stopping: &std::sync::atomic::AtomicBool,
+    limits: &Limits,
+    file: &std::sync::OnceLock<mount::StoreFile>,
+) -> Option<(Connection, mount::StoreFile)> {
+    let Ok(asked) = places.recv() else {
+        stage.reach(Lifecycle::Failed);
+        tracing::debug!("the stop came before the query log had its place, so it is not opened");
+        return None;
+    };
+    gate::reach(gate::Point::Settle, &asked.state_root.join(FILE));
+    if stopping.load(Ordering::Relaxed) {
+        stage.reach(Lifecycle::Failed);
+        return None;
+    }
+    let placed = match mount::settle(&asked) {
+        Ok(placed) => placed,
+        Err(off) => {
+            turned_off(stage, off);
+            return None;
+        }
+    };
+    // The bound of the data in memory, before the first pass, and kept through every reload.
+    if let Some(room) = placed.room {
+        limits.bound(room);
+    }
+    let _ = file.set(placed.file.clone());
+    open_in_thread(&placed.file, stage, stopping).map(|connection| (connection, placed.file))
+}
+
+/// Open the database of `file` on the writer thread, and say where it is then.
+///
+/// `None` is a database that did not open, a directory that moved, or a stop that came first.
+/// The guard of the thread sets `Failed` for the last. Where a directory is held, nothing is
+/// written before SQLite is shown to hold the file of that directory, and the log is `Ready`, and
+/// says so, only after the directory is checked once more (`telemetry::mount`).
 fn open_in_thread(
-    path: &Path,
+    file: &mount::StoreFile,
     stage: &Stage,
     stopping: &std::sync::atomic::AtomicBool,
 ) -> Option<Connection> {
+    let path = file.path();
+    let moved = || Off::Moved {
+        path: path.parent().unwrap_or(path).to_path_buf(),
+    };
+    // In memory, the empty file is made through the held directory, so SQLite opens it with no
+    // create.
+    if let Some(held) = file.held() {
+        if held.check().is_err() {
+            return turned_off(stage, moved());
+        }
+        if let Err(problem) = held.make_file() {
+            return turned_off(stage, Off::Unopenable { problem });
+        }
+    }
     gate::reach(gate::Point::BeforeOpen, path);
     if stopping.load(Ordering::Relaxed) {
-        // A stop before the open. No file is made for a log that stops anyway.
+        // A stop before the open. On the disk no file is made for a log that stops anyway.
         stage.reach(Lifecycle::Failed);
         tracing::debug!("the stop came before the query log opened, so it is not opened");
         return None;
@@ -2497,24 +2665,52 @@ fn open_in_thread(
         prepare: &prepare_step,
         commit: &commit_step,
     };
+    // Whether the check right after the open of SQLite refused the file that it found.
+    let elsewhere = std::cell::Cell::new(false);
+    let within = |held: &mount::Held| {
+        held.holds_file().map_err(|problem| {
+            elsewhere.set(true);
+            StoreError::Unopenable {
+                path: path.to_path_buf(),
+                problem,
+            }
+        })
+    };
     // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
     // its time too (`10-web-console/06-query-log.md`, "After the copy").
-    let opened = open_committing_with(
-        path,
-        Durability::Relaxed,
-        Freed::ZeroedInPlace,
-        MIGRATIONS,
-        &steps,
-    )
+    let opened = match file.held() {
+        None => open_committing_with(
+            path,
+            Durability::Relaxed,
+            Freed::ZeroedInPlace,
+            MIGRATIONS,
+            &steps,
+        ),
+        Some(held) => crate::open::open_committing_within(
+            path,
+            Durability::Relaxed,
+            Freed::ZeroedInPlace,
+            MIGRATIONS,
+            &steps,
+            &|| within(held),
+        ),
+    }
     .inspect(|connection| {
         room::give_back(connection, path, &|| {
             stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed)
         });
     });
+    // The last check of the directory, before `Ready` and before the line that says so.
+    gate::reach(gate::Point::BeforeReady, path);
+    if opened.is_ok() && file.check().is_err() {
+        drop(opened);
+        return turned_off(stage, moved());
+    }
     match opened {
         Ok(connection) if stage.reach(Lifecycle::Ready) => {
             tracing::info!(
                 took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+                directory = %path.parent().unwrap_or(path).display(),
                 "the query log is open"
             );
             Some(connection)
@@ -2526,13 +2722,30 @@ fn open_in_thread(
         Err(error) => {
             if stage.cancelled.load(Ordering::Relaxed) {
                 tracing::debug!(%error, "the stop gave up on the open of the query log");
+                stage.reach(Lifecycle::Failed);
+            } else if elsewhere.get() || file.check().is_err() {
+                // SQLite found a file that is not the one of the held directory, or the open met
+                // another directory.
+                turned_off(stage, moved());
             } else {
                 tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
+                stage.turn_off(Off::Unopenable {
+                    problem: error.to_string(),
+                });
             }
-            stage.reach(Lifecycle::Failed);
             None
         }
     }
+}
+
+/// Turn the log off for `off`, with its line, and answer `None`.
+fn turned_off(stage: &Stage, off: Off) -> Option<Connection> {
+    tracing::error!(
+        reason = %off,
+        "telemetry is off at this start, so no query and no statistic is recorded. DNS answers"
+    );
+    stage.turn_off(off);
+    None
 }
 
 /// The writer of a log whose database did not open: count each row as lost, until the stop.
@@ -3789,7 +4002,7 @@ mod tests {
         telemetry.log.record(question(5, None));
         drop(telemetry.writer);
 
-        let connection = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        let connection = rusqlite::Connection::open(telemetry.store.path().unwrap()).unwrap();
         let mut statement = connection
             .prepare("SELECT name, block_name FROM queries ORDER BY id")
             .unwrap();
@@ -4095,14 +4308,19 @@ mod tests {
         // Pruning is on a timer, so this asks for it directly rather than waiting
         // a minute. What it proves is the rule, not the timer.
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             prune(
                 &connection,
                 Retention {
                     max_age: Duration::from_secs(60),
                     ..Retention::default()
                 },
-                &telemetry.store.path,
+                telemetry.store.path().unwrap(),
             );
         }
 
@@ -4167,7 +4385,7 @@ mod tests {
                     .log
                     .record(row(1_000 + at, "192.0.2.10", "closing.example"));
             }
-            let path = telemetry.store.path().to_path_buf();
+            let path = telemetry.store.path().unwrap().to_path_buf();
             // The log goes first, which closes the queue, and then the writer is
             // joined by its own `Drop`.
             drop(telemetry.log);
@@ -4176,7 +4394,7 @@ mod tests {
         };
 
         let store = TelemetryStore {
-            path,
+            file: Arc::new(std::sync::OnceLock::from(mount::StoreFile::at(path))),
             limits: Arc::new(Limits::new(Retention::default())),
             privacy: Arc::new(Privacy::default()),
             stage: Arc::new(Stage::new(Lifecycle::Ready)),
@@ -4216,7 +4434,7 @@ mod tests {
         // Pruning is the writer's job in production and it runs on a timer; this
         // asks for it directly, because a test that waited a minute would be
         // testing the timer.
-        let path = telemetry.store.path().to_path_buf();
+        let path = telemetry.store.path().unwrap().to_path_buf();
         drop(reader);
         drop(telemetry.log);
         drop(telemetry.writer);
@@ -4304,7 +4522,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             connection
                 .execute(
                     "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, kind)
@@ -4427,7 +4650,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             connection
                 .execute(
                     "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, transport)
@@ -4455,7 +4683,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             connection
                 .execute(
                     "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
@@ -4478,7 +4711,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             connection
                 .execute(
                     "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, policy)
@@ -4716,7 +4954,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             connection
                 .execute(
                     "INSERT INTO queries
@@ -4826,7 +5069,7 @@ mod tests {
             Some(Vec::new()),
             "a row with no code holds none, which is not the same as nobody recording it"
         );
-        let stored: String = rusqlite::Connection::open(&telemetry.store.path)
+        let stored: String = rusqlite::Connection::open(telemetry.store.path().unwrap())
             .unwrap()
             .query_row(
                 "SELECT extended_errors FROM queries WHERE at = 1000",
@@ -4880,7 +5123,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         {
-            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            let connection = open(
+                telemetry.store.path().unwrap(),
+                Durability::Relaxed,
+                MIGRATIONS,
+            )
+            .unwrap();
             connection
                 .execute(
                     "INSERT INTO queries
@@ -5932,7 +6180,7 @@ mod tests {
         let (_dir, telemetry) = folded();
         let lonely = 400 * 24 * HOUR_MS + 2 * HOUR_MS;
         // A bucket and top lists left for that hour, as a pass of an older build wrote them.
-        let raw = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        let raw = rusqlite::Connection::open(telemetry.store.path().unwrap()).unwrap();
         raw.execute_batch(&format!(
             "INSERT INTO stats_hourly (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
                  VALUES ({lonely}, 1, 0, 0, 0, 3, 3, 3);
@@ -6254,7 +6502,7 @@ mod tests {
         }
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
-        let connection = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        let connection = rusqlite::Connection::open(telemetry.store.path().unwrap()).unwrap();
         let mut statement = connection
             .prepare("SELECT name, queries FROM stats_domains WHERE hour = ?1 ORDER BY name")
             .unwrap();
@@ -6275,7 +6523,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
-        let raw = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        let raw = rusqlite::Connection::open(telemetry.store.path().unwrap()).unwrap();
         raw.execute_batch(&format!(
             "INSERT INTO stats_hourly (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
                  VALUES ({hour}, 10, 2, 0, 0, 3, 3, 3);
@@ -6358,7 +6606,12 @@ mod tests {
             let reader = telemetry.store.reader().unwrap();
             drop(reader);
         }
-        let connection = open(telemetry.store.path(), Durability::Relaxed, MIGRATIONS).unwrap();
+        let connection = open(
+            telemetry.store.path().unwrap(),
+            Durability::Relaxed,
+            MIGRATIONS,
+        )
+        .unwrap();
         connection.execute("DELETE FROM queries", []).unwrap();
 
         let reader = telemetry.store.reader().unwrap();

@@ -39,7 +39,7 @@ pub(super) fn log_with(live: Live) -> Log {
 /// [`log_with`] in `dir`, where a test can make the file first, of its own page size.
 pub(super) fn log_in(dir: tempfile::TempDir, live: Live) -> Log {
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    let path = telemetry.store.path().to_path_buf();
+    let path = telemetry.store.path().unwrap().to_path_buf();
     drop(telemetry);
     let privacy = Arc::new(Privacy::default());
     privacy.set(true, true);

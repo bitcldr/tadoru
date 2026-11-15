@@ -169,7 +169,7 @@ fn the_parts_of_how_answered_are_disjoint_by_source() {
     assert_eq!(failed.rows.len(), 6);
 
     // The fold of the hour again, from a watermark of nothing, writes the same bucket.
-    let raw = Connection::open(telemetry.store.path()).unwrap();
+    let raw = Connection::open(telemetry.store.path().unwrap()).unwrap();
     raw.execute("UPDATE stats_watermark SET folded_rowid = 0", [])
         .unwrap();
     assert_eq!(telemetry.store.fold_now(&telemetry.log).unwrap().hours, 1);
@@ -230,7 +230,7 @@ fn devices_count_a_name_once_and_each_unnamed_address_once() {
 fn devices_follow_the_clients_switch() {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = opened(dir.path());
-    let raw = Connection::open(telemetry.store.path()).unwrap();
+    let raw = Connection::open(telemetry.store.path().unwrap()).unwrap();
     let insert = |at: i64, client: Option<&str>, transport: Option<&str>| {
         raw.execute(
             "INSERT INTO queries (at, client, qtype, rcode, answers, elapsed_us, source, transport)

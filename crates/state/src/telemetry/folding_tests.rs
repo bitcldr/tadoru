@@ -150,7 +150,7 @@ fn the_writer_commits_rows_while_a_pass_reads() {
     }
     held.go();
     telemetry.store.fold_now(&telemetry.log).unwrap();
-    let writer = Connection::open(telemetry.store.path()).unwrap();
+    let writer = Connection::open(telemetry.store.path().unwrap()).unwrap();
     assert_eq!(bucket(&writer, HOUR + 3 * HOUR_MS).unwrap()[0], 100);
 }
 
