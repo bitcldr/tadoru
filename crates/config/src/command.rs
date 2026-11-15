@@ -1517,14 +1517,25 @@ impl ConfigManager {
         };
 
         let (commands, found) = decide(revision)?;
+        // The projection after one command of this pass leaves the files of every other command
+        // of it, which that command decides (task 10c of
+        // `11-console-parity/02-allow-and-block-lists.md`).
+        let files = PassFiles::of(&commands);
         let mut outcomes = Vec::new();
-        for command in commands {
+        for (at, command) in commands.into_iter().enumerate() {
+            #[cfg(test)]
+            before_command(at);
+            let carried = Carried {
+                files: Some(&files),
+                at,
+            };
             let id = command.id.clone();
             // A refusal names the row that holds it: a new attempt of the id has a name of its
             // own, and a refusal that the ledger answered names its newest attempt (DI-A04).
             let mut named = None;
             outcomes.push(
-                match self.apply_named(tried.generation(), command, again, now, &mut named) {
+                match self.apply_named(tried.generation(), command, again, carried, now, &mut named)
+                {
                     Ok(applied) => CommandOutcome::Applied(applied),
                     Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
                     Err(CommandError::AlreadyFailed {
@@ -2003,17 +2014,21 @@ impl ConfigManager {
         again: Again,
         now: i64,
     ) -> Result<Applied, CommandError> {
-        self.apply_named(tried, command, again, now, &mut None)
+        self.apply_named(tried, command, again, Carried::NONE, now, &mut None)
     }
 
     /// [`ConfigManager::apply_locked`], which puts in `named` the name that the command was
     /// recorded under, where it was recorded: its id, or the name of a new attempt of it. So a
-    /// refusal is reported under the row that holds it (review DI-A04).
+    /// refusal is reported under the row that holds it (review DI-A04). `carried` holds the files
+    /// of the other commands of the pass of the watcher that this command is one of, which its
+    /// projection leaves ([`ConfigManager::apply_all_with`]). It is [`Carried::NONE`] for any
+    /// other command.
     fn apply_named(
         &self,
         tried: updates::Tried<'_>,
         mut command: Command,
         again: Again,
+        carried: Carried<'_>,
         now: i64,
         named: &mut Option<CommandId>,
     ) -> Result<Applied, CommandError> {
@@ -2229,11 +2244,12 @@ impl ConfigManager {
                 // reads is caught up by the next reconcile.
                 #[cfg(test)]
                 crash_point(CrashBefore::Projection);
-                match self.project(&generation, Overwrite::Edits) {
+                match self.project_carrying(&generation, Overwrite::Edits, carried) {
                     Ok(projected) if !projected.is_empty() => tracing::debug!(
                         written = projected.written.len(),
                         removed = projected.removed.len(),
                         rescued = projected.rescued.len(),
+                        carried = projected.carried.len(),
                         "projected the running configuration into the config root"
                     ),
                     Ok(_) => {}
@@ -7456,6 +7472,29 @@ pub(crate) enum CrashBefore {
     /// Past the flip, before the warnings of a hand edit whose serial did not move.
     UnmovedWarning,
     Projection,
+}
+
+/// A step of a test, given the place of the command that comes next ([`BEFORE_COMMAND`]).
+#[cfg(test)]
+pub(crate) type Step = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A step of a test before the command at each place of an `apply_all` on this thread, after
+    /// every command before it, with its projection and its prune: a save of a person in the middle
+    /// of a pass of the watcher, or a panic, which is what a crash there leaves.
+    pub(crate) static BEFORE_COMMAND: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run the step of [`BEFORE_COMMAND`] before the command at place `at`, where a test set one.
+#[cfg(test)]
+fn before_command(at: usize) {
+    let step = BEFORE_COMMAND.with(|step| step.borrow_mut().take());
+    if let Some(mut step) = step {
+        step(at);
+        BEFORE_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
+    }
 }
 
 #[cfg(test)]
@@ -14794,6 +14833,10 @@ pub struct Projected {
     /// wrote them. Nothing was written, removed or kept for them, and the record of each is as it
     /// was (`09-authoritative-zones/06-freeze-thaw.md`).
     pub frozen: Vec<PathBuf>,
+    /// Files that another command of the same pass of the watcher carries, which this projection
+    /// left for that command, whatever they hold. Nothing was written, removed or kept for them,
+    /// and the record of each is as it was.
+    pub carried: Vec<PathBuf>,
 }
 
 impl Projected {
@@ -14802,6 +14845,50 @@ impl Projected {
             && self.removed.is_empty()
             && self.rescued.is_empty()
             && self.left.is_empty()
+            && self.carried.is_empty()
+    }
+}
+
+/// The files of the commands of one pass of the watcher, each with the places of the commands that
+/// carry it, from [`touched_paths`]. One map for the pass, so a pass of many files costs one look
+/// for each file of each projection.
+#[derive(Debug, Default)]
+struct PassFiles(std::collections::BTreeMap<PathBuf, Vec<usize>>);
+
+impl PassFiles {
+    fn of(commands: &[Command]) -> Self {
+        let mut files = Self::default();
+        for (at, command) in commands.iter().enumerate() {
+            let mut paths = BTreeSet::new();
+            touched_paths(&command.payload, &mut paths);
+            for path in paths {
+                files.0.entry(path).or_default().push(at);
+            }
+        }
+        files
+    }
+}
+
+/// The files that the projection after the command at place `at` of a pass leaves: each file that
+/// another command of the pass carries and that this command does not. That command decides it.
+/// Its own projection writes it where it applies, and a refusal keeps the text of the person, so a
+/// stop between two commands loses no file of the pass, and the next start takes each file that it
+/// still judges. A list of bytes whose source the pass took away is the case that it does not judge
+/// yet (task 10d). A command that is no part of a pass, of the API or the command line, carries
+/// [`Carried::NONE`].
+#[derive(Debug, Clone, Copy)]
+struct Carried<'p> {
+    files: Option<&'p PassFiles>,
+    at: usize,
+}
+
+impl Carried<'_> {
+    const NONE: Carried<'static> = Carried { files: None, at: 0 };
+
+    fn holds(&self, path: &Path) -> bool {
+        self.files
+            .and_then(|files| files.0.get(path))
+            .is_some_and(|places| !places.contains(&self.at))
     }
 }
 
@@ -14906,6 +14993,21 @@ impl ConfigManager {
         generation: &ConfigGeneration,
         overwrite: Overwrite,
     ) -> Result<Projected, ConfigError> {
+        self.project_carrying(generation, overwrite, Carried::NONE)
+    }
+
+    /// [`ConfigManager::project`], which leaves each file that `carried` holds: a file that
+    /// another command of the same pass of the watcher carries. That command decides it. Its own
+    /// projection writes it where it applies, and a refusal keeps the text of the person, so a
+    /// stop between the two commands loses no file of the pass (task 10c of
+    /// `11-console-parity/02-allow-and-block-lists.md`). A file whose bytes are the generation's is
+    /// still recorded.
+    fn project_carrying(
+        &self,
+        generation: &ConfigGeneration,
+        overwrite: Overwrite,
+        carried: Carried<'_>,
+    ) -> Result<Projected, ConfigError> {
         #[cfg(test)]
         if FAIL_NEXT_PROJECTION.with(|fail| fail.replace(false)) {
             return Err(ConfigError::invalid(
@@ -14993,6 +15095,12 @@ impl ConfigManager {
             // wrote the file: an edit, a deletion by hand, or this server's own unfinished write.
             if waiting.waits(&entry.path).is_some() {
                 projected.frozen.push(entry.path.clone());
+                continue;
+            }
+            // Another command of the pass carries it, an edit, a deletion or a refused one of
+            // them, and decides it.
+            if carried.holds(&entry.path) {
+                projected.carried.push(entry.path.clone());
                 continue;
             }
             // About to be overwritten. Whether that loses anything depends on who put it there.
@@ -15095,6 +15203,10 @@ impl ConfigManager {
                 projected.frozen.push(path);
                 continue;
             }
+            if carried.holds(&path) {
+                projected.carried.push(path);
+                continue;
+            }
             // Removing it takes its text with it, so an edit goes the same way
             // an overwritten one does. Found by review: deleting never kept a
             // copy, so a save racing a delete vanished.
@@ -15157,6 +15269,7 @@ impl ConfigManager {
             if projected.left.is_empty()
                 && projected.damaged.is_empty()
                 && projected.frozen.is_empty()
+                && projected.carried.is_empty()
             {
                 rebuilt.write(state)?;
                 tracing::warn!(

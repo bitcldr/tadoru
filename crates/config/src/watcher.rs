@@ -1283,6 +1283,9 @@ mod tests {
     use crate::roots::{Decided, Roots, Source};
     use tadoru_core::CommandState;
 
+    /// The files of one pass, each left for its own command (task 10c).
+    mod pass;
+
     fn setup() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| Decided {
@@ -4785,6 +4788,8 @@ mod tests {
 
     /// One pass that adds the source, as `./blocklists/latin.txt`, and its list: the change of
     /// `blocking.toml` that the walk found names the list, so both enter, in the order of the paths.
+    /// The commands keep the order of their paths: the first revision of the pass holds the source
+    /// and no list.
     #[test]
     fn a_source_and_its_list_that_is_not_text_enter_in_one_pass() {
         let (dir, manager, reconciler) = reading("");
@@ -4804,6 +4809,17 @@ mod tests {
         let revision = manager.generations().current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(revision).unwrap();
         assert!(snapshot.blocking.sources()[0].list_digest().is_some());
+        let first = revision - 1;
+        assert_eq!(
+            manager.file_of(first, Path::new("blocking.toml")).unwrap(),
+            Some(source("./blocklists/latin.txt").into_bytes())
+        );
+        assert_eq!(
+            manager
+                .file_of(first, Path::new("blocklists/latin.txt"))
+                .unwrap(),
+            None
+        );
     }
 
     /// A file that is not text and that no source names stays out, with its warning: a picture,
@@ -4856,6 +4872,12 @@ mod tests {
                 running_file(&manager, "blocking.toml").unwrap(),
                 source("blocklists/p.txt").as_bytes()
             );
+            // The refused text stays for the person to fix (task 10c).
+            assert_eq!(
+                std::fs::read_to_string(config(&dir).join("blocking.toml")).unwrap(),
+                refused
+            );
+            assert_eq!(rescued(&dir), 0, "{refused}");
         }
     }
 

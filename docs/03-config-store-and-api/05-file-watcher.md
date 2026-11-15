@@ -297,6 +297,9 @@ The two are different, and treating them alike loses data either way.
 A refused **edit** keeps the text that was refused. The person is about to fix
 it, and overwriting their file with the running version takes away what they
 were editing.
+That holds in a pass of several commands too: the projection after one command leaves each file
+of the other commands of the pass, refused ones included (task 10c of
+`11-console-parity/02-allow-and-block-lists.md`).
 
 A refused **deletion** leaves the config root without a file that is still
 running, and there is no text to keep. It is put back from the running

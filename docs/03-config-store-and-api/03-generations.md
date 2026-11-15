@@ -337,6 +337,9 @@ That one question decides both directions:
 - **After a command**, an edit is overwritten and a copy is kept. The command is
   newer and wins, and ADR-014 says the race loses data; the text does not have
   to go with it.
+  A file that another command of the same pass of the watcher carries is not an edit that the
+  command beats: the projection leaves it for that command, so a stop between the two leaves the
+  file as it was saved (`11-console-parity/02-allow-and-block-lists.md`, tasks 10c and 10d).
 - **At startup**, an edit is left alone. The reconcile in `05-file-watcher.md`
   is about to turn it into a command, and writing over it first would throw away
   a save that file promises to pick up. Review found the first version doing

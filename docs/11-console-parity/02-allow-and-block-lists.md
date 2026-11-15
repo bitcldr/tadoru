@@ -1408,12 +1408,36 @@ AB-A-021).
       - a list added by hand after the first boot, with a Latin-1 byte, enters a revision and has a
         digest
       - a file that is not text and that no source names is still left alone, with its warning
-- [ ] 10c. `config`: a pending edit of a watcher pass survives the projection of an earlier command
+- [x] 10c. `config`: a pending edit of a watcher pass survives the projection of an earlier command
       of the same pass, and a restart. Today the projection of the first command rescues an edit
       that a later command of the pass carries, and a stop between the two leaves it in the rescue
       copy, for a text edit too (review LY-P-001). Tests: an interruption after the projection of
       the first command, for an added list and for a replaced list, then a reopen and a pass: the
-      intended bytes enter a revision with no step by hand
+      intended bytes enter a revision with no step by hand. As built (decision 634):
+      `apply_all_with` gives each command the paths of every other command of the pass, earlier
+      ones too, from `touched_paths`. The projection after that command leaves those files where
+      they differ from the generation: it writes, removes and copies nothing for them, and keeps
+      their entries of the record (`Projected::carried`). A file whose bytes are those of the
+      generation is still recorded, as before. So a refused file beside an applied one keeps its
+      text too, and a refused deletion comes back through `restore_missing`, as in a pass of one
+      command. A command of the API or the command line passes no such set. The commands keep the
+      order of their paths. One case stays as it was, and task 10d takes it (decision 644): a list
+      that is not text, whose source the same save takes away, and a stop after `blocking.toml`
+      and before the list. The next start then finds no source that names the list, and leaves it
+      out. The tests are in `watcher/tests/pass.rs`, with a hook of a test before each command of
+      a pass, which crashes or saves a file (WP-P-002, WP-P-003). One of them pins that case
+- [ ] 10d. `config`: a pending list of bytes survives a stop between its command and the command
+      that removes its source, by a record on disk of the pending list before its source goes
+      (decision 644). Tests: the cases of reviews WP-P-001 and WP-K-001 to WP-K-003. A list of
+      Latin-1 bytes whose source the save takes away, or replaces with another, and a stop
+      between the two commands: the start takes the list. A deletion between `blocking.toml` and
+      the list. A set near the bound of 256 MiB. A second source that names the list in another
+      case. Each with a control that does not stop, and the same bytes at the end
+- [ ] 10e. `config`: the file limit of the config root agrees with what holds (decision 645). The
+      staged record of 1 MiB binds near 4,700 files before `MAX_FILES` (10,000), and an adoption
+      past it is refused with "what was staged is ... bytes, over the 1048576 allowed". The plan of
+      the task picks between raising the staged cap and lowering `MAX_FILES` and its text, with its
+      cost. [about 100]
 - [x] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
       the pass changes (review AB-C-002, Zeus decision 260). `load` takes the `ConfigManager`,
       and reads the list file of the running revision with `file_of`. It serves the stored set of
