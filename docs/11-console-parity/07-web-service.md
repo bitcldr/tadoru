@@ -933,7 +933,7 @@ brackets.
       `node_secret.rs`: the names, the rule of a value, the words of an unreadable secret, of a
       refusal and of a reload. Tests: the bounds of a value, the names, the words, and bytes that
       are not UTF-8 [about 320]
-- [ ] 7b. `tadoru`: the files of `secrets/node/`, the read side. Each directory and each file is
+- [x] 7b. `tadoru`: the files of `secrets/node/`, the read side. Each directory and each file is
       judged on its no-follow descriptor: the account that runs the server, mode 0700 or 0600, and
       for a file 1 to 1024 bytes and the rule of a value, read into one wiped buffer. The removal
       at a start of a temporary file that a stopped write left. Tests:

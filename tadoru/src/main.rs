@@ -27,6 +27,7 @@ mod record_prune;
 mod release_check;
 mod renewal;
 mod search_route;
+mod secrets;
 mod snapshots;
 mod socket;
 mod tlsa;
