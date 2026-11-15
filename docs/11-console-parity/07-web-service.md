@@ -957,7 +957,7 @@ brackets.
       - a failure after the mkdir leaves the directory
       - a temporary file that a failed clean-up left is removed at a start
       - each fault, from each start state, leaves the old state or the new one [about 300]
-- [ ] 7d. `tadoru`: the secret task. The book holds the generation of each name behind the lock
+- [x] 7d. `tadoru`: the secret task. The book holds the generation of each name behind the lock
       that a publish of task 15 takes. The hook tries a value first, the reload follows every
       commit, an unknown result makes the name `unsettled`, and the stop waits for a change in
       progress. No route yet. Tests:

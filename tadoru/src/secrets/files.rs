@@ -56,6 +56,8 @@ pub(crate) enum Step {
     SyncSecrets,
     SyncRoot,
     CleanUp,
+    /// The work of a change ended without its answer, such as by a panic.
+    Ended,
 }
 
 impl Step {
@@ -75,6 +77,7 @@ impl Step {
             Self::SyncSecrets => "secrets did not sync",
             Self::SyncRoot => "the state root did not sync",
             Self::CleanUp => "the temporary file could not be removed after a failure",
+            Self::Ended => "the work of the change ended without its answer",
         }
     }
 }
