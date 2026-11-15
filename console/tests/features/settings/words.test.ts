@@ -407,6 +407,13 @@ test("the help of ecs_network and of ecs_send quote the labels of the settings t
   assert.ok(String(english("settingsFields.server.ecs_send.help")).includes(`"${network}"`))
 })
 
+// Decision 616: above the list of the review, a refused field with no row
+// gives its label, then the words of the server (labeledProblem of
+// lib/drafts/check.ts).
+test("the words of a refused field above the review list hold its label and the words of the server", () => {
+  assert.equal(english("settings.check.named"), "{{label}}: {{detail}}")
+})
+
 // The setting Blocking of the Blocking page (07.01 task 0) takes its words from
 // the table "The setting Blocking and the top bar" of
 // docs/07-parity/03-blocklists.md: the name of the section, the label and the

@@ -196,7 +196,8 @@ The check runs every test of the save, and makes no revision. The answer shows a
 - "The server refuses this change." The words of the server show in the row of the setting, in
   red. Click "Back" to go to the field and change the value. The words then show under the
   field, and the tab of the field has a mark. A refusal that names no row shows its words above
-  the list.
+  the list. If it names a setting of the page that you did not change, its label comes first,
+  such as "Fixed client network: names a network, and ecs_send is off, ...".
 - "Another change came first." Someone saved a change after your last read. Click "Save changes":
   the form reads the new revision and keeps your changes on top of it.
 - "This answer can change." A zone has a change of its records that the server has not finished.
