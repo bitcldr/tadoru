@@ -11,13 +11,13 @@ const source = (path: string) => readFileSync(`${ROOT}/${path}`, "utf8")
 const table = source("features/query-log/table.tsx")
 const heads = source("features/query-log/heads.tsx")
 
-test("the heads of Type and Result hold their filters", () => {
-  assert.match(table, /\) : id === "type" \|\| id === "result" \? \(\s*<ColumnHead column=\{id\}/)
+test("the heads of Device, Type and Result hold their filters", () => {
+  assert.match(table, /\) : id === "device" \|\| id === "type" \|\| id === "result" \? \(\s*<ColumnHead column=\{id\}/)
   // Response code sits in the head of Result, beside it.
   assert.match(heads, /<ResultHead \{\.\.\.props\} \/>\s*<CodeHead \{\.\.\.props\} \/>/)
   // A phone has no head, so the same filters stand over the rows.
-  assert.match(table, /\{phone \? <PhoneHeads filters=\{filters\} focus=\{focus\} \/> : null\}/)
-  for (const head of ["TypeHead", "ResultHead", "CodeHead"]) {
+  assert.match(table, /\{phone \? <PhoneHeads filters=\{filters\} refusals=\{refusals\} focus=\{focus\} \/> : null\}/)
+  for (const head of ["DeviceHead", "TypeHead", "ResultHead", "CodeHead"]) {
     assert.match(heads, new RegExp(`<${head} \\{\\.\\.\\.props\\} chip />`), head)
   }
 })
@@ -28,13 +28,14 @@ test("a filtered header has a dot, and its name says filtered", () => {
     /\{filtered \? <span aria-hidden="true" className="bg-foreground size-1\.5 shrink-0 rounded-full" \/> : null\}/,
   )
   assert.match(heads, /filtered \? t\("queries\.head\.filtered", \{ name \}\) : name/)
+  assert.match(heads, /const filtered = headFiltered\("device", filters\)/)
   assert.match(heads, /const filtered = value !== null/)
 })
 
 test("each header filter opens on a click, never on a resting pointer", () => {
   assert.doesNotMatch(heads, /openOnHover|delay=/)
   // The trigger of a choice is the button of the header, and its search box is in the list.
-  assert.match(heads, /<ComboboxTrigger\s+render=\{<button type="button"/)
+  assert.equal(heads.match(/<ComboboxTrigger\s+render=\{<button type="button"/g)?.length, 2)
   assert.match(heads, /<ComboboxContent align="start" className="w-72">\s*<ComboboxInput showTrigger=\{false\}/)
 })
 
@@ -48,7 +49,7 @@ test("the list of the header Result gives the meaning of each word", () => {
 
 test("the page has no native select of a column filter", () => {
   const bar = source("features/query-log/filters.tsx")
-  for (const key of ["queries.type", "queries.resultLabel", "queries.code"]) {
+  for (const key of ["queries.type", "queries.resultLabel", "queries.code", "queries.device"]) {
     assert.doesNotMatch(bar, new RegExp(`t\\("${key.replace(".", "\\.")}"\\)`), key)
   }
 })
@@ -64,6 +65,7 @@ test("the head of a move takes the focus once in the new panel", () => {
   assert.match(heads, /autoFocus: focus\.head === head, onFocus: focus\.head === head \? focus\.onFocused : undefined/)
   assert.match(heads, /if \(!movesFilters\(filters, next\)\) return\s*focus\.onMove\(head\)/)
   assert.match(heads, /\{\.\.\.focusProps\(head, focus\)\}/)
+  assert.match(heads, /\{\.\.\.focusProps\("device", focus\)\}/)
 })
 
 // HD-A-002: the cell of Result holds two buttons, so it takes its own name.
@@ -78,6 +80,15 @@ test("the table draws the state in one row under its head", () => {
     source("features/query-log/page.tsx"),
     /<QueryTable\s+rows=\{data\?\.rows \?\? NO_ROWS\}\s+state=\{state\}/,
   )
+})
+
+// HD-A-004: a refused text shows its error under the head, and a close of Device with no pick
+// and no Apply drops the typed text, so the next open shows the applied device.
+test("the refused table has the state, and a close of Device resets its text", () => {
+  const page = source("features/query-log/page.tsx")
+  assert.match(page, /<QueryTable\s+rows=\{NO_ROWS\}\s+state=\{errors\}/)
+  assert.match(page, /<RefusedLog[^>]*heads=\{heads\}/)
+  assert.match(heads, /onOpenChange=\{\(next\) => \{\s*setOpen\(next\)\s*if \(!next\) setText\(shown\)\s*\}\}/)
 })
 
 test("the path panel says what the result of its row means, beside the result", () => {

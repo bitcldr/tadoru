@@ -80,38 +80,36 @@ limit }, signal?, send?)` in `lib/api/queries.ts`. It sends `device` as `client`
 ### The layout
 
 From top to bottom: the title with "Clear", one row with the time range and the poll bar, the
-row of the fields that the user types, the row of the choices, the line of dropped rows, the
-line of new rows, the table, and the pager. The range is at the left of its row, and the poll bar
-at the right, as on the overview. Each row wraps, so on a narrow screen the poll bar goes under
-the range. The page does not scroll to the side at 360 px.
+row of the name field, the row of the filters that have no column, the line of dropped rows, the line of new rows, the table,
+and the pager. The range is at the left of its row, and the poll bar at the right, as on the
+overview. Each row wraps, so on a narrow screen the poll bar goes under the range. The page does
+not scroll to the side at 360 px.
 
 ```
 +---------------------------------------------------------------------------------------+
 | Query log                                                                     [Clear] |
 | [Last hour] [Last 24 hours] [Last 7 days] [Last 30 days] [Everything]                 |
 |                                                Read at 21:40:12 [Pause] [Read now]    |
-| Device            Name                                                                |
-| [Any device  v]   [Any name       ]  [ ] And the names under it  [Apply]              |
+| Name                                                                                  |
+| [Any name       ]  [ ] And the names under it  [Apply]                                |
 | Blocking       Group                                                                  |
 | [Any       v]  [Any group v]                                                          |
 | 3 new queries. Show the newest                                                        |
-| Time v   Device       Name                     Type * v  Result v  Code v  Time taken |
+| Time v   Device v      Name                     Type * v  Result v  Code v  Time taken |
 | ...                                                                                   |
 | Rows per page [100 v]                        [Back to newest] [< Newer] [Older >]     |
 +---------------------------------------------------------------------------------------+
 ```
 
-- Type, Result and Code are in the head of the table (decision 620, "The heads"). `*` is the dot
-  of a filtered head.
+- The filters of the columns, but Name, sit in the head of the table (decision 620, "The heads").
+  `*` is the dot of a filtered head.
 - The poll bar belongs to the poll, and a new poll mounts for new filters and after a clear. So
   the filters keep an empty place at the end of the row of the range, and the poll puts its bar
-  there with a portal. The fields do not mount again, and a typed text that is not applied yet
-  stays when the range or a choice changes.
-- The place has the height of the range, so the buttons of the poll bar line up with it. The bar
-  moved from the row of the device to the row of the range with the name field, because the
-  device, the name, the box, "Apply" and the poll bar do not fit on one row of a wide screen.
+  there with a portal. The bar of the filters does not mount again, and a typed name that is not
+  applied yet stays when the range or a choice changes.
+- The place has the height of the range, so the buttons of the poll bar line up with it.
 - While the device or the name is refused, the page reads nothing, so the place stays empty.
-  Each error goes under the whole row of the fields.
+  The table shows its head, and each error in the place of the rows.
 
 ### The filters
 
@@ -146,17 +144,18 @@ the range. The page does not scroll to the side at 360 px.
 
 The maintainer chose this on 2026-11-14 (decision 620). Each filter that has a column is in the
 head of that column, as the shadcn guide of the data table puts the controls of a column in its
-head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them. Type, Result and
-Code are there. Device and Name follow in the next commit of the task.
+head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them. Name follows in
+the next commit of the task.
 
 - The head of a filter is a button with the name of the column and the arrow of a list, in the
   look of the button of a sort: gray, and in the color of the text where its filter holds a value.
-  A small dot after the name marks a filtered head. The dot is `bg-foreground`, not a state
-  color, because it marks no state of a query. The name of the button says it too, such as
+  A small dot after the name marks a filtered head (`headFiltered` in
+  `features/query-log/choices.ts`). The dot is `bg-foreground`, not a state color, because it
+  marks no state of a query. The name of the button says it too, such as
   "Type, filtered".
-- Each one is the combobox of shadcn in its pattern "Popup": the head is the trigger, and the
-  search field is at the top of the list (`ComboboxInput` with `showTrigger={false}` in
-  `ComboboxContent`).
+- "Device", "Type", "Result" and "Code" are the combobox of shadcn in its pattern "Popup": the
+  head is the trigger, and the search field is at the top of the list (`ComboboxInput` with
+  `showTrigger={false}` in `ComboboxContent`).
 - "Code" is the response code. It has no column, so it sits in the head of Result, beside it,
   because the column Result names the code of a failure ("Failed: SERVFAIL"). Its button says
   "Code", and its name is "Response code". The column Result is `w-48`, so both fit.
@@ -167,40 +166,42 @@ Code are there. Device and Name follow in the next commit of the task.
   filters. So the head that the user used takes the focus once the new panel mounts, and the
   focus does not fall to the body (`HeadFocus` of `heads.tsx`, kept in `FilteredLog`, as `sizing`
   keeps "Rows per page"). A pick of the value that applies already moves nothing
-  (`movesFilters` of `choices.ts`), and the closed list gives the focus back to its head.
+  (`movesFilters` of `choices.ts`), and the closed list gives the focus back to its head. The
+  same holds for a move between a refused and a valid text, because the refused table has the
+  heads too.
 - The head of Result holds two buttons, so the header cell takes its name, "Result", from
   `aria-label`.
-- The table shows its head while the page loads, after a failed read, and on a page with no row.
-  So a filter that leaves no row can change again. The state fills one row under the head.
-- A phone has no head, so the filters are small outline buttons in one row over the rows, with
-  the same lists, in the order of the columns. The row is a group named "Filters of the columns".
+- The table shows its head in every state: loading, empty, failed and refused. So a filter that
+  leaves no row can change again. The state fills one row under the head.
+- A phone has no head, so the four filters are small outline buttons in one row over the rows,
+  with the same lists, in the order of the columns. The row is a group named "Filters of the
+  columns".
 - Each popup is at most as wide as the screen (`max-w-(--available-width)`), so it works at
   360 px.
 
 ### The name field
 
 - The field has the label "Name", the placeholder "Any name", the mono face and the width
-  `w-64`, at the right of the device field. The box "And the names under it" and "Apply" follow
-  it. The device, the name and the box are one form: Enter in a field, "Apply" and a pick of a
-  device apply all three. An empty field applies "Any name".
+  `w-64`, in the bar under the range. The box "And the names under it" and "Apply" follow it.
+  The name and the box are one form: Enter in the field and "Apply" apply both. An empty field
+  applies "Any name".
 - The text goes to the server as typed, without the spaces around it. The server folds the case,
   and takes a name with or without its last dot.
 - `isLogName` takes letters, digits and signs of ASCII, with no space. A name in other letters
   marks the field invalid, and the error "Type one name with no space, such as example.com.
-  Write a name with other letters in its xn-- form." goes under the row, as the error of the
-  device does. The server checks the rest, such as the length of a label, and its 400 shows in
-  the place of the table.
+  Write a name with other letters in its xn-- form." shows in the place of the rows, as the error
+  of the device does, named by `aria-describedby` of the field. The server checks the rest, such
+  as the length of a label, and its 400 shows in the place of the rows.
 - The box sends `subtree=true` with the name. The root `.` with the box covers every name, and
   the server refuses it, so the read sends no name at all.
-- The form mounts again for each new device, name or box of the query string.
+- The form mounts again for each new name or box of the query string.
 
 ### The choices
 
 - "Type", "Result" and "Code" are in the heads ("The heads"). "Blocking" and "Group" have no
-  column, so they stay native selects in one row under the fields, as "Rows per page" is a native
+  column, so they stay native selects in one row under the name field, as "Rows per page" is a native
   select. `Choice` of `features/query-log/filters.tsx` draws each one. A select is as wide as its
-  longest option. The row wraps on a narrow screen. A pick applies at once, with no "Apply", and
-  keeps the text of the fields. Each list starts with "Any", and the console sends one value of
+  longest option. The row wraps on a narrow screen. A pick applies at once, with no "Apply". Each list starts with "Any", and the console sends one value of
   each, though the server takes 16.
 - The search field of a head finds an item by its words or by its description, in any case
   (`itemMatches` in `features/query-log/choices.ts`). So "mail" finds MX. Where nothing matches,
@@ -251,8 +252,10 @@ The device field is the combobox of shadcn on Base UI (`components/ui/combobox.t
 shadcn CLI adds. The maintainer asked for it on 2026-11-03, in place of a text field with a
 `<datalist>`, whose list looks different in each browser.
 
-- The field has the label "Device", the placeholder "Any device", the mono face and the width
-  `w-64`. "Apply" stays at its right.
+- The head "Device" is the trigger of the combobox ("The heads"). Its list holds the field, with
+  the placeholder "Any device" and the mono face, the offered devices, and "Apply" at the foot.
+  A form holds the three, so Enter in the field applies the text. The field is not a child of the
+  list, so it takes the margins and the gray of the search field of a list in its own classes.
 - The list offers the 10 busiest devices of the range, as addresses, from the `ranks` of
   `GET /api/stats/top?kind=clients` over `logSpan`, through `offeredQuery(range)` under
   `["stats", "top", "devices", "log", range]`. Over the items, the label of the group says
@@ -277,36 +280,29 @@ shadcn CLI adds. The maintainer asked for it on 2026-11-03, in place of a text f
 - The text of the field is free. The user can type any address, and the list shows only the
   devices whose name, in any case, or whose address holds the text (`offerMatches`, the `filter`
   of the combobox). Where no device matches, the list says "No busy device matches." The field
-  keeps the text that the user typed. A close of the list never changes it.
+  keeps the text that the user typed while the list is open. A close with no pick and no "Apply"
+  drops the typed text, and the next open shows the applied device.
 - The combobox holds no value. Base UI puts the text of the value back into the field when the
   list closes, so the field takes only the text of a typed key and of a pick (`takesText` in
   `features/query-log/address.ts`). `deviceOf` trims the text, and gives null for an empty field.
-- A pick of a device applies it at once, with no "Apply". It applies the address, and puts the
-  address in the field (`offerText`, the `itemToStringLabel` of the combobox), because the server
+- A pick of a device applies it at once, with no "Apply". It applies the address, and the field
+  holds the address (`offerText`, the `itemToStringLabel` of the combobox), because the server
   filters the log by the address, and the query string keeps it. Enter in the field, with no item
   highlighted, and "Apply" apply the text of the field. An empty field applies "Any device".
 - Where the text, trimmed and in any case, is the name of exactly one offered device, "Apply" and
   Enter apply its address and put the address in the field (`appliedText`). Where two offered
   devices have the name, such as one device with an IPv4 and an IPv6 address, or none has, the
   text goes through as typed, and the check of `isAddress` refuses it.
-- The field shows the address in mono after a pick, as before, and not the name, because the
-  query string and the server filter by the address. A name that two offered devices share, or
-  that no offered device has, would still fail `isAddress` on the next "Apply". The table and the
-  path panel name the device of each row.
-- The check stays as before: the page checks `?device=` with `isAddress`. A text that is not one
-  address marks the field invalid, and the error "Type one IPv4 or IPv6 address." goes under the
-  whole row, named by `aria-describedby` of the field. The page reads nothing until the user
-  fixes it.
-- The button with the arrow at the right of the field opens and closes the list. Its name is "Show
-  the busiest devices". It is out of the tab order, as Base UI makes it, because the down arrow in
-  the field opens the list too. The field puts it in its own addon, with `showTrigger={false}` on
-  `ComboboxInput`, because the arrow of the shadcn file has no name and the console never edits
-  `components/ui/`.
-- Keyboard: Tab reaches the field, then "Apply". The down arrow opens the list and moves through
-  the devices. Enter picks the device that is highlighted. Escape closes the list and keeps the
-  text. With the list closed, Enter applies the text, through `appliedText`.
-- The field mounts again for each new `?device=`, so it shows the device of the address after a
-  move, such as "Show queries of this device" in the path panel.
+- The field holds the address in mono after a pick, and not the name, because the query string
+  and the server filter by the address. The table and the path panel name the device of each row.
+- The page checks `?device=` with `isAddress`. A text that is not one address marks the field
+  invalid, and the error "Type one IPv4 or IPv6 address." shows in the place of the rows, named
+  by `aria-describedby` of the field. The page reads nothing until the user fixes it.
+- Keyboard: Tab reaches the head, and Enter or Space opens the list with the focus in the field.
+  The down arrow moves through the devices. Enter picks the device that is highlighted. With no
+  device highlighted, Enter applies the text, through `appliedText`. Escape closes the list.
+- The head mounts again for each new filter, so it shows the device of the address after a move,
+  such as "Show queries of this device" in the path panel.
 
 ### Pages
 
@@ -727,7 +723,6 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.empty`                     | No queries in this time range.                           |
 | `queries.offered.label`             | Busiest devices in this range                            |
 | `queries.offered.none`              | No busy device matches.                                  |
-| `queries.offered.open`              | Show the busiest devices                                 |
 | `queries.result.answered`           | Answered                                                 |
 | `queries.result.cached`             | Cached                                                   |
 | `queries.result.local`              | Local                                                    |
@@ -935,7 +930,7 @@ The lines that say what a result, a code or a step of the path means, with an ex
       decision. The upstream line of the decision stays: where a hedge or a retry asked more
       than one server, it names the server whose reply the device got.
 - [ ] Put each filter that has a column in the head of that column, at the request of the
-      maintainer (decision 620), in three commits:
+      maintainer (decision 620), in four commits:
   - [x] Type, Result and Code in the heads of the table, and over the rows on a phone. As built:
         each one is the combobox of shadcn in its pattern "Popup", with the head as the trigger,
         because each one picks from a list and the search field finds a type by what it holds.
@@ -943,7 +938,13 @@ The lines that say what a result, a code or a step of the path means, with an ex
         code of a failure. The list of Result says what each word means, so the tip of the column
         went (decision 241 stays met). The table shows its head in every state that reads, so a
         filter that leaves no row can change again.
-  - [ ] Device and Name in the heads, with the errors of a refused text in the place of the rows.
+  - [x] Device in its head, with the errors of a refused text in the place of the rows. As
+        built: "Device" is the combobox with its field inside the list, so the busiest devices
+        and a typed address stay one control, with "Apply" at the foot for a touch screen. A
+        close with no pick and no "Apply" drops the typed text, because the list shows the
+        applied device. A refused device or name shows its error in the place of the rows,
+        under the head, so the filter can change there.
+  - [ ] Name in its head, with the box "Include subdomains (www.example.com for example.com)".
   - [ ] Blocking and Group in the bar as the choice box of the console, so no native select is
         left on the page.
 
@@ -968,7 +969,7 @@ The lines that say what a result, a code or a step of the path means, with an ex
   `tests/features/query-log/heads.test.ts` reads the source: the filters in the heads and over the
   rows of a phone, the dot and the name "filtered", the popups that open on a click, and no native
   select of a column filter, the focus of a head after a move, the name of the head Result, and
-  the state under the head.
+  the state under the head. `choices.test.ts` checks `headFiltered` for each head.
   `tests/features/query-log/log.test.ts` checks that a count sends the filters, and
   `tests/features/query-log/reads.test.ts` that a page and its count send them and that each
   filter has its own keys.
@@ -1027,12 +1028,13 @@ The lines that say what a result, a code or a step of the path means, with an ex
   the rows stay, and the line counts. A page with no row and `before`, the last page with no row, a
   failed read of a page, and a refused cursor after a restore of the query log.
 - By hand, the filters: a name with and without the box, a name in other letters, Enter in the
-  name field, a pick of a device with a typed name, each of the five choices, a group that the
-  file does not hold, and a typed name that stays across a choice. Each one at 360 px and wide, in both themes.
+  name field, each of the five choices, the search of a head, a group that the file does not hold,
+  a close of the list of Device with a text that is not applied, and a filter that leaves no row,
+  with its head still there. Each one at 360 px and wide, in both themes.
 - By hand, the device field: the list of the busiest devices, a typed address that the list does
   not hold, a pick with the pointer and with the keyboard, Escape with typed text, and an address
-  that does not parse. A named device shows its name over its address, a typed part of a name
-  keeps it in the list, and its pick puts the address in the field.
+  that does not parse, with its error in the place of the rows. A named device shows its name over
+  its address, a typed part of a name keeps it in the list, and its pick applies the address.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
   Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
   `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`

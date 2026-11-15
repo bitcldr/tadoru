@@ -4,7 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { ColumnHead, type HeadFocus, PhoneHeads } from "@/features/query-log/heads"
+import { ColumnHead, type HeadFocus, PhoneHeads, type Refusals } from "@/features/query-log/heads"
 import { PathPanel } from "@/features/query-log/path-panel"
 import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -181,8 +181,9 @@ type QueryTableProps = {
   // is at the top.
   box: RefObject<HTMLDivElement | null>
   // The filters of the page, for the filters in the head of the table and
-  // the link "Show queries of this device".
+  // the link "Show queries of this device", and the ids of the errors.
   filters: LogFilters
+  refusals: Refusals
   // The head that takes the focus when the table mounts after a move.
   focus: HeadFocus
   // The click on the head of a column that sorts.
@@ -194,7 +195,7 @@ type QueryTableProps = {
 // its filters shows in every state, so a filter that leaves no row can go
 // again. A phone has no head, so the filters of the columns are a row of
 // buttons over the rows.
-export function QueryTable({ rows, state, box, filters, focus, onSort }: QueryTableProps) {
+export function QueryTable({ rows, state, box, filters, refusals, focus, onSort }: QueryTableProps) {
   const phone = useIsMobile()
   const [open, setOpen] = useState<Query | null>(null)
   // The time of the last open, so "2 minutes ago" is fresh from the first
@@ -209,7 +210,7 @@ export function QueryTable({ rows, state, box, filters, focus, onSort }: QueryTa
   const range = filters.range
   return (
     <>
-      {phone ? <PhoneHeads filters={filters} focus={focus} /> : null}
+      {phone ? <PhoneHeads filters={filters} refusals={refusals} focus={focus} /> : null}
       {phone && state !== null ? (
         state
       ) : (
@@ -221,6 +222,7 @@ export function QueryTable({ rows, state, box, filters, focus, onSort }: QueryTa
           box={box}
           phone={phone}
           filters={filters}
+          refusals={refusals}
           focus={focus}
           onSort={onSort}
           onOpen={onOpen}
@@ -244,6 +246,7 @@ type RowTableProps = {
   box: RefObject<HTMLDivElement | null>
   phone: boolean
   filters: LogFilters
+  refusals: Refusals
   focus: HeadFocus
   onSort: (sort: LogSort) => void
   onOpen: (row: Query, element: HTMLElement) => void
@@ -254,7 +257,7 @@ type RowTableProps = {
 // addresses use the mono face. On a phone, each row shows two lines in one
 // cell (PhoneCell). A state in the place of the rows fills one row under the
 // head.
-function RowTable({ rows, state, box, phone, filters, focus, onSort, onOpen }: RowTableProps) {
+function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, onOpen }: RowTableProps) {
   const { t, i18n } = useTranslation()
   const { range } = filters
   const lang = i18n.language
@@ -361,8 +364,8 @@ function RowTable({ rows, state, box, phone, filters, focus, onSort, onOpen }: R
                           end={id === "elapsed"}
                           onClick={() => onSort(by)}
                         />
-                      ) : id === "type" || id === "result" ? (
-                        <ColumnHead column={id} filters={filters} focus={focus} chip={false} />
+                      ) : id === "device" || id === "type" || id === "result" ? (
+                        <ColumnHead column={id} filters={filters} refusals={refusals} focus={focus} chip={false} />
                       ) : (
                         <table.FlexRender header={header} />
                       )}

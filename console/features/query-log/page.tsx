@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
@@ -10,10 +10,11 @@ import { ClearLog } from "@/features/query-log/clear-log"
 import { Filters } from "@/features/query-log/filters"
 import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
 import type { FilterHead } from "@/features/query-log/choices"
-import type { HeadFocus } from "@/features/query-log/heads"
+import type { HeadFocus, Refusals } from "@/features/query-log/heads"
 import { NavLink } from "@/components/nav/link"
 import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
+import { FieldError } from "@/components/ui/field"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
 import type { Problem } from "@/lib/api/problem"
@@ -53,13 +54,14 @@ export function QueryLog() {
 }
 
 // Reads the filters from the query string. A device that is not an address,
-// or a name that is not one in ASCII, gets no read: the bar names the error.
+// or a name that is not one in ASCII, gets no read: the table names the error
+// in the place of the rows, under its head, where the filter can change.
 // Each filter is in the key of the panel, so new filters mount a new poll,
 // the read of the old filters stops, and its answer never fills the new ones.
 // A clear resets the rows, so the page reads the cleared rows. The poll bar
 // belongs to the poll, but it sits at the end of the row of the range. The
 // filters keep an empty place there, and the poll fills it through a portal.
-// So a new poll does not mount the fields again, and their text stays. A new
+// So a new poll does not mount the bar again. A new
 // sort mounts a new poll too, so the cursor of the old sort goes, and the page
 // reads the first page of the new one. A new size mounts a new panel too. The
 // box of the size of the old panel goes with it, so the box of the new panel
@@ -69,11 +71,13 @@ export function QueryLog() {
 function FilteredLog() {
   const filters = parseFilters(useSearch({ from: "/dashboard/queries" }))
   const navigate = useNavigate()
-  const refused = {
-    device: filters.device !== null && !isAddress(filters.device),
-    name: filters.name !== null && !isLogName(filters.name),
+  const deviceError = useId()
+  const nameError = useId()
+  const refusals: Refusals = {
+    device: filters.device !== null && !isAddress(filters.device) ? deviceError : null,
+    name: filters.name !== null && !isLogName(filters.name) ? nameError : null,
   }
-  const valid = !refused.device && !refused.name
+  const valid = refusals.device === null && refusals.name === null
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
   const [sized, setSized] = useState(false)
   const sizing: Sizing = {
@@ -90,7 +94,7 @@ function FilteredLog() {
     void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
     <>
-      <Filters filters={filters} refused={refused} pollPlace={setPollPlace} />
+      <Filters filters={filters} nameError={refusals.name} pollPlace={setPollPlace} />
       {valid ? (
         <LogPanel
           key={JSON.stringify(filters)}
@@ -100,10 +104,52 @@ function FilteredLog() {
           sizing={sizing}
           heads={heads}
         />
-      ) : null}
+      ) : (
+        <RefusedLog key={JSON.stringify(filters)} filters={filters} refusals={refusals} heads={heads} onSort={onSort} />
+      )}
     </>
   )
 }
+
+// The table of a refused device or name: the head with its filters, and the
+// error of each refused text in the place of the rows. The field of each
+// error names it with aria-describedby. A move between a refused and a valid
+// text gives the focus to the head too (`heads`).
+function RefusedLog({
+  filters,
+  refusals,
+  heads,
+  onSort,
+}: {
+  filters: LogFilters
+  refusals: Refusals
+  heads: HeadFocus
+  onSort: (sort: LogSort) => void
+}) {
+  const { t } = useTranslation()
+  const box = useRef<HTMLDivElement>(null)
+  const errors = (
+    <div className="flex flex-col gap-1">
+      {refusals.device === null ? null : <FieldError id={refusals.device}>{t("queries.deviceInvalid")}</FieldError>}
+      {refusals.name === null ? null : <FieldError id={refusals.name}>{t("queries.nameInvalid")}</FieldError>}
+    </div>
+  )
+  return (
+    <QueryTable
+      rows={NO_ROWS}
+      state={errors}
+      box={box}
+      filters={filters}
+      refusals={refusals}
+      focus={heads}
+      onSort={onSort}
+    />
+  )
+}
+
+// A panel that reads has no refused text, and a state has no row.
+const NO_REFUSALS: Refusals = { device: null, name: null }
+const NO_ROWS: Query[] = []
 
 // The problem of a failed count, with the newest page of its read. It shows while that page is
 // the same, so a new read of the newest page, or a clear, drops it.
@@ -241,6 +287,7 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
         state={state}
         box={box}
         filters={filters}
+        refusals={NO_REFUSALS}
         focus={heads}
         onSort={onSort}
       />
@@ -277,9 +324,6 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
     </>
   )
 }
-
-// The rows of a page that shows a state.
-const NO_ROWS: Query[] = []
 
 // The words of a page with no row.
 const PART_KEYS = { empty: "queries.empty", next: "queries.pages.empty", end: "queries.pages.end" } as const
