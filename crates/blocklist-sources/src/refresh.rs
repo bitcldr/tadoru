@@ -6334,23 +6334,48 @@ mod tests {
     /// read with the interval of that record, checked against the clock around the pass. The
     /// interval is longer than the half minute of a host that did not answer. The sweep runs on,
     /// waiting for its next deadline or a revision, and holds no guard of the passes meanwhile.
+    ///
+    /// Held by signals, not by time (task 30 of `02-allow-and-block-lists.md`): the sweep waits at
+    /// a gate in its pass over `id`, which holds the guard of the passes, and the test then waits
+    /// for that guard, which the sweep gives back once the pass has logged its line. Each wait ends
+    /// at ten seconds. Later passes of the sweep go through the gate, which stays open.
     async fn swept_to_its_interval(
         bench: &Bench,
         id: &str,
     ) -> (record::Attempt, tokio::task::JoinHandle<()>) {
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .sweep_waits_at(Bench::id(id), Arc::clone(&entered), Arc::clone(&gate));
         let before = unix_time();
         let sweeping = tokio::spawn(keep_current(
             Arc::clone(&bench.refresher),
             std::collections::BTreeMap::new(),
         ));
-        let unread = bench.recorded(id).await;
+        let within = Duration::from_secs(10);
+        drop(
+            tokio::time::timeout(within, entered.acquire())
+                .await
+                .expect("the sweep came to the gate"),
+        );
+        gate.add_permits(1);
+        drop(
+            tokio::time::timeout(within, bench.passing.hold())
+                .await
+                .expect("the pass of the sweep ended")
+                .expect("the guard of the passes"),
+        );
         let after = unix_time();
-        bench.until(|bench| bench.next_at(id).is_some()).await;
-        // The deadline is published before the record is written, and the guard goes when the
-        // pass is done.
-        bench
-            .until(|bench| bench.passing.try_hold().is_some())
-            .await;
+        // The deadline is published before the record is written, and both before the guard goes.
+        let unread = bench
+            .reported
+            .load()
+            .get(&Bench::id(id))
+            .cloned()
+            .expect("the pass recorded the source");
         assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
         let every = i64::from(unread.interval_minutes.expect("an interval")) * 60;
         let retry = i64::try_from(RETRY.as_secs()).unwrap();

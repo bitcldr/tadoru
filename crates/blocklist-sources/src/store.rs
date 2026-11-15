@@ -1198,8 +1198,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// Keep a second subscriber registered for the whole run of the tests, once.
+    ///
+    /// `tracing` keeps one interest per log line for the whole process. Where one subscriber alone
+    /// is registered, the first thread that meets a line decides that interest by its own
+    /// subscriber. A thread of another test has none, so it decides "never", and the capture of a
+    /// test on its own thread then loses the line. Under the load of the whole suite, that lost the
+    /// warning of a damaged list file (task 30 of `02-allow-and-block-lists.md`). With a second
+    /// subscriber that never goes, every live subscriber, the capture included, decides each line
+    /// met after the first capture registers. `capture` in the tests of `crates/config/src/zones.rs`
+    /// does the same.
+    fn registered_beside() {
+        static BESIDE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        BESIDE.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+    }
+
     /// The log under `f`, in the text form or the JSON form.
     pub(crate) fn logged_as(json: bool, f: impl FnOnce()) -> String {
+        registered_beside();
         let kept = Kept::default();
         let builder = tracing_subscriber::fmt()
             .with_writer(kept.clone())
@@ -1214,12 +1230,66 @@ pub(crate) mod tests {
     /// The log, in the text form, of what runs on this thread while the guard lives, such as the
     /// tasks of a test on a runtime of one thread.
     pub(crate) fn logging() -> (Kept, tracing::subscriber::DefaultGuard) {
+        registered_beside();
         let kept = Kept::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(kept.clone())
             .with_max_level(tracing::Level::INFO)
             .finish();
         (kept, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// A capture holds a line that a thread with no subscriber met first, and not the line of that
+    /// thread (task 30 of `02-allow-and-block-lists.md`). The line is this test's own, and the body
+    /// runs in a child process of this binary with one test thread, so its capture is the first
+    /// subscriber that the child registers, whatever other tests of this run hold. Break: take
+    /// `registered_beside` out of `logging`.
+    #[test]
+    fn a_capture_holds_a_line_that_another_thread_met_first() {
+        const CHILD: &str = "TADORU_TEST_CAPTURE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            fn warn() {
+                tracing::warn!("a line that another thread met first");
+            }
+            let (kept, _logging) = logging();
+            std::thread::spawn(warn).join().unwrap();
+            warn();
+            let text = kept.text();
+            assert_eq!(
+                text.matches("a line that another thread met first").count(),
+                1,
+                "{text}"
+            );
+            return;
+        }
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let test = format!("{module}::a_capture_holds_a_line_that_another_thread_met_first");
+        // One handle for both streams, so they share its offset rather than overwrite each other.
+        let said = tempfile::NamedTempFile::new().unwrap();
+        let out = said.reopen().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the child of {test} did not end within a minute");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let text = std::fs::read_to_string(said.path()).unwrap();
+        assert!(status.success(), "{status}: {text}");
+        // The child ran the test, rather than a filter that matched nothing.
+        assert!(text.contains("1 passed; 0 failed"), "{text}");
     }
 
     /// A record of attempts that does not read is logged by its line, and a record of one source

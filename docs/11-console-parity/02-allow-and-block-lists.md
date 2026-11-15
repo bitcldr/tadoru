@@ -1666,17 +1666,41 @@ AB-A-021).
       - the way back of "A downgrade": the older build starts, an allow name is not blocked, and a
         source of a removed file is gone. The test is `#[ignore]`, and takes the older binary from
         `TADORU_OLD_BINARY`, as in feature 01.
+- [x] 30. `blocklist-sources`: the test `a_damaged_list_file_waits_its_interval_and_warns_once` of
+      `refresh.rs` found no warning in its capture of the log, where it wants one. It failed once
+      in the full run of the landing of 11.07 task 5 and 11.05 tasks 22 and 23, and passed 8 of 8
+      reruns under the lock (decision 601). It failed again in the next landing, of 11.05 task 13.
+      Find why the capture misses the warning under load, hold the test at a gate in place of
+      time, and give each wait a deadline. [about 60] As built: the cause is in the capture of the
+      tests, not in the code. `tracing` keeps one interest per log line for the whole process.
+      Where the capture is the one subscriber registered, the first thread that meets a line
+      decides its interest by its own subscriber. A thread of another test has none, so it decides
+      "never", and the capture loses the line. `logging` and `logged_as` of `store.rs` now keep a
+      second subscriber registered for the whole run, as `capture` of `crates/config/src/zones.rs`
+      does. So every live subscriber decides each line met after the first capture registers. The
+      sweep of the test waits at the gate `sweep_waits_at`, and the test then waits for the guard
+      of the passes, in place of two polls. Each wait ends at 10 seconds. Tests: a capture holds a
+      line that another thread met first, in a child process of the test binary, so its capture is
+      the first subscriber there. Under a busy loop on each core, the tests of the crate at main
+      db7920953 failed this test in 2 of 10 runs, and with this change passed 30 of 30 runs.
+- [ ] 31. `pipeline`, `resolver` and `tadoru`: the fix of task 30 for the other tests that capture a
+      log with one subscriber alone, with one shared pattern (decision 607). The tests are in
+      `crates/pipeline/src/lib.rs` (near lines 20917, 24345 and 24430),
+      `crates/pipeline/src/transfer/tests/ixfr/answers.rs` (line 212),
+      `crates/resolver/src/connections.rs` (lines 1185 and 1344), `tadoru/src/logging/file/tests.rs`
+      (line 177) and `tadoru/src/logging/zone/tests.rs`. It changes no code that runs. Tests: in
+      each crate, a capture holds a line that another thread met first, in a child process.
 
 Notes for Zeus:
 
-- 29 tasks: 2 of docs, 27 of code, tests and CI. Of high risk: 2 to 6, 8 to 12, 16 to 24, 26 and 27.
+- 31 tasks: 2 of docs, 29 of code, tests and CI. Of high risk: 2 to 6, 8 to 12, 16 to 24, 26 and 27.
   Each touches one of these:
   - an ADR, or the compile of untrusted bodies
   - durable configuration and its bounds, or the pass that publishes the sets
   - each path of the blocking test, or an authorization
   - a body of 16 MiB, or a move of a parser that the API then reaches
-  Of medium risk: 1, 7, 13, 14, 15, 25, 28 and 29. Tasks 25, 28 and 29 change no code that runs, so
-  each gets one Athena review. Task 7 adds reports that read a fixed value.
+  Of medium risk: 1, 7, 13, 14, 15, 25, 28, 29, 30 and 31. Tasks 25 and 28 to 31 change no code that
+  runs, so each gets one Athena review. Task 7 adds reports that read a fixed value.
 - Each task is near 400 changed lines of code and docs, with its tests on top. Task 1 is the size
   exception of decision 255.
 - What the console needs, by task:
