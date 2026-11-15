@@ -1055,6 +1055,28 @@ not in use, because it is not what the console offers.
 revision. The path names the setting that the catalog fills, as `/api/blocking/catalog` names its
 file.
 
+#### As built (task 20)
+
+- `crates/api/src/forwarder_catalog.rs` holds the route. The answer is an array with one object for
+  each profile of `FORWARDERS`, in the order of the table. A field is a field of the profile, in the
+  words of the table above, and `entries` is an array of `{transport, entries}`, one for each
+  transport that the profile offers. `in_use` is an array of transport words, in the order of
+  `entries`, and empty where nothing is in use. The words are `udp`, `tcp`, `tls`, `https` and
+  `quic`. `h3` waits for task 21.
+- The route reads `forwarders` and the `to` of each `[[forward]]` of the running snapshot as the
+  lists, reads each entry of the catalog with `Forwarder::parse`, and compares destinations: the
+  transport, the name, the port, the path and the sorted set of addresses. It is the sameness that
+  the test of `config::catalog` holds for the table.
+- The guard row has no socket, as the catalog of lists: no command of the command line reads it. An
+  `In use` transport spread over two lists is not in use.
+- The test `catalog_forwarders_answer` is `tadoru/tests/catalog_forwarders_answer.rs`. It asks
+  `example.com` of each address of each entry through the DNS client of feature 03 (`Gate::Local`),
+  and each address is a result of its own: every IPv4 address must answer, and every IPv6 address
+  must answer where any IPv6 address of the run did, or else the IPv6 addresses are listed as
+  skipped in the output. `extended-checks.yml` runs it as the job `forwarders`, on the daily
+  schedule and in the suite `forwarders` of a manual run, with its own 30 minutes. The test needs
+  the network, and it has not run in the build of this task.
+
 ### The routes and settings of this feature
 
 | Method and path                     | Role      | What changes                                                | Console page                      |
@@ -1654,7 +1676,7 @@ top. The estimate of each is in brackets.
       profile and the tests of the rules that a test can hold. The manual example of encrypted
       forwarders names a service whose name is a rival product today, and this task replaces it. The
       review reads the evidence. [about 350]
-- [ ] 20. `api`, `tadoru` and the nightly job: `GET /api/forwarders/catalog`, with `in_use`. The
+- [x] 20. `api`, `tadoru` and the nightly job: `GET /api/forwarders/catalog`, with `in_use`. The
       ignored test `catalog_forwarders_answer` in `tadoru`, run by `extended-checks.yml`.
       `manual/api.md`. Tests:
       - every profile, and the response under 64 KiB
