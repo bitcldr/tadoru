@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Writes the PKCS #12 test files of `crates/config/src/pkcs12/tests.rs`, and checks each one with
+# the OpenSSL that wrote it. README.md says what each file is for.
+#
+#   OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/1.0.2 \
+#     ./make.sh
+#
+# The salts are random, so a new run writes other bytes, and every test still passes. After a run,
+# write the file of the bare empty password again, and check it with the second step:
+#
+#   TADORU_WRITE_PKCS12_FILES=1 cargo test -p config --lib pkcs12::tests::files
+#   ./make.sh check-bare
+set -euo pipefail
+cd "$(dirname "$0")"
+
+: "${OPENSSL_1_1:?the path of an openssl of 1.1.1}"
+: "${OPENSSL_3:?the path of an openssl of 3}"
+: "${OPENSSL_1_0:?the path of an openssl of 1.0.2}"
+
+# A password outside ASCII, with a character outside the BMP, which UTF-16 writes as a pair.
+WIDE='pässwörd✓🔑'
+
+# Checks the MAC of a file with an openssl and a password, and that openssl says so.
+verified() {
+  local openssl=$1 file=$2 password=$3
+  shift 3
+  # An openssl that fails the MAC exits with an error, before it reads a bag.
+  "$openssl" pkcs12 "$@" -in "$file" -nokeys -passin "pass:$password" >/dev/null 2>&1 \
+    || { echo "$file: $openssl does not open it" >&2; exit 1; }
+}
+
+if [ "${1:-}" = check-bare ]; then
+  # For the empty password, apps/pkcs12.c of OpenSSL 1.1.1w and 3.6.5 tries the MAC with no bytes
+  # first (PKCS12_verify_mac with a NULL password), then with the empty text and its terminator. The
+  # reader tries them the other way round. The test of the reader holds that the terminated form
+  # does not open this file, so a pass here comes from the bare form.
+  for openssl in "$OPENSSL_1_1" "$OPENSSL_3"; do
+    verified "$openssl" bare-empty.p12 ''
+  done
+  echo "bare-empty.p12: verified by both"
+  exit 0
+fi
+
+# The test key and its certificate: EC P-256, CN pkcs12.test, for 100 years. They guard nothing.
+if [ ! -f key.pem ]; then
+  "$OPENSSL_3" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem \
+    -out cert.pem -days 36500 -subj /CN=pkcs12.test 2>/dev/null
+fi
+
+export11() { "$OPENSSL_1_1" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
+export3() { "$OPENSSL_3" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
+export10() { "$OPENSSL_1_0" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
+
+# OpenSSL 1.1.1: RC2-40 on the certificates, Triple DES on the key, a MAC of SHA-1.
+export11 -out openssl11.p12 -passout pass:secret
+export11 -out openssl11-empty.p12 -passout pass:
+export11 -out openssl11-wide.p12 -passout "pass:$WIDE"
+export11 -out openssl11-wide-aes.p12 -passout "pass:$WIDE" -keypbe AES-256-CBC -certpbe AES-256-CBC
+verified "$OPENSSL_1_1" openssl11.p12 secret
+verified "$OPENSSL_1_1" openssl11-empty.p12 ''
+verified "$OPENSSL_1_1" openssl11-wide.p12 "$WIDE"
+verified "$OPENSSL_1_1" openssl11-wide-aes.p12 "$WIDE"
+
+# OpenSSL 3: PBES2 with AES-256-CBC, a MAC of SHA-256.
+export3 -out openssl3.p12 -passout pass:secret
+export3 -out openssl3-empty.p12 -passout pass:
+export3 -out openssl3-wide.p12 -passout "pass:$WIDE"
+export3 -out openssl3-wide-pbes1.p12 -passout "pass:$WIDE" -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES
+export3 -out openssl3-legacy.p12 -passout pass:secret -legacy
+export3 -out openssl3-iter-8.p12 -passout pass:secret -iter 8
+export3 -out openssl3-iter-100000.p12 -passout pass:secret -iter 100000 -macsaltlen 64
+export3 -out openssl3-iter-100001.p12 -passout pass:secret -iter 100001
+export3 -out openssl3-salt-65.p12 -passout pass:secret -macsaltlen 65
+export3 -out openssl3-nomac.p12 -passout pass:secret -nomac
+export3 -out openssl3-pbmac1.p12 -passout pass:secret -pbmac1_pbkdf2
+for file in openssl3.p12 openssl3-iter-8.p12 openssl3-iter-100000.p12 openssl3-iter-100001.p12 \
+  openssl3-salt-65.p12 openssl3-pbmac1.p12; do
+  verified "$OPENSSL_3" "$file" secret
+done
+verified "$OPENSSL_3" openssl3-empty.p12 ''
+verified "$OPENSSL_3" openssl3-wide.p12 "$WIDE"
+verified "$OPENSSL_3" openssl3-wide-pbes1.p12 "$WIDE"
+verified "$OPENSSL_3" openssl3-legacy.p12 secret -legacy
+"$OPENSSL_3" pkcs12 -in openssl3-nomac.p12 -info -noout -passin pass:secret 2>&1 \
+  | grep -q 'MAC is absent' || { echo "openssl3-nomac.p12 has a MAC" >&2; exit 1; }
+
+# OpenSSL 1.0.2: the defaults of 1.1. Its password outside ASCII takes each byte of UTF-8 as one
+# unit of UTF-16, which the reader refuses.
+export10 -out openssl10.p12 -passout pass:secret
+export10 -out openssl10-wide.p12 -passout "pass:$WIDE"
+verified "$OPENSSL_1_0" openssl10.p12 secret
+verified "$OPENSSL_1_0" openssl10-wide.p12 "$WIDE"
+
+# BER: the PFX of openssl3.p12, its outer SEQUENCE with a length that it does not state.
+header=$(head -c 2 openssl3.p12 | od -An -tx1 | tr -d ' ')
+[ "$header" = 3082 ] || { echo "openssl3.p12 does not start with 30 82" >&2; exit 1; }
+{ printf '\x30\x80'; tail -c +5 openssl3.p12; printf '\x00\x00'; } >openssl3-ber.p12
+verified "$OPENSSL_3" openssl3-ber.p12 secret
+
+chmod 0644 ./*.p12
+echo "written; now write bare-empty.p12 again and run ./make.sh check-bare"

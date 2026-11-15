@@ -341,9 +341,10 @@ whole.
     that is not X.509.
 
 **The budget of the KDFs.** The reader checks each value that the file holds in the clear before any
-KDF runs: the MAC, and the scheme of each encrypted safe. The bags of a shrouded key sit inside an
-encrypted safe, so their values are known only once that safe is decrypted. Each one is then checked
-against its own bound and against what is left of the budget, before its KDF runs. So the whole file
+KDF runs. These are the MAC and the scheme of each encrypted safe. They are also the scheme of each
+shrouded key in a safe of type data, where OpenSSL puts its key. A shrouded key inside an encrypted safe is known
+only once that safe is decrypted, after the MAC. Its scheme is then checked against its own bound
+and against what is left of the budget, before its KDF runs. So the whole file
 costs at most 400,000 iterations of PBKDF2 or of the KDF of PKCS #12. That is a fraction of a second
 on a small machine. The reload runs on the blocking pool. One reload runs at a time, and a reload
 that asks while one runs waits for it, with at most one waiting.
@@ -407,6 +408,45 @@ each rule and both fuzz targets again. It comes with a new ADR that amends point
 (review A343-009). The log is append-only, so a note under ADR-343 names the new ADR. A crate that
 stops being kept is replaced the same way, because the reader uses only its types, its KDF and its
 ciphers.
+
+**As built, task 11 (decision 642, the plan pass PK-P-001 to PK-P-010).**
+
+- **A preflight first.** The reader reads the values of the MAC and the count and type of each
+  safe before any KDF runs. It checks each value against rules 1 to 4, and charges the budget. A
+  refusal of the preflight runs no KDF, and a test counts the calls. Nothing of the preflight counts
+  as trusted before the MAC passes. Task 11b adds the scheme of each encrypted safe, and task 12 the
+  scheme of each shrouded key in a plain safe. The second half of rule 4, rule 6 and rules 8 to 11
+  read what only the MAC makes trusted, so they come after it.
+- **A count of iterations** is read as wide as DER writes it, so a count past `i32` is refused by
+  its bound, and not as a file that does not read.
+- **The unit of the budget** is the iterations of one call of a KDF. A key and its IV are two
+  calls, so a scheme of PBES1 costs its iterations twice. The budget does not count the blocks of
+  output of a call. A key longer than one digest takes up to two blocks, and HMAC takes two hashes
+  for each iteration. Nor does it count the length of the password, which the secret of a node
+  holds to 1,024 bytes.
+- **The empty password.** Each try is charged before it runs. The terminated form comes first, and
+  a file that the budget allows no second try is refused.
+- **In place.** The reader decodes the PFX and the authenticated safe with the reader of `der` and
+  its borrowed types. A safe in the clear can
+  hold a key. Its bytes stay in the buffer of the caller, and the reader owns no copy of them. Of
+  `pkcs12`, it takes the KDF, the version and the MAC. The types of `pkcs12` own their bytes, and
+  the bytes of an owned type cannot be wiped. The reader wipes two buffers that it owns, the
+  password as the KDF takes it and the key of the MAC. The buffer of the password has its final
+  size before its first byte, so it never grows. The state of HMAC and the hashes inside the KDF of
+  `pkcs12` are not wiped.
+- **BER** is the refusal of a length that is not stated, wherever `der` meets it. An OCTET STRING
+  in pieces has a tag that DER does not know, and `der` refuses it before its length, so it is
+  unreadable.
+- **Rule 4** has two halves. Task 11 checks the count and the type of each safe: data or
+  encryptedData. A bag of safe contents, a safe inside a safe, is a bag, so task 12
+  refuses it with the bags of every safe.
+- **The crates** come with the task that uses them, because Rust 1.100 warns about a dependency
+  that no code uses: `pkcs12`, `hmac`, `sha1` and `der` with task 11a, and `pkcs5` and `spki` with
+  11b. The rest come with tasks 12 and 13. `zeroize` is already in the workspace.
+- **RFC 7292 is partial.** Task 11 brings the PFX, its MAC in the mode of password integrity, and
+  the authenticated safe. Tasks 12 and 13 bring the decryption and the bags. The reader refuses
+  some things that the RFC allows: BER, the modes of public-key integrity and privacy, a MAC of
+  PBMAC1 (RFC 9579), and every scheme outside rule 5.
 
 ### The secrets of a node (decision 326)
 
@@ -1082,37 +1122,62 @@ brackets.
       over a state root of another user is refused, and a start after a write reads the new value.
       [about 200]
 - [ ] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms
-      of the empty password, rules 1 to 4, and the budget of the KDFs, with the bounds of a fuzz
-      build. The crates of the table, at their versions. The `description` of `config` names the
-      reader. Tests with files that OpenSSL 1.1 and 3 write, checked in as test files:
-      - a file in BER: refused, with the command
-      - no MAC, a wrong password, a changed byte, and a MAC past its bounds: refused
-      - a file with the empty password in each form opens, and an AES file of PBES2 with the empty
-        password opens
-      - a password outside ASCII opens a file of PBES1 and a file of PBES2
-      - a file past 64 KiB, and five safes: refused [about 350]
-- [ ] 12. `config`: the second part. The safes and their decryption, rules 5, 6, 7 and 8, with the
-      budget left checked before each KDF. Tests:
+      of the empty password, and the preflight of every value in the clear. Rules 1 to 4, with the
+      count and the types of the safes. Rules 5 and 7 for the schemes of the encrypted safes. The
+      budget of the KDFs by its calls, with the bounds of a fuzz build. The crates that it uses, at
+      the versions of the table. The `description` of `config` names the reader.
+  - [x] 11a. `config`: the reader to the MAC, with the preflight of the MAC and of the list of the
+        safes. The crates `pkcs12`, `hmac`, `sha1` and `der`. Tests with files that OpenSSL 1.1.1w,
+        3 and 1.0.2 write, checked in as test files with `make.sh`, and files that the encoder of
+        the tests writes. A trace of the calls of the KDF shows that no refusal of the preflight
+        runs one:
+        - a file in BER, and a length not stated inside the authenticated safe: refused, with the
+          command
+        - no MAC, a wrong password, a changed byte, and a MAC past its bounds: refused
+        - a file with the empty password in each form opens, the bare form checked by OpenSSL, and
+          a password that is set never tries the bare form
+        - a password outside ASCII opens files of PBES1 and PBES2
+        - a file past 64 KiB, five safes, and a safe of another type: refused
+  - [ ] 11b. `config`: the preflight of the scheme of each encrypted safe, rules 5 and 7, with each
+        KDF charged before the MAC runs. The crates `pkcs5` and `spki`, and `cms` for the encoder of
+        the tests. Tests:
+        - scrypt, AES-192, HMAC-SHA-512, RC4, and Triple DES of PBES2 with a short IV: refused, with
+          no panic
+        - a key length that its cipher does not take, and an encrypted safe that does not hold data:
+          refused
+        - a salt or iterations past their bounds, and a budget that the safes pass: refused before
+          the MAC
+  - [ ] 11c. `config`, `.github/workflows` and docs: the fuzz target `pkcs12_read` of the whole file,
+        with the bounds of a fuzz build. Its seeds come from OpenSSL with `-iter 8`, and from the
+        encoder: truncations, a length too long, trailing bytes, and a file of exactly 64 KiB. Its
+        name goes in `ci.yml`, `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,
+        `crates/config/tests/regressions.rs`, and the lists of `AGENTS.md`. A bounded run of 60
+        seconds. After 11.02 task 26, which adds `list_import` to the same files.
+- [ ] 12. `config`: the second part. The decryption of the safes with the schemes that the
+      preflight checked, and rules 6 and 8. A bag of a shrouded key in a safe in the clear adds
+      its scheme to the preflight. Each bag of a shrouded key is checked against the budget left
+      before its KDF. A bag of safe contents in any safe is refused (the second half of rule 4). The crates
+      `aes`, `cbc`, `des` and `rc2`. Tests:
       - a file of OpenSSL 3, and one of OpenSSL 1.1 with RC2 on its certificates
-      - a scheme outside the set, scrypt, a key under RC2, and an unencrypted key bag inside an RC2
-        safe: refused
+      - a scheme outside the set for a shrouded key, scrypt, a key under RC2, an unencrypted key bag
+        inside an RC2 safe, and a safe inside a safe: refused
       - a sum of iterations past 400,000, with the KDF of a shrouded key past the budget left:
         refused before that KDF runs [about 350]
 - [ ] 13. `config`: the third part. The bags, rules 9, 10 and 11, the order of the chain by the
-      names, and the hand-off of the chain and the key. Tests:
+      names, and the hand-off of the chain and the key. The crate `x509-cert`. Tests:
       - two keys, a key with no attributes beside another, two leaves, two certificates for one
         place, a cycle, and a CRL bag: refused
       - a certificate off the chain is left out with a note
       - one certificate that signs itself, a chain with its root, and a chain with no root: each
         orders
       - a test for each rule of the reader, which fails without that rule [about 300]
-- [ ] 14. `config`, `.github/workflows` and docs: the fuzz targets `pkcs12_read`, of the whole file,
-      and `pkcs12_inside`, which starts after a valid MAC and reaches the bags. Their seeds come
-      from the encoder of the tests, with the MAC computed again:
-      `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`. Their names go in `ci.yml`,
+- [ ] 14. `config`, `.github/workflows` and docs: the fuzz target `pkcs12_inside`, which starts
+      after a valid MAC and reaches the bags, and the seeds of `pkcs12_read` that reach the bags.
+      Their seeds come from the encoder of the tests, with the MAC computed again:
+      `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`. Its name goes in `ci.yml`,
       `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,
       `crates/config/tests/regressions.rs`, and the lists of targets and seeds of `AGENTS.md`. A
-      bounded run of each, 60 seconds. [about 250]
+      bounded run of each target, 60 seconds. [about 250]
 - [ ] 15. `config` and `tadoru`: `tls_pkcs12_file` as a source, its checks of a key file, and the
       secret as its password. The judge of `certificates.rs` for its chain and key. The generation
       of `tls_pkcs12_password` in the guard of a publish, and one reload at a time. The try of a new

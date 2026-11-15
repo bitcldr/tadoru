@@ -69,7 +69,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05, 09     | partial |
 | [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | done    |
 | [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | done    |
-| [7292](https://datatracker.ietf.org/doc/html/rfc7292)                                              | PKCS #12: Personal Information Exchange Syntax         | 11         | planned |
+| [7292](https://datatracker.ietf.org/doc/html/rfc7292)                                              | PKCS #12: Personal Information Exchange Syntax         | 11         | partial |
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 12         | planned |
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | done    |
 | [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
