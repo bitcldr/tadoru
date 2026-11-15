@@ -19,11 +19,12 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
 import type { Problem } from "@/lib/api/problem"
 import type { Query } from "@/lib/api/queries"
+import { problemText } from "@/lib/feedback/problem-message"
 import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/lib/address-form"
 import { NEWEST, newerWalk, olderWalk, type Walk } from "@/lib/page-walk"
 import {
-  isLogName,
+  isNamePart,
   type LogFilters,
   logHref,
   type LogSort,
@@ -34,8 +35,16 @@ import {
   parseFilters,
 } from "@/lib/polling/log-filters"
 import { type LogPage, pageParts } from "@/features/query-log/log"
-import { afterProblem } from "@/features/query-log/paging"
-import { leaveNewest, newestOf, pageQuery, pollLog, readNewest, restartLog } from "@/features/query-log/reads"
+import { afterProblem, nameRefused } from "@/features/query-log/paging"
+import {
+  leaveNewest,
+  newestOf,
+  pageQuery,
+  pollLog,
+  readNewest,
+  restartLog,
+  shownProblem,
+} from "@/features/query-log/reads"
 
 // The query log: the title with Clear, the time range with the poll bar, the
 // filters, the line of dropped rows and the rows. The design is in
@@ -54,8 +63,9 @@ export function QueryLog() {
 }
 
 // Reads the filters from the query string. A device that is not an address,
-// or a name that is not one in ASCII, gets no read: the table names the error
-// in the place of the rows, under its head, where the filter can change.
+// or a part of a name that the server does not take, gets no read: the table
+// names the error in the place of the rows, under its head, where the filter
+// can change.
 // Each filter is in the key of the panel, so new filters mount a new poll,
 // the read of the old filters stops, and its answer never fills the new ones.
 // A clear resets the rows, so the page reads the cleared rows. The poll bar
@@ -75,7 +85,7 @@ function FilteredLog() {
   const nameError = useId()
   const refusals: Refusals = {
     device: filters.device !== null && !isAddress(filters.device) ? deviceError : null,
-    name: filters.name !== null && !isLogName(filters.name) ? nameError : null,
+    name: filters.name !== null && !isNamePart(filters.name) ? nameError : null,
   }
   const valid = refusals.device === null && refusals.name === null
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
@@ -178,6 +188,7 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
   const [polled, setPolled] = useState<PollProblem | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const region = useRef<HTMLDivElement>(null)
+  const nameError = useId()
   const cursors = [null, ...held]
   const pages = useQueries({
     queries: cursors.map((before, at) => ({
@@ -247,21 +258,26 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
 
   const top = newest?.data
   const pollProblem = top && polled && polled.newest === top ? polled.problem : null
-  const failure = pollFailure([{ data: top ?? null, problem: pollProblem ?? newest?.error ?? null }])
+  const polledProblem = pollProblem ?? newest?.error ?? null
+  const failure = pollFailure([{ data: top ?? null, problem: polledProblem && shownProblem(polledProblem, t) }])
   const byTime = newestFirst(filters)
   const reading = newest?.isFetching ?? false
 
   // The lines over the table and the state in the place of the rows. The
   // table shows in each state, so its head with the filters is always there.
+  // A refusal of the part of the name shows under the head, as the refusal
+  // of the page does, and the field names it (nameRefused).
   let lines: React.ReactNode = null
   let state: React.ReactNode = null
   const data = page?.data
+  const refused = data === undefined && nameRefused(filters, page?.error ?? null)
   if (data === undefined) {
-    state = page?.error ? (
-      <Failure problem={page.error} onRetry={() => void page.refetch()} busy={page.isFetching} />
-    ) : (
-      <Loading rows={8} className="h-10" />
-    )
+    if (refused && page?.error) state = <FieldError id={nameError}>{problemText(page.error, t)}</FieldError>
+    else if (page?.error)
+      state = (
+        <Failure problem={shownProblem(page.error, t)} onRetry={() => void page.refetch()} busy={page.isFetching} />
+      )
+    else state = <Loading rows={8} className="h-10" />
   } else {
     const parts = pageParts(data, onNewest)
     if (parts !== "rows") state = <Empty title={t(PART_KEYS[parts])} />
@@ -287,7 +303,7 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
         state={state}
         box={box}
         filters={filters}
-        refusals={NO_REFUSALS}
+        refusals={refused ? { device: null, name: nameError } : NO_REFUSALS}
         focus={heads}
         onSort={onSort}
       />

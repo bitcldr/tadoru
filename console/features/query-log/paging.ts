@@ -20,7 +20,7 @@ export function pageRead(filters: LogFilters, before: string | null, now: number
   const read: QueryFilter = {}
   if (length !== null) read.from = now - length
   if (device !== null) read.device = device
-  Object.assign(read, nameRead(filters))
+  if (filters.name !== null) read.nameContains = filters.name
   if (filters.type !== null) read.types = typeRead(filters.type)
   if (filters.result !== null) Object.assign(read, RESULT_READS[filters.result])
   if (filters.code !== null) read.codes = [filters.code]
@@ -42,13 +42,15 @@ function typeRead(type: string): string[] {
   return number === null ? [] : [`${number}`]
 }
 
-// The name, and with `subtree` the names under it. Every name is under the
-// root, so the root with `subtree` sends no name at all, as the server asks.
-function nameRead({ name, subtree }: LogFilters): QueryFilter {
-  if (name === null) return {}
-  if (!subtree) return { name }
-  return name === "." ? {} : { name, subtree }
+// Whether the server refused the part of the name of a read. The page checks
+// each other filter against a closed list or as an address, and the text by
+// the rules of the server, so a bad request of a read with a part of a name
+// names that text. Its words then show under the field.
+export function nameRefused(filters: LogFilters, problem: Problem | null): boolean {
+  return filters.name !== null && problem?.status === 400 && problem.type === BAD_REQUEST_PROBLEM_TYPE
 }
+
+const BAD_REQUEST_PROBLEM_TYPE = "/problems/bad-request"
 
 // What each result word asks of the server, by the rules of resultOf in
 // lib/query-rows.ts: a failed answer is not blocked, and has a code other than

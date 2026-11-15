@@ -47,8 +47,9 @@ export const LOG_CODES: readonly string[] = RESPONSE_CODES.map(rcodeName)
 
 // The filters of the page. `device` is the text of `?device=`, or `null` for
 // any device. The page checks it with `isAddress` of lib/address-form.ts
-// before a read. `name` is the text of `?name=`, or `null` for any name, and
-// the page checks it with `isLogName`. `subtree` adds the names under it.
+// before a read. `name` is the text of `?name=`, or `null` for any name: a
+// part of a name, which the page checks with `isNamePart`, and the server
+// finds in each name that holds it.
 // `type` is a name of QUERY_TYPES, `result` a word of LOG_RESULTS, `code` a
 // name of LOG_CODES and `policy` one of LOG_POLICIES, or `null` for any.
 // `group` is one group of clients.toml, or `null` for any. `size` is the
@@ -57,7 +58,6 @@ export type LogFilters = {
   range: LogRange
   device: string | null
   name: string | null
-  subtree: boolean
   type: string | null
   result: LogResult | null
   code: string | null
@@ -69,7 +69,7 @@ export type LogFilters = {
 }
 
 // The search of the query log, for its route: `?range=`, `?device=`,
-// `?name=`, `?subtree=`, `?type=`, `?result=`, `?code=`, `?policy=`,
+// `?name=`, `?type=`, `?result=`, `?code=`, `?policy=`,
 // `?group=`, `?sort=`, `?order=` and `?size=`. A key that the address does not hold, a value that the page does
 // not know and an empty text stay out, so the page applies its default. The
 // router keeps each value as text, so the size is text too.
@@ -77,7 +77,6 @@ export type LogSearch = {
   range?: LogRange
   device?: string
   name?: string
-  subtree?: "true"
   type?: string
   result?: LogResult
   code?: string
@@ -94,7 +93,6 @@ export function logSearch(search: Record<string, unknown>): LogSearch {
   if (range !== undefined) kept.range = range
   if (typeof search.device === "string" && search.device !== "") kept.device = search.device
   if (typeof search.name === "string" && search.name !== "") kept.name = search.name
-  if (search.subtree === "true") kept.subtree = "true"
   const type = QUERY_TYPES.find((each) => each === search.type)
   if (type !== undefined) kept.type = type
   const result = LOG_RESULTS.find((each) => each === search.result)
@@ -114,15 +112,13 @@ export function logSearch(search: Record<string, unknown>): LogSearch {
 }
 
 // The filters of the page. No range gives the last hour, no other filter
-// gives any, the rows come newest first, and a page holds 100 rows. `subtree`
-// holds only with a name.
+// gives any, the rows come newest first, and a page holds 100 rows.
 export function parseFilters(search: LogSearch): LogFilters {
-  const { range, device, name, subtree, type, result, code, policy, group, sort, order, size } = search
+  const { range, device, name, type, result, code, policy, group, sort, order, size } = search
   return {
     range: range ?? "1h",
     device: device ?? null,
     name: name ?? null,
-    subtree: name !== undefined && subtree === "true",
     type: type ?? null,
     result: result ?? null,
     code: code ?? null,
@@ -141,12 +137,12 @@ export function nameOf(text: string): string | null {
   return name === "" ? null : name
 }
 
-// Whether the text can be the name of a name filter: letters, digits and
-// signs of ASCII, with no space. The server takes only ASCII, so a name in
-// other letters goes in its `xn--` form. The server checks the rest, such as
-// the length of a label.
-export function isLogName(text: string): boolean {
-  return /^[\x21-\x7e]+$/.test(text)
+// Whether the text can be the part of a name that the name filter finds: 1
+// to 255 letters, digits and signs of ASCII, with no space, as name_contains
+// of the server takes. The log holds a name in other letters in its `xn--`
+// form, so the text of such a name goes in that form too.
+export function isNamePart(text: string): boolean {
+  return /^[\x21-\x7e]{1,255}$/.test(text)
 }
 
 // Whether the rows come newest first, the default. Only that order takes new
@@ -185,7 +181,6 @@ export function logHref({
   range,
   device,
   name,
-  subtree,
   type,
   result,
   code,
@@ -198,10 +193,7 @@ export function logHref({
   const search: LogSearch = {}
   if (range !== "1h") search.range = range
   if (device !== null) search.device = device
-  if (name !== undefined && name !== null) {
-    search.name = name
-    if (subtree === true) search.subtree = "true"
-  }
+  if (name !== undefined && name !== null) search.name = name
   if (type !== undefined && type !== null) search.type = type
   if (result !== undefined && result !== null) search.result = result
   if (code !== undefined && code !== null) search.code = code

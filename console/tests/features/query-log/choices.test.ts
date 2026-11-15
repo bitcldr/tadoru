@@ -84,13 +84,11 @@ test("movesFilters says whether a change of a head gives new filters", () => {
   assert.equal(movesFilters(filters, { type: null }), true)
   assert.equal(movesFilters(filters, { type: "AAAA" }), false)
   assert.equal(movesFilters(filters, { code: null }), false)
-  // The box of the names under a name holds only with a name, so alone it changes nothing.
-  assert.equal(movesFilters(filters, { subtree: true }), false)
-  assert.equal(movesFilters(parseFilters({ name: "example.com" }), { subtree: true }), true)
+  assert.equal(movesFilters(filters, { name: "ads" }), true)
+  assert.equal(movesFilters(parseFilters({ name: "ads" }), { name: "ads" }), false)
 })
 
-// The dot of a header says that its filter holds a value. The box of the names under a name
-// counts only with a name, as the read sends it only with one.
+// The dot of a header says that its filter holds a value.
 test("headFiltered marks each header whose filter holds a value", () => {
   const none = parseFilters({})
   for (const head of ["device", "name", "type", "result", "code"] as const) {
@@ -98,7 +96,6 @@ test("headFiltered marks each header whose filter holds a value", () => {
   }
   assert.equal(headFiltered("device", { ...none, device: "10.0.0.2" }), true)
   assert.equal(headFiltered("name", { ...none, name: "example.com" }), true)
-  assert.equal(headFiltered("name", { ...none, subtree: true }), false)
   assert.equal(headFiltered("type", { ...none, type: "AAAA" }), true)
   assert.equal(headFiltered("result", { ...none, result: "blocked" }), true)
   assert.equal(headFiltered("code", { ...none, code: "NXDOMAIN" }), true)

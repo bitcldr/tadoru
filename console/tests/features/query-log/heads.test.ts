@@ -121,10 +121,32 @@ test("the refused table has the state, and a close of a head resets its text", (
   assert.match(page, /<QueryTable\s+rows=\{NO_ROWS\}\s+state=\{errors\}/)
   assert.match(page, /<RefusedLog[^>]*heads=\{heads\}/)
   assert.match(heads, /onOpenChange=\{\(next\) => \{\s*setOpen\(next\)\s*if \(!next\) setText\(shown\)\s*\}\}/)
-  // A close of Name drops the typed name and the box, as Device does.
+  // A close of Name drops the typed text, as Device does.
+  assert.match(heads, /setOpen\(next\)\s*if \(!next\) setName\(filters\.name \?\? ""\)/)
+})
+
+// Decision 620: Name finds each name that holds the text, so the box of the names under a name
+// went. The server builds its console (ADR-071), so the head always has its control.
+test("the head Name has no box, and a line says what the text finds", () => {
+  assert.doesNotMatch(heads, /Checkbox|subtree|probeView/)
+  assert.match(heads, /<FieldDescription id=\{`\$\{id\}-help`\}>\{t\("queries\.nameHelp"\)\}<\/FieldDescription>/)
+})
+
+// CN-A-002: a 400 of a read with a part of a name shows the words of the server under the head,
+// the field names them, and two other searches by a part of a name get the words of the page in
+// the place of the rows and in the poll bar.
+test("the panel shows a refusal of the part of the name under the head, and the busy words", () => {
+  const page = source("features/query-log/page.tsx")
+  assert.match(page, /const refused = data === undefined && nameRefused\(filters, page\?\.error \?\? null\)/)
   assert.match(
-    heads,
-    /setOpen\(next\)\s*if \(next\) return\s*setName\(filters\.name \?\? ""\)\s*setSubtree\(filters\.subtree\)/,
+    page,
+    /if \(refused && page\?\.error\) state = <FieldError id=\{nameError\}>\{problemText\(page\.error, t\)\}<\/FieldError>/,
+  )
+  assert.match(page, /refusals=\{refused \? \{ device: null, name: nameError \} : NO_REFUSALS\}/)
+  assert.match(page, /<Failure problem=\{shownProblem\(page\.error, t\)\}/)
+  assert.match(
+    page,
+    /pollFailure\(\[\{ data: top \?\? null, problem: polledProblem && shownProblem\(polledProblem, t\) \}\]\)/,
   )
 })
 

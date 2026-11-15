@@ -13,6 +13,7 @@ import {
   pollLog,
   readNewest,
   restartLog,
+  shownProblem,
 } from "../../../features/query-log/reads.ts"
 import { type LogFilters, logSearch, parseFilters } from "../../../lib/polling/log-filters.ts"
 import { parseSearch } from "../../../lib/nav-target.ts"
@@ -286,19 +287,122 @@ test("?type=SPF reads the rows of the type by its number", async () => {
 })
 
 test("a filter of the page goes with the page and its count, and the pages of each filter have their own keys", async () => {
-  const named: LogFilters = { ...ALL, name: "example.com", result: "failed" }
+  const named: LogFilters = { ...ALL, name: "ads", result: "failed" }
   const { urls, send } = server(page({ before: "b1" }, row(NOW, "x")), page({ after: "a2" }))
   const { client, stop } = watch(send, named)
   await pause()
   assert.equal(await pollLog(client, named, { newest: false, atTop: true }, signal(), send), null)
   assert.deepEqual(urls, [
-    "GET /api/queries?name=example.com&failure=true&limit=100",
-    "GET /api/queries?name=example.com&failure=true&limit=100&after=a1",
+    "GET /api/queries?name_contains=ads&failure=true&limit=100",
+    "GET /api/queries?name_contains=ads&failure=true&limit=100&after=a1",
   ])
   assert.notDeepEqual(pageKey(named, null), pageKey(ALL, null))
-  assert.notDeepEqual(pageKey(named, null), pageKey({ ...named, subtree: true }, null))
+  assert.notDeepEqual(pageKey(named, null), pageKey({ ...named, name: "ad" }, null))
   assert.notDeepEqual(pageKey(ALL, null), pageKey({ ...ALL, type: "A" }, null))
   stop()
+})
+
+// NC-P-002. name_contains uses no index, so a count can read its rows and find none. Its answer
+// still moves `after`, and the next count starts there. So a matching row counts once.
+test("a count of a part of a name moves after past the rows that miss, and counts a match once", async () => {
+  const ads: LogFilters = { ...ALL, name: "ads" }
+  const { urls, send } = server(
+    page({}, row(NOW, "ads.example.")),
+    page({ after: "a2", caught_up: false }),
+    page({ after: "a3" }, row(NOW + 2, "myads.example.")),
+    page({ after: "a3" }),
+  )
+  const { client, stop, data } = watch(send, ads)
+  await pause()
+  for (let poll = 0; poll < 3; poll += 1) assert.equal(await pollLog(client, ads, DOWN, signal(), send), null)
+  assert.deepEqual(urls, [
+    "GET /api/queries?name_contains=ads&limit=100",
+    "GET /api/queries?name_contains=ads&limit=100&after=a1",
+    "GET /api/queries?name_contains=ads&limit=100&after=a2",
+    "GET /api/queries?name_contains=ads&limit=100&after=a3",
+  ])
+  assert.deepEqual(data()?.fresh, { after: "a3", count: 1, more: false })
+  assert.deepEqual(names(data()), ["ads.example."])
+  stop()
+})
+
+// NC-P-002. A new part of the name is a new key, so a new walk with its own newest page. A count
+// of the old part that ends late fills only the page of the old part.
+test("a new part of the name reads its own newest page, and a late count of the old part stays out", async () => {
+  const ads: LogFilters = { ...ALL, name: "ads" }
+  const ad: LogFilters = { ...ALL, name: "ad" }
+  const late = heldAnswer()
+  const { urls, send } = server(page({}, row(NOW, "ads.example.")), late.held, page({}, row(NOW, "ad.example.")))
+  const old = watch(send, ads)
+  await pause()
+  const counting = pollLog(old.client, ads, DOWN, signal(), send)
+  await pause()
+  old.stop()
+  const fresh = watch(send, ad, old.client)
+  await pause()
+  late.give(
+    json({ rows: [row(NOW + 1, "ads.example.")], dropped_in_range: 0, after: "a2", caught_up: true, limit: 100 }),
+  )
+  assert.equal(await counting, null)
+  assert.deepEqual(urls, [
+    "GET /api/queries?name_contains=ads&limit=100",
+    "GET /api/queries?name_contains=ads&limit=100&after=a1",
+    "GET /api/queries?name_contains=ad&limit=100",
+  ])
+  assert.deepEqual(fresh.data()?.fresh, { after: "a1", count: 0, more: false })
+  assert.deepEqual(names(fresh.data()), ["ad.example."])
+  fresh.stop()
+})
+
+// Decision 633: two reads with name_contains run at once, and a third waits a second for a place,
+// then gets 429 busy with Retry-After: 1. The page reads once more after that second.
+const namesBusy = () => problem(429, { type: "/problems/busy", title: "Busy" })
+const guardBusy = () => problem(429, { type: "/problems/too-many-in-flight", title: "Too many attempts at once" })
+
+async function until(check: () => boolean, deadline = 3000): Promise<void> {
+  const end = Date.now() + deadline
+  while (!check()) {
+    if (Date.now() > end) assert.fail("the check did not hold before the deadline")
+    await pause()
+  }
+}
+
+test("the first busy reads the page once more after one second", async () => {
+  const ads: LogFilters = { ...ALL, name: "ads" }
+  const { urls, send } = server(namesBusy, page({}, row(NOW, "ads.example.")))
+  const { observer, stop } = watch(send, ads)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(urls.length, 1)
+  await until(() => observer.getCurrentResult().data !== undefined)
+  assert.equal(urls.length, 2)
+  assert.deepEqual(names(observer.getCurrentResult().data), ["ads.example."])
+  stop()
+})
+
+test("a second busy gives the problem, and a 429 of the guard gives it at once", async () => {
+  const ads: LogFilters = { ...ALL, name: "ads" }
+  const twice = server(namesBusy, namesBusy)
+  const busy = watch(twice.send, ads)
+  await until(() => busy.observer.getCurrentResult().error !== null)
+  assert.equal(twice.urls.length, 2)
+  assert.equal(busy.observer.getCurrentResult().error?.type, "/problems/busy")
+  busy.stop()
+  const guard = server(guardBusy)
+  const guarded = watch(guard.send, ads)
+  await until(() => guarded.observer.getCurrentResult().error !== null)
+  await new Promise((resolve) => setTimeout(resolve, 1200))
+  assert.equal(guard.urls.length, 1)
+  guarded.stop()
+})
+
+test("busy gets the words of the page, and every other problem shows as it comes", () => {
+  const t = (key: string) => `<${key}>`
+  const busy = { type: "/problems/busy", title: "Busy", status: 429, detail: "Two reads ran" }
+  assert.deepEqual(shownProblem(busy, t), { ...busy, title: "<queries.busy>", detail: undefined })
+  const guard = { type: "/problems/too-many-in-flight", title: "Too many", status: 429 }
+  assert.equal(shownProblem(guard, t), guard)
+  const other = { type: "/problems/busy", title: "Busy", status: 503 }
+  assert.equal(shownProblem(other, t), other)
 })
 
 test("a clear reads the newest page again, and a refusal or an old session reads nothing", async () => {

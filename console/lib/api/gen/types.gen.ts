@@ -3510,6 +3510,35 @@ export type NodePatch = {
 };
 
 /**
+ * One secret of the node. It holds no value, and no route returns one.
+ */
+export type NodeSecretEntry = {
+    /**
+     * The time of the last change of the file, in Unix seconds. Absent where no value is set, or
+     * where the time does not read.
+     */
+    changed_at?: number | null;
+    name: SecretName;
+    /**
+     * Whether the server read the value. `false` comes with `reason`.
+     */
+    readable: boolean;
+    reason?: null | SecretHealthReason;
+    /**
+     * Whether a value is set. `true` with `readable: false` means that a file is there or may be
+     * there: `unsettled` does not prove that a file exists.
+     */
+    set: boolean;
+};
+
+/**
+ * What `GET /api/node/secrets` answers: every name of the closed set, in its order.
+ */
+export type NodeSecrets = {
+    secrets: Array<NodeSecretEntry>;
+};
+
+/**
  * The notes of one record: its comment and its expiry time.
  */
 export type NoteItem = {
@@ -4571,6 +4600,14 @@ export type SearchRule = {
 };
 
 /**
+ * What a change that is in place and durable answers.
+ */
+export type SecretChanged = {
+    reason?: null | SecretReloadReason;
+    reload: SecretReload;
+};
+
+/**
  * A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
  * of the file: no value, path, mode or user.
  */
@@ -4595,6 +4632,26 @@ export type SecretHealthReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_
  * A secret of the node, by its name. The set is closed.
  */
 export type SecretName = 'tls_pkcs12_password';
+
+/**
+ * What the reload after a change did.
+ */
+export type SecretReload = 'served' | 'failed' | 'next_request' | 'none';
+
+/**
+ * Why the reload after a change failed.
+ */
+export type SecretReloadReason = 'does_not_open' | 'moved';
+
+/**
+ * The body of a write: one JSON object with the one member `value`, and no other member.
+ */
+export type SecretValue = {
+    /**
+     * The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break.
+     */
+    value: string;
+};
 
 /**
  * How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).
@@ -8676,6 +8733,178 @@ export type CheckNodeResponses = {
 
 export type CheckNodeResponse = CheckNodeResponses[keyof CheckNodeResponses];
 
+export type ReadNodeSecretsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/node/secrets';
+};
+
+export type ReadNodeSecretsErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadNodeSecretsError = ReadNodeSecretsErrors[keyof ReadNodeSecretsErrors];
+
+export type ReadNodeSecretsResponses = {
+    /**
+     * Every secret of the node, set or not
+     */
+    200: NodeSecrets;
+};
+
+export type ReadNodeSecretsResponse = ReadNodeSecretsResponses[keyof ReadNodeSecretsResponses];
+
+export type ClearNodeSecretData = {
+    body?: never;
+    path: {
+        /**
+         * The name of the secret
+         */
+        name: SecretName;
+    };
+    query?: never;
+    url: '/api/node/secrets/{name}';
+};
+
+export type ClearNodeSecretErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No secret of the node has this name
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * `secret-refused`: a running source does not open its file with no password, and the value stays
+     */
+    422: Problem;
+    /**
+     * Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ClearNodeSecretError = ClearNodeSecretErrors[keyof ClearNodeSecretErrors];
+
+export type ClearNodeSecretResponses = {
+    /**
+     * The secret is not set, and durable, with what its reload did
+     */
+    200: SecretChanged;
+};
+
+export type ClearNodeSecretResponse = ClearNodeSecretResponses[keyof ClearNodeSecretResponses];
+
+export type WriteNodeSecretData = {
+    /**
+     * One member, `value`, and no other
+     */
+    body: SecretValue;
+    path: {
+        /**
+         * The name of the secret
+         */
+        name: SecretName;
+    };
+    query?: never;
+    url: '/api/node/secrets/{name}';
+};
+
+export type WriteNodeSecretErrors = {
+    /**
+     * `unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No secret of the node has this name
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * `secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays
+     */
+    422: Problem;
+    /**
+     * Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type WriteNodeSecretError = WriteNodeSecretErrors[keyof WriteNodeSecretErrors];
+
+export type WriteNodeSecretResponses = {
+    /**
+     * The value is in place and durable, with what its reload did
+     */
+    200: SecretChanged;
+};
+
+export type WriteNodeSecretResponse = WriteNodeSecretResponses[keyof WriteNodeSecretResponses];
+
 export type OpenapiData = {
     body?: never;
     path?: never;
@@ -8729,6 +8958,15 @@ export type QueriesData = {
          * default. Not without `name`, and not with the root.
          */
         subtree?: boolean;
+        /**
+         * Part of a name, in any case: the rows whose name holds this text. It is a plain substring
+         * with no wildcard, so `%` and `_` are characters too. It matches the name as the log writes
+         * it: in lower case, with its last dot, and with a byte outside ASCII as its escape, such as
+         * `\195`. 1 to 255 characters from `!` to `~`: a rule of the search, so a name with many
+         * escapes can be longer. It combines with every other filter, and `name` and `subtree` work
+         * as before. With `store_names` off, a new row holds no name, and this does not find it.
+         */
+        name_contains?: string;
         /**
          * Record types by name, such as `AAAA` or `TYPE65`, or by number, separated by commas: any of
          * them matches. 16 at most.
@@ -8801,7 +9039,7 @@ export type QueriesData = {
 
 export type QueriesErrors = {
     /**
-     * A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a `name_contains` that is empty, longer than 255 characters, or holds a space, a control character or a letter outside ASCII, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -8809,7 +9047,7 @@ export type QueriesErrors = {
      */
     401: Problem;
     /**
-     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * Two reads with `name_contains` ran already, and none ended within 1 second (`busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
