@@ -30,6 +30,34 @@ const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 /// quick.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The longest one request over the API socket takes, from its connect to the end of its answer.
+const REQUEST_LIMIT: Duration = Duration::from_secs(30);
+
+/// Send `request` over the socket at `socket`, and read the answer to its end, all before one
+/// deadline `limit` away. The exchange runs on a thread of its own, so a connect, a write or a read
+/// that blocks counts against the deadline too. A thread that is still blocked then is left behind,
+/// with its stream, and the answer is an error.
+fn exchange(socket: &std::path::Path, request: String, limit: Duration) -> std::io::Result<String> {
+    let socket = socket.to_path_buf();
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let exchanged = (|| {
+            let mut stream = std::os::unix::net::UnixStream::connect(&socket)?;
+            stream.write_all(request.as_bytes())?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer)?;
+            Ok(answer)
+        })();
+        let _ = done.send(exchanged);
+    });
+    answer.recv_timeout(limit).unwrap_or_else(|_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("no whole answer within {limit:?}"),
+        ))
+    })
+}
+
 /// The account that reads the query log.
 const USER: &str = "alice";
 const PASSWORD: &str = "a long enough passphrase";
@@ -91,9 +119,9 @@ impl Roots {
         std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default()
     }
 
-    /// Start the server, with the gate inside a step of the upgrade where `gated`, and wait for
-    /// its socket. Gives the server and the address it answers DNS on.
-    fn start(&self, gated: bool) -> (Server, String) {
+    /// Start the server, with the gate at the point of the label `gated` where there is one, and
+    /// wait for its socket. Gives the server and the address it answers DNS on.
+    fn start(&self, gated: Option<&str>) -> (Server, String) {
         let listen = format!("127.0.0.1:{}", port());
         std::fs::write(
             self.dir.join("config").join("node.toml"),
@@ -109,9 +137,9 @@ impl Roots {
             .arg(&self.runtime)
             .stdout(Stdio::from(log.try_clone().expect("the log twice")))
             .stderr(log);
-        if gated {
+        if let Some(point) = gated {
             std::fs::write(&self.gate, b"").expect("the gate can be made");
-            let mut asked = std::ffi::OsString::from("in-step:");
+            let mut asked = std::ffi::OsString::from(format!("{point}:"));
             asked.push(&self.gate);
             command
                 .env(gate::VARIABLE, asked)
@@ -149,21 +177,17 @@ impl Roots {
     }
 
     /// One request over the API socket, as HTTP/1.0 so the answer is not chunked: the status,
-    /// the head and the body.
+    /// the head and the body. The connect, the write and the read share one deadline of
+    /// [`REQUEST_LIMIT`], so a server that takes the request and never answers fails the test
+    /// rather than hanging it past the limit of [`Roots::wait`] (review SS-K-001).
     fn request(&self, line: &str, cookie: &str, body: &str) -> (u16, String, String) {
-        let mut stream = std::os::unix::net::UnixStream::connect(self.runtime.join("api.sock"))
-            .expect("the socket answers");
-        write!(
-            stream,
+        let request = format!(
             "{line} HTTP/1.0\r\nHost: localhost\r\ncookie: {cookie}\r\n\
              content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
-        )
-        .expect("the request goes");
-        let mut answer = String::new();
-        stream
-            .read_to_string(&mut answer)
-            .expect("the answer reads");
+        );
+        let answer = exchange(&self.runtime.join("api.sock"), request, REQUEST_LIMIT)
+            .unwrap_or_else(|error| panic!("{line}: {error}:\n{}", self.log()));
         let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
         let status = head
             .split_whitespace()
@@ -247,7 +271,7 @@ fn ask(listen: &str) -> u8 {
 #[test]
 fn the_server_answers_while_the_query_log_opens() {
     let roots = Roots::new("log-open-answers");
-    let (server, listen) = roots.start(true);
+    let (server, listen) = roots.start(Some("in-step"));
     roots.reached();
 
     assert_eq!(ask(&listen), 3, "the server answers while the log opens");
@@ -276,7 +300,7 @@ fn the_server_answers_while_the_query_log_opens() {
 #[test]
 fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
     let roots = Roots::new("log-open-stop");
-    let (mut server, _) = roots.start(true);
+    let (mut server, _) = roots.start(Some("in-step"));
     roots.reached();
 
     // The clock starts before the signal, so the measured stop holds the whole wait.
@@ -316,7 +340,7 @@ fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
     );
 
     std::fs::remove_file(&roots.gate).expect("the gate goes");
-    let (server, _) = roots.start(false);
+    let (server, _) = roots.start(None);
     let cookie = roots.log_in();
     roots.wait("open query log", || roots.queries(&cookie).0 == 200);
     assert!(
@@ -325,4 +349,71 @@ fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
         roots.log()
     );
     drop(server);
+}
+
+/// The server answers DNS and its API while the gate holds the writer of the query log before its
+/// place settles, and the log opens once the gate lets go (review SS-P-008).
+///
+/// Breaks with the place settled on the start path: the gate then holds the start itself, and the
+/// socket never answers.
+#[test]
+fn the_server_answers_while_the_place_of_the_query_log_settles() {
+    let roots = Roots::new("log-open-place");
+    let (server, listen) = roots.start(Some("settle"));
+    roots.reached();
+
+    assert_eq!(
+        ask(&listen),
+        3,
+        "the server answers while the place settles"
+    );
+    let cookie = roots.log_in();
+    let (status, body) = roots.queries(&cookie);
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("/problems/query-log-starting"), "{body}");
+
+    std::fs::remove_file(&roots.gate).expect("the gate lets go");
+    roots.wait("open query log", || roots.queries(&cookie).0 == 200);
+    roots.wait("row of the query asked while the place settled", || {
+        roots.queries(&cookie).1.contains("\"test.\"")
+    });
+    drop(server);
+}
+
+/// A peer that takes the request and never answers makes the exchange fail at its deadline, and
+/// does not hold it (review SS-K-001). The test waits for the answer 30 seconds at most, so a
+/// broken exchange fails it rather than hanging it. Break: read on the thread of the caller, with
+/// no deadline, and the test fails at its outer wait.
+#[test]
+fn a_peer_that_takes_the_request_and_never_answers_does_not_hold_the_test() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let socket = dir.path().join("api.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    let (taken, held) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut first = [0_u8; 16];
+            let _ = stream.read(&mut first);
+            let _ = taken.send(stream);
+        }
+        // The stream is held open by the test, and nothing is written to it.
+        std::thread::sleep(LIMIT);
+    });
+    let (done, answer) = std::sync::mpsc::channel();
+    let asked = socket.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(exchange(
+            &asked,
+            String::from("GET /api/queries HTTP/1.0\r\n\r\n"),
+            Duration::from_millis(200),
+        ));
+    });
+    let answered = answer
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the exchange ended at its deadline");
+    let _open = held
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the peer took the request");
+    let error = answered.expect_err("no answer came");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
 }

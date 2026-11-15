@@ -1045,6 +1045,18 @@ As built (task 15a4):
   The store error `Off` keeps its shape, so the routes do not change.
 - Telemetry does not turn off at a prune yet. Task 19 does that.
 
+As built (task 15b, Zeus decision 617):
+
+- The start asks for the place after the reconcile, from the revision that it then serves
+  (`tadoru/src/telemetry_place.rs`). That is before the load of the blocklists and the replay and
+  the publish of that revision. It is not before every listener (review SS-C-004): an adoption or
+  a reconcile at the start can apply a revision first, with its listeners bound and answering. The
+  row of a query that comes then waits in the queue. Before this task, the log opened before the
+  recovery. A long recovery now delays the open of the log, and never DNS.
+- No key of `node.toml` asks for memory until task 19, and the request carries no id until
+  `telemetry.place` keeps one (task 16). So the server that ships runs the store on the disk. No
+  debug hook reaches memory mode either, and no manual page changes before task 19.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1623,7 +1635,7 @@ top. The estimate of each is in brackets.
       own rows (review LG-A-018), `Unfit` turns the log off (review SP-A-001), the bound through
       every reload, and a stop and a panic before the place (reviews SS-P-010 and SS-A-002) [about
       500]
-- [ ] 15b. `tadoru`: the start asks for the place of the running revision, after the reconcile,
+- [x] 15b. `tadoru`: the start asks for the place of the running revision, after the reconcile,
       with no public setting and no id yet, 5 of 5. Tests: DNS and the API answer while a gate
       holds the place before it settles (review SS-P-008), and a request of the test whose peer
       never answers ends at its deadline (review SS-K-001) [about 60]
