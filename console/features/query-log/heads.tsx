@@ -71,19 +71,17 @@ function focusProps(head: FilterHead, focus: HeadFocus) {
   return { autoFocus: focus.head === head, onFocus: focus.head === head ? focus.onFocused : undefined }
 }
 
-// The filters in the head of a column of the wide table. Response code sits
-// in the head of Result, beside it, because the column Result names the code
-// of a failure. Time and Time taken sort, so they have no filter.
-export function ColumnHead({ column, ...props }: HeadProps & { column: "device" | "name" | "type" | "result" }) {
+// The filter in the head of a column of the wide table. Time and Time taken
+// sort, so they have no filter.
+export function ColumnHead({
+  column,
+  ...props
+}: HeadProps & { column: "device" | "name" | "type" | "result" | "code" }) {
   if (column === "device") return <DeviceHead {...props} />
   if (column === "name") return <NameHead {...props} />
   if (column === "type") return <TypeHead {...props} />
-  return (
-    <span className="flex items-center gap-3">
-      <ResultHead {...props} />
-      <CodeHead {...props} />
-    </span>
-  )
+  if (column === "result") return <ResultHead {...props} />
+  return <CodeHead {...props} />
 }
 
 // The filters of the columns on a phone, in one row over the rows, in the

@@ -17,8 +17,11 @@ test("the head of each column that does not sort holds its filter", () => {
     /\) : id === "time" \|\| id === "elapsed" \? null : \(\s*\/\/[^\n]*\n\s*<ColumnHead column=\{id\}/,
   )
   assert.doesNotMatch(table, /<table\.FlexRender header=/)
-  // Response code sits in the head of Result, beside it.
-  assert.match(heads, /<ResultHead \{\.\.\.props\} \/>\s*<CodeHead \{\.\.\.props\} \/>/)
+  // Response code has its own column, so its filter is in its own head, not in the head of Result.
+  assert.match(
+    heads,
+    /if \(column === "result"\) return <ResultHead \{\.\.\.props\} \/>\s*return <CodeHead \{\.\.\.props\} \/>/,
+  )
   // A phone has no head, so the same five filters stand over the rows.
   assert.match(table, /\{phone \? <PhoneHeads filters=\{filters\} refusals=\{refusals\} focus=\{focus\} \/> : null\}/)
   for (const head of ["DeviceHead", "NameHead", "TypeHead", "ResultHead", "CodeHead"]) {
@@ -84,9 +87,22 @@ test("the head of a move takes the focus once in the new panel", () => {
   assert.match(heads, /\{\.\.\.focusProps\("name", focus\)\}/)
 })
 
-// HD-A-002: the cell of Result holds two buttons, so it takes its own name.
-test("the head of Result is named Result", () => {
-  assert.match(table, /aria-label=\{id === "result" \? t\("queries\.resultLabel"\) : undefined\}/)
+// C63, the maintainer (2026-11-15): the head "Code" stood over no cell, so the column looked
+// empty. Code is a column of its own now, and each row names its response code, as Type names
+// the record type.
+test("each row names its response code in the column Code", () => {
+  assert.match(table, /type ColumnId = "time" \| "device" \| "name" \| "type" \| "result" \| "code" \| "elapsed"/)
+  assert.match(
+    table,
+    /helper\.display\(\{\s*id: "code" satisfies ColumnId,\s*header: t\("queries\.code"\),\s*cell: \(\{ row \}\) => rcodeName\(row\.original\.rcode\),\s*\}\)/,
+  )
+  assert.match(table, /code: \{ head: "w-28", cell: "font-mono" \}/)
+  // Code stands after Result and before Time taken, as the head of the page map shows.
+  const columns = table.slice(table.indexOf("helper.columns(["))
+  const at = (id: string) => columns.indexOf(`id: "${id}" satisfies ColumnId`)
+  assert.ok(at("result") > 0 && at("result") < at("code") && at("code") < at("elapsed"))
+  // Result holds one head now, so its head takes its name from its button, as the others do.
+  assert.doesNotMatch(table, /aria-label=\{id === "result"/)
 })
 
 // HD-A-004: the state shows under the head, so a filter that leaves no row can change again.

@@ -11,7 +11,16 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime, formatDuration } from "@/lib/format"
 import type { LogFilters, LogRange, LogSort } from "@/lib/polling/log-filters"
-import { deviceLabel, HIDDEN_KEY, present, type ResultColor, resultOf, timeOf, typeName } from "@/lib/query-rows"
+import {
+  deviceLabel,
+  HIDDEN_KEY,
+  present,
+  rcodeName,
+  type ResultColor,
+  resultOf,
+  timeOf,
+  typeName,
+} from "@/lib/query-rows"
 import { spacerHeights } from "@/lib/virtual"
 
 // The height of one row in pixels. The class h-10 of each row gives the same
@@ -27,16 +36,17 @@ const RESULT_CLASS: Readonly<Record<NonNullable<ResultColor>, string>> = {
   pine: "text-pine",
 }
 
-type ColumnId = "time" | "device" | "name" | "type" | "result" | "elapsed"
+type ColumnId = "time" | "device" | "name" | "type" | "result" | "code" | "elapsed"
 
 // The width and the alignment of each column. The table has a fixed layout,
 // so the columns do not move when other rows come into view.
 const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
   time: { head: "w-24", cell: "tabular-nums" },
-  device: { head: "w-44", cell: "" },
+  device: { head: "w-40", cell: "" },
   name: { head: "", cell: "" },
   type: { head: "w-24", cell: "font-mono" },
-  result: { head: "w-48", cell: "" },
+  result: { head: "w-36", cell: "" },
+  code: { head: "w-28", cell: "font-mono" },
   elapsed: { head: "w-32 text-right", cell: "text-right tabular-nums" },
 }
 
@@ -290,6 +300,11 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
           cell: ({ row }) => <ResultCell row={row.original} />,
         }),
         helper.display({
+          id: "code" satisfies ColumnId,
+          header: t("queries.code"),
+          cell: ({ row }) => rcodeName(row.original.rcode),
+        }),
+        helper.display({
           id: "elapsed" satisfies ColumnId,
           header: t("queries.elapsed"),
           cell: ({ row }) => formatDuration(row.original.elapsed_us, lang),
@@ -335,7 +350,7 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
     // The browser does not move the view when rows come in above it. The
     // page decides that, so the table never jumps under the reader.
     <div ref={box} className="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]">
-      <table className={`w-full table-fixed text-sm ${phone ? "" : "min-w-3xl"}`} aria-label={t("nav.queries")}>
+      <table className={`w-full table-fixed text-sm ${phone ? "" : "min-w-4xl"}`} aria-label={t("nav.queries")}>
         {/* On a phone, each row has one cell of two lines, so the table has
             no column names. */}
         {phone ? null : (
@@ -351,9 +366,6 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
                       key={header.id}
                       scope="col"
                       aria-sort={active ? (filters.order === "desc" ? "descending" : "ascending") : undefined}
-                      // The head of Result holds two filters, so it gets its
-                      // name from the column, not from their buttons.
-                      aria-label={id === "result" ? t("queries.resultLabel") : undefined}
                       className={`px-3 font-normal ${headClass(id, range)}`}
                     >
                       {by !== undefined ? (

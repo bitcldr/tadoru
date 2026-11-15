@@ -98,9 +98,8 @@ Enter picks the first item that matches. A pick shows its queries at once, with 
 - "Result": one of the result words of the rows: Answered, Cached, Local, Blocked, Failed or
   Stale, each with what it means. See "The result words" below. "Failed" shows every failed
   query, whatever its code.
-- "Code", beside "Result": the response code of the answer, such as NOERROR, NXDOMAIN or
-  SERVFAIL. Under each code, a gray line says what it means, for example "The name does not
-  exist." for NXDOMAIN.
+- "Code": the response code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL. Under each
+  code, a gray line says what it means, for example "The name does not exist." for NXDOMAIN.
 - "Blocking": what blocking did for the query. "Blocking ran", "The device skips blocking"
   (the device is in "Clients that are never blocked"), "Blocking was off", or "The group blocks
   nothing". These are the words of the path of one answer below.
@@ -133,6 +132,9 @@ Each row is one query, and the newest query is at the top. The columns are:
 - "Name": the name that the device asked for. Put the pointer on a long name to see all of it.
 - "Type": the type of the question, such as A, AAAA or HTTPS.
 - "Result": what the server did, in one word. See "The result words" below.
+- "Code": the response code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL. "The path of
+  one answer" below says what each code means. A phone has no column "Code". There, "Result"
+  names the code of a failure, and the path of the answer names every code.
 - "Time taken": how long the server took to answer. An answer that took less than 0.05 ms shows
   "<0.1 ms".
 
