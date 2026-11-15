@@ -11636,6 +11636,7 @@ fn note_limited(over: rate::Over) {
     if over.first {
         tracing::warn!(
             key = %over.key,
+            length = over.length,
             scope = over.scope.label(),
             limit = over.limit.label(),
             "a client reached a rate limit, and this server drops what goes past it"

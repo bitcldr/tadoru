@@ -3965,9 +3965,9 @@ A client that opens more than `rate_connections` TCP connections at once, 20 by 
 the next one closed before this server reads it. So has a client that opens 5 ×
 `rate_connections` × `rate_window_minutes` in its window, 100 at the defaults.
 
-The line carries the address or the subnet as `key`, and `scope` says which of the two
-reached its limit. `limit` says which limit it was: `queries`, `resolutions`, `in_flight` or
-`connections`.
+The line carries the address or the subnet as `key`, and its prefix length as `length`, 32 or
+128 for an address. `scope` says which of the two reached its limit. `limit` says which limit it
+was: `queries`, `resolutions`, `in_flight` or `connections`.
 The counter `dns_rate_limited_total` counts every dropped query, with the same two labels. It
 also counts, with `limit="suppressed"`, a SERVFAIL for a name whose lookup failed for this
 server's own reason less than a second before.
