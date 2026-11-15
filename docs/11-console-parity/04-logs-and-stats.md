@@ -1721,6 +1721,9 @@ Notes for Zeus:
 ## Testing
 
 - **The setup token stays on standard output.** It never reaches the ring or the file.
+  The startup test waits for the server to start, then reads the generated token from its file.
+  It asserts that the token secret is absent from the log. The notice that names the token file
+  is allowed.
 - **The ring holds the recent lines.** A server writes 12,000 lines, and the route gives the newest
   10,000, by level and by time.
 - **A stalled sink stops nothing else.** With standard output blocked, the ring and the file still

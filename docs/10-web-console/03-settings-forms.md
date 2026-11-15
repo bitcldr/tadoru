@@ -604,7 +604,10 @@ payload, or into the problem that the route answers. It reads no state, so it to
 signature: it became `pub`, and the fuzz target `settings_body` calls it from a workspace of its
 own in `crates/api/fuzz/`, since `config` cannot depend on `api`. The target holds each member to
 one `Set` or `Unset` at the name sent, each value to TOML that reads back as the value sent, and a
-problem to 415 or 400 with a detail at most 512 bytes longer than the body. It does not hold
+problem to 415, 400 or 422 with a detail at most 512 bytes longer than the body. A JSON data
+error gives 422. Syntax errors and payload refusals give 400. The model reads a JSON value
+before it asks for an object, as the route does. The recorded raw-value tag inputs cover these
+data errors. It does not hold
 the name to a TOML key: the body passes the name on as sent, and `config::edit_text` refuses a
 name that is no key, which `setting_write` covers. The rules live in
 `crates/api/tests/support/settings_body.rs`, which `tests/regressions.rs` shares.

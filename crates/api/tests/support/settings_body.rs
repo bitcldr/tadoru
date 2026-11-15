@@ -21,7 +21,8 @@
 //!
 //! What a problem must hold:
 //!
-//! - It is 415 for a body not sent as JSON, and 400 for one that was.
+//! - It is 415 for a body not sent as JSON. A JSON data error is 422. A syntax error or a
+//!   payload that cannot name settings is 400.
 //! - Its detail is at most [`DETAIL_SLACK`] bytes longer than the body. The detail names at most
 //!   the setting and one key of an entry, which are parts of the body, around a fixed sentence.
 //! - A body sent as JSON that is a non-empty object of `null`, a string, a boolean, a number that
@@ -34,7 +35,7 @@
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// The files of the `PATCH` routes. The first three go by the two low bits of the first byte,
 /// where slot 3 reads as the zone too. The last two go by the lowest bit, with [`OWN_LISTS`] set.
@@ -171,13 +172,20 @@ fn takes_tables(file: &str, name: &str) -> bool {
 #[allow(clippy::result_large_err)]
 pub fn check(input: &Input) -> Result<Payload, api::Problem> {
     let answer = api::routes::settings_payload(&input.headers, input.file, &input.body);
-    let object = serde_json::from_str::<Map<String, Value>>(&input.body).ok();
+    let parsed = serde_json::from_str::<Value>(&input.body);
+    let object = parsed.as_ref().ok().and_then(Value::as_object);
     let payload = match answer {
         Ok(payload) => payload,
         Err(problem) => {
-            // A parse into `Value` gives syntax errors alone, so the 422 of `json_of` for a data
-            // error is unreachable here. Should one arrive, this says so rather than passing it.
-            let wanted = if input.json { 400 } else { 415 };
+            // A raw-value tag can fail while a value is deserialized, before a later syntax
+            // error is read. Keep the data refusal apart from syntax and payload refusals.
+            let wanted = if !input.json {
+                415
+            } else if parsed.as_ref().is_err_and(serde_json::Error::is_data) {
+                422
+            } else {
+                400
+            };
             assert_eq!(problem.status, wanted, "{problem:?}");
             assert!(
                 problem.detail.len() <= input.body.len() + DETAIL_SLACK,
@@ -185,7 +193,7 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
                 problem.detail.len(),
                 input.body.len()
             );
-            let model = object.as_ref().filter(|object| {
+            let model = object.filter(|object| {
                 !object.is_empty()
                     && object.values().all(|value| carriable(value, true))
                     && !object.keys().any(|name| held_table(input.file, name))
@@ -207,7 +215,7 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
         one => std::slice::from_ref(one),
     };
     assert_eq!(members.len(), object.len(), "one change per member");
-    for (member, (name, sent)) in members.iter().zip(&object) {
+    for (member, (name, sent)) in members.iter().zip(object) {
         assert!(
             !held_table(input.file, name),
             "{name} is the table that holds a list of tables, and it was taken"
