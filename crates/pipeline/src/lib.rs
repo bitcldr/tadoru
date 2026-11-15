@@ -13,6 +13,9 @@
 //!
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod capture;
 pub mod designation;
 pub mod flattened;
 mod gate;
@@ -20923,25 +20926,6 @@ mod tests {
     /// next query.
     #[tokio::test]
     async fn a_timed_disable_that_ends_while_the_setting_is_false_stays_off_in_force() {
-        use std::io::Write;
-        #[derive(Clone, Default)]
-        struct Kept(Arc<Mutex<Vec<u8>>>);
-        impl Write for Kept {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
-            type Writer = Kept;
-            fn make_writer(&'a self) -> Kept {
-                self.clone()
-            }
-        }
-
         let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
         for enabled in [false, true] {
             let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
@@ -20950,18 +20934,11 @@ mod tests {
             let service =
                 blocking(&["ads.example.com"], &[], &[], &[]).with_switch(Arc::clone(&switch));
             set_enabled(&service, enabled);
-            let kept = Kept::default();
-            let subscriber = tracing_subscriber::fmt()
-                .with_writer(kept.clone())
-                .with_ansi(false)
-                .with_max_level(tracing::Level::INFO)
-                .finish();
-            let guard = tracing::subscriber::set_default(subscriber);
-            tracing::callsite::rebuild_interest_cache();
+            let (kept, guard) = crate::capture::logging(tracing::Level::INFO);
             let first = answer_from(&service, &query).await;
             let next = answer_from(&service, &query).await;
             drop(guard);
-            let logged = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+            let logged = kept.text();
             let ended: Vec<&str> = logged
                 .lines()
                 .filter(|line| line.contains("the timed disable ended"))
@@ -24319,25 +24296,6 @@ mod tests {
     /// the upstream writes the question back in lower case. The label has 26 letters and `example`
     /// has seven, so a random case that comes out all lower case is one chance in 2^33.
     async fn log_of_a_forward_answered_in_another_case(store_names: bool) -> String {
-        use std::io::Write;
-        #[derive(Clone, Default)]
-        struct Kept(Arc<Mutex<Vec<u8>>>);
-        impl Write for Kept {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
-            type Writer = Kept;
-            fn make_writer(&'a self) -> Kept {
-                self.clone()
-            }
-        }
-
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         let at = socket.local_addr().unwrap();
         tokio::spawn(async move {
@@ -24378,15 +24336,7 @@ mod tests {
             store_names,
             ..settings()
         });
-        let kept = Kept::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(kept.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
-        // Another test may have cached "nobody listens" for a call site before this subscriber existed.
-        tracing::callsite::rebuild_interest_cache();
+        let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
         let query = query_for(
             b"\x1aabcdefghijklmnopqrstuvwxyz\x07example\x00",
             RecordType::A,
@@ -24396,7 +24346,7 @@ mod tests {
             .handle(&query, context(Transport::Udp), &mut out)
             .await;
         drop(guard);
-        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+        kept.text()
     }
 
     /// With `store_names` off, a forwarded query whose reply came back in another case writes the
@@ -24429,24 +24379,6 @@ mod tests {
     /// is walked. The test is called as the resolver path calls it, because the forwarder itself
     /// takes such an answer from no upstream, and a cached one is the way a client meets it.
     fn log_of_a_refused_chain(records: Vec<Record<'static>>, store_names: bool) -> String {
-        use std::io::Write;
-        #[derive(Clone, Default)]
-        struct Kept(Arc<Mutex<Vec<u8>>>);
-        impl Write for Kept {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
-            type Writer = Kept;
-            fn make_writer(&'a self) -> Kept {
-                self.clone()
-            }
-        }
         let service = DnsService::new().built_with(Settings {
             store_names,
             ..settings()
@@ -24463,26 +24395,18 @@ mod tests {
         let mut answer = Answer::code(Rcode::NOERROR);
         answer.records = records;
         let policy = service.policy.load();
-        let kept = Kept::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(kept.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let refused = tracing::subscriber::with_default(subscriber, || {
-            // Another test may have cached "nobody listens" for a call site before this subscriber.
-            tracing::callsite::rebuild_interest_cache();
-            service.cloaked(
-                &question,
-                answer,
-                &group,
-                &policy,
-                &blocklist::Sources::empty(),
-                false,
-            )
-        });
+        let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
+        let refused = service.cloaked(
+            &question,
+            answer,
+            &group,
+            &policy,
+            &blocklist::Sources::empty(),
+            false,
+        );
+        drop(guard);
         assert_eq!(refused.rcode, Rcode::SERVFAIL, "the answer is refused");
-        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+        kept.text()
     }
 
     /// The three answers that have no one chain, each with the reason its line gives.

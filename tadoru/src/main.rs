@@ -4588,6 +4588,7 @@ mod tests {
     async fn wait_for_warns_once_and_waits_on() {
         let logged = Logged::default();
         let writer = logged.clone();
+        crate::logging::registered_beside();
         let _log = tracing::subscriber::set_default(
             tracing_subscriber::fmt()
                 .with_writer(move || writer.clone())
