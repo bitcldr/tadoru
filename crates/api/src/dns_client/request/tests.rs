@@ -447,6 +447,29 @@ fn a_secret_of_the_server_never_comes_back() {
              addresses. Write the address in parentheses after the entry too, as in \
              https://192.0.2.1/dns-query (192.0.2.1)",
         ),
+        // An `h3://` target is refused in both forms, and `h3` is no scheme to show yet (11.05
+        // task 16). The address form keeps the refusal of its `https://` twin (review H3-C-001).
+        (
+            "h3://dns.example/SECRET",
+            "server: the server asks over HTTP/3, which this version of Tadoru does not send. If \
+             the resolver supports HTTP/2, replace the h3:// prefix with https://",
+        ),
+        (
+            "h3://user:SECRET@dns.example/SECRET (192.0.2.1)",
+            "server: the server names a port that does not read, and a port is a number from 1 \
+             to 65535",
+        ),
+        (
+            "h3://dns.example/SECRET (192.0.2.1)",
+            "server: the server asks over HTTP/3, which this version of Tadoru does not send. If \
+             the resolver supports HTTP/2, replace the h3:// prefix with https://",
+        ),
+        (
+            "h3://192.0.2.1/SECRET",
+            "server: the server names the address 192.0.2.1 where the name goes, and no \
+             addresses. Write the address in parentheses after the entry too, as in \
+             h3://192.0.2.1/dns-query (192.0.2.1)",
+        ),
         (
             "user@SECRET.example.",
             "server: the server is neither an address nor a host name. A host name holds letters, \

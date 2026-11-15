@@ -846,6 +846,18 @@ Two rules are new for HTTP/3:
 - The decoded header section of a response is at most 16 KiB, as the table above says.
 - A query that its resolution drops resets its request stream, so the server stops its work.
 
+As built in task 16 (decision 626): `Forwarder::parse` reads `h3://` by every rule of an `https://`
+entry, in the same order, with port 443 by default. Port 53 is taken, as for `https://`. An entry
+that passes every rule is refused last, with `ForwarderError::Http3NotYet`: "asks over HTTP/3,
+which this version of Tadoru does not send. If the resolver supports HTTP/2, replace the h3://
+prefix with https://". The DNS client reads an `h3://` target as its `https://` twin, in both
+forms, with every check of a target, and refuses it last. So an address where the name goes and a
+name under `onion` keep their refusals, with the scheme `h3` in the example of the first, and a
+path with parentheses reads as a path. The transport of the request is not compared, because no
+transport names HTTP/3 yet. `Encryption::Http3` comes with task 17, with the client that its
+matches need, and `Transport::Http3` with task 21 (decisions 626 and 629). `BadScheme` keeps its
+words, so the refusal of every other scheme stays as it was.
+
 ### A fixed network for EDNS Client Subnet (decision 301)
 
 `ecs_network` in `server.toml`, up to two prefixes, one of each family, such as
@@ -1533,12 +1545,40 @@ top. The estimate of each is in brackets.
 - [x] 15. `resolver`: the QUIC endpoint opens each connection with the client configuration of its
       protocol, so DoQ and a second protocol share it. No change of behavior. Tests: the tests of
       DoQ pass, and one endpoint holds one socket of the budget. [about 200]
-- [ ] 16. `core` and `config`: `h3://`, the form of the entry and `Encryption::Http3`, with no
-      transport yet. The check refuses `h3://` until task 17, so no file of this commit names a
-      forwarder that cannot run. Tests: the entry, its URI of `https`, and its refusals. [about 150]
-- [ ] 17. `resolver` and `tadoru`: the client of HTTP/3. Its configuration with each bound of the
-      table, `Pool<H3Connection>`, the driver task, the request, the rules of the answer, GOAWAY,
-      and the reset of a dropped request. The check takes `h3://`. `manual/configuration.md`,
+- [x] 16. `core` and `config`: the form `h3://`, with no transport yet. `Forwarder::parse` reads an
+      `h3://` entry by every rule of an `https://` entry, and then refuses it with
+      `ForwarderError::Http3NotYet`, so no file and no target of the DNS client holds one (decision
+      626). `manual/configuration.md` and `manual/troubleshooting.md`. Tests: the entry beneath its
+      refusal and its URI of `https`, each refusal of `https` in its order, both forms of the DNS
+      client, and every other form with its result. [about 150]
+- [ ] 17. `core`, `config`, `resolver`, `pipeline` and `tadoru`: the client of HTTP/3 for
+      forwarders. `Encryption::Http3 { path }` with the scheme `h3`, the port 443 and its written
+      form, and the reader takes `h3://` in place of `Http3NotYet`. `Upstream::of` makes an
+      upstream of HTTP/3, and `no_forward_points_here` checks an `h3://` entry against
+      `http3_listen`. Every match on `Encryption` gains its arm: `client_target.rs` of `core`,
+      `upstream.rs`, `dns_client.rs` and `dns_client/ask.rs` of `resolver`, and the test of
+      `pipeline` (review H3-P-003). No `Transport::Http3` here: `core::Transport` is the transport
+      that a query arrived on, for the query log, the metrics and the API (review H3-A-001). The DNS
+      client refuses an `Encryption::Http3` target in `client_target.rs` before any `Transport` is
+      computed, in both forms, until task 21. No target of HTTP/3 reaches a `Transport`: no
+      `unreachable!` and no label of `https` stand for it, also for a target that code builds by
+      hand, such as `ClientTarget::Encrypted(EncryptedForwarder::new(...))`, which skips the
+      refusal of the text and reaches `ClientTarget::transport` or `ClientServer::pinned` (review
+      H3-K-001). The maps from `Encryption` to `Transport` are `encrypted_transport` of
+      `client_target.rs` and `ClientProtocol::transport` of `resolver` `dns_client.rs`, and the
+      second also feeds `ClientQuery::first` and the refusal of the plain client in
+      `dns_client/plain.rs`. The plan pass of this task picks one of two ways: protocol types of
+      the DNS client that hold no HTTP/3, with a checked conversion that refuses a target built by
+      hand; or maps that can fail, whose refusal comes before any attempt. Either way `ask` needs a
+      path of refusal with no attempt, because a `ClientReply` holds an attempt, and an attempt a
+      `Transport`. `BadScheme` names `h3`. The checks that a new variant skips without a
+      word each get the arm of `h3` and a test (review H3-A-002): the `(` of a path that
+      `EncryptedForwarder::by_proxy` refuses for `Https` alone, the path that `Display` writes for
+      `Https` alone, `address_example` of `client_target.rs` (which takes `h3` since task 16), and
+      `shown` of `api` `dns_client/request.rs`, which shows `tls`, `https` and `quic` alone. Its
+      configuration with each bound of the table, `Pool<H3Connection>`, the driver task, the
+      request, the rules of the answer, GOAWAY, and the reset of a dropped request.
+      `manual/configuration.md`,
       `manual/encrypted-dns.md`, the crate map of `docs/00-project/01-architecture.md` and the
       `description` of `resolver`, and RFC 9114 and RFC 8484 in the index. Tests with a test
       certificate:
@@ -1551,7 +1591,9 @@ top. The estimate of each is in brackets.
       - a GOAWAY: a request below its ID answers, a request at or above it fails, and the next query
         opens a new connection
       - a dropped request resets its stream
-      - the label `h3` on the metrics [about 400]
+      - the label `h3` on the metrics
+      - the controls: `config` takes an `h3://` entry, an `h3://` entry at an `http3_listen` of this
+        node is refused, and the DNS client still refuses both forms of an `h3://` target [about 400]
 - [x] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and
       `AnswerIdentity`. `manual/configuration.md` with the cost of privacy, the refusals in
       `manual/troubleshooting.md`, and RFC 7871 in the index. Tests:
@@ -1592,7 +1634,14 @@ top. The estimate of each is in brackets.
       - a viewer reads it [about 250]
 - [ ] 21. `resolver` and `tadoru`: the DNS client of feature 03 takes `tcp://` and `h3://` as forms
       of its target, and `tcp` and `h3` as transports. `manual/dns-client.md` and `manual/cli.md`.
-      Tests: a query over each, and `tadoru dig --transport h3`. [about 250]
+      `Transport::Http3` comes here, with its arms in `api` (`QueryTransport`,
+      `dns_client/reply.rs`), `state` (the `TRANSPORTS` of the telemetry) and `server`, and the
+      question of the label of a query that arrives over DoH on HTTP/3, which `server` labels
+      `https` today (`http3.rs`, `quic.rs`). A change of that label changes the query log and the
+      metrics, so it waits for the maintainer (review H3-A-001). It removes the refusal of an
+      `h3://` text that task 16 put in `ClientTarget::parse`, with the refusal of task 17 before a
+      `Transport` (review H3-K-001). Tests: a query over each, and `tadoru dig --transport h3`.
+      [about 250]
 - [x] 22. `resolver`, a follow-up of task 15: a QUIC handshake that the client refuses with TLS
       alert 51 (`decrypt_error`) is a failure of the certificate, not of the handshake. rustls sends
       that alert where a root has the name of the issuer but did not sign the certificate
