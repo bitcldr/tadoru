@@ -3608,7 +3608,7 @@ pub(crate) mod tests {
         quick()
             .resolve_traced(
                 &Request::new(question()),
-                &[Upstream::tcp([at])],
+                &[Upstream::tcp_per_query([at])],
                 &health(),
                 &mut path,
             )
@@ -3899,7 +3899,7 @@ mod dnssec_transports {
                         });
                     }
                 });
-                (Upstream::tcp([at]), none)
+                (Upstream::tcp_per_query([at]), none)
             }
             UpstreamProtocol::Tls => {
                 let mut peer = crate::dot::tests::peer(crate::dot::tests::NAME).await;
