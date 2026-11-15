@@ -30,6 +30,7 @@ mod search_route;
 mod secrets;
 mod snapshots;
 mod socket;
+mod telemetry_place;
 mod tlsa;
 #[cfg(test)]
 mod transfer_rules;
@@ -838,12 +839,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // (ADR-328 point 2).
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
 
-    // The query log. Its writer thread opens the database and runs its migrations, so a long
-    // upgrade does not hold DNS. Until the open ends, rows wait in its queue and the routes of the
-    // log answer 503 `query-log-starting`. A database that will not open leaves the server
+    // The query log. Its writer thread waits for its place, which the running revision gives
+    // below, settles it, opens the database and runs its migrations, so neither a mount nor a long
+    // upgrade holds DNS. Until the open ends, rows wait in its queue and the routes of the log
+    // answer 503 `query-log-starting`. A place or a database that will not do leaves the server
     // answering and the log off, which `08-state-stores.md` asks for: losing the log is not worth
-    // losing DNS (`10-web-console/06-query-log.md`).
-    let telemetry = state::TelemetryStore::start(&roots.state.path, Retention::default());
+    // losing DNS (`10-web-console/06-query-log.md`, `11-console-parity/04-logs-and-stats.md`).
+    let mut telemetry = state::TelemetryStore::start_unplaced(Retention::default());
     let queries = Some(Arc::new(telemetry.store.clone()));
 
     // What the query path answers with, before any configuration is read. The
@@ -1188,6 +1190,14 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // rules of the records of the zones run in `replay_and_publish` below, so a start that they
     // refuse reads the blocklists first. That load writes nothing to the disk.
     let held = manager.snapshot_of(revision)?;
+    // The place of the query log, from the revision that runs, which the writer settles on its own
+    // thread. An adoption or a reconcile above can have applied a revision already, with its
+    // listeners bound and answering, so a query can come first: its row waits in the queue. This
+    // comes before the load of the blocklists and the replay and the publish of the running
+    // revision below.
+    telemetry
+        .writer
+        .place(telemetry_place::asked(&roots, &held.node, &held.server));
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
     // A signal cuts it, since it writes nothing.
