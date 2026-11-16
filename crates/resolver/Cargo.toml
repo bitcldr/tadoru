@@ -34,8 +34,14 @@ h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
-# The QUIC client of DNS over QUIC to an upstream (ADR-001 names quinn).
+# The QUIC client of DNS over QUIC and of DNS over HTTPS on HTTP/3 to an upstream (ADR-001 names
+# quinn).
 quinn.workspace = true
+# The HTTP/3 client of DNS over HTTPS on HTTP/3 to an upstream (ADR-001 names h3). It runs on the
+# glue of `http3_quic.rs` over quinn, in place of `h3-quinn` (ADR-360). The feature is the one that
+# h3 gives such glue: it shows `ConnectionState`, whose `is_closing` says that a GOAWAY came, and
+# opts into the changes of those parts between releases of 0.0.
+h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 # The certificate of the encrypted test servers of `resolver::testing`. Only `test-signing` turns
 # it on, and only the dev-dependencies of other crates turn that on.
 rcgen = { workspace = true, optional = true }
@@ -62,6 +68,8 @@ test-lingering = []
 rcgen.workspace = true
 # The HTTP/2 server that the tests of DNS over HTTPS ask.
 hyper = { workspace = true, features = ["server", "http2"] }
+# The HTTP/3 server that the tests of DNS over HTTPS on HTTP/3 ask, as `server` runs it.
+h3-quinn.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 # The cost of one signature check per algorithm, which
 # `docs/07-dnssec-validation/02-signature-validation.md` left open pending a number.

@@ -11599,3 +11599,58 @@ Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`
 - **Consequences:**
   - The release needs `zig` and `cargo-zigbuild`, pinned in `mise.release.toml`.
   - An arm64 hosted runner has 2 vCPUs and takes minutes of the plan of the account.
+
+## ADR-360: The client of HTTP/3 runs `h3` on a glue of its own over quinn (supersedes ADR-341 point 7)
+
+Decided 2026-11-16 by the maintainer (decision 660), with task 17 of
+`11-console-parity/05-resolver-and-forwarders.md`, after the plan pass of Codex (reviews H3C-P-001
+to H3C-P-003). The landing fixes the number.
+
+- **Context:**
+  - ADR-341 point 7 says that `h3://` is DoH over HTTP/3 in `resolver`, with `h3` and `h3-quinn`.
+  - `h3` runs on any QUIC library through the traits of `h3::quic`. `h3-quinn` 0.0.10 is the glue of
+    those traits over quinn that the project of `h3` ships. No later release of either exists on
+    2026-11-16.
+  - The receive stream of `h3-quinn` moves its quinn stream into a read that waits. A stop of the
+    stream in that time finds no stream and panics. A client stops the response of every query that
+    a race or a deadline drops, so the panic is on the path of an ordinary timeout (H3C-P-001).
+  - `h3` buffers a whole frame other than DATA before it decodes it, and each read gives the peer
+    more credit. The receive windows of QUIC then bound nothing. A peer can declare a frame of a GiB
+    on a request stream or on the control stream, and the control stream has no deadline (H3C-P-003).
+  - The send stream of quinn finishes on its drop. A query that drops while `h3` writes its HEADERS
+    then ends its request in place of resetting it (H3C-P-002).
+- **Decision:**
+  1. `h3` stays the library of HTTP/3, and quinn the library of QUIC (ADR-001). `resolver` uses no
+     `h3-quinn`. `resolver/src/http3_quic.rs` implements the traits of `h3::quic` over quinn for the
+     client of DoH over HTTP/3. It parses no frame of HTTP/3 and no QPACK, and it holds no DNS.
+  2. A read polls its quinn stream in place, so a stop, an ID and a drop always find it.
+  3. A request stream hands at most 128 KiB to `h3`, its receive window. A unidirectional stream of
+     the peer hands at most 16 KiB in its life. A read past its bound fails as an internal error,
+     and `h3` closes the connection with `H3_INTERNAL_ERROR`.
+  4. A request stream that drops before its own end resets its send side and stops its receive side
+     with `H3_REQUEST_CANCELLED`, in every phase.
+  5. `resolver` turns on the feature of `h3` for such glue,
+     `i-implement-a-third-party-backend-and-opt-into-breaking-changes`. It shows `ConnectionState`,
+     whose `is_closing` tells the client that a GOAWAY came. The feature unifies across the
+     workspace, and it changes no behavior in `server`. `server` names it on its own `h3` too,
+     because the feature drops a mark of `non_exhaustive`, and the listener matches
+     `StreamError::RemoteClosing` as a plain unit variant: without the feature, `server` would not
+     build alone.
+  6. The rest of ADR-341 point 7 stands: the client shares the QUIC endpoint of DoQ, each connection
+     has the client configuration and the pool of its own protocol, and it never falls back to
+     HTTP/2 or to plain DNS. `server` keeps `h3-quinn` for its listener.
+- **What it changes of older rules:** ADR-341 point 7 named `h3-quinn` for the client. The client
+  now has its own glue.
+- **Rejected:**
+  - A copy of `h3-quinn`, fixed, under `[patch.crates-io]`: it forks a dependency for the whole
+    workspace, the listener of `server` included, whose bounds are not those of a client.
+  - `h3-quinn` with no stop of a read that waits: a cancel resets the send side and drops the
+    stream, and quinn's drop stops it with code 0. That fixes the panic alone. The buffer of a frame
+    keeps no bound, and a cancel inside `send_request` still finishes the stream.
+  - A fork of `h3` from another publisher (`trev-h3`): a new dependency of no review, which
+    fixes neither fault.
+- **Consequences:**
+  - An update of `h3` can change its traits of `h3::quic` or the parts that the feature shows. The
+    glue then changes in the commit of the update, and its tests pin what the client relies on.
+  - A server that sends many unknown frames on its control stream over a long time passes the bound
+    of 16 KiB. Its connection closes, and the next query pays one new handshake.

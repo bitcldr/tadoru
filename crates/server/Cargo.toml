@@ -41,7 +41,10 @@ dns-proto.workspace = true
 # DNS over QUIC and DNS over HTTP/3: the QUIC endpoint, with the TLS of `rustls` inside its
 # handshake (ADR-001 names quinn).
 quinn.workspace = true
-h3.workspace = true
+# The feature is the one that `resolver` turns on for its glue of HTTP/3 (ADR-360). It drops the
+# mark of `non_exhaustive` of `StreamError::RemoteClosing`, which `http3.rs` matches as a plain unit
+# variant, so `server` names it too and builds alone.
+h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 h3-quinn.workspace = true
 
 [dev-dependencies]
