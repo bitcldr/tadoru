@@ -1,7 +1,7 @@
 //! A pass of the watcher makes one command for each file, and the projection after one command
 //! leaves the files of every other command of the pass, which that command decides. So a stop
-//! between two commands loses no file of the pass, and the next start takes the rest, but for a
-//! list of bytes whose source the pass took away (task 10d). Task 10c of
+//! between two commands loses no file of the pass, and the next start takes the rest. A list of
+//! bytes whose source the pass took away is the business of `owed.rs` (task 10d). Task 10c of
 //! `11-console-parity/02-allow-and-block-lists.md`, reviews LY-P-001, WP-P-002 and WP-P-003.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,7 +10,7 @@ use super::*;
 use crate::command::BEFORE_COMMAND;
 
 /// The roots of `dir`, as `setup` makes them.
-fn roots_of(dir: &tempfile::TempDir) -> Roots {
+pub(super) fn roots_of(dir: &tempfile::TempDir) -> Roots {
     let decided = |name: &str| Decided {
         path: dir.path().join(name),
         source: Source::Flag,
@@ -23,7 +23,7 @@ fn roots_of(dir: &tempfile::TempDir) -> Roots {
 }
 
 /// The manager of `dir` opened again and recovered, as a start does before its pass.
-fn reopened(dir: &tempfile::TempDir) -> (Arc<ConfigManager>, Reconciler) {
+pub(super) fn reopened(dir: &tempfile::TempDir) -> (Arc<ConfigManager>, Reconciler) {
     let manager = Arc::new(ConfigManager::open(&roots_of(dir)).unwrap());
     manager.recover(900).unwrap();
     let reconciler = Reconciler::new(Arc::clone(&manager));
@@ -31,7 +31,7 @@ fn reopened(dir: &tempfile::TempDir) -> (Arc<ConfigManager>, Reconciler) {
 }
 
 /// The copies of overwritten edits in the state root, sorted.
-fn copies(dir: &tempfile::TempDir) -> Vec<Vec<u8>> {
+pub(super) fn copies(dir: &tempfile::TempDir) -> Vec<Vec<u8>> {
     let mut kept: Vec<Vec<u8>> = match std::fs::read_dir(dir.path().join("state/overwritten")) {
         Ok(listing) => listing
             .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
@@ -43,7 +43,7 @@ fn copies(dir: &tempfile::TempDir) -> Vec<Vec<u8>> {
 }
 
 /// Run `step` before the command at place `at` of each `apply_all` under `f`.
-fn before(at: usize, mut step: impl FnMut() + 'static, f: impl FnOnce()) {
+pub(super) fn before(at: usize, mut step: impl FnMut() + 'static, f: impl FnOnce()) {
     BEFORE_COMMAND.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |place| {
             if place == at {
@@ -55,10 +55,10 @@ fn before(at: usize, mut step: impl FnMut() + 'static, f: impl FnOnce()) {
     BEFORE_COMMAND.with(|hook| *hook.borrow_mut() = None);
 }
 
-const CRASH: &str = "a crash before a command of the pass, for a test";
+pub(super) const CRASH: &str = "a crash before a command of the pass, for a test";
 
 /// A pass of `reconciler` that crashes before the command at place `at`, with that crash asserted.
-fn crashed_before(at: usize, reconciler: &Reconciler) {
+pub(super) fn crashed_before(at: usize, reconciler: &Reconciler) {
     let mut result = None;
     before(
         at,
@@ -72,7 +72,7 @@ fn crashed_before(at: usize, reconciler: &Reconciler) {
 }
 
 /// The rows of the ledger, oldest first: the revision, the state and the summary of each.
-fn rows(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, String)> {
+pub(super) fn rows(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, String)> {
     let mut rows: Vec<_> = manager
         .audit(0, 100)
         .unwrap()
@@ -83,19 +83,19 @@ fn rows(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, String)> {
     rows
 }
 
-fn current(manager: &ConfigManager) -> u64 {
+pub(super) fn current(manager: &ConfigManager) -> u64 {
     manager.generations().current().unwrap().unwrap()
 }
 
-fn at(manager: &ConfigManager, revision: u64, path: &str) -> Option<Vec<u8>> {
+pub(super) fn at(manager: &ConfigManager, revision: u64, path: &str) -> Option<Vec<u8>> {
     manager.file_of(revision, Path::new(path)).unwrap()
 }
 
-fn root(dir: &tempfile::TempDir, path: &str) -> Option<Vec<u8>> {
+pub(super) fn root(dir: &tempfile::TempDir, path: &str) -> Option<Vec<u8>> {
     std::fs::read(config(dir).join(path)).ok()
 }
 
-fn write(dir: &tempfile::TempDir, path: &str, bytes: &[u8]) {
+pub(super) fn write(dir: &tempfile::TempDir, path: &str, bytes: &[u8]) {
     let path = config(dir).join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
@@ -103,7 +103,10 @@ fn write(dir: &tempfile::TempDir, path: &str, bytes: &[u8]) {
 
 /// A manager whose running `blocking.toml` is `blocking`, with the list `blocklists/x.txt` running
 /// as `list` where it is some.
-fn running_with(blocking: &str, list: Option<&[u8]>) -> (tempfile::TempDir, Arc<ConfigManager>) {
+pub(super) fn running_with(
+    blocking: &str,
+    list: Option<&[u8]>,
+) -> (tempfile::TempDir, Arc<ConfigManager>) {
     let (dir, manager, _) = reading(blocking);
     if let Some(list) = list {
         write(&dir, "blocklists/x.txt", list);
@@ -118,8 +121,8 @@ fn running_with(blocking: &str, list: Option<&[u8]>) -> (tempfile::TempDir, Arc<
     (dir, manager)
 }
 
-const OLD: &[u8] = b"old.example\n";
-const TEXT: &[u8] = b"ads.example\n";
+pub(super) const OLD: &[u8] = b"old.example\n";
+pub(super) const TEXT: &[u8] = b"ads.example\n";
 
 /// The source `home` reads `blocklists/x.txt`. One save adds or replaces that list, as text or as
 /// Latin-1 bytes, and changes `blocking.toml`. A crash comes before the second command of the pass.
@@ -196,7 +199,7 @@ fn a_stop_after_the_first_command_keeps_the_list_for_the_start() {
 }
 
 /// The running list and `blocking.toml`, and whether the source has a digest.
-fn end_of(manager: &ConfigManager) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
+pub(super) fn end_of(manager: &ConfigManager) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
     let revision = current(manager);
     let digest = manager
         .snapshot_of(revision)
@@ -210,50 +213,6 @@ fn end_of(manager: &ConfigManager) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
         at(manager, revision, "blocking.toml"),
         digest,
     )
-}
-
-/// The behavior of today that task 10d changes (review WP-P-001, decision 644). The running source
-/// names `blocklists/x.txt`. One save replaces the list with Latin-1 bytes and takes the source away
-/// from `blocking.toml`. The commands keep the order of their paths, so `blocking.toml` goes first.
-/// A crash before the list leaves the bytes in the root, and no copy. But after the change no
-/// `blocking.toml` names the list, so the pass of the start leaves it out, with its warning, and the
-/// running revision keeps the old list. Task 10d keeps a record of the pending list before its
-/// source goes, and then turns this test round.
-#[test]
-fn a_stop_before_a_list_whose_source_the_save_took_away_leaves_it_out_until_task_10d() {
-    let (dir, manager) = running_with(&source("blocklists/x.txt"), Some(OLD));
-    let reconciler = Reconciler::new(Arc::clone(&manager));
-    let base = current(&manager);
-    write(&dir, "blocking.toml", b"");
-    write(&dir, "blocklists/x.txt", LATIN);
-    crashed_before(1, &reconciler);
-    assert_eq!(current(&manager), base + 1);
-    assert_eq!(
-        at(&manager, base + 1, "blocking.toml").as_deref(),
-        Some(&b""[..])
-    );
-    assert_eq!(
-        at(&manager, base + 1, "blocklists/x.txt").as_deref(),
-        Some(OLD)
-    );
-    assert_eq!(root(&dir, "blocklists/x.txt").as_deref(), Some(LATIN));
-    assert!(copies(&dir).is_empty());
-    drop((reconciler, manager));
-
-    let (manager, reconciler) = reopened(&dir);
-    let said = logged(|| {
-        let done = reconciler.reconcile_at_start(1000).unwrap();
-        assert!(done.applied.is_empty(), "{done:?}");
-    });
-    assert!(
-        said.contains("an edited file is not text and no path source names it"),
-        "{said}"
-    );
-    assert_eq!(
-        running_file(&manager, "blocklists/x.txt").as_deref(),
-        Some(OLD)
-    );
-    assert_eq!(root(&dir, "blocklists/x.txt").as_deref(), Some(LATIN));
 }
 
 /// The five files of one save, in the order of their commands: an edit, an added list, an edit, a
@@ -508,7 +467,7 @@ fn a_list_whose_source_the_save_takes_away_enters_in_the_order_of_the_paths() {
 }
 
 /// A change of `blocking.toml` through the API, as `reading` makes it.
-fn api_blocking(manager: &ConfigManager, text: &str) {
+pub(super) fn api_blocking(manager: &ConfigManager, text: &str) {
     let command = Command {
         id: CommandId::new("api-blocking").unwrap(),
         origin: ChangeOrigin::Api {

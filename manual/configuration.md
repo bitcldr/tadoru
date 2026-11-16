@@ -2873,8 +2873,12 @@ to be applied is one change, for the reason the zone section above gives.
 
 Files that you save together are applied one after the other. A stop of the server between two of
 them loses none of them: the next start takes the rest of the files that it still finds changed.
-One case is still open. A list that is not text, saved with a change of `blocking.toml` that takes
-its source away, stays out after such a stop, because no source names it.
+A list that is not text, saved with a change of `blocking.toml` that takes its source away, is no
+exception. The server records the list in `pending-lists.toml` in the state root before it applies
+`blocking.toml`, and the next start takes the list from that record, while the file still holds the
+bytes that you saved. Where that record does not read, no edit of a file is applied until
+`tadoru config recover-pending` sets it aside, as
+[When something is refused](troubleshooting.md#edits-of-files-that-wait-for-a-record-of-owed-lists) says.
 
 The command line can check a file before the server sees it, and can submit one whether or
 not the server is running. [The command line](cli.md) has both.

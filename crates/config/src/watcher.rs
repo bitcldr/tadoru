@@ -22,14 +22,11 @@ use tadoru_core::{Again, ChangeOrigin, CommandId};
 use zone::ZoneId;
 
 use crate::command::{
-    Command, CommandError, CommandOutcome, ConfigManager, Held, Payload, Waiting,
+    Command, CommandError, CommandOutcome, ConfigManager, Held, OwedLists, Payload, Waiting,
 };
 use crate::generation::{Digests, digest_of};
 use crate::projected::{Projection, Record};
 
-// No pass reads or writes the record yet: task 10d5 of
-// `11-console-parity/02-allow-and-block-lists.md`.
-#[allow(dead_code)]
 pub mod pending;
 
 /// How long a path must be quiet before it is read.
@@ -127,6 +124,10 @@ pub enum Unjudged {
     /// so that [`Reconciled`] can be compared in a test. The error is logged
     /// where it is read, with the file and the line it has.
     RecordUnusable(String),
+    /// The record of the lists of bytes that a pass owes (task 10d) is there and does not read,
+    /// so no pass judges a file until `tadoru config recover-pending` sets it aside. Applying an
+    /// edit could write over a list that it owes.
+    PendingUnusable(String),
 }
 
 impl std::fmt::Display for Unjudged {
@@ -138,6 +139,13 @@ impl std::fmt::Display for Unjudged {
             Self::RecordUnusable(problem) => write!(
                 f,
                 "the record of what this server wrote cannot be read: {problem}"
+            ),
+            Self::PendingUnusable(problem) => write!(
+                f,
+                "the record of the lists that a pass of the watcher owes, {}, does not read: \
+                 {problem}. No edit of a file is applied until it is set aside: stop the server \
+                 and run `tadoru config recover-pending`",
+                pending::FILE
             ),
         }
     }
@@ -542,6 +550,33 @@ fn decide(
     // it (`09-authoritative-zones/04-zone-files.md`).
     let running = manager.recorded_digests(revision)?;
 
+    // The lists of bytes that a pass before a stop owes (task 10d). A record that does not read
+    // holds every file: an applied edit writes the generation over the root, and over a list that
+    // it owes with it. A read that fails now starts no command, and the next pass reads again.
+    let state = &manager.roots().state.path;
+    let (on_disk, owed) = match manager.owed_lists(revision)? {
+        OwedLists::Absent => (None, pending::Pending::default()),
+        OwedLists::Kept { on_disk, live, .. } => (Some(on_disk), live),
+        OwedLists::Unusable(problem) => {
+            let why = Unjudged::PendingUnusable(problem);
+            tracing::warn!("{why}");
+            return Ok((
+                Vec::new(),
+                Pass {
+                    unjudged: Some(why),
+                    ..Pass::default()
+                },
+            ));
+        }
+        OwedLists::Unreadable(problem) => {
+            return Err(CommandError::Invalid(crate::error::ConfigError::invalid(
+                &state.join(pending::FILE),
+                "pending",
+                problem,
+            )));
+        }
+    };
+
     let record = match Record::read(&manager.roots().state.path) {
         Record::Kept(record) => record,
         Record::Absent => {
@@ -565,7 +600,16 @@ fn decide(
     // (`bound_by_writes`).
     let bound = manager.bound_at(revision, &record)?;
     let lists = || running_lists(manager, revision);
-    let changes = changes(root, &running, &record, &bound, &mut waiting, &lists)?;
+    let spent = |path: &Path, digest: &[u8; 32]| manager.list_spent(path, digest);
+    let changes = changes(
+        root,
+        &running,
+        &record,
+        &bound,
+        &mut waiting,
+        &lists,
+        (&owed, &spent),
+    )?;
     let moves = std::mem::take(&mut waiting.moves);
     let waiting = waiting.zones;
     let mut commands = Vec::new();
@@ -587,6 +631,20 @@ fn decide(
         }
         paths.insert(command.id.clone(), touched);
         commands.push(command);
+    }
+    // Before the first command, and durably: the lists of bytes that come after a change of
+    // `blocking.toml`, which can take their source away, and those that the record still owes.
+    let owes = owed_by(&commands, &changes.owed);
+    let written = manager.written_at(revision)?;
+    manager.publish_owed(&written, on_disk.as_ref(), &owes)?;
+    manager.forget_spent_lists();
+    // A list that enters only from the record, said once its command is made (review PL10-A-004).
+    for path in &changes.entered {
+        tracing::info!(
+            file = %path.display(),
+            "a list file that is not text enters, as the pass before a stop took it, though no \
+             path source names it now"
+        );
     }
 
     Ok((
@@ -614,13 +672,28 @@ pub(crate) fn edit_waits(
 ) -> Result<Option<bool>, CommandError> {
     let root = manager.roots().config.path.clone();
     let running = manager.recorded_digests(revision)?;
+    // A pass that a record of owed lists holds judges nothing, as a pass with no record.
+    let owed = match manager.owed_lists(revision)? {
+        OwedLists::Absent => pending::Pending::default(),
+        OwedLists::Kept { live, .. } => live,
+        OwedLists::Unusable(_) | OwedLists::Unreadable(_) => return Ok(None),
+    };
     let Record::Kept(record) = Record::read(&manager.roots().state.path) else {
         return Ok(None);
     };
     let mut waiting = Waiting::new(manager, &running, revision);
     let bound = manager.bound_at(revision, &record)?;
     let lists = || running_lists(manager, revision);
-    let changes = changes(&root, &running, &record, &bound, &mut waiting, &lists)?;
+    let spent = |path: &Path, digest: &[u8; 32]| manager.list_spent(path, digest);
+    let changes = changes(
+        &root,
+        &running,
+        &record,
+        &bound,
+        &mut waiting,
+        &lists,
+        (&owed, &spent),
+    )?;
     let directory = Path::new(crate::zones::DIR).join(zone.as_str());
     Ok(Some(
         waiting.zones.contains_key(zone)
@@ -710,6 +783,38 @@ struct Changes {
     changes: Vec<Change>,
     /// Files this server wrote and did not finish writing.
     stale: Vec<PathBuf>,
+    /// The lists that the record still owes: those whose file holds the bytes of the record, that
+    /// are not the bytes of the running revision, and that this process did not judge (task 10d).
+    owed: pending::Pending,
+    /// The lists of `owed` that no source names, which enter from the record alone.
+    entered: Vec<PathBuf>,
+}
+
+/// The lists that the record owes after a walk, and whether this process judged a list.
+type Owed<'o> = (&'o pending::Pending, &'o dyn Fn(&Path, &[u8; 32]) -> bool);
+
+/// The lists of bytes that the commands of a pass owe, in the order of the commands: each one in a
+/// command after the first command that changes `blocking.toml`, in any case, and each one that
+/// `still` owes, so a second stop keeps it. A list in the command of `blocking.toml` itself applies
+/// with it, so nothing can stop between the two.
+fn owed_by(commands: &[Command], still: &pending::Pending) -> pending::Pending {
+    let blocking = |path: &Path| path.as_os_str().eq_ignore_ascii_case(crate::blocking::FILE);
+    let first = commands.iter().position(|command| {
+        let mut paths = Vec::new();
+        crate::command::touched_paths_of(&command.payload, &mut paths);
+        paths.iter().any(|path| blocking(path))
+    });
+    let mut owes = pending::Pending::default();
+    for (at, command) in commands.iter().enumerate() {
+        let mut lists = Vec::new();
+        crate::command::lists_of(&command.payload, &mut lists);
+        for (path, digest) in lists {
+            if first.is_some_and(|first| at > first) || still.owes(&path, &digest) {
+                owes.owe(&path, digest);
+            }
+        }
+    }
+    owes
 }
 
 /// The list files that the `path` sources of the `blocking.toml` of revision `revision` name, or none
@@ -730,6 +835,7 @@ fn changes(
     bound: &crate::command::BoundWrites,
     waiting: &mut Waiting<'_>,
     running_lists: &dyn Fn() -> std::collections::BTreeSet<PathBuf>,
+    (owed, spent): Owed<'_>,
 ) -> Result<Changes, CommandError> {
     let mut found: std::collections::BTreeMap<PathBuf, Change> = std::collections::BTreeMap::new();
     let mut stale = Vec::new();
@@ -741,6 +847,9 @@ fn changes(
     // the same walk as the files. They are noted once the walk is done, which is before anything
     // decides that a frozen zone is gone (`Waiting::walked`).
     let mut directories: Vec<PathBuf> = Vec::new();
+    // The digest of each file that the record owes, as the walk read it.
+    let mut observed: std::collections::BTreeMap<PathBuf, [u8; 32]> =
+        std::collections::BTreeMap::new();
     let saw = |seen: &Path| directories.push(seen.to_path_buf());
     // One file of the config root at a time. The bytes of a file that is what is running go as soon
     // as its digest says so, and only the text of a file a person changed stays.
@@ -753,7 +862,11 @@ fn changes(
         }
         seen.insert(path.clone());
         let there = running.get(&path);
-        if there == Some(&digest_of(&contents)) {
+        let digest = digest_of(&contents);
+        if owed.digest_of(&path).is_some() {
+            observed.insert(path.clone(), digest);
+        }
+        if there == Some(&digest) {
             return Ok(());
         }
         // A file of a frozen zone waits for its thaw, whoever wrote it and whatever it holds, so it
@@ -795,6 +908,17 @@ fn changes(
     found.retain(|path, _| waiting.waits(path).is_none());
     stale.retain(|path| waiting.waits(path).is_none());
     not_text.retain(|(path, _, _)| waiting.waits(path).is_none());
+    // A list stays owed while its file holds the bytes of the record, those are not the bytes that
+    // run, and no outcome of its command came in this process. A walk that sees it gone, changed or
+    // running retires it, so a later save of the same bytes is no list that a pass owes.
+    let mut still = owed.clone();
+    // The lists that no source names and that the record alone makes named.
+    let mut from_record = std::collections::BTreeSet::new();
+    still.retain(|path, digest| {
+        observed.get(path) == Some(digest)
+            && running.get(path) != Some(digest)
+            && !spent(path, digest)
+    });
     // A file that is not text enters a revision where a `path` source names it as its list
     // (decision 419): a source of the running `blocking.toml`, or of the one that this walk found
     // changed, whether its check takes it or not (decision 423). Both, so a refused `blocking.toml`
@@ -812,12 +936,26 @@ fn changes(
             // keeps the warning, and a refused change of it holds back no other change of the pass
             // (review LY-A-001).
             named.retain(|path| !crate::command::read_as_text(path));
+            // A list that a pass before a stop owes, which no source may name now (task 10d).
+            for (path, _) in still.lists() {
+                if !named.contains(&path) && !crate::command::read_as_text(&path) {
+                    from_record.insert(path.clone());
+                    named.insert(path);
+                }
+            }
             named
         }
     };
     let (lists, not_text): (Vec<_>, Vec<_>) = not_text
         .into_iter()
         .partition(|(path, _, _)| named.contains(path));
+    // Only a list that becomes a change here enters, so a stale one is no list that enters (review
+    // PL10-K-001).
+    let entered: Vec<PathBuf> = lists
+        .iter()
+        .filter(|(path, _, _)| from_record.contains(path))
+        .map(|(path, _, _)| path.clone())
+        .collect();
     for (path, edited, bytes) in lists {
         let change = match edited {
             true => Change::EditedBytes(path.clone(), bytes),
@@ -874,6 +1012,8 @@ fn changes(
     Ok(Changes {
         changes: found.into_values().collect(),
         stale,
+        owed: still,
+        entered,
     })
 }
 
@@ -1290,6 +1430,9 @@ mod tests {
 
     /// The files of one pass, each left for its own command (task 10c).
     mod pass;
+
+    /// A list of bytes whose source the save takes away survives a stop (task 10d).
+    mod owed;
 
     fn setup() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
         let dir = tempfile::tempdir().unwrap();
@@ -3701,6 +3844,9 @@ mod tests {
             &crate::command::BoundWrites::default(),
             &mut waiting,
             &std::collections::BTreeSet::new,
+            (&pending::Pending::default(), &|_: &Path, _: &[u8; 32]| {
+                false
+            }),
         )
         .unwrap();
         let described: Vec<(&str, String, String)> = found
