@@ -365,6 +365,33 @@ The sections hold these settings:
 - "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
   zone and answers for it too.
 
+### Add a public forwarder
+
+"Add a public forwarder" under "Forwarders" fills the field from a list of public DNS services that
+this release of Tadoru knows. An operator and an admin see the button. It opens a panel at the
+right of the page, or at the bottom on a phone.
+
+1. Type a part of the name of a service or of its operator in "Find a service". An empty box shows
+   every service.
+2. Pick a service under "Services". The part under the list says what the service filters, whether
+   it checks the signatures of DNSSEC, and whether it sends a part of the address of a device to
+   other DNS servers ("Client subnet"). "Facts as of" gives the date of these facts. "Privacy
+   policy" and "Home page" open the pages of the operator in a new tab.
+3. Pick a transport under "Transport". The first transport is encrypted where the service offers
+   one. "In use" beside a transport says that the running configuration holds its entries already,
+   in "Forwarders" or in a forward by name.
+4. Click "Use this forwarder". The entries under "These entries go into Forwarders:" replace the
+   lines of "Forwarders", and the panel closes.
+5. Click "Review and save" to send the change. Nothing changes on the server before that.
+
+The server refuses forwarders while "Resolution mode" is recurse. So in that mode, also set
+"Resolution mode" to forward before you save, or the check of the review refuses the change.
+
+If the list does not load, the panel says "The public forwarders did not load." and gives the words
+of the server. Click "Try again". A click on "Use this forwarder" with no service picked says "Pick
+a service.". Cancel, Escape and a click outside close the panel at once, because it holds nothing
+but the search.
+
 ### The wait and the retries of a forwarder
 
 A forwarder is a resolver that gets the questions in the forward mode, or through "Forwarding by

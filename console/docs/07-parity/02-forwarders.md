@@ -331,6 +331,9 @@ not know gives the line "Needs {{value}}.". The profile still shows by the mark 
   - `offersPicker`: whether the button shows.
   - `shownProfiles`: the search, the pick that a search hides, and the server's mark.
   - `transportsOf`: the order of the transports and the keys that the console knows.
+    `chosenTransport` gives the transport that shows picked.
+  - `outcomeOfUse`: what a click on "Use this forwarder" does, the inputs that change or "Pick a
+    service.".
   - `profileFacts`: the label and the words of each value.
   - `safeLink`, and `nextList` for a replace or an add. `holdsEntries` says whether the field
     holds entries, and `draftInput` gives the input of a field in the draft, as `form.tsx` does.
@@ -458,7 +461,7 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
       `common.json`. About 350 lines. Tests: `tests/lib/api/forwarders.test.ts`,
       `tests/lib/api/keys.test.ts`, `tests/features/settings/catalog.test.ts` and
       `tests/features/settings/words.test.ts`.
-- [ ] 2a. The picker on "Forwarders" with "Replace" alone: `features/settings/forwarder-picker.tsx`,
+- [x] 2a. The picker on "Forwarders" with "Replace" alone: `features/settings/forwarder-picker.tsx`,
       the button in `features/settings/field.tsx` by `offersPicker`, the list, the search, the part
       of the picked service and each state. Write the part "Add a public forwarder" of the DNS page
       in `manual/settings.md`. Remove the rows "A catalog of public forwarders (11.05)" and
