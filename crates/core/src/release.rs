@@ -5,6 +5,10 @@
 //! The grammar is the one of Semantic Versioning 2.0.0, with bounds on the length and the digits,
 //! and the order is its section 11. In `core`, with no IO, so the task of the check and its tests
 //! read one rule.
+//!
+//! The version that a build names comes here too: the version of a build of main, and the check of
+//! a release name against the version of Cargo.toml (`18-ops-polish/01-packaging-final.md`, "The
+//! version rules"). The release workflow and the build script of the binary read that one rule.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -395,6 +399,152 @@ impl Newest {
     pub fn newer(&self) -> bool {
         self.newer
     }
+}
+
+/// Why a release name or a run number does not fit the version that Cargo declares
+/// (`18-ops-polish/01-packaging-final.md`, "The version rules").
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseNameProblem {
+    /// The declared version holds build metadata, and a release tag holds none.
+    #[error(
+        "the version {declared} of Cargo.toml holds build metadata after +, and no release can \
+         name it. Remove the part after + from Cargo.toml"
+    )]
+    BuildMetadata {
+        /// The version of Cargo.toml.
+        declared: String,
+    },
+    /// The declared version is outside the grammar of a release.
+    #[error("the version {declared} of Cargo.toml is not the version of a release: {problem}")]
+    Declared {
+        /// The version of Cargo.toml.
+        declared: String,
+        /// What the grammar refused.
+        problem: VersionProblem,
+    },
+    /// The number of a run is not a positive decimal of at most 19 digits with no leading zero.
+    #[error(
+        "the run number {run:?} is not a positive decimal of at most 19 digits with no leading \
+         zero"
+    )]
+    Run {
+        /// The number as it came.
+        run: String,
+    },
+    /// `v` and the name do not make the tag of a release.
+    #[error("the release name {name:?} does not make the tag of a release: {problem}")]
+    Tag {
+        /// The release name.
+        name: String,
+        /// What the grammar refused.
+        problem: VersionProblem,
+    },
+    /// The name is neither the declared version nor the version of a build of main of it.
+    #[error("the release name {name:?} is neither {declared} nor {declared}{separator}dev.N")]
+    Mismatch {
+        /// The release name.
+        name: String,
+        /// The version of Cargo.toml.
+        declared: String,
+        /// The byte before `dev`: `-`, or `.` after a pre-release part.
+        separator: char,
+    },
+}
+
+/// The version of a build of main: the declared version, then `dev` and the number of its run.
+///
+/// `0.1.0` and run 42 give `0.1.0-dev.42`, which comes before `0.1.0`. A pre-release keeps its
+/// part and `dev.N` follows it: `3.0.0-alpha.2` gives `3.0.0-alpha.2.dev.42`, which comes after
+/// `3.0.0-alpha.2`. The name makes a tag that [`Version::parse_tag`] takes.
+///
+/// # Errors
+///
+/// [`ReleaseNameProblem::BuildMetadata`] or [`ReleaseNameProblem::Declared`] for the declared
+/// version, [`ReleaseNameProblem::Run`] for the run number, and [`ReleaseNameProblem::Tag`] where
+/// the name passes a bound of the tag.
+pub fn dev_version(declared: &str, run: &str) -> Result<String, ReleaseNameProblem> {
+    let separator = dev_separator(declared)?;
+    run_number(run)?;
+    let name = format!("{declared}{separator}dev.{run}");
+    release_tag(&name)?;
+    Ok(name)
+}
+
+/// The version that a build names: the declared version where no release name is given, and the
+/// name where it is the declared version or a version of [`dev_version`] of it.
+///
+/// Without a name the declared version stands as it is, build metadata included, so a local build
+/// keeps working. With one, the declared version holds no build metadata, and the name is the
+/// declared version byte for byte or that version with `-dev.N` or `.dev.N` after it.
+///
+/// # Errors
+///
+/// [`ReleaseNameProblem::BuildMetadata`] or [`ReleaseNameProblem::Declared`] for the declared
+/// version, [`ReleaseNameProblem::Tag`] for a name outside the grammar of a tag,
+/// [`ReleaseNameProblem::Mismatch`] for a name of another version or form, and
+/// [`ReleaseNameProblem::Run`] for a bad run number after `dev.`.
+pub fn effective_version<'a>(
+    declared: &'a str,
+    named: Option<&'a str>,
+) -> Result<&'a str, ReleaseNameProblem> {
+    let Some(name) = named else {
+        return Ok(declared);
+    };
+    let separator = dev_separator(declared)?;
+    release_tag(name)?;
+    if name == declared {
+        return Ok(name);
+    }
+    let run = name
+        .strip_prefix(declared)
+        .and_then(|rest| rest.strip_prefix(separator))
+        .and_then(|rest| rest.strip_prefix("dev."))
+        .ok_or_else(|| ReleaseNameProblem::Mismatch {
+            name: name.to_owned(),
+            declared: declared.to_owned(),
+            separator,
+        })?;
+    run_number(run)?;
+    Ok(name)
+}
+
+/// Checks the declared version for a release, and gives the byte that comes before `dev`.
+fn dev_separator(declared: &str) -> Result<char, ReleaseNameProblem> {
+    if declared.contains('+') {
+        return Err(ReleaseNameProblem::BuildMetadata {
+            declared: declared.to_owned(),
+        });
+    }
+    let version = Version::parse(declared).map_err(|problem| ReleaseNameProblem::Declared {
+        declared: declared.to_owned(),
+        problem,
+    })?;
+    Ok(if version.prerelease() { '.' } else { '-' })
+}
+
+/// Checks a run number: a positive decimal of at most 19 digits, with no leading zero.
+fn run_number(run: &str) -> Result<(), ReleaseNameProblem> {
+    let positive = !run.is_empty()
+        && run.len() <= Version::DIGITS_MAX
+        && !run.starts_with('0')
+        && run.bytes().all(|byte| byte.is_ascii_digit());
+    if positive {
+        Ok(())
+    } else {
+        Err(ReleaseNameProblem::Run {
+            run: run.to_owned(),
+        })
+    }
+}
+
+/// Checks that `v` and the name make a tag that [`Version::parse_tag`] takes.
+fn release_tag(name: &str) -> Result<(), ReleaseNameProblem> {
+    Version::parse_tag(&format!("v{name}"))
+        .map(drop)
+        .map_err(|problem| ReleaseNameProblem::Tag {
+            name: name.to_owned(),
+            problem,
+        })
 }
 
 #[cfg(test)]
