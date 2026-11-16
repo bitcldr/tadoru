@@ -974,7 +974,7 @@ profile, not an operator. Each `ForwarderProfile` holds:
 | `filters`    | What it refuses to answer: a set of `malware`, `adult` and `ads`. Empty is none |
 | `dnssec`     | `yes`, `no` or `unknown`: whether it does DNSSEC validation                 |
 | `ecs`        | `yes`, `no` or `unknown`: whether it sends EDNS Client Subnet onward        |
-| `entries`    | For each transport that it offers, the list of entries of `forwarders` that reaches it. A plain or `tcp://` service with several addresses has one entry for each, such as `9.9.9.9` and `149.112.112.112`. An encrypted one has one entry with its addresses, such as `tls://dns.quad9.net (9.9.9.9, 149.112.112.112)` |
+| `entries`    | For each transport that it offers, the list of entries of `forwarders` that reaches it. A plain or `tcp://` service with several addresses has one entry for each, such as `9.9.9.9:53` and `149.112.112.112:53`, each written as the server shows a plain entry. An encrypted one has one entry with its addresses, such as `tls://dns.quad9.net (9.9.9.9, 149.112.112.112)` |
 | `privacy`    | The page of its privacy policy, `https`                                     |
 | `homepage`   | The page of the service, `https`                                            |
 | `as_of`      | The date of the read of the evidence, as `YYYY-MM-DD`                       |
@@ -1003,6 +1003,8 @@ entry answers, and nothing about its policy.
 #### The rules that a test holds
 
 - Each entry reads through the reader of an entry of `forwarders`, and passes its checks.
+- Each entry equals the shown form of its parsed value (`Forwarder` displayed), so the console that
+  compares texts finds a service that is in use (task 25).
 - The ids are unique. Each page is `https`, and `as_of` is a real date.
 - No text of the table holds the name of a rival product that the maintainer named, in any field or
   in a comment of the evidence. A service whose name is such a name stays out of the table.
@@ -1715,6 +1717,10 @@ top. The estimate of each is in brackets.
       `tcp://` entry that names no address is "a tcp:// entry", and a plain entry that is no address
       withholds its text (`PlainNotAnAddress` in `core`, review FT-A-003). Test: a secret in the
       scheme, and each known scheme. [about 40]
+- [x] 25. `config` and `api`: the catalog writes each plain entry as the server shows a plain entry,
+      with its port, such as `9.9.9.9:53` and `[2620:fe::fe]:53`, so the console's add of a service
+      that is in use does not add it twice (decision 654). Test: each plain entry equals the shown
+      form of its parsed value, and `in_use` holds for the shown and the bare form. [about 80]
 
 Notes for Zeus:
 
