@@ -1,6 +1,7 @@
-//! The gate rules that read GitHub: G5 (CI passed for the commit), V5 (the order of tags) and V6
-//! (where the notes start), of `docs/18-ops-polish/01-packaging-final.md`. Each takes the parsed
-//! answers of `gh api`. The version rules come from `tadoru_core`.
+//! The gate rules that read GitHub: G5 (CI passed for the commit), the choice of G8 (the newest
+//! dev release), V3 and V4 (the version of a tag), V5 (the order of tags) and V6 (where the notes
+//! start), of `docs/18-ops-polish/01-packaging-final.md`. Each takes the parsed answers of
+//! `gh api`, and `checkout.rs` holds the git part of G8. The version rules come from `tadoru_core`.
 
 use serde::Deserialize;
 use tadoru_core::Version;
@@ -103,6 +104,34 @@ pub fn dev_number(tag: &str) -> Option<u64> {
         return None;
     }
     number.parse().ok()
+}
+
+/// V3 and V4: the version of a tag run. The tag is `v` and the Cargo version, byte for byte, and
+/// is not a dev version.
+pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
+    if tag.strip_prefix('v') != Some(declared) {
+        return Err(Error::TagNotCargo {
+            tag: tag.to_owned(),
+            declared: declared.to_owned(),
+        });
+    }
+    if dev_number(tag).is_some() {
+        return Err(Error::DevTag {
+            tag: tag.to_owned(),
+        });
+    }
+    Ok(Version::parse_tag(tag)?)
+}
+
+/// G8, the choice: the tag of the published dev release with the highest N. A draft does not
+/// count.
+pub fn newest_dev(releases: &[GhRelease]) -> Option<&str> {
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| Some((dev_number(&release.tag_name)?, release)))
+        .max_by_key(|(number, _)| *number)
+        .map(|(_, release)| release.tag_name.as_str())
 }
 
 /// V5: `version` ranks above every other tag that is a version and not a dev version, with a
@@ -243,6 +272,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_tag_is_the_cargo_version_and_not_a_dev_version() {
+        let rc = tag_version("v0.2.0-rc-dev.1", "0.2.0-rc-dev.1").expect("not a dev version");
+        assert_eq!(rc, version("0.2.0-rc-dev.1"));
+        let dev = tag_version("v0.2.0-dev.5", "0.2.0-dev.5");
+        assert!(matches!(dev, Err(Error::DevTag { tag }) if tag == "v0.2.0-dev.5"));
+        let other = tag_version("v0.2.1", "0.2.0");
+        assert!(matches!(other, Err(Error::TagNotCargo { tag, .. }) if tag == "v0.2.1"));
+    }
+
     fn version(text: &str) -> Version {
         Version::parse(text).expect("version")
     }
@@ -291,6 +330,18 @@ mod tests {
             })
             .collect();
         serde_json::from_value(Value::Array(list)).expect("releases")
+    }
+
+    #[test]
+    fn the_newest_dev_release_has_the_highest_n_and_is_published() {
+        let list = releases(&[
+            ("v0.1.0-dev.9", false, true),
+            ("v3.0.0-alpha.2.dev.10", false, true),
+            ("v0.1.0-dev.11", true, true),
+            ("v0.2.0", false, false),
+        ]);
+        assert_eq!(newest_dev(&list), Some("v3.0.0-alpha.2.dev.10"));
+        assert_eq!(newest_dev(&list[2..]), None);
     }
 
     #[test]
