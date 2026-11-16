@@ -6,7 +6,8 @@ import { test } from "node:test"
 import { readForwarderCatalog } from "../../../lib/api/forwarders.ts"
 import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
-// The profile of the example of the route in manual/api.md of the server.
+// A shortened copy of the profile of the example of the route in manual/api.md of the server,
+// with two of its four addresses. A plain entry has its port, as the server writes it.
 const PROFILE = {
   id: "cloudflare",
   operator: "Cloudflare",
@@ -15,7 +16,7 @@ const PROFILE = {
   dnssec: "yes",
   ecs: "no",
   entries: [
-    { transport: "udp", entries: ["1.1.1.1", "1.0.0.1"] },
+    { transport: "udp", entries: ["1.1.1.1:53", "1.0.0.1:53"] },
     { transport: "tls", entries: ["tls://one.one.one.one (1.1.1.1, 1.0.0.1)"] },
   ],
   privacy: "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
