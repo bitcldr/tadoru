@@ -11,11 +11,11 @@
 //!
 //! See `docs/02-forwarder-and-cache/05-latency-based-selection.md`.
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use metrics::{counter, histogram};
+use tadoru_core::Destination;
 use tokio::time::Instant;
 
 pub use crate::rest::{Heard, Probe};
@@ -433,7 +433,9 @@ impl UpstreamHealth {
         }
     }
 
-    /// Record how long an answer took.
+    /// Record how long an answer took. `peer` is the peer that answered, and its `Display` is
+    /// the label `upstream`: the socket address of the upstream as it was built, or the name and
+    /// port of one that a proxy reaches by its name.
     ///
     /// A reply that failed the RFC 5452 checks is **not** a sample, because it says
     /// nothing about the upstream's speed; the caller does not offer one.
@@ -441,7 +443,7 @@ impl UpstreamHealth {
         &self,
         upstream: usize,
         address: usize,
-        socket: SocketAddr,
+        peer: &Destination,
         protocol: &'static str,
         rtt: Duration,
     ) {
@@ -451,11 +453,11 @@ impl UpstreamHealth {
         // the numbers on the wire made obvious.
         histogram!(
             telemetry::UPSTREAM_DURATION,
-            "upstream" => socket.to_string(),
+            "upstream" => peer.to_string(),
             "protocol" => protocol,
         )
         .record(rtt.as_secs_f64());
-        self.count(socket, protocol);
+        self.count(peer, protocol);
     }
 
     /// Record an attempt that produced no answer, at the value it is worth.
@@ -474,12 +476,12 @@ impl UpstreamHealth {
         &self,
         upstream: usize,
         address: usize,
-        socket: SocketAddr,
+        peer: &Destination,
         protocol: &'static str,
         rtt: Duration,
     ) {
         self.blend_in(upstream, address, rtt);
-        self.count(socket, protocol);
+        self.count(peer, protocol);
     }
 
     /// One sample into one upstream's average.
@@ -495,16 +497,16 @@ impl UpstreamHealth {
     }
 
     /// One attempt against one upstream, answered or not.
-    pub(crate) fn count(&self, socket: SocketAddr, protocol: &'static str) {
+    pub(crate) fn count(&self, peer: &Destination, protocol: &'static str) {
         counter!(
             telemetry::UPSTREAM_CHOSEN,
-            "upstream" => socket.to_string(),
+            "upstream" => peer.to_string(),
             "protocol" => protocol,
         )
         .increment(1);
     }
 
-    /// Record what one attempt against `upstream`, at `socket` over `protocol`, heard, for its
+    /// Record what one attempt against `upstream`, at `peer` over `protocol`, heard, for its
     /// rest, at `now`. Answers the rest before and after.
     ///
     /// A reply of any kind ends the rest. Three silent attempts in a row make the upstream suspect,
@@ -515,7 +517,7 @@ impl UpstreamHealth {
     pub fn heard(
         &self,
         upstream: usize,
-        socket: SocketAddr,
+        peer: &Destination,
         protocol: &'static str,
         heard: Heard,
         now: Instant,
@@ -543,7 +545,7 @@ impl UpstreamHealth {
             match before.level() {
                 0 => tracing::warn!(
                     route,
-                    upstream = %socket,
+                    upstream = %peer,
                     protocol,
                     seconds,
                     "an upstream answered nothing, nor the server's own question, so it is asked \
@@ -551,34 +553,34 @@ impl UpstreamHealth {
                 ),
                 _ => tracing::warn!(
                     route,
-                    upstream = %socket,
+                    upstream = %peer,
                     protocol,
                     seconds,
                     "the probe of an upstream at rest got no answer, so it rests again"
                 ),
             }
-            self.count_rest(telemetry::UPSTREAM_RESTS, socket, protocol);
+            self.count_rest(telemetry::UPSTREAM_RESTS, peer, protocol);
         } else if after.suspect() && !before.suspect() {
             tracing::info!(
                 route,
-                upstream = %socket,
+                upstream = %peer,
                 protocol,
                 "an upstream answered nothing three times in a row, so the server asks it a \
                  question of its own"
             );
-            self.count_rest(telemetry::UPSTREAM_SUSPECTS, socket, protocol);
+            self.count_rest(telemetry::UPSTREAM_SUSPECTS, peer, protocol);
         } else if before.level() > 0 && after.level() == 0 {
-            tracing::info!(route, upstream = %socket, protocol, "an upstream at rest answered again");
+            tracing::info!(route, upstream = %peer, protocol, "an upstream at rest answered again");
         }
         (before, after)
     }
 
-    /// One more of `metric` for the upstream at `socket`, under the route.
-    fn count_rest(&self, metric: &'static str, socket: SocketAddr, protocol: &'static str) {
+    /// One more of `metric` for the upstream at `peer`, under the route.
+    fn count_rest(&self, metric: &'static str, peer: &Destination, protocol: &'static str) {
         counter!(
             metric,
             "route" => self.route.to_string(),
-            "upstream" => socket.to_string(),
+            "upstream" => peer.to_string(),
             "protocol" => protocol,
         )
         .increment(1);
@@ -724,7 +726,7 @@ pub(crate) fn blend(average: u32, sample: u32, alpha: u64) -> u32 {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
 
     fn upstreams(count: u8) -> Vec<Upstream> {
         (0..count)
@@ -732,8 +734,12 @@ mod tests {
             .collect()
     }
 
-    fn address(n: u8) -> SocketAddr {
+    fn socket(n: u8) -> SocketAddr {
         SocketAddr::from((Ipv4Addr::new(192, 0, 2, n + 1), 53))
+    }
+
+    fn address(n: u8) -> Destination {
+        Destination::Address(socket(n))
     }
 
     /// The numbers in `05-latency-based-selection.md`, which the file states as
@@ -766,9 +772,9 @@ mod tests {
         let list = upstreams(3);
 
         assert_eq!(health.choose(&list), 0);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(1));
         assert_eq!(health.choose(&list), 1, "the next one nobody has tried");
-        health.record(1, 0, address(1), "udp", Duration::from_millis(1));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(1));
         assert_eq!(health.choose(&list), 2);
     }
 
@@ -779,8 +785,8 @@ mod tests {
     fn the_fastest_gets_most_and_the_others_get_some() {
         let list = upstreams(2);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
-        health.record(1, 0, address(1), "udp", Duration::from_millis(200));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(1));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(200));
 
         let mut chosen = [0usize; 2];
         for _ in 0..1_000 {
@@ -798,8 +804,8 @@ mod tests {
     fn one_choice_spends_one_turn() {
         let list = upstreams(2);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
-        health.record(1, 0, address(1), "udp", Duration::from_millis(200));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(1));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(200));
 
         // Ninety of the first hundred turns go to the fastest, so the
         // hundredth call is the first that does not.
@@ -815,9 +821,9 @@ mod tests {
     fn the_exploring_share_is_split_over_the_others() {
         let list = upstreams(3);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
-        health.record(1, 0, address(1), "udp", Duration::from_millis(200));
-        health.record(2, 0, address(2), "udp", Duration::from_millis(300));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(1));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(200));
+        health.record(2, 0, &address(2), "udp", Duration::from_millis(300));
 
         let mut chosen = [0usize; 3];
         for _ in 0..1_000 {
@@ -834,15 +840,15 @@ mod tests {
     /// behind a healthy primary, or the reverse.
     #[test]
     fn each_address_of_an_upstream_is_measured_on_its_own() {
-        let pair = vec![Upstream::udp([address(0), address(1)])];
+        let pair = vec![Upstream::udp([socket(0), socket(1)])];
         let health = UpstreamHealth::new(&pair);
 
-        health.record(0, 0, address(0), "udp", Duration::from_secs(2));
+        health.record(0, 0, &address(0), "udp", Duration::from_secs(2));
         assert_eq!(health.smoothed(0), Some(Duration::from_secs(2)));
 
         // The second address answers quickly, and the upstream is worth what
         // its best address is worth, because a retry moves to that one.
-        health.record(0, 1, address(1), "udp", Duration::from_millis(5));
+        health.record(0, 1, &address(1), "udp", Duration::from_millis(5));
         assert_eq!(health.smoothed(0), Some(Duration::from_millis(5)));
     }
 
@@ -875,8 +881,8 @@ mod tests {
         let slow = UpstreamHealth::new(&list).with_alpha(1);
         let fast = UpstreamHealth::new(&list).with_alpha(100);
         for health in [&slow, &fast] {
-            health.record(0, 0, address(0), "udp", Duration::from_millis(20));
-            health.record(0, 0, address(0), "udp", Duration::from_millis(200));
+            health.record(0, 0, &address(0), "udp", Duration::from_millis(20));
+            health.record(0, 0, &address(0), "udp", Duration::from_millis(200));
         }
 
         // Alpha 100 forgets everything but the last sample. Alpha 1 barely moves.
@@ -889,8 +895,8 @@ mod tests {
 
         // And the default sits between them, so neither above is the default.
         let plain = UpstreamHealth::new(&list);
-        plain.record(0, 0, address(0), "udp", Duration::from_millis(20));
-        plain.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        plain.record(0, 0, &address(0), "udp", Duration::from_millis(20));
+        plain.record(0, 0, &address(0), "udp", Duration::from_millis(200));
         let plain = plain.smoothed(0).expect("a sample was recorded");
         assert!(
             slow < plain && plain < Duration::from_millis(200),
@@ -905,16 +911,16 @@ mod tests {
         let list = upstreams(1);
 
         let zero = UpstreamHealth::new(&list).with_alpha(0);
-        zero.record(0, 0, address(0), "udp", Duration::from_millis(20));
-        zero.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        zero.record(0, 0, &address(0), "udp", Duration::from_millis(20));
+        zero.record(0, 0, &address(0), "udp", Duration::from_millis(200));
         assert!(
             zero.smoothed(0).expect("a sample") > Duration::from_millis(20),
             "alpha zero froze the average at its first sample"
         );
 
         let huge = UpstreamHealth::new(&list).with_alpha(9999);
-        huge.record(0, 0, address(0), "udp", Duration::from_millis(20));
-        huge.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        huge.record(0, 0, &address(0), "udp", Duration::from_millis(20));
+        huge.record(0, 0, &address(0), "udp", Duration::from_millis(200));
         assert_eq!(
             huge.smoothed(0),
             Some(Duration::from_millis(200)),
@@ -929,12 +935,12 @@ mod tests {
     fn one_block_of_exploring_reaches_every_loser() {
         let list = upstreams(4);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(1));
         for n in 1..4u8 {
             health.record(
                 usize::from(n),
                 0,
-                address(n),
+                &address(n),
                 "udp",
                 Duration::from_millis(100),
             );
@@ -958,12 +964,12 @@ mod tests {
     fn every_one_of_fifteen_losers_gets_a_turn() {
         let list = upstreams(16);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(1));
         for n in 1..16u8 {
             health.record(
                 usize::from(n),
                 0,
-                address(n),
+                &address(n),
                 "udp",
                 Duration::from_millis(100),
             );
@@ -983,9 +989,15 @@ mod tests {
     fn a_starved_upstream_that_turns_fast_wins_first_place() {
         let list = upstreams(16);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(50));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(50));
         for n in 1..16u8 {
-            health.record(usize::from(n), 0, address(n), "udp", Duration::from_secs(2));
+            health.record(
+                usize::from(n),
+                0,
+                &address(n),
+                "udp",
+                Duration::from_secs(2),
+            );
         }
         // Upstream 15 now answers in a millisecond, each time it is asked. It gets one turn in
         // every 150 choices, and about seventeen samples bring its average below the 50 of the
@@ -998,7 +1010,7 @@ mod tests {
                 _ => Duration::from_secs(2),
             };
             let n = u8::try_from(chosen).unwrap();
-            health.record(chosen, 0, address(n), "udp", rtt);
+            health.record(chosen, 0, &address(n), "udp", rtt);
         }
         assert_eq!(health.fastest(), Some(15));
     }
@@ -1010,8 +1022,8 @@ mod tests {
     fn a_timeout_counts_against_an_upstream() {
         let list = upstreams(2);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(20));
-        health.record(1, 0, address(1), "udp", Duration::from_secs(2));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(20));
+        health.record(1, 0, &address(1), "udp", Duration::from_secs(2));
 
         assert_eq!(health.fastest(), Some(0));
         assert!(health.smoothed(1).unwrap() > Duration::from_secs(1));
@@ -1024,13 +1036,13 @@ mod tests {
         let list = upstreams(2);
         let health = UpstreamHealth::new(&list);
         for _ in 0..20 {
-            health.record(0, 0, address(0), "udp", Duration::from_millis(10));
+            health.record(0, 0, &address(0), "udp", Duration::from_millis(10));
         }
-        health.record(1, 0, address(1), "udp", Duration::from_millis(50));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(50));
 
         // One 200 millisecond answer takes the fast one to 48 milliseconds,
         // which is still ahead of 50.
-        health.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(200));
         assert_eq!(health.fastest(), Some(0), "one slow answer lost its place");
     }
 
@@ -1041,13 +1053,13 @@ mod tests {
     fn a_recovered_upstream_takes_its_place_back() {
         let list = upstreams(2);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(20));
-        health.record(1, 0, address(1), "udp", Duration::from_secs(2));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(20));
+        health.record(1, 0, &address(1), "udp", Duration::from_secs(2));
         assert_eq!(health.fastest(), Some(0));
 
         let mut samples = 0;
         while health.fastest() != Some(1) {
-            health.record(1, 0, address(1), "udp", Duration::from_millis(1));
+            health.record(1, 0, &address(1), "udp", Duration::from_millis(1));
             samples += 1;
             assert!(samples < 100, "recovery took more than the policy allows");
         }
@@ -1068,7 +1080,7 @@ mod tests {
         let list = upstreams(1);
         let health = UpstreamHealth::new(&list);
         for _ in 0..3 {
-            health.heard(0, address(0), "udp", Heard::Silence(None), at(&health, 0));
+            health.heard(0, &address(0), "udp", Heard::Silence(None), at(&health, 0));
         }
         let now = at(&health, 60);
         let lease = Duration::from_secs(2);
@@ -1094,7 +1106,7 @@ mod tests {
             for _ in 0..3 {
                 health.heard(
                     upstream,
-                    address(0),
+                    &address(0),
                     "udp",
                     Heard::Silence(None),
                     at(&health, 0),
@@ -1115,7 +1127,7 @@ mod tests {
         );
         let (_, other) = health.heard(
             1,
-            address(1),
+            &address(1),
             "udp",
             Heard::Silence(Some(probe)),
             at(&health, 1),
@@ -1123,14 +1135,14 @@ mod tests {
         assert_eq!(other.level(), 0, "not this upstream's probe");
         let (_, own) = health.heard(
             0,
-            address(0),
+            &address(0),
             "udp",
             Heard::Silence(Some(probe)),
             at(&health, 1),
         );
         assert_eq!(own.level(), 1, "its own failed probe");
         assert!(health.resting(0, at(&health, 60)) && !health.resting(0, at(&health, 61)));
-        health.heard(0, address(0), "udp", Heard::Reply, at(&health, 62));
+        health.heard(0, &address(0), "udp", Heard::Reply, at(&health, 62));
         assert!(
             !health.suspect(0) && !health.resting(0, at(&health, 62)),
             "a reply ends it"
@@ -1146,7 +1158,7 @@ mod tests {
         for _ in 0..3 {
             health.heard(
                 upstream,
-                address(0),
+                &address(0),
                 "udp",
                 Heard::Silence(None),
                 at(health, seconds),
@@ -1161,7 +1173,7 @@ mod tests {
         assert!(probe.is_some(), "a suspect is due its probe");
         health.heard(
             upstream,
-            address(0),
+            &address(0),
             "udp",
             Heard::Silence(probe),
             at(health, seconds),
@@ -1180,7 +1192,7 @@ mod tests {
             health.record(
                 usize::from(n),
                 0,
-                address(n),
+                &address(n),
                 "udp",
                 Duration::from_millis(millis),
             );
@@ -1203,7 +1215,7 @@ mod tests {
             health.record(
                 usize::from(n),
                 0,
-                address(n),
+                &address(n),
                 "udp",
                 Duration::from_millis(millis),
             );
@@ -1339,7 +1351,7 @@ mod tests {
         rested(&health, 0, 0);
         let now = at(&health, 61);
         let seen = vec![health.rest(0)];
-        health.heard(0, address(0), "udp", Heard::Reply, now);
+        health.heard(0, &address(0), "udp", Heard::Reply, now);
         let order = health
             .order_seen(&list, now, LEASE, seen)
             .expect("an order");
@@ -1359,7 +1371,7 @@ mod tests {
         let lease = Duration::from_secs(2);
         metrics::with_local_recorder(&recorder, || {
             for _ in 0..8 {
-                health.heard(0, address(0), "udp", Heard::Silence(None), at(&health, 0));
+                health.heard(0, &address(0), "udp", Heard::Silence(None), at(&health, 0));
             }
             let mut now = 0;
             for _ in 0..5 {
@@ -1367,7 +1379,7 @@ mod tests {
                 assert!(probe.is_some(), "due at {now}");
                 health.heard(
                     0,
-                    address(0),
+                    &address(0),
                     "udp",
                     Heard::Silence(probe),
                     at(&health, now),
@@ -1397,7 +1409,7 @@ mod tests {
         let list = upstreams(1);
         let health = UpstreamHealth::new(&list);
         assert_eq!(health.choose(&list), 0);
-        health.record(0, 0, address(0), "udp", Duration::from_secs(5));
+        health.record(0, 0, &address(0), "udp", Duration::from_secs(5));
         assert_eq!(health.choose(&list), 0, "there is nowhere else to go");
     }
 
@@ -1410,8 +1422,8 @@ mod tests {
     fn each_choice_carries_the_branch_that_made_it() {
         let list = upstreams(3);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(30));
-        health.record(1, 0, address(1), "udp", Duration::from_millis(10));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(30));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(10));
         let both = [true, true, false];
         let choices: Vec<Choice> = (0..100).map(|_| health.choose_among(&both)).collect();
         let fastest = Choice {
@@ -1452,7 +1464,7 @@ mod tests {
             health.record(
                 usize::from(n),
                 0,
-                address(n),
+                &address(n),
                 "udp",
                 Duration::from_millis(millis),
             );
@@ -1506,7 +1518,7 @@ mod tests {
             health.record(
                 usize::from(n),
                 0,
-                address(n),
+                &address(n),
                 "udp",
                 Duration::from_millis(millis),
             );
@@ -1522,10 +1534,10 @@ mod tests {
 
         let list = upstreams(2);
         let health = UpstreamHealth::new(&list);
-        health.record(0, 0, address(0), "udp", Duration::from_millis(10));
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(10));
         let unknown = health.order(&list, at(&health, 1), None).unwrap();
         assert_eq!((unknown.upstreams[0], unknown.sampling), (1, true));
-        health.record(1, 0, address(1), "udp", Duration::from_millis(30));
+        health.record(1, 0, &address(1), "udp", Duration::from_millis(30));
         let known = health.order(&list, at(&health, 1), None).unwrap();
         assert_eq!((known.upstreams[0], known.sampling), (0, false));
     }
@@ -1617,10 +1629,10 @@ mod tests {
         for (resting, sampled, at_fastest, at_explore) in rows {
             for turn in [0u64, 89, 90, 99, 100] {
                 let health = UpstreamHealth::new(&list);
-                health.record(0, 0, address(0), "udp", Duration::from_millis(10));
-                health.record(1, 0, address(1), "udp", Duration::from_millis(20));
+                health.record(0, 0, &address(0), "udp", Duration::from_millis(10));
+                health.record(1, 0, &address(1), "udp", Duration::from_millis(20));
                 if sampled {
-                    health.record(2, 0, address(2), "udp", Duration::from_millis(30));
+                    health.record(2, 0, &address(2), "udp", Duration::from_millis(30));
                 }
                 for upstream in &resting {
                     rested(&health, *upstream, 0);
@@ -1642,5 +1654,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each peer is a series of its own in each metric: two names at one port, one name at
+    /// another port, and an IPv6 address, which keeps the label of today, the `Display` of its
+    /// socket address. Breaks: label with the host alone, and the two ports of `a.invalid` are
+    /// one series; label with the port alone, and `a.invalid` and `b.invalid` are one.
+    #[test]
+    fn each_named_peer_is_a_series_of_its_own() {
+        let list = upstreams(4);
+        let health = UpstreamHealth::new(&list).with_route("home.lan.");
+        let v6 = Destination::Address("[2001:db8::1]:853".parse().unwrap());
+        let peers = [
+            crate::upstream::named("a.invalid", 853),
+            crate::upstream::named("b.invalid", 853),
+            crate::upstream::named("a.invalid", 443),
+            v6,
+        ];
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            for (n, peer) in peers.iter().enumerate() {
+                for _ in 0..=n {
+                    health.record(n, 0, peer, "tls", Duration::from_millis(10));
+                }
+                for _ in 0..3 {
+                    health.heard(n, peer, "tls", Heard::Silence(None), at(&health, 0));
+                }
+            }
+        });
+        let rendered = handle.render();
+        let mut series: Vec<&str> = rendered
+            .lines()
+            .filter(|line| {
+                line.starts_with("dns_upstream_chosen_total")
+                    || line.starts_with("dns_upstream_suspects_total")
+                    || line.starts_with("dns_upstream_duration_seconds_count")
+            })
+            .collect();
+        series.sort_unstable();
+        let mut expected = Vec::new();
+        for (count, upstream) in [
+            (1, "a.invalid:853"),
+            (2, "b.invalid:853"),
+            (3, "a.invalid:443"),
+            (4, "[2001:db8::1]:853"),
+        ] {
+            expected.push(format!(
+                "dns_upstream_chosen_total{{upstream=\"{upstream}\",protocol=\"tls\"}} {count}"
+            ));
+            expected.push(format!(
+                "dns_upstream_duration_seconds_count{{upstream=\"{upstream}\",protocol=\"tls\"}} {count}"
+            ));
+            expected.push(format!(
+                "dns_upstream_suspects_total{{route=\"home.lan.\",upstream=\"{upstream}\",protocol=\"tls\"}} 1"
+            ));
+        }
+        expected.sort_unstable();
+        assert_eq!(series, expected);
     }
 }

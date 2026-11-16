@@ -10,7 +10,8 @@ use state::telemetry::MAX_PATH_TEXT;
 /// The text fits [`MAX_PATH_TEXT`]. Steps are dropped from the end until the
 /// whole object fits, and counted in `left_out` with those that the path left out already. A step
 /// is never cut, so the text always parses. One step always fits: two names of at most about 1.3
-/// kilobytes each once escaped, and fields of a fixed size.
+/// kilobytes each once escaped, a server of at most 259 bytes, which is an address or the name and
+/// port of an upstream that a proxy reaches by its name, and fields of a fixed size.
 ///
 /// `None` for a path with no step and nothing left out, which is a resolution that asked nobody.
 pub(crate) fn path_json(path: &resolver::Path) -> Option<String> {
@@ -77,6 +78,7 @@ mod tests {
     use dns_proto::{Name, Rcode, RecordType};
     use resolver::UpstreamProtocol;
     use resolver::path::{Outcome, Path, Purpose, Step};
+    use tadoru_core::Destination;
 
     use super::*;
 
@@ -89,7 +91,10 @@ mod tests {
     /// A step of the walk to `192.0.2.1` for `name` in `zone`.
     fn step(zone: &str, name: &str) -> Step {
         Step {
-            server: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 53),
+            server: Destination::Address(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+                53,
+            )),
             protocol: UpstreamProtocol::Udp,
             zone: Some(Name::from_text(zone).unwrap()),
             name: Name::from_text(name).unwrap(),
@@ -267,10 +272,45 @@ mod tests {
             }
         }
 
+        /// A host name of letters, of up to 253 octets in labels of up to 63, as the name of an
+        /// upstream that a proxy reaches by its name.
+        fn host(&mut self) -> tadoru_core::HostName {
+            let mut text = String::new();
+            loop {
+                let size = usize::try_from(self.below(63)).unwrap() + 1;
+                let label: String = (0..size)
+                    .map(|_| char::from(b'a' + u8::try_from(self.below(26)).unwrap()))
+                    .collect();
+                let longer = match text.is_empty() {
+                    true => label,
+                    false => format!("{text}.{label}"),
+                };
+                if longer.len() > 253 || (!text.is_empty() && self.below(4) == 0) {
+                    break;
+                }
+                text = longer;
+            }
+            match tadoru_core::PeerName::parse(&text) {
+                Some(tadoru_core::PeerName::Host(host)) => host,
+                _ => panic!("{text} is no host name"),
+            }
+        }
+
         fn step(&mut self) -> Step {
-            let server = match self.below(2) {
-                0 => IpAddr::V4(Ipv4Addr::from(u32::try_from(self.below(1 << 32)).unwrap())),
-                _ => IpAddr::V6(Ipv6Addr::from(u128::from(self.next()) << 64)),
+            let port = u16::try_from(self.below(65_536)).unwrap();
+            let server = match self.below(3) {
+                0 => Destination::Address(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::from(u32::try_from(self.below(1 << 32)).unwrap())),
+                    port,
+                )),
+                1 => Destination::Address(SocketAddr::new(
+                    IpAddr::V6(Ipv6Addr::from(u128::from(self.next()) << 64)),
+                    port,
+                )),
+                _ => Destination::Name {
+                    host: self.host(),
+                    port,
+                },
             };
             let protocols = UpstreamProtocol::ALL;
             let outcomes = [
@@ -294,7 +334,7 @@ mod tests {
                 usize::try_from(random.below(u64::try_from(count).unwrap())).unwrap()
             };
             Step {
-                server: SocketAddr::new(server, u16::try_from(self.below(65_536)).unwrap()),
+                server,
                 protocol: protocols[pick(self, protocols.len())],
                 zone: (self.below(2) == 0).then(|| self.name()),
                 name: self.name(),
@@ -310,7 +350,8 @@ mod tests {
         }
     }
 
-    /// Random paths of 0 to 80 steps with long escaped names: the text never passes the bound and
+    /// Random paths of 0 to 80 steps with long escaped names, and servers that are an address or
+    /// the name of an upstream that a proxy reaches by its name, of up to 253 octets: the text never passes the bound and
     /// always parses, its steps are the first steps of the path, as each one writes alone,
     /// `left_out` is that of the path and the steps dropped, and one step more would not fit.
     /// Breaks: leave the commas out of the length, and a text passes the bound. Drop one step too

@@ -7,7 +7,6 @@
 //! `docs/05-recursive-resolver/04-case-randomization.md`.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -15,6 +14,7 @@ use dns_proto::{
     Header, MailName, Message, MessageKind, Name, Opcode, ProtoError, Question, RData, Record,
 };
 use rand::Rng;
+use tadoru_core::Destination;
 
 /// The same name with the case of every letter chosen at random.
 ///
@@ -248,7 +248,7 @@ const MOST_ADDRESSES: usize = 4096;
 /// once, hands it to the forwarding client and to the walk's, and keeps it across a reload.
 #[derive(Debug, Default)]
 pub struct CaseMarks {
-    held: Mutex<HashMap<SocketAddr, Mark>>,
+    held: Mutex<HashMap<Destination, Mark>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,16 +261,16 @@ struct Mark {
 
 impl CaseMarks {
     /// Whether the case is randomised for a query to `address` now.
-    pub(crate) fn randomises(&self, address: SocketAddr, now: Instant) -> bool {
+    pub(crate) fn randomises(&self, address: &Destination, now: Instant) -> bool {
         let held = self.lock();
         !held
-            .get(&address)
+            .get(address)
             .and_then(|mark| mark.marked_until)
             .is_some_and(|until| until > now)
     }
 
     /// A mismatch over UDP: one strike, and the third inside an hour marks the server.
-    pub(crate) fn strike(&self, address: SocketAddr, now: Instant) {
+    pub(crate) fn strike(&self, address: &Destination, now: Instant) {
         let mut held = self.lock();
         let mark = self.entry(&mut held, address, now);
         if now.saturating_duration_since(mark.window) >= MARK_LIFE {
@@ -284,18 +284,18 @@ impl CaseMarks {
     }
 
     /// A mismatch over TCP, which is proof: the server is marked at once.
-    pub(crate) fn mark(&self, address: SocketAddr, now: Instant) {
+    pub(crate) fn mark(&self, address: &Destination, now: Instant) {
         let mut held = self.lock();
         self.entry(&mut held, address, now).marked_until = Some(now + MARK_LIFE);
     }
 
     fn entry<'m>(
         &self,
-        held: &'m mut HashMap<SocketAddr, Mark>,
-        address: SocketAddr,
+        held: &'m mut HashMap<Destination, Mark>,
+        address: &Destination,
         now: Instant,
     ) -> &'m mut Mark {
-        if held.len() >= MOST_ADDRESSES && !held.contains_key(&address) {
+        if held.len() >= MOST_ADDRESSES && !held.contains_key(address) {
             // What died goes first, and where nothing did, one entry goes to make room. A table
             // full of live marks is an attack on this table, and forgetting one mark costs one
             // query an hour against a server that does not copy the case.
@@ -304,19 +304,19 @@ impl CaseMarks {
                     || now.saturating_duration_since(mark.window) < MARK_LIFE
             });
             if held.len() >= MOST_ADDRESSES
-                && let Some(any) = held.keys().next().copied()
+                && let Some(any) = held.keys().next().cloned()
             {
                 held.remove(&any);
             }
         }
-        held.entry(address).or_insert(Mark {
+        held.entry(address.clone()).or_insert(Mark {
             window: now,
             strikes: 0,
             marked_until: None,
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SocketAddr, Mark>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Destination, Mark>> {
         match self.held.lock() {
             Ok(held) => held,
             Err(poisoned) => poisoned.into_inner(),
@@ -377,8 +377,9 @@ mod tests {
         assert!(varied);
     }
 
+    use crate::upstream::named;
     use dns_proto::{Class, Opcode as Op, RecordType, Ttl};
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
 
     fn question(text: &str) -> Question<'static> {
         Question {
@@ -594,8 +595,8 @@ mod tests {
         ));
     }
 
-    fn address(last: u8) -> SocketAddr {
-        SocketAddr::from((Ipv4Addr::new(192, 0, 2, last), 53))
+    fn address(last: u8) -> Destination {
+        Destination::Address(SocketAddr::from((Ipv4Addr::new(192, 0, 2, last), 53)))
     }
 
     /// One mismatch over UDP marks nothing. Three inside an hour do, and the mark lasts an hour.
@@ -603,16 +604,16 @@ mod tests {
     fn three_strikes_inside_an_hour_mark_a_server() {
         let marks = CaseMarks::default();
         let now = Instant::now();
-        marks.strike(address(1), now);
+        marks.strike(&address(1), now);
         assert!(
-            marks.randomises(address(1), now),
+            marks.randomises(&address(1), now),
             "one strike marks nothing"
         );
-        marks.strike(address(1), now + Duration::from_secs(60));
-        marks.strike(address(1), now + Duration::from_secs(120));
-        assert!(!marks.randomises(address(1), now + Duration::from_secs(121)));
+        marks.strike(&address(1), now + Duration::from_secs(60));
+        marks.strike(&address(1), now + Duration::from_secs(120));
+        assert!(!marks.randomises(&address(1), now + Duration::from_secs(121)));
         assert!(
-            marks.randomises(address(1), now + Duration::from_secs(3721)),
+            marks.randomises(&address(1), now + Duration::from_secs(3721)),
             "it expires"
         );
     }
@@ -623,9 +624,9 @@ mod tests {
         let marks = CaseMarks::default();
         let now = Instant::now();
         for hour in 0..3 {
-            marks.strike(address(1), now + Duration::from_secs(3601 * hour));
+            marks.strike(&address(1), now + Duration::from_secs(3601 * hour));
         }
-        assert!(marks.randomises(address(1), now + Duration::from_secs(7203)));
+        assert!(marks.randomises(&address(1), now + Duration::from_secs(7203)));
     }
 
     /// A mismatch over TCP is proof, and it marks the server at once.
@@ -633,10 +634,10 @@ mod tests {
     fn a_mismatch_over_tcp_marks_at_once() {
         let marks = CaseMarks::default();
         let now = Instant::now();
-        marks.mark(address(2), now);
-        assert!(!marks.randomises(address(2), now));
+        marks.mark(&address(2), now);
+        assert!(!marks.randomises(&address(2), now));
         assert!(
-            marks.randomises(address(3), now),
+            marks.randomises(&address(3), now),
             "another server is not marked"
         );
     }
@@ -663,5 +664,32 @@ mod tests {
             read_reply(&mut bytes, 7, &asked, &outbound, true),
             Read::Unparsable(_)
         ));
+    }
+
+    /// Two names at one port, and one name at two ports, are three peers: a mark of one and the
+    /// strikes of another move only their own. Breaks: key by the host alone, and `a.invalid:443`
+    /// reads the mark; key by the port alone, and `b.invalid:853` does.
+    #[test]
+    fn each_named_peer_has_marks_of_its_own() {
+        let marks = CaseMarks::default();
+        let now = Instant::now();
+        let (a, b, a_other) = (
+            named("a.invalid", 853),
+            named("b.invalid", 853),
+            named("a.invalid", 443),
+        );
+        marks.mark(&a, now);
+        assert!(!marks.randomises(&a, now));
+        assert!(marks.randomises(&b, now), "another name");
+        assert!(marks.randomises(&a_other, now), "another port");
+        for second in 0..3 {
+            marks.strike(&a_other, now + Duration::from_secs(second));
+        }
+        assert!(!marks.randomises(&a_other, now + Duration::from_secs(3)));
+        assert!(
+            marks.randomises(&b, now + Duration::from_secs(3)),
+            "three strikes of another"
+        );
+        assert!(marks.randomises(&address(1), now), "an address");
     }
 }

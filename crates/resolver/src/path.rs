@@ -12,10 +12,10 @@
 //! See `docs/10-web-console/06-query-log.md`, "The path of an answer".
 
 use std::borrow::Cow;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use dns_proto::{Name, Rcode, RecordType};
+use tadoru_core::Destination;
 
 use crate::upstream::UpstreamProtocol;
 
@@ -47,7 +47,10 @@ pub struct Path {
 /// Not one packet: a second send inside one exchange shows as `queries` of 2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
-    pub server: SocketAddr,
+    /// The server: its address and port, the form of the query log, or the name and port of an
+    /// upstream that a proxy reaches by its name (`11-console-parity/08-outbound-proxy.md`). The
+    /// address is the one the upstream was built with, never a canonical form of it.
+    pub server: Destination,
     pub protocol: UpstreamProtocol,
     /// The zone that the walk asked. `None` in the forwarding mode.
     pub zone: Option<Name<'static>>,
@@ -283,15 +286,29 @@ impl Path {
 }
 
 #[cfg(test)]
+impl Step {
+    /// The address of the server, for a test whose servers all have one.
+    pub(crate) fn socket(&self) -> std::net::SocketAddr {
+        match &self.server {
+            Destination::Address(socket) => *socket,
+            Destination::Name { .. } => panic!("a step to {} has no address", self.server),
+        }
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     /// A step to the server at `192.0.2.<last>`, so a test tells steps apart by their address.
     fn step(last: u8, outcome: Outcome, purpose: Purpose) -> Step {
         Step {
-            server: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)), 53),
+            server: Destination::Address(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)),
+                53,
+            )),
             protocol: UpstreamProtocol::Udp,
             zone: None,
             name: Name::from_text("example.com.").unwrap(),
@@ -359,7 +376,7 @@ mod tests {
     fn kept(path: &Path) -> Vec<(u8, Purpose)> {
         path.steps()
             .iter()
-            .map(|step| match step.server.ip() {
+            .map(|step| match step.socket().ip() {
                 IpAddr::V4(address) => (address.octets()[3], step.purpose),
                 IpAddr::V6(_) => unreachable!("the tests use IPv4"),
             })
@@ -572,13 +589,13 @@ mod tests {
         path.record(|| step(4, Outcome::Answer, Purpose::Chain));
         path.record(|| step(5, Outcome::Answer, Purpose::Probe));
         path.record(|| step(6, Outcome::Unusable, Purpose::Answer));
-        let answered = path.answered().map(|step| step.server.ip());
+        let answered = path.answered().map(|step| step.socket().ip());
         assert_eq!(answered, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2))));
 
         let mut failed = Path::new();
         failed.record(|| step(1, Outcome::Code(Rcode::SERVFAIL), Purpose::Answer));
         failed.record(|| step(2, Outcome::Timeout, Purpose::Answer));
-        let answered = failed.answered().map(|step| step.server.ip());
+        let answered = failed.answered().map(|step| step.socket().ip());
         assert_eq!(answered, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))));
 
         let mut silent = Path::new();

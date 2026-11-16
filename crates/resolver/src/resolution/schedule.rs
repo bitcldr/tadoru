@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use dns_proto::Message;
 use metrics::counter;
+use tadoru_core::Destination;
 use tokio::time::Instant;
 
 use super::{
@@ -560,13 +561,14 @@ impl<'a> Schedule<'a> {
             ..
         } = attempt;
         let protocol = rotated.protocol();
+        let peer = Destination::Address(target);
         let timeout = resolution.client.timeout();
         // The step of this attempt, at the address and over the transport it went to. A failure
         // that every upstream caused has its steps too.
         record(
             path,
             &exchange,
-            (target, protocol),
+            (peer.clone(), protocol),
             &self.request.question,
             started.elapsed(),
             Purpose::Answer,
@@ -596,9 +598,9 @@ impl<'a> Schedule<'a> {
             // twenty. The explore share is what gives it another chance, and the
             // ordinary share is what it has to earn back. Found by review.
             Ok(reply) if is_failure_code(reply.rcode()) => {
-                health.record_unanswered(chosen, address, target, protocol.label(), timeout);
+                health.record_unanswered(chosen, address, &peer, protocol.label(), timeout);
             }
-            Ok(_) => health.record(chosen, address, target, protocol.label(), started.elapsed()),
+            Ok(_) => health.record(chosen, address, &peer, protocol.label(), started.elapsed()),
             // At the timeout value and not at what the clock says. An
             // attempt gets the smaller of its own timeout and what is left
             // of the deadline, so a late attempt gives up early, and
@@ -623,7 +625,7 @@ impl<'a> Schedule<'a> {
                 | UpstreamError::Protocol { .. }
                 | UpstreamError::Http { .. }
                 | UpstreamError::Unwalkable { .. },
-            ) => health.record_unanswered(chosen, address, target, protocol.label(), timeout),
+            ) => health.record_unanswered(chosen, address, &peer, protocol.label(), timeout),
             // A socket error after a query left is the network saying the server is not there,
             // such as an ICMP port unreachable on the connected datagram socket (RFC 9520
             // section 2.3). It sinks the upstream as a timeout does. Without it, a router whose
@@ -631,7 +633,7 @@ impl<'a> Schedule<'a> {
             // resolution. A socket error before anything left, such as a bind that failed, is
             // this machine's own and records nothing. Found by review of the plan.
             Err(UpstreamError::Socket { .. }) if exchange.used.total() > 0 => {
-                health.record_unanswered(chosen, address, target, protocol.label(), timeout);
+                health.record_unanswered(chosen, address, &peer, protocol.label(), timeout);
             }
             // Everything else says nothing about how fast this upstream is.
             Err(_) => {}
@@ -639,7 +641,7 @@ impl<'a> Schedule<'a> {
 
         // What the attempt says about whether the upstream is there, for its rest.
         if let Some(heard) = heard_from(&exchange, full) {
-            health.heard(chosen, target, protocol.label(), heard, Instant::now());
+            health.heard(chosen, &peer, protocol.label(), heard, Instant::now());
         }
 
         match exchange.reply {
@@ -751,7 +753,8 @@ impl<'a> Schedule<'a> {
         drop(exchange);
         let label = attempt.rotated.protocol().label();
         counter!(UPSTREAM_QUERIES, "protocol" => label).increment(1);
-        self.health.count(attempt.target, label);
+        self.health
+            .count(&Destination::Address(attempt.target), label);
         let used = attempt.sends.left();
         self.charge(attempt.target, attempt.allowance.after(used));
         if used.total() == 0 {
@@ -759,7 +762,7 @@ impl<'a> Schedule<'a> {
         }
         let question = &self.request.question;
         path.record(|| Step {
-            server: attempt.target,
+            server: Destination::Address(attempt.target),
             protocol: carried_by(attempt.rotated.protocol(), used),
             zone: None,
             name: question.name.clone().into_owned(),
@@ -1110,7 +1113,7 @@ mod tests {
             let steps: Vec<_> = path
                 .steps()
                 .iter()
-                .map(|step| (step.server, step.protocol, step.outcome, step.queries))
+                .map(|step| (step.socket(), step.protocol, step.outcome, step.queries))
                 .collect();
             match sent {
                 true => {
@@ -1184,7 +1187,7 @@ mod tests {
         let steps: Vec<_> = path
             .steps()
             .iter()
-            .map(|step| (step.server, step.protocol, step.outcome, step.queries))
+            .map(|step| (step.socket(), step.protocol, step.outcome, step.queries))
             .collect();
         assert_eq!(steps, [(at, UpstreamProtocol::Tls, Outcome::Lost, 1)]);
     }

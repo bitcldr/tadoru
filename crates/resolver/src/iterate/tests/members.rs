@@ -1726,7 +1726,7 @@ async fn a_silent_member_with_no_sample_is_measured_and_does_not_lead_again() {
                 .as_ref()
                 .is_some_and(|zone| *zone == name("example.com"))
         })
-        .map(|step| step.server);
+        .map(|step| step.socket());
     assert_eq!(lead, Some(four.socket));
 }
 
@@ -2434,7 +2434,7 @@ async fn the_steps_of_a_group_go_in_member_order() {
                 .as_ref()
                 .is_some_and(|zone| *zone == name("example.com"))
         })
-        .map(|step| (step.server, step.outcome))
+        .map(|step| (step.socket(), step.outcome))
         .collect();
     assert_eq!(
         zone,
@@ -2444,7 +2444,10 @@ async fn the_steps_of_a_group_go_in_member_order() {
             (third.socket, Outcome::Lost),
         ]
     );
-    assert_eq!(path.answered().map(|step| step.server), Some(second.socket));
+    assert_eq!(
+        path.answered().map(|step| step.socket()),
+        Some(second.socket)
+    );
 }
 
 /// A drop of the walk while a group of three waits gives back each socket at once, and no server

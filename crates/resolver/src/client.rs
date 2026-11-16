@@ -15,6 +15,7 @@ use dns_proto::{
     Class, Edns, MAX_MESSAGE_LEN, Message, Name, Padding, Question, Rcode, Record, RecordType,
 };
 use metrics::counter;
+use tadoru_core::Destination;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
@@ -815,10 +816,13 @@ impl UpstreamClient {
     ) -> Sending {
         let plain = sending.edns
             && !self.edns_required(request, protocol)
-            && self
-                .edns_marks
-                .as_ref()
-                .is_some_and(|marks| marks.refuses(target, protocol, std::time::Instant::now()));
+            && self.edns_marks.as_ref().is_some_and(|marks| {
+                marks.refuses(
+                    &Destination::Address(target),
+                    protocol,
+                    std::time::Instant::now(),
+                )
+            });
         match plain {
             true => Sending {
                 edns: false,
@@ -1210,10 +1214,9 @@ impl UpstreamClient {
         // An encrypted query carries the name in the case the caller wrote. The certificate
         // proved the peer, so the case adds nothing, and a mismatch would lead to plain TCP.
         let randomise = !protocol.is_encrypted()
-            && self
-                .case
-                .as_ref()
-                .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
+            && self.case.as_ref().is_some_and(|marks| {
+                marks.randomises(&Destination::Address(target), std::time::Instant::now())
+            });
         let Attempted {
             exchange: spent,
             carried,
@@ -1334,7 +1337,11 @@ impl UpstreamClient {
             // a mark needs. A plain query that failed too says the server dislikes the question.
             if let (Some(marks), Ok(reply)) = (&self.edns_marks, &retry.reply)
                 && !crate::is_failure_code(reply.rcode())
-                && marks.mark(target, refused_over, std::time::Instant::now())
+                && marks.mark(
+                    &Destination::Address(target),
+                    refused_over,
+                    std::time::Instant::now(),
+                )
             {
                 counter!(EDNS_MARKS, "protocol" => refused_over.label()).increment(1);
                 tracing::info!(
@@ -1410,7 +1417,7 @@ impl UpstreamClient {
              middlebox that rewrites it"
         );
         if stream {
-            marks.mark(target, std::time::Instant::now());
+            marks.mark(&Destination::Address(target), std::time::Instant::now());
         }
     }
 
@@ -1434,7 +1441,8 @@ impl UpstreamClient {
     ) -> Exchange {
         let target = address.socket();
         // A server marked already is asked in the caller's case at once.
-        let mut proven = proven || !marks.randomises(target, std::time::Instant::now());
+        let mut proven =
+            proven || !marks.randomises(&Destination::Address(target), std::time::Instant::now());
         let mut spent = Exchange::new(
             0,
             Err(UpstreamError::CaseMismatch {
@@ -1468,7 +1476,7 @@ impl UpstreamClient {
                     proven = true;
                 }
                 Ok(_) => {}
-                Err(_) => marks.strike(target, std::time::Instant::now()),
+                Err(_) => marks.strike(&Destination::Address(target), std::time::Instant::now()),
             }
             spent.reply = stream_try.reply;
         }
@@ -2457,8 +2465,18 @@ mod tests {
         let walking = UpstreamClient::new().with_case_marks(std::sync::Arc::clone(&marks));
         let server = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 53));
         let now = std::time::Instant::now();
-        forwarding.case.as_ref().unwrap().mark(server, now);
-        assert!(!walking.case.as_ref().unwrap().randomises(server, now));
+        forwarding
+            .case
+            .as_ref()
+            .unwrap()
+            .mark(&Destination::Address(server), now);
+        assert!(
+            !walking
+                .case
+                .as_ref()
+                .unwrap()
+                .randomises(&Destination::Address(server), now)
+        );
     }
     use dns_proto::{Class, Name, Opcode, RData, Rcode, Record, RecordType, Ttl};
     use std::sync::Arc;
@@ -3636,7 +3654,7 @@ mod tests {
         }
         assert_eq!(*seen.lock().unwrap(), [true, false, false]);
         assert!(marks.refuses(
-            upstream.address,
+            &Destination::Address(upstream.address),
             UpstreamProtocol::Udp,
             std::time::Instant::now()
         ));
@@ -3662,7 +3680,7 @@ mod tests {
         let (upstream, seen) = refusing_opt(Rcode::NOERROR).await;
         let marks = Arc::new(EdnsMarks::default());
         marks.mark(
-            upstream.address,
+            &Destination::Address(upstream.address),
             UpstreamProtocol::Udp,
             std::time::Instant::now(),
         );
@@ -3718,7 +3736,11 @@ mod tests {
             .expect_err("a refusal of EDNS is a failed attempt here");
         assert_eq!(refused.label(), "edns_refused");
         let now = std::time::Instant::now;
-        assert!(!marks.refuses(answering.address, UpstreamProtocol::Udp, now()));
+        assert!(!marks.refuses(
+            &Destination::Address(answering.address),
+            UpstreamProtocol::Udp,
+            now()
+        ));
 
         let (failing, seen) = refusing_opt(Rcode::FORMERR).await;
         let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
@@ -3726,7 +3748,11 @@ mod tests {
             .resolve(&Request::new(question()), &failing.upstream())
             .await;
         assert_eq!(*seen.lock().unwrap(), [true, false]);
-        assert!(!marks.refuses(failing.address, UpstreamProtocol::Udp, now()));
+        assert!(!marks.refuses(
+            &Destination::Address(failing.address),
+            UpstreamProtocol::Udp,
+            now()
+        ));
     }
 
     /// A query that a mark sent without the OPT record refused nothing of it, so its FORMERR gets
@@ -3737,7 +3763,7 @@ mod tests {
         let (failing, seen) = refusing_opt(Rcode::FORMERR).await;
         let marks = Arc::new(EdnsMarks::default());
         marks.mark(
-            failing.address,
+            &Destination::Address(failing.address),
             UpstreamProtocol::Udp,
             std::time::Instant::now(),
         );
@@ -3824,7 +3850,7 @@ mod tests {
                 .expect("the second answers without the record");
             assert!(
                 marks.refuses(
-                    upstream.address,
+                    &Destination::Address(upstream.address),
                     UpstreamProtocol::Udp,
                     std::time::Instant::now()
                 ),
@@ -3911,8 +3937,8 @@ mod tests {
         assert_eq!(*over_udp.lock().unwrap(), [true, false, true], "datagrams");
         assert_eq!(*over_tcp.lock().unwrap(), [true, false, false], "streams");
         let now = std::time::Instant::now();
-        assert!(marks.refuses(shared, UpstreamProtocol::Tcp, now));
-        assert!(!marks.refuses(shared, UpstreamProtocol::Udp, now));
+        assert!(marks.refuses(&Destination::Address(shared), UpstreamProtocol::Tcp, now));
+        assert!(!marks.refuses(&Destination::Address(shared), UpstreamProtocol::Udp, now));
     }
 
     /// A mark of the datagram leaves the stream after it its record: the datagram goes without
@@ -3958,7 +3984,11 @@ mod tests {
         });
 
         let marks = Arc::new(EdnsMarks::default());
-        marks.mark(shared, UpstreamProtocol::Udp, std::time::Instant::now());
+        marks.mark(
+            &Destination::Address(shared),
+            UpstreamProtocol::Udp,
+            std::time::Instant::now(),
+        );
         UpstreamClient::new()
             .with_edns_marks(marks)
             .resolve(&Request::new(question()), &Upstream::udp([shared]))

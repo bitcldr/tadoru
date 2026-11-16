@@ -877,10 +877,18 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - a directory host of the bypass list, and a certificate URL on another host: the certificate
         goes through the proxy
       - a proxy that is down makes the order wait, with no direct request [about 300]
-- [ ] 10. `resolver`: `Peer`, and each site of the table "A peer with a name", with its key. No
-      named upstream exists yet. `manual/query-log.md` and `manual/observability.md`. Tests: two
-      `Peer::Named` upstreams have their own EDNS marks, case marks, health counts and labels, and a
-      `Peer::Socket` keeps every key of today. [about 400]
+- [ ] 10. `resolver`: the peer of an upstream, `tadoru_core::Destination` (decision 675), at
+      each site of the table "A peer with a name", with its key. No named upstream exists yet. The
+      words for an operator wait for task 15 (decision 675). Tests: two named peers have their own
+      EDNS marks, case marks, pool keys, allowances, health counts and labels. A name fails closed
+      before anything is taken, and an address keeps every key of today. Three commits (decision
+      623):
+  - [x] 10a. The steps of a path, the EDNS marks, the case marks and the labels of the health take
+        the peer, with every caller and every test of `Step.server`, those of `pipeline` included.
+  - [ ] 10b. The 19 variants of `UpstreamError` with an address hold the peer, with the same
+        text, and `UpstreamError::Unrouted` joins them. Each caller passes the address of today.
+  - [ ] 10c. `UpstreamAddress`, the key of a pool and the keys of one resolution hold the peer.
+        `UpstreamError::Unrouted` fails a name before anything is taken.
 - [ ] 11. `resolver`: the route and the generation in the key of a pool. The connections of DoT, DoH
       and `tcp://` through `outbound`, with the bound socket of today and its permit. The connect
       limit of 30 seconds of a proxied connection, and a plain forwarder over TCP alone through a
