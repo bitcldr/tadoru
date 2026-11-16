@@ -498,10 +498,8 @@ mod ledger_prune;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
 mod lists;
-// The pass of the watcher that calls the rest comes with task 10d5 of
-// `11-console-parity/02-allow-and-block-lists.md`.
-#[allow(dead_code)]
 mod owed_lists;
+pub(crate) use owed_lists::{OwedLists, lists_of};
 mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
@@ -4297,6 +4295,11 @@ fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
         | Payload::RecordExpiry { .. }
         | Payload::Rollback { .. } => {}
     }
+}
+
+/// [`touched_paths`] into a list, for the watcher.
+pub(crate) fn touched_paths_of(payload: &Payload, paths: &mut Vec<PathBuf>) {
+    touched_paths(payload, paths);
 }
 
 /// Refuse a payload that names a file under a name that the walk of the config root skips

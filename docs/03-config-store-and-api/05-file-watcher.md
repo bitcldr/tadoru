@@ -299,7 +299,14 @@ it, and overwriting their file with the running version takes away what they
 were editing.
 That holds in a pass of several commands too: the projection after one command leaves each file
 of the other commands of the pass, refused ones included (task 10c of
-`11-console-parity/02-allow-and-block-lists.md`).
+`11-console-parity/02-allow-and-block-lists.md`). A list that is not text and whose source an
+earlier command of the pass takes away is written to `pending-lists.toml` before the first command,
+so the walk of the next start takes it as named while its file holds those bytes. It leaves the
+record once its command has an outcome, or once a walk finds it gone, changed or running. The
+record names the revision that ran when it was written, and a command that is no part of a pass,
+activated after that revision, spends it, as its row in the ledger says, also where recovery
+finished that command. A record that does not read, or of another history, holds every pass until
+`tadoru config recover-pending` sets it aside (task 10d).
 
 A refused **deletion** leaves the config root without a file that is still
 running, and there is no text to keep. It is put back from the running

@@ -269,6 +269,14 @@ It is also the way out of a damaged generation, which
 `pending-lists.toml.set-aside-<time>`, in UTC, and changes nothing else. Run it with the server
 stopped, then start the server.
 
+It is the way out of a record that does not read. A save of a list that is not text, with a change
+of `blocking.toml` that takes its source away, is applied as two changes. The server records the
+list in `pending-lists.toml` before the first, so a stop between the two does not lose it. Where
+that record is damaged, larger than 4 MiB, or of another history, the server applies no edit of a
+file and says so. After `recover-pending`, the list is a file that no source names: it enters once
+a path source names it, and the next change writes the running list over it and keeps its bytes in
+`overwritten/`.
+
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
 puts back. It counts from the serial witness, `serials.sqlite`: the last serial that the name of
 the zone, its apex, served under any zone id, and each serial that the apex serves now, under any

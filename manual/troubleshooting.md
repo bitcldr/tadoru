@@ -5173,6 +5173,43 @@ A copy is made with a hard link and two flushes of directories, so the filesyste
 root has to keep hard links and flush durably. A volatile overlay of a container does not: the
 image keeps the state root in the `/data` volume, which does.
 
+## Edits of files that wait for a record of owed lists
+
+A save of a list that is not text, with a change of `blocking.toml` that takes its source away, is
+applied as two changes, `blocking.toml` first. Before the first, the server records the list in
+`pending-lists.toml` in the state root, so a stop between the two does not lose it: the next start
+takes the list with no source. A change that you make with the command line before that start, such as
+`tadoru config apply`, writes the configuration over the list and keeps its bytes in
+`overwritten/`, and the record owes the list no more. Where that record does not read, the log says, at each pass:
+
+```
+the record of the lists that a pass of the watcher owes, pending-lists.toml, does not read: it is not a record of this form. No edit of a file is applied until it is set aside: stop the server and run `tadoru config recover-pending`
+```
+
+The server keeps serving the running configuration and applies no edit of a file, so nothing writes
+over a list that the record owed. A change of the API still applies, and leaves every file that the
+server does not read as text, such as a list. The reason says why the record does not read:
+
+| The reason says                          | What happened                                                    |
+| ---------------------------------------- | ---------------------------------------------------------------- |
+| `it is not a record of this form`, `it is not text`, `a digest in it is not 64 lowercase hex digits` | The file is damaged |
+| `it is larger than 4194304 bytes`, `it holds more than 10000 lists` | The file is larger than a record this server writes |
+| `it is a link`, `it is not a regular file` | Something else is at the name |
+| `its version is ...`                     | A later build wrote it                                           |
+| `... so it is of another history`        | The ledger, `control.sqlite`, is not the one the record was written beside, such as a state root put together by hand |
+
+Stop the server and run `tadoru config recover-pending`. It moves the record to
+`pending-lists.toml.set-aside-<time>`, in UTC, and the next start applies the edits. A list that the
+record owed is then a file that no source names: it enters once a path source names it, and the
+next change writes the running list over it and keeps its bytes in `overwritten/`.
+
+Where the record cannot be written or read now, the pass changes nothing and the log names the
+file, with `could not compare the configuration files`, or `could not read the configuration files
+at startup` at a start. A pass writes the record before its first change, and a flush of the state
+root that fails means that the pass started no change either: the next pass flushes again before
+its first change. Fix the disk, the permission or the limit of open files, and the next pass applies
+the edits. This needs no `recover-pending`.
+
 ## Lines missing from the log or from standard error, or a writer that cannot start
 
 The log drops a line rather than wait for a reader of standard output that does not read. Where it

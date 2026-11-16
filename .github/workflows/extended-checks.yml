@@ -1,6 +1,6 @@
 name: Extended checks
 
-# Manual runs select one suite or all four. The daily schedule reads the published
+# Manual runs select one suite or all five. The daily schedule reads the published
 # blocklists and asks the public forwarders of the catalog, so a change at a publisher or an
 # operator does not fail a push or a pull request.
 on:
@@ -17,6 +17,7 @@ on:
           - differential
           - blocklists
           - forwarders
+          - bounds
   schedule:
     - cron: "0 4 * * *"
 
@@ -234,3 +235,19 @@ jobs:
       # entry answers, and nothing about its policy.
       - name: Ask the public forwarders
         run: cargo test -p tadoru --test catalog_forwarders_answer -- --ignored --nocapture
+
+  bounds:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'bounds') }}
+    name: the tests at the bound of a config root
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+
+      # A pass of the watcher 10 bytes below the bound of 256 MiB, with a stop between the change of
+      # `blocking.toml` and its list (`docs/11-console-parity/02-allow-and-block-lists.md`, task 10d,
+      # review WP-K-002). It writes two sets of 256 MiB, so it is left out of `cargo test`.
+      - name: A list near the bound of the set survives a stop
+        run: cargo test -p config --lib watcher::tests::owed::a_list_near_the_bound_of_the_set_survives_a_stop -- --ignored --exact --nocapture

@@ -1435,14 +1435,33 @@ AB-A-021).
       that is not text, whose source the same save takes away, and a stop after `blocking.toml`
       and before the list. The next start then finds no source that names the list, and leaves it
       out. The tests are in `watcher/tests/pass.rs`, with a hook of a test before each command of
-      a pass, which crashes or saves a file (WP-P-002, WP-P-003). One of them pins that case
-- [ ] 10d. `config`: a pending list of bytes survives a stop between its command and the command
+      a pass, which crashes or saves a file (WP-P-002, WP-P-003).
+- [x] 10d. `config`: a pending list of bytes survives a stop between its command and the command
       that removes its source, by a record on disk of the pending list before its source goes
       (decision 644). Tests: the cases of reviews WP-P-001 and WP-K-001 to WP-K-003. A list of
       Latin-1 bytes whose source the save takes away, or replaces with another, and a stop
       between the two commands: the start takes the list. A deletion between `blocking.toml` and
       the list. A set near the bound of 256 MiB. A second source that names the list in another
-      case. Each with a control that does not stop, and the same bytes at the end.
+      case. Each with a control that does not stop, and the same bytes at the end. As built
+      (decisions 644, 651, plan pass PL10-P-001 to PL10-P-006, reviews PL10-A-001 to PL10-A-005
+      and PL10-C-001 to PL10-C-003): the record is `STATE_ROOT/pending-lists.toml`, apart from
+      `projected.toml`, so a record that does not read costs only itself. It holds a version, the
+      revision that ran when it was written, the id of the command of that revision in
+      `control.sqlite`, and the path and SHA-256 of each list. It names no device, which a reboot
+      can change. The pass writes it before its first command where a list of bytes comes after a
+      command that changes `blocking.toml`, in any case and in a batch too, and keeps each list that
+      the record still owes, so a second stop keeps it. The write flushes the state root, and a
+      write or a flush that fails starts no command. A record that readers see and that no flush
+      confirmed is flushed before the next command. A list leaves the record once its command has
+      an outcome, and once a walk finds its file gone, changed or running. Where that removal
+      fails, the process takes the list as spent. A command that is no part of a pass, activated
+      after the revision of the record, spends it, from its row in the ledger, also where recovery
+      finished it. A record of a revision past the one that runs, or of another command at its
+      revision, is of another history. A record that does not read, or of another history, holds
+      every edit of a file, and the projection of a change of the API leaves every file that the
+      server does not read as text, until `tadoru config recover-pending` sets the record aside. A
+      read that fails now starts no command. A restore deletes the record under its mark, at each
+      run, and refuses an archive that names it. The commands keep the order of their paths.
   - [x] 10d1. `config`: the record and its read, on Unix: a regular file alone, with no link
         followed and no wait on a special file, its bounds, and a read that fails now kept apart
         from a record that does not read. No caller yet, and its tests come with 10d2
@@ -1458,7 +1477,7 @@ AB-A-021).
   - [x] 10d4. `config`: the command path reads the record against the ledger, takes a list out of
         it once its command has an outcome, keeps a spent list in the process, and leaves every
         file that can be a list where a record cannot be used, with no pass that writes it yet
-  - [ ] 10d5. `config`: the pass writes and reads the record. Tests in `watcher/tests/owed.rs`:
+  - [x] 10d5. `config`: the pass writes and reads the record. Tests in `watcher/tests/owed.rs`:
         each case of the task line, with a stop before the list, inside it before its row, its flip
         and its projection, and after its outcome, a second stop, a refusal, a list changed or
         deleted after the stop, a removal that fails, a write, a flush and a second flush that
