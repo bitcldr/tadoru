@@ -1602,10 +1602,6 @@ mod tests {
                 "{does:?} after {delays:?}, {listed:?}, {retries} retries, settled {settle}"
             );
             assert!(race.out.is_empty(), "{case}: a member is still out");
-            // Whatever left before the end reaches its server by now. The counts below are taken
-            // after this wait, so a query sent after the end would make a server hear more than
-            // the steps say left.
-            tokio::time::sleep(Duration::from_millis(100)).await;
             let begun = race.ended.len();
             assert_eq!(
                 count(&handle, UPSTREAM_QUERIES),
@@ -1620,26 +1616,45 @@ mod tests {
                     "{case}: {busy:?} went out beside {beside:?}"
                 );
             }
-            for (server, before) in servers.iter().zip(&before) {
-                let (udp, tcp) = server.counts();
-                let heard = (udp - before.0, tcp - before.1);
-                // What the members' steps say left for this server, over each transport.
-                let mut sent = (0, 0);
-                for member in &race.ended {
-                    for step in member.path.steps() {
-                        if step.server != server.address {
-                            continue;
-                        }
-                        let queries = usize::try_from(step.queries).unwrap();
-                        match step.protocol {
-                            crate::UpstreamProtocol::Tcp => {
-                                sent.0 += queries - 1;
-                                sent.1 += 1;
+            // What the members' steps say left for each server, over each transport.
+            let sent_to: Vec<(usize, usize)> = servers
+                .iter()
+                .map(|server| {
+                    let mut sent = (0, 0);
+                    for member in &race.ended {
+                        for step in member.path.steps() {
+                            if step.server != server.address {
+                                continue;
                             }
-                            _ => sent.0 += queries,
+                            let queries = usize::try_from(step.queries).unwrap();
+                            match step.protocol {
+                                crate::UpstreamProtocol::Tcp => {
+                                    sent.0 += queries - 1;
+                                    sent.1 += 1;
+                                }
+                                _ => sent.0 += queries,
+                            }
                         }
                     }
-                }
+                    sent
+                })
+                .collect();
+            // A query that left before the end is on its way to its server, and on a loaded
+            // machine that can take longer than any fixed wait. So wait, with a deadline, until
+            // each server has heard what the steps say left. Then a short quiet window: a query
+            // sent after the end would arrive in it and make a server hear more than the steps
+            // say. The window can only miss such a query, never fail a run for want of time.
+            for ((server, before), sent) in servers.iter().zip(&before).zip(&sent_to) {
+                // A shortfall is not a panic here: the assert below names the case, the server
+                // and the counts.
+                let _ = server
+                    .reached(|seen| seen.udp - before.0 >= sent.0 && seen.tcp - before.1 >= sent.1)
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            for ((server, before), sent) in servers.iter().zip(&before).zip(sent_to) {
+                let (udp, tcp) = server.counts();
+                let heard = (udp - before.0, tcp - before.1);
                 assert_eq!(heard, sent, "{case}: what {} heard", server.address);
                 let left = race.schedule.allowance_of(server.address);
                 let charged = (

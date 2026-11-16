@@ -104,6 +104,12 @@ impl Scripted {
                 let Ok(query) = Message::parse(&buffer[..len]) else {
                     continue;
                 };
+                // A server hears queries only. The port of a client that is gone can be bound
+                // by a server made later, and a reply sent to it would be answered, and its
+                // answer answered, as a ping-pong between two servers that every count sees.
+                if query.flags.kind() == dns_proto::MessageKind::Response {
+                    continue;
+                }
                 let mut at = 0;
                 counting.send_modify(|seen| {
                     seen.udp += 1;
@@ -181,12 +187,23 @@ impl Scripted {
     /// Wait until what the server has seen `holds`, for 10 s at most. Past that the test fails,
     /// rather than hangs.
     pub(crate) async fn until(&self, holds: impl FnMut(&Seen) -> bool) {
-        let mut seen = self.seen.subscribe();
-        let waited = tokio::time::timeout(Duration::from_secs(10), seen.wait_for(holds)).await;
         assert!(
-            matches!(waited, Ok(Ok(_))),
+            self.reached(holds).await,
             "what the server must see did not come within 10 s"
         );
+    }
+
+    /// The same wait, answering whether what the server has seen came to hold within 10 s, so a
+    /// test can go on to an assert that names its case and its counts.
+    pub(crate) async fn reached(&self, holds: impl FnMut(&Seen) -> bool) -> bool {
+        let mut seen = self.seen.subscribe();
+        let waited = tokio::time::timeout(Duration::from_secs(10), seen.wait_for(holds)).await;
+        matches!(waited, Ok(Ok(_)))
+    }
+
+    /// The replies over UDP that left the server so far.
+    pub(crate) fn replied(&self) -> usize {
+        self.seen.borrow().replied
     }
 }
 
@@ -356,4 +373,39 @@ fn a_capture_holds_a_line_that_another_thread_met_first() {
     assert!(status.success(), "{status}: {text}");
     // The child ran the test, rather than a filter that matched nothing.
     assert!(text.contains("1 passed; 0 failed"), "{text}");
+}
+
+/// A datagram that is a reply is not a query: the server counts none of it and answers none. A
+/// query before it and a query after it are counted, and UDP on the loopback keeps their order, so
+/// the count of two after the second shows that the reply between them counted nothing. Without
+/// this, two servers answered each other's replies when one bound the port that a client had
+/// freed, and a count of the race property saw queries that no member sent. Break: take the check
+/// of the kind out of `serve_with`, and the counts are three and three.
+#[tokio::test]
+async fn a_reply_is_not_counted_as_a_query() {
+    let server = Scripted::serve(Box::new(|_, _, _| Act::Answer([192, 0, 2, 1]))).await;
+    let question = dns_proto::Question {
+        name: dns_proto::Name::from_text("example.test.").unwrap(),
+        qtype: dns_proto::RecordType::A,
+        qclass: Class::IN,
+    };
+    let query = Message::query(7, dns_proto::Opcode::QUERY, question);
+    let reply = Message::response_to(&query, 1232).into_owned();
+    let write = |message: &Message<'_>| {
+        let mut bytes = Vec::new();
+        message.write(&mut bytes).unwrap();
+        bytes
+    };
+    let (query, reply) = (write(&query), write(&reply));
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    client.send_to(&query, server.address).await.unwrap();
+    client.send_to(&reply, server.address).await.unwrap();
+    client.send_to(&query, server.address).await.unwrap();
+    server
+        .until(|seen| seen.udp >= 2 && seen.replied >= 2)
+        .await;
+    // Nothing more is to come: all three datagrams were read when the second query was counted,
+    // and a reply that was answered would have counted a third reply by now, after a yield.
+    tokio::task::yield_now().await;
+    assert_eq!((server.counts(), server.replied()), ((2, 0), 2));
 }
