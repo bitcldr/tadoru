@@ -363,7 +363,7 @@ jobs:
       # it lacks, rather than fail inside a pipe.
       - name: Check the tools
         run: |
-          for tool in curl jq sha256sum tar; do
+          for tool in curl sha256sum tar; do
             command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
           done
 
@@ -389,10 +389,12 @@ jobs:
     if: always()
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     steps:
-      - name: Check the tools
-        run: command -v jq >/dev/null || { echo "::error::jq is missing"; exit 1; }
-
+      # Plain shell, because the self-hosted runner has no jq.
       - name: Every job passed
         env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<<"$NEEDS"
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "::error::a job ended with $result"; exit 1; }
+          done
