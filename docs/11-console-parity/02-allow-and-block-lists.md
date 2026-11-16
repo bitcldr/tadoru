@@ -1455,7 +1455,7 @@ AB-A-021).
         archive that names it. `tadoru config recover-pending` moves a record aside. These come
         before any pass reads the record (review PL10-C-003). `manual/backup.md`, `manual/cli.md`
         and `manual/troubleshooting.md`
-  - [ ] 10d4. `config`: the command path reads the record against the ledger, takes a list out of
+  - [x] 10d4. `config`: the command path reads the record against the ledger, takes a list out of
         it once its command has an outcome, keeps a spent list in the process, and leaves every
         file that can be a list where a record cannot be used, with no pass that writes it yet
   - [ ] 10d5. `config`: the pass writes and reads the record. Tests in `watcher/tests/owed.rs`:
