@@ -229,7 +229,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
 
 - [x] 1. Docs: ADR-358 and ADR-359. [about 110]
 - [x] 2. Docs: this file, `00-phase.md`, `docs/README.md`, a line of task 7 of the update check. [about 300]
-- [ ] 3. `ci.yml`: R1 to R7, `ci passed`, and `01-wire-format-and-transports/08-fuzzing.md`. Tests: a pull
+- [x] 3. `ci.yml`: R1 to R7, `ci passed`, and `01-wire-format-and-transports/08-fuzzing.md`. Tests: a pull
       request runs all hosted, a push runs all self-hosted, and a skipped job fails `ci passed`. [about 150]
 - [ ] 4. `tadoru-core`: `dev_version` and `effective_version`. Tests: the version table, the refusals, the
       bounds, and both orders of the Spec. [about 330]

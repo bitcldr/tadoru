@@ -233,7 +233,9 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
 ## Workflow entry points
 
 `ci.yml` runs the Rust checks and short fuzz runs on pushes and pull requests. Its smoke fuzz is one job per
-fuzz workspace: the job builds the crate once and runs its targets side by side, a minute each. Two
+fuzz workspace: the job builds the crate once and runs its targets side by side. Each target runs a minute on
+a push to `main` and 10 seconds on a pull request. A pull request runs on hosted runners, and the repository
+pays for their minutes (ADR-358). Two
 jobs run at a time, and each runs at most half as many fuzzers as the host has cores, and one for each
 2.5 GB of free memory. The job fails where its list of targets in `ci.yml` and the targets of the crate
 differ, and `crates/dns-proto/tests/fuzz_schedule.rs` holds both workflows to every fuzz workspace, so
@@ -296,11 +298,13 @@ reference server run only by hand. The commands and assertions stay the same as 
       send a datagram larger than it asked for and amplify by the size of the
       questions it sent. The failure now goes through the same budget as any
       other answer, and is dropped when even that does not fit.
-- [x] CI (`.github/workflows/`). Both jobs in `ci.yml` use a self-hosted runner
-      with the `Linux` and `X64` labels. The runner needs Rustup and the tools
-      that the workflow uses. `ci.yml` runs fmt, clippy and the full test
-      suite on a push to `main` and on every pull request, and independently a
-      one-minute fuzz per target. A minute is not a
+- [x] CI (`.github/workflows/`). A push to `main` runs every job of `ci.yml` on
+      the self-hosted runner with the `Linux` and `X64` labels, and a pull
+      request runs them on hosted runners (ADR-358). The runner needs Rustup and
+      the tools that the workflow uses. `ci.yml` runs fmt, clippy and the full
+      test suite on a push to `main` and on every pull request, and
+      independently a fuzz per target, a minute on a push and 10 seconds on a
+      pull request. A minute is not a
       search: it checks the target still builds and that the committed seeds and
       regressions still pass. `nightly-fuzz.yml` does the searching, an hour
       per target each night, with the corpus cached between runs so a night
