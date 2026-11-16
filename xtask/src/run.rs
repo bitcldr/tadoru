@@ -1,11 +1,27 @@
 //! The one module that starts other programs. The rest of the crate is pure and takes what these
-//! return. Nothing here reads a token. A program never waits at a prompt for a password: git
-//! fails at once where it has no credential.
+//! return. Nothing here reads a token: `gh` reads `GH_TOKEN` itself. A program never waits at a
+//! prompt for a password: git fails at once where it has no credential.
 
 use std::path::Path;
 use std::process::{Command, Output};
 
+use serde::de::DeserializeOwned;
+
 use crate::error::Error;
+
+/// Asks the REST API of GitHub through `gh`, every page, and reads the JSON values that the `jq`
+/// filter gives, one after another, such as `.[]` for each item of a list.
+pub fn gh_api<T: DeserializeOwned>(endpoint: &str, jq: &str) -> Result<Vec<T>, Error> {
+    let args = ["api", "--paginate", endpoint, "--jq", jq];
+    let text = output(Path::new("."), "gh", &args)?;
+    serde_json::Deserializer::from_str(&text)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(|source| Error::GhJson {
+            endpoint: endpoint.to_owned(),
+            source,
+        })
+}
 
 /// Runs a program in `dir` and returns what it wrote to standard output. Any exit status but 0 is
 /// an error.

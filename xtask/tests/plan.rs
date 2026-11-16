@@ -1,6 +1,8 @@
 //! `cargo xtask release plan` against real git: a bare origin in a temporary directory and a clone
-//! of it. Nothing reaches the network. Each test runs the built command in the clone, as the plan
-//! job does, so a gate that the command skips fails here.
+//! of it. Nothing reaches the network: a fake `gh` prints an answer file per endpoint and `--jq`
+//! filter, and fails on any other call. By default CI passed for the commit, and the repository
+//! has no release and no tag. Each test runs the built command in the clone, as the plan job does,
+//! so a gate that the command skips fails here.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -36,7 +38,51 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .to_owned()
 }
 
-/// A bare origin whose main holds one commit, and a clone at that commit.
+/// The fake `gh`. It takes `gh api --paginate <endpoint> --jq <filter>` alone, and prints the
+/// answer file of the endpoint, whose first two lines are the endpoint and the filter it expects,
+/// byte for byte. The name of the file alone can match another endpoint.
+const FAKE_GH: &str = r#"#!/bin/sh
+if [ "$#" -ne 5 ] || [ "$1" != api ] || [ "$2" != --paginate ] || [ "$4" != --jq ]; then
+  echo "fake gh: unexpected arguments: $*" >&2; exit 2
+fi
+file="$FAKE_GH/$(printf %s "$3" | tr -c 'A-Za-z0-9' _)"
+[ -f "$file" ] || { echo "fake gh: no answer for $3" >&2; exit 2; }
+[ "$(sed -n 1p "$file")" = "$3" ] || { echo "fake gh: no answer for $3" >&2; exit 2; }
+[ "$(sed -n 2p "$file")" = "$5" ] || { echo "fake gh: $3 with --jq $5" >&2; exit 2; }
+tail -n +3 "$file"
+"#;
+
+const REPO: &str = "repos/bitcldr/tadoru";
+
+/// Gives the fake `gh` the answer `lines` to `endpoint` with the filter `jq`. Where `replace` is
+/// false, an answer already there stays.
+fn answer(root: &Path, endpoint: &str, jq: &str, lines: &str, replace: bool) {
+    let name: String = endpoint
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let file = root.join("gh").join(name);
+    if replace || !file.exists() {
+        std::fs::write(file, format!("{endpoint}\n{jq}\n{lines}")).unwrap();
+    }
+}
+
+fn run_json(sha: &str) -> String {
+    format!(
+        r#"{{"id":7,"event":"push","path":".github/workflows/ci.yml","head_sha":"{sha}","conclusion":"success"}}"#
+    ) + "\n"
+}
+
+fn runs_endpoint(sha: &str) -> String {
+    format!("{REPO}/actions/workflows/ci.yml/runs?event=push&head_sha={sha}&per_page=100")
+}
+
+const JOBS: &str = "repos/bitcldr/tadoru/actions/runs/7/jobs?per_page=100";
+const RELEASES: &str = "repos/bitcldr/tadoru/releases?per_page=100";
+const TAGS: &str = "repos/bitcldr/tadoru/tags?per_page=100";
+
+/// A bare origin whose main holds one commit of a package `tadoru` at version 1.0.0, a clone at
+/// that commit, and the fake `gh`.
 fn repos() -> Repos {
     let dir = tempfile::tempdir().expect("temporary directory");
     let origin = dir.path().join("origin.git");
@@ -57,8 +103,22 @@ fn repos() -> Repos {
         &work,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
+    let manifest = "[package]\nname = \"tadoru\"\nversion = \"1.0.0\"\nedition = \"2024\"\n";
+    std::fs::write(work.join("Cargo.toml"), manifest).unwrap();
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("src/main.rs"), "fn main() {}\n").unwrap();
+    git(&work, &["add", "."]);
     commit(&work, "one");
     git(&work, &["push", "--quiet", "origin", "main"]);
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(dir.path().join("gh")).unwrap();
+    std::fs::write(bin.join("gh"), FAKE_GH).unwrap();
+    std::fs::set_permissions(
+        bin.join("gh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     Repos { dir, work }
 }
 
@@ -69,7 +129,21 @@ fn commit(work: &Path, message: &str) -> String {
 
 /// Runs the command in `dir` and returns whether it passed, and what it printed.
 fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool, String) {
-    let path = dir.parent().unwrap().join("event.json");
+    let root = dir.parent().unwrap();
+    let path = root.join("event.json");
+    let bin = root.join("bin");
+    answer(
+        root,
+        &runs_endpoint(sha),
+        ".workflow_runs[]",
+        &run_json(sha),
+        false,
+    );
+    let passed = "{\"name\":\"ci passed\",\"conclusion\":\"success\"}\n";
+    answer(root, JOBS, ".jobs[]", passed, false);
+    answer(root, RELEASES, ".[]", "", false);
+    answer(root, TAGS, ".[]", "", false);
+    let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     std::fs::write(&path, json).unwrap();
     let done = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["release", "plan"])
@@ -81,6 +155,9 @@ fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool,
         .env("GITHUB_SHA", sha)
         .env("GITHUB_REPOSITORY", "bitcldr/tadoru")
         .env("GITHUB_EVENT_PATH", &path)
+        .env("GITHUB_RUN_NUMBER", "42")
+        .env("PATH", search)
+        .env("FAKE_GH", root.join("gh"))
         .output()
         .expect("xtask starts");
     let text = format!(
@@ -92,8 +169,12 @@ fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool,
 }
 
 fn tag_run(dir: &Path, sha: &str, deleted: bool) -> (bool, String) {
-    let json = format!(r#"{{"ref":"refs/tags/v1.0.0","deleted":{deleted}}}"#);
-    plan(dir, "push", "refs/tags/v1.0.0", sha, &json)
+    tag_run_of(dir, "v1.0.0", sha, deleted)
+}
+
+fn tag_run_of(dir: &Path, tag: &str, sha: &str, deleted: bool) -> (bool, String) {
+    let json = format!(r#"{{"ref":"refs/tags/{tag}","deleted":{deleted}}}"#);
+    plan(dir, "push", &format!("refs/tags/{tag}"), sha, &json)
 }
 
 fn dispatch(dir: &Path, sha: &str) -> (bool, String) {
@@ -102,9 +183,17 @@ fn dispatch(dir: &Path, sha: &str) -> (bool, String) {
 
 fn ci_run(dir: &Path, head_sha: &str) -> (bool, String) {
     let json = format!(
-        r#"{{"workflow_run":{{"event":"push","head_branch":"main","conclusion":"success",
+        r#"{{"workflow_run":{{"id":7,"event":"push","head_branch":"main","conclusion":"success",
         "path":".github/workflows/ci.yml","head_sha":"{head_sha}",
         "head_repository":{{"full_name":"bitcldr/tadoru"}}}}}}"#
+    );
+    let root = dir.parent().unwrap();
+    answer(
+        root,
+        &format!("{REPO}/actions/runs/7"),
+        ".",
+        &run_json(head_sha),
+        false,
     );
     // GITHUB_SHA is the head of the default branch, which the command must not read.
     plan(
@@ -131,7 +220,8 @@ fn a_lightweight_or_annotated_tag_on_main_releases() {
         let (passed, text) = tag_run(&repos.work, &sha, false);
         assert!(passed, "annotated {annotated}: {text}");
         assert!(
-            text.contains(&format!("sha={sha}\nkind=tag\ntag=v1.0.0\n")),
+            text.contains(&format!("sha={sha}\nkind=tag\ntag=v1.0.0\n"))
+                && text.contains("version=1.0.0\nnotes_from=\n"),
             "{text}"
         );
     }
@@ -263,11 +353,164 @@ fn a_ci_run_releases_a_commit_of_main_and_refuses_another() {
     git(&repos.work, &["checkout", "--quiet", &first]);
     let (passed, text) = ci_run(&repos.work, &first);
     assert!(
-        passed && text.contains(&format!("sha={first}\nkind=main\n")),
+        passed
+            && text.contains(&format!("sha={first}\nkind=main\n"))
+            && text.contains("version=1.0.0-dev.42\n"),
         "{text}"
     );
     // A commit that main does not hold, as after a rewrite of main.
     let gone = commit(&repos.work, "gone");
     let (passed, text) = ci_run(&repos.work, &gone);
     assert!(!passed && text.contains("is not on main"), "{text}");
+}
+
+/// A clone at the commit of origin's main, and that commit.
+fn at_main() -> (Repos, String) {
+    let repos = repos();
+    let sha = git(&repos.work, &["rev-parse", "HEAD"]);
+    (repos, sha)
+}
+
+#[test]
+fn a_ci_run_whose_job_ci_passed_failed_is_refused_by_the_command() {
+    let (repos, sha) = at_main();
+    assert!(dispatch(&repos.work, &sha).0, "the control passes");
+    let failed = "{\"name\":\"ci passed\",\"conclusion\":\"failure\"}\n";
+    answer(repos.dir.path(), JOBS, ".jobs[]", failed, true);
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(!passed && text.contains("ended with \"failure\""), "{text}");
+}
+
+#[test]
+fn a_commit_with_no_ci_run_is_refused() {
+    let (repos, sha) = at_main();
+    git(&repos.work, &["tag", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    assert!(tag_run(&repos.work, &sha, false).0, "the control passes");
+    answer(
+        repos.dir.path(),
+        &runs_endpoint(&sha),
+        ".workflow_runs[]",
+        "",
+        true,
+    );
+    let (passed, text) = tag_run(&repos.work, &sha, false);
+    assert!(
+        !passed && text.contains("no push run of ci.yml exists"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_main_build_at_the_commit_of_the_newest_dev_release_is_refused() {
+    let (repos, sha) = at_main();
+    git(&repos.work, &["tag", "v1.0.0-dev.41"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0-dev.41"]);
+    let release = |draft: bool| {
+        format!(r#"{{"tag_name":"v1.0.0-dev.41","draft":{draft},"prerelease":true}}"#)
+    };
+    // A stable release comes first, and a draft does not count.
+    let stable = "{\"tag_name\":\"v0.9.0\",\"draft\":false,\"prerelease\":false}\n";
+    let releases = |draft: bool| format!("{stable}{}", release(draft));
+    answer(repos.dir.path(), RELEASES, ".[]", &releases(true), true);
+    assert!(dispatch(&repos.work, &sha).0, "the control passes");
+    answer(repos.dir.path(), RELEASES, ".[]", &releases(false), true);
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(
+        !passed && text.contains("newest dev release v1.0.0-dev.41"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_main_build_after_its_tag_is_refused() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    answer(root, TAGS, ".[]", r#"{"name":"v0.9.0"}"#, true);
+    let stable = r#"{"tag_name":"v0.9.0","draft":false,"prerelease":false}"#;
+    answer(root, RELEASES, ".[]", stable, true);
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(
+        passed && text.contains("notes_from=v0.9.0\n"),
+        "the control: {text}"
+    );
+    answer(
+        root,
+        TAGS,
+        ".[]",
+        "{\"name\":\"v0.9.0\"}\n{\"name\":\"v1.0.0\"}\n",
+        true,
+    );
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(
+        !passed && text.contains("Raise the version in Cargo.toml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_tag_that_is_not_the_cargo_version_is_refused() {
+    let (repos, sha) = at_main();
+    for tag in ["v1.0.0", "v1.0.1"] {
+        git(&repos.work, &["tag", tag]);
+        git(&repos.work, &["push", "--quiet", "origin", tag]);
+    }
+    assert!(
+        tag_run_of(&repos.work, "v1.0.0", &sha, false).0,
+        "the control passes"
+    );
+    let (passed, text) = tag_run_of(&repos.work, "v1.0.1", &sha, false);
+    assert!(
+        !passed && text.contains("the version 1.0.0 of Cargo.toml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_answer_of_gh_that_is_not_json_is_refused() {
+    let (repos, sha) = at_main();
+    assert!(dispatch(&repos.work, &sha).0, "the control passes");
+    answer(repos.dir.path(), RELEASES, ".[]", "not json\n", true);
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(
+        !passed && text.contains("did not give the expected JSON"),
+        "{text}"
+    );
+}
+
+#[test]
+fn where_no_ci_run_passed_the_refusal_names_the_newest_run() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    // The list is newest first: run 9 still runs, and run 7 failed.
+    let runs = run_json(&sha)
+        .replace("\"id\":7", "\"id\":9")
+        .replace("\"success\"", "null")
+        + &run_json(&sha).replace("\"success\"", "\"failure\"");
+    answer(root, &runs_endpoint(&sha), ".workflow_runs[]", &runs, true);
+    answer(
+        root,
+        &format!("{REPO}/actions/runs/9/jobs?per_page=100"),
+        ".jobs[]",
+        "",
+        true,
+    );
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(!passed && text.contains("CI run 9 has not ended"), "{text}");
+}
+
+#[test]
+fn a_passing_run_after_a_failed_one_releases() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    // The list is newest first: run 9 failed, and the older run 7 passed.
+    let runs = run_json(&sha)
+        .replace("\"id\":7", "\"id\":9")
+        .replace("\"success\"", "\"failure\"")
+        + &run_json(&sha);
+    answer(root, &runs_endpoint(&sha), ".workflow_runs[]", &runs, true);
+    let jobs = format!("{REPO}/actions/runs/9/jobs?per_page=100");
+    answer(root, &jobs, ".jobs[]", "", true);
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(passed, "{text}");
 }

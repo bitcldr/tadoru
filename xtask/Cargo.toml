@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "The release tasks of the repository, run as `cargo xtask release <command>`, which ship in no archive and no image. From the event of a workflow run and from git, they decide which commit to release, and they read no token: git reaches GitHub through the credential helper of `gh`."
+description = "The release tasks of the repository, run as `cargo xtask release <command>`, which decide which commit and version to release. They ship in no archive or image, reach GitHub only through `git` and `gh api`, and read no token."
 
 # Rule: no server crate of the workspace but `tadoru-core`, for the version rules
 # (`docs/00-project/01-architecture.md`).

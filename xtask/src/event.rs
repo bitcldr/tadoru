@@ -74,6 +74,8 @@ pub struct Source {
     pub trigger: Trigger,
     /// `ghcr.io/<owner in lower case>/tadoru`.
     pub image: String,
+    /// The CI run of a `workflow_run` event, whose job `ci passed` G5 reads.
+    pub ci_run: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +85,7 @@ struct RunEvent {
 
 #[derive(Deserialize)]
 struct Run {
+    id: u64,
     event: String,
     head_branch: Option<String>,
     conclusion: Option<String>,
@@ -107,8 +110,13 @@ struct PushEvent {
 /// `checkout::confirm` must still check it with git.
 pub fn source(env: &Env, event_json: &str) -> Result<Source, Error> {
     let image = image(&env.repository)?;
+    let mut ci_run_id = None;
     let (sha, trigger) = match env.event_name.as_str() {
-        "workflow_run" => (ci_run(env, event_json)?, Trigger::Main),
+        "workflow_run" => {
+            let (id, sha) = ci_run(env, event_json)?;
+            ci_run_id = Some(id);
+            (sha, Trigger::Main)
+        }
         "push" => {
             let tag = env
                 .git_ref
@@ -141,11 +149,13 @@ pub fn source(env: &Env, event_json: &str) -> Result<Source, Error> {
         sha,
         trigger,
         image,
+        ci_run: ci_run_id,
     })
 }
 
-/// G2: the run is a passing run of CI, for a push to main of this repository.
-fn ci_run(env: &Env, event_json: &str) -> Result<Sha, Error> {
+/// G2: the run is a passing run of CI, for a push to main of this repository. Gives its ID and
+/// its commit.
+fn ci_run(env: &Env, event_json: &str) -> Result<(u64, Sha), Error> {
     let RunEvent { workflow_run: run } =
         serde_json::from_str(event_json).map_err(|source| Error::EventJson {
             event: "workflow_run",
@@ -174,7 +184,7 @@ fn ci_run(env: &Env, event_json: &str) -> Result<Sha, Error> {
             conclusion: run.conclusion.unwrap_or_default(),
         });
     }
-    Sha::read("workflow_run.head_sha", &run.head_sha)
+    Ok((run.id, Sha::read("workflow_run.head_sha", &run.head_sha)?))
 }
 
 /// G3, the part in the event: the push made the tag. A push that deleted it starts a run too.
@@ -239,6 +249,7 @@ mod tests {
         let mut event = json!({
             "action": "completed",
             "workflow_run": {
+                "id": 7,
                 "name": "CI",
                 "event": "push",
                 "head_branch": "main",
@@ -261,6 +272,7 @@ mod tests {
         assert_eq!(found.sha.as_str(), OTHER);
         assert_eq!(found.trigger.kind(), "main");
         assert_eq!(found.image, "ghcr.io/bitcldr/tadoru");
+        assert_eq!(found.ci_run, Some(7));
     }
 
     #[test]

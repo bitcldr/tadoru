@@ -2,10 +2,6 @@
 
 use std::path::PathBuf;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a later commit of task 8 calls it")
-)]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(
@@ -119,6 +115,11 @@ pub enum Error {
     CiRunNotPassed { run: u64, conclusion: String },
 
     #[error(
+        "no push run of ci.yml exists for {sha}; a commit inside a push of several commits has no run of its own, so push a new commit to main and release that"
+    )]
+    NoCiRun { sha: String },
+
+    #[error(
         "CI run {run} has no job named `ci passed`; a re-run keeps the ci.yml of its commit, so push a new commit to main and release that"
     )]
     CiJobMissing { run: u64 },
@@ -168,6 +169,18 @@ pub enum Error {
 
     #[error("the release version is not a version: {0}")]
     Version(#[from] tadoru_core::VersionProblem),
+
+    #[error("{0}")]
+    ReleaseName(#[from] tadoru_core::ReleaseNameProblem),
+
+    #[error("cannot read the version of the package tadoru from cargo metadata: {detail}")]
+    CargoMetadata { detail: String },
+
+    #[error("gh api {endpoint} did not give the expected JSON: {source}")]
+    GhJson {
+        endpoint: String,
+        source: serde_json::Error,
+    },
 
     #[error("cannot start {program}: {source}")]
     Start {
