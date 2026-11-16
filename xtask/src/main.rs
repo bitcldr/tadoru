@@ -1,9 +1,12 @@
 //! `cargo xtask`: the release tasks of the repository. The release workflow runs them, and a
 //! developer can run them by hand with the variables of a run set.
 
+mod checkout;
 mod error;
 mod event;
+mod run;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -33,7 +36,7 @@ enum Command {
 enum Release {
     /// Read the event of the run and decide which commit it releases. It reads GITHUB_EVENT_NAME,
     /// GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA and GITHUB_REPOSITORY, and refuses a run that may
-    /// not release.
+    /// not release. Run it in a full checkout of the source commit: git fetches main from origin.
     Plan,
 }
 
@@ -62,6 +65,7 @@ fn plan() -> Result<(), Error> {
     let json =
         std::fs::read_to_string(&path).map_err(|source| Error::EventFile { path, source })?;
     let source = event::source(&env, &json)?;
+    checkout::confirm(Path::new("."), &source)?;
     println!("sha={}", source.sha.as_str());
     println!("kind={}", source.trigger.kind());
     if let Trigger::Tag(tag) = &source.trigger {
