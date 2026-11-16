@@ -11,6 +11,8 @@ description = "The release tasks of the repository, run as `cargo xtask release 
 # rules (`docs/00-project/01-architecture.md`).
 [dependencies]
 clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]
