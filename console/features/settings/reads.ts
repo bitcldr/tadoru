@@ -4,9 +4,11 @@
 // save, keeps the edits on top of the new answer, by the merge after a conflict. The save and the
 // dry run are mutations. Tests give their own fetch as the last parameter.
 
-import type { MutationFunctionContext } from "@tanstack/query-core"
+import type { MutationFunctionContext, QueryFunctionContext } from "@tanstack/query-core"
 
-import { startChange } from "../../lib/api/keys.ts"
+import { unwrap } from "../../lib/api/client.ts"
+import { readForwarderCatalog } from "../../lib/api/forwarders.ts"
+import { keys, startChange } from "../../lib/api/keys.ts"
 import {
   changeBlocking,
   changeNodeSettings,
@@ -94,4 +96,17 @@ export type DryRun = { body: SettingsBody; guard: Guard }
 // lib/drafts/check.ts drops the answer of a check that an edit, a read or a save ended.
 export function checkChange(file: SettingsFile, send?: typeof fetch) {
   return { mutationFn: ({ body, guard }: DryRun) => CHECKS[file](body, guard, send) }
+}
+
+// The public forwarders of "Add a public forwarder". The picker reads them only while it is open,
+// and does not poll (ADR-009). A save of server.toml or of node.toml marks them stale: `in_use`
+// follows server.toml, and the mark of decision 360 follows the proxy of node.toml
+// (docs/07-parity/02-forwarders.md, "The read").
+export function forwarderCatalogQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.forwarderCatalog,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readForwarderCatalog(signal, send)),
+  }
 }

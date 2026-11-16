@@ -1,0 +1,213 @@
+// The rules of "Add a public forwarder": whether the button shows, the services that the search
+// shows, the transports and the facts of a service, the inputs that a pick sets, and the view of
+// the entry form of a forward. The design is in docs/07-parity/02-forwarders.md. The picker
+// (forwarder-picker.tsx) draws them.
+
+import type { ForwarderProfile } from "../../lib/api/forwarders.ts"
+import { hasRoute } from "../../lib/api/capabilities.ts"
+import type { OpenApiDocument } from "../../lib/api/openapi.ts"
+import type { Field } from "../../lib/drafts/fields.ts"
+import type { TableKey } from "../../lib/drafts/tables.ts"
+import { type Input, inputOf, shownInput } from "../../lib/drafts/values.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import { fold } from "../../lib/places/match.ts"
+
+// "forwarders" is the picker of the field Forwarders, and "forward" the picker of Servers in the
+// entry form of a forward by name.
+export type PickerTarget = "forwarders" | "forward"
+
+// The place of the button: a setting of a file, or a member of a list of tables.
+export type PickerPlace = Pick<Field, "file" | "key" | "readOnly"> | { table: TableKey; key: string }
+
+// The button shows for a writer, on Forwarders of server.toml that is not read-only, or on the
+// member `to` of a forward, where the server has the route. The entry form gets `writer` already
+// false for a read-only list of tables.
+export function offersPicker(
+  target: PickerTarget,
+  place: PickerPlace,
+  writer: boolean,
+  spec: OpenApiDocument,
+): boolean {
+  if (!writer || !hasRoute(spec, "get", "/api/forwarders/catalog")) return false
+  if (target === "forwarders") {
+    return "file" in place && place.file === "server" && place.key === "forwarders" && !place.readOnly
+  }
+  return "table" in place && place.table === "forward" && place.key === "to"
+}
+
+// The services that the search shows, in the order of the server, and the pick that stays. Each
+// word of the search, split at the spaces, must be in the service or in the operator, with no case
+// and no accent. So "1.1.1.1" finds that service alone. A search that hides the pick clears it.
+export type ShownProfiles = { profiles: ForwarderProfile[]; picked: string | null }
+
+export function shownProfiles(
+  catalog: readonly ForwarderProfile[],
+  search: string,
+  picked: string | null,
+): ShownProfiles {
+  const words = fold(search)
+    .split(/\s+/)
+    .filter((word) => word !== "")
+  const profiles = catalog.filter((profile) => {
+    const texts = [profile.service, profile.operator].map(fold)
+    return words.every((word) => texts.some((text) => text.includes(word)))
+  })
+  return { profiles, picked: profiles.some((profile) => profile.id === picked) ? picked : null }
+}
+
+// The transports in the order of the picker: encrypted first, so the first pick of a service is
+// encrypted where it offers that. The catalog gives h3 with server 11.05 task 21.
+const TRANSPORTS: readonly string[] = ["tls", "https", "quic", "h3", "tcp", "udp"]
+
+// One radio of "Transport". A transport that the console does not know shows as the server writes
+// it, after the known ones, with the description of `other`.
+export type TransportChoice = {
+  transport: string
+  label: Phrase | string
+  about: Phrase
+  entries: readonly string[]
+  inUse: boolean
+}
+
+export function transportsOf(profile: ForwarderProfile): TransportChoice[] {
+  const inUse: ReadonlySet<string> = new Set(profile.in_use)
+  const rank = (transport: string) => {
+    const index = TRANSPORTS.indexOf(transport)
+    return index === -1 ? TRANSPORTS.length : index
+  }
+  const choices = profile.entries.map(({ transport, entries }): TransportChoice => {
+    const known = TRANSPORTS.includes(transport)
+    const words = `settings.catalog.transports.${transport}`
+    return {
+      transport,
+      label: known ? { key: `${words}.label`, values: {} } : transport,
+      about: { key: known ? `${words}.about` : "settings.catalog.transports.other", values: {} },
+      entries,
+      inUse: inUse.has(transport),
+    }
+  })
+  return choices.sort((a, b) => rank(a.transport) - rank(b.transport))
+}
+
+// The facts of the picked service. Each value has its words, and a value of a newer server shows
+// as the server writes it (filters) or in the sentence of `other` (dnssec, ecs). A link shows only
+// where safeLink keeps it.
+export type ProfileFacts = {
+  filters: (Phrase | string)[]
+  dnssec: Phrase
+  ecs: Phrase
+  asOf: Phrase
+  privacy: string | null
+  homepage: string | null
+}
+
+const FILTERS: ReadonlySet<string> = new Set(["malware", "adult", "ads"])
+const STATED: ReadonlySet<string> = new Set(["yes", "no", "unknown"])
+
+export function profileFacts(profile: ForwarderProfile): ProfileFacts {
+  const filters = profile.filters.map((word: string): Phrase | string =>
+    FILTERS.has(word) ? { key: `settings.catalog.filter.${word}`, values: {} } : word,
+  )
+  return {
+    filters: filters.length === 0 ? [{ key: "settings.catalog.filter.none", values: {} }] : filters,
+    dnssec: stated("dnssec", profile.dnssec),
+    ecs: stated("ecs", profile.ecs),
+    asOf: { key: "settings.catalog.asOf", values: { date: profile.as_of } },
+    privacy: safeLink(profile.privacy),
+    homepage: safeLink(profile.homepage),
+  }
+}
+
+function stated(fact: "dnssec" | "ecs", value: string): Phrase {
+  if (STATED.has(value)) return { key: `settings.catalog.${fact}Value.${value}`, values: {} }
+  return { key: `settings.catalog.${fact}Value.other`, values: { value } }
+}
+
+// The address of a link, only where URL reads it with the protocol https:.
+export function safeLink(text: string): string | null {
+  try {
+    const url = new URL(text)
+    return url.protocol === "https:" ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+// What a pick does with the entries in the field now (decision 358).
+export type ListMode = "replace" | "add"
+
+// The lines of an input that are not blank, each without the spaces at its ends.
+function heldLines(shown: string): string[] {
+  return shown
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+}
+
+// The field holds entries where a line of its shown input is not blank. Then the picker offers
+// "Replace" and "Add".
+export function holdsEntries(shown: string): boolean {
+  return heldLines(shown).length > 0
+}
+
+// The input after a pick. A replace gives the entries, one on each line. An add keeps the lines
+// that are not blank, and adds each entry that is not one of them.
+export function nextList(mode: ListMode, shown: string, entries: readonly string[]): string {
+  if (mode === "replace") return entries.join("\n")
+  const lines = heldLines(shown)
+  return [...lines, ...entries.filter((entry) => !lines.includes(entry))].join("\n")
+}
+
+// The input that a field shows in the draft: the edit of the user, or the input of the value that
+// the form read. After "Use the default", the input of the default (shownInput). form.tsx gives
+// each setting the same input.
+export function draftInput(
+  field: Field,
+  draft: { base: Readonly<Record<string, unknown>>; edits: Readonly<Record<string, Input>> },
+): string {
+  const edit = draft.edits[field.key]
+  return String(shownInput(field, edit !== undefined ? edit : inputOf(field, draft.base[field.key])))
+}
+
+// The line of recurse shows, and the pick sets "Resolution mode" to forward, where the picker of
+// Forwarders opens while the draft has the mode at recurse (decision 359). A forward by name
+// works in both modes.
+export function setsForward(target: PickerTarget, resolution: string | undefined): boolean {
+  return target === "forwarders" && resolution === "recurse"
+}
+
+// The entries of the picked transport, and what to do with the entries there now.
+export type PickedEntries = { entries: readonly string[]; mode: ListMode }
+
+// The shown input of the field or the member, and for Forwarders the shown input of "Resolution
+// mode" in the draft.
+export type PickerInputs = { list: string; resolution?: string }
+
+// One input that a pick sets: the key of the setting or of the member, and its new input.
+export type PickChange = { key: string; input: string }
+
+export function pickChanges(target: PickerTarget, inputs: PickerInputs, pick: PickedEntries): PickChange[] {
+  const list = {
+    key: target === "forwarders" ? "forwarders" : "to",
+    input: nextList(pick.mode, inputs.list, pick.entries),
+  }
+  return setsForward(target, inputs.resolution) ? [list, { key: "resolution", input: "forward" }] : [list]
+}
+
+// The view of the entry form of a forward: the form, or the picker in its place (ADR-050). "Back"
+// and "Use this forwarder" go back to the form. A close by the user in the picker acts as "Back".
+// A close in the form gives "drawer": the drawer applies ADR-049, point 4.
+export type PickerView = "form" | "picker"
+export type PickerEvent = "pick" | "back" | "use" | "close"
+
+export function pickerView(view: PickerView, event: PickerEvent): PickerView | "drawer" {
+  switch (event) {
+    case "pick":
+      return "picker"
+    case "back":
+    case "use":
+      return "form"
+    case "close":
+      return view === "picker" ? "form" : "drawer"
+  }
+}

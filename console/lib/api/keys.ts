@@ -40,6 +40,9 @@ export const keys = {
   cache: ["cache"],
   cacheName: (name: string) => ["cache", name],
   settings: (file: SettingsFile) => ["settings", file],
+  // A save of server.toml or of node.toml marks it: `in_use` follows server.toml, and the mark of
+  // decision 360 follows the proxy of node.toml.
+  forwarderCatalog: ["forwarders", "catalog"],
   revisions: ["revisions", "list"],
   difference: (revision: string) => ["revisions", "difference", revision],
   accounts: ["accounts", "list"],
@@ -68,6 +71,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.logs, kind: "pages" },
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },
+  { key: ["forwarders"], kind: "plain" },
   // The History page and the history of the accounts keep their rows while they read again.
   { key: keys.revisions, kind: "restart" },
   // The preview of a rollback reads its files page by page, with the `next` of the page before.
@@ -124,6 +128,7 @@ export function afterChange(change: Change): Action[] {
       if (change.file === "clients") return [...actions, invalidate(keys.blockingSearches, false)]
       actions.push(invalidate(keys.health))
       if (change.file === "blocking") actions.push(invalidate(keys.blocking, false))
+      else actions.push(invalidate(keys.forwarderCatalog))
       return actions
     }
     case "rollback":

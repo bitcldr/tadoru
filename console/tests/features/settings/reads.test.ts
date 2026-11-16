@@ -5,7 +5,8 @@ import { afterEach, test } from "node:test"
 
 import { MutationObserver, QueryObserver } from "@tanstack/query-core"
 
-import { checkChange, saveChange, takeRead } from "../../../features/settings/reads.ts"
+import { checkChange, forwarderCatalogQuery, saveChange, takeRead } from "../../../features/settings/reads.ts"
+import { keys } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { settingsQuery } from "../../../lib/api/settings.ts"
 import { type Conflict, pickValue } from "../../../lib/drafts/conflicts.ts"
@@ -201,4 +202,19 @@ test("the dry run sends the body with the guard of the save, and marks nothing",
   assert.deepEqual(lines(), ["GET /api/server", "POST /api/server/check"])
   assert.equal(headersOf(calls[1]).get("if-match"), serverTag(41))
   stop()
+})
+
+// docs/07-parity/02-forwarders.md, "The read": the picker reads the catalog under its key while it
+// is open, and the query does not poll. A problem of the read is the error of the query.
+test("forwarderCatalogQuery reads the catalog under keys.forwarderCatalog with no poll", async () => {
+  const catalog = [{ id: "quad9-secure", service: "Quad9", operator: "Quad9", in_use: [] }]
+  const { calls, send } = stubFetch(() => json(catalog))
+  const options = forwarderCatalogQuery(send)
+  assert.deepEqual(options.queryKey, ["forwarders", "catalog"])
+  assert.equal(options.queryKey, keys.forwarderCatalog)
+  assert.equal("refetchInterval" in options, false)
+  assert.deepEqual(await makeQueryClient().fetchQuery(options), catalog)
+  assert.equal(calls[0]?.url, "/api/forwarders/catalog")
+  const failing = forwarderCatalogQuery(stubFetch(() => problem(500, { type: "/problems/500", title: "Failed" })).send)
+  await assert.rejects(makeQueryClient().fetchQuery(failing), (error: { status?: number }) => error.status === 500)
 })
