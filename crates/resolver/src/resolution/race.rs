@@ -951,18 +951,30 @@ mod tests {
         /// `settle` counts nothing, `next` answers nothing after it, and the second member of the
         /// first pair is no retry. The path ends with the winner, and the loser is lost. Breaks:
         /// count nothing in `lose` (the queries are 1); give the second member `Turn::Retry` (a
-        /// retry is counted).
+        /// retry is counted). Both servers hold their replies until they heard one query each.
+        /// Only the winner's gate opens before the settle, so the clock cannot make the loser
+        /// answer first. Its reply leaves after the settle and before the counts are checked.
         #[tokio::test]
         async fn candidates_come_in_their_order_and_settle_drops_the_rest() {
-            let slow = server(answer(1), 150).await;
-            let fast = server(answer(2), 10).await;
+            let slow = gated(answer(1)).await;
+            let fast = gated(answer(2)).await;
             let upstreams = [Upstream::udp([slow.address]), Upstream::udp([fast.address])];
             let health = sampled(&upstreams);
             // After the samples of `sampled`, which count as choices too.
             let (recorder, handle) = recorder();
             let _recorder = metrics::set_default_local_recorder(&recorder);
             let before = health.smoothed(0);
-            let resolution = resolving(UpstreamClient::new(), 2, 10);
+            // A thread that stalls past the client timeout times the loser out while the winner's
+            // reply waits, and the race then sends the loser a retry. The fixture's waits end
+            // within 10 s each, so the timeout is far past them.
+            let resolution = Resolution::new(
+                UpstreamClient::new().with_timeout(Duration::from_secs(60)),
+                RetryPolicy {
+                    deadline: Duration::from_secs(120),
+                    max_retries: 2,
+                    backoff: Duration::from_millis(10),
+                },
+            );
             let request = Request::new(question());
             let mut path = Path::new();
             let mut race = resolution
@@ -976,13 +988,20 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let first = race.next().await.expect("the fast one answers");
+            let heard = async {
+                slow.until(|seen| seen.udp == 1).await;
+                fast.until(|seen| seen.udp == 1).await;
+                fast.open();
+            };
+            let (first, ()) = within(async { tokio::join!(race.next(), heard) }).await;
+            let first = first.expect("the fast one answers");
             assert_eq!(answered_by(&first), 2);
             assert!(race.raced());
             race.settle();
             race.settle();
+            slow.open();
+            slow.until(|seen| seen.replied == 1).await;
             assert!(race.next().await.is_none(), "nothing after settle");
-            tokio::time::sleep(Duration::from_millis(250)).await;
             assert_eq!((slow.counts(), fast.counts()), ((1, 0), (1, 0)));
             assert_eq!(
                 health.smoothed(0),
