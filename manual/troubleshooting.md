@@ -3766,9 +3766,23 @@ refused:
 - A `name_contains` with a space or a control character. `+` in a URL is a space too. The log
   writes such a byte as its escape, such as `\032` for a space, so send the escape.
 
-A read with `name_contains` can answer `429` with the type `/problems/busy` and
-`Retry-After: 1`. Two such reads ran already, perhaps from other tabs of the console, and neither
-ended within the second that the third one waits. Ask again a second later.
+Some reads of the query log can answer `429` with the type `/problems/busy` and
+`Retry-After: 1`. One page of such a read can count up to 65 536 rows, and more where a deep page
+sits among many rows of the same millisecond. So the server runs two of them at once, and the
+others wait in turn for up to a second. These are the reads:
+
+- A read with a filter other than `name` alone or `client` alone, such as `qtype`, `failure`,
+  `subtree` or `name_contains`. `name` with `client` is one of them too.
+- A page sorted by duration, with no `after`.
+- A read with `before`: an older page.
+- A read with `after` that sends a filter, a `from` above 0, or a `to` below
+  9223372036854775807, the largest that it takes.
+
+The `429` says that this read got no place within the second. Two such reads ran, perhaps from
+other tabs of the console, and others can have waited before it. Ask again a second later. The
+next try can wait again. A first page with no filter, `name` alone or `client` alone, sorted by
+time, never waits. A console of an earlier version says for each of these `429`s that
+two searches by part of a name run.
 
 The server checks a read of the query log in this order, and answers with the first that fails:
 
@@ -3780,8 +3794,8 @@ The server checks a read of the query log in this order, and answers with the fi
 5. `sort` and `order` read: `400`.
 6. The cursor reads, is of this `sort` and `order`, and `before` and `after` are not both sent:
    `400`, or `400` with the type `/problems/bad-cursor`.
-7. With `name_contains`, a place among the two such reads frees within a second: `429` with the
-   type `/problems/busy`.
+7. A read of the list above gets one of the two places within a second: `429` with the type
+   `/problems/busy`.
 8. The log has opened its database: `503` with the type `/problems/query-log-starting`.
 
 A filter that reads but finds no row is not refused. A row written with a privacy setting off

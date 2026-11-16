@@ -169,6 +169,38 @@ const COLUMNS: &str = "at, client, name, qtype, rcode, answers, elapsed_us, sour
     dnssec, block_group, block_list, block_rule, block_name, chain, policy, client_name,
     block_origin, extended_errors, via, kind, client_group, path, transport, authoritative, id";
 
+impl Filter {
+    /// Whether a page of this filter, range, order and cursor can read many rows that it does
+    /// not give, because a condition is outside the seek of its walk, or the walk sorts its range
+    /// whole (`06-query-log.md`, "The filters"). The route gives such a read one of two places.
+    ///
+    /// | Cursor   | Sort     | No place where                                             |
+    /// | -------- | -------- | ---------------------------------------------------------- |
+    /// | none     | time     | the filter is empty, `name` alone or `client` alone        |
+    /// | none     | duration | never                                                      |
+    /// | `Before` | either   | never                                                      |
+    /// | `After`  | either   | the filter is empty, `from` is 0 or less and `to` the most |
+    ///
+    /// The first page along time seeks its range and the key of its index, in both directions.
+    /// A `Before` comes from the caller, and its ceiling is checked on each row, not sought: a
+    /// ceiling far below its place passes over every row above it (review RL-A-001). The walk by
+    /// duration seeks no filter, and a small range is read whole and sorted. The newer walk seeks
+    /// `id` alone, so it reads every other condition on the rows past `after`, and those can be
+    /// every row: a cursor past the sequence starts again from the first, so its value says
+    /// nothing. Only a damaged file holds a time below 0, so a `from` of 0 or less keeps every
+    /// row. One gap stays: rows of one millisecond (task 22b of `04-logs-and-stats.md`).
+    pub fn scans(&self, from: i64, to: i64, order: Order, cursor: Cursor) -> bool {
+        match cursor {
+            Cursor::After(_) => *self != Self::default() || from > 0 || to < i64::MAX,
+            Cursor::Before(_) => true,
+            Cursor::Newest => match order.sort {
+                Sort::Time => self.beyond_key(),
+                Sort::Duration => true,
+            },
+        }
+    }
+}
+
 impl Reader {
     /// One page of the rows of `from..=to`, for one client or every client, from `cursor`. The
     /// page of [`Reader::filtered`] with `client` as its one filter.

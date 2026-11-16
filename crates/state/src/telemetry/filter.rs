@@ -143,6 +143,36 @@ impl Filter {
         }
     }
 
+    /// Whether a condition of the filter is outside the key of the index that `along` picks, so
+    /// the walk along time checks it on each row that it reads. That is every filter but `name`
+    /// alone and `client` alone: `subtree`, and `name` with `client`, too. Each field is named, so
+    /// a new filter does not build until it is judged here.
+    pub(super) fn beyond_key(&self) -> bool {
+        let Self {
+            name,
+            name_contains,
+            client,
+            qtype,
+            rcode,
+            failure,
+            source,
+            policy,
+            group,
+            client_name,
+        } = self;
+        let subtree = name.as_ref().is_some_and(|name| name.zone.is_some());
+        subtree
+            || (name.is_some() && client.is_some())
+            || name_contains.is_some()
+            || qtype.is_some()
+            || rcode.is_some()
+            || failure.is_some()
+            || source.is_some()
+            || policy.is_some()
+            || group.is_some()
+            || client_name.is_some()
+    }
+
     /// Every filter, as fixed fragments joined by AND, with their values in order.
     pub(super) fn conditions(&self, sql: &mut Sql) {
         if let Some(name) = &self.name {
