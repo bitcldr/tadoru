@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::error::Error;
 
 /// The workflow whose passing run on main starts a release.
-const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
+pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 
 /// The values that GitHub Actions sets for every step.
 #[derive(Debug, Clone)]

@@ -4,6 +4,11 @@
 mod checkout;
 mod error;
 mod event;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a later commit of task 8 calls it")
+)]
+mod gate;
 mod run;
 
 use std::path::Path;
