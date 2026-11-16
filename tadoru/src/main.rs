@@ -4728,12 +4728,18 @@ mod tests {
         );
         let upstreams = &forwarding.upstreams;
         assert_eq!(upstreams.len(), 8);
+        let port = |address: &resolver::UpstreamAddress| match address.peer() {
+            tadoru_core::Destination::Address(socket) => socket.port(),
+            tadoru_core::Destination::Name { port, .. } => *port,
+        };
         for (n, upstream) in upstreams.iter().take(5).enumerate() {
             assert_eq!(upstream.protocol(), resolver::UpstreamProtocol::Tls);
             let address = &upstream.addresses()[0];
             assert_eq!(
-                address.socket(),
-                format!("192.0.2.{}:853", n + 1).parse().unwrap()
+                *address.peer(),
+                tadoru_core::Destination::Address(
+                    format!("192.0.2.{}:853", n + 1).parse().unwrap()
+                )
             );
             assert_eq!(
                 address.server_name().map(|name| name.to_str().into_owned()),
@@ -4742,12 +4748,12 @@ mod tests {
         }
         assert_eq!(upstreams[5].protocol(), resolver::UpstreamProtocol::Https);
         assert_eq!(upstreams[5].addresses()[0].path(), Some("/q"));
-        assert_eq!(upstreams[5].addresses()[0].socket().port(), 443);
+        assert_eq!(port(&upstreams[5].addresses()[0]), 443);
         assert_eq!(upstreams[6].protocol(), resolver::UpstreamProtocol::Quic);
-        assert_eq!(upstreams[6].addresses()[0].socket().port(), 8853);
+        assert_eq!(port(&upstreams[6].addresses()[0]), 8853);
         assert_eq!(upstreams[7].protocol(), resolver::UpstreamProtocol::Http3);
         assert_eq!(upstreams[7].addresses()[0].path(), Some("/h"));
-        assert_eq!(upstreams[7].addresses()[0].socket().port(), 443);
+        assert_eq!(port(&upstreams[7].addresses()[0]), 443);
         assert_eq!(
             upstreams[7].addresses()[0]
                 .server_name()

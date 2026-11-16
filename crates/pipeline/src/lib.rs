@@ -14015,6 +14015,14 @@ mod tests {
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The socket address of `address`, for a test whose upstreams all have one.
+    fn socket_at(address: &resolver::UpstreamAddress) -> std::net::SocketAddr {
+        match address.peer() {
+            tadoru_core::Destination::Address(socket) => *socket,
+            tadoru_core::Destination::Name { .. } => panic!("{} has no address", address.peer()),
+        }
+    }
+
     /// The address of the server of `step`, for a test whose servers all have one.
     fn socket_of(step: &resolver::path::Step) -> std::net::SocketAddr {
         match &step.server {
@@ -16394,7 +16402,7 @@ mod tests {
                 forwarding: Forwarding::to(vec![upstream]),
                 forwards: tadoru_core::Forwards::of(vec![forward_to(
                     "lab.example",
-                    router.addresses()[0].socket(),
+                    socket_at(&router.addresses()[0]),
                 )]),
                 zones: example_with("192.0.2.1", None),
                 ..settings()
@@ -18019,7 +18027,7 @@ mod tests {
                     _dns.resolver IN A   192.168.1.1\n\
                     inside        IN A   192.168.1.1\n";
         let (router, _) = answering_upstream(Vec::new()).await;
-        let router = router.addresses()[0].socket();
+        let router = socket_at(&router.addresses()[0]);
         let cases = [
             (
                 zones_from(&[("arpa", "arpa.", arpa)]),
@@ -24793,7 +24801,7 @@ mod tests {
     /// one at this server needs the address.
     async fn fake_router(address: [u8; 4]) -> (std::net::SocketAddr, Upstream) {
         let upstream = fake_upstream(address).await;
-        let socket = upstream.addresses()[0].socket();
+        let socket = socket_at(&upstream.addresses()[0]);
         (socket, upstream)
     }
 
@@ -25322,7 +25330,7 @@ mod tests {
                 continue;
             }
             let millis = 10 * (u64::try_from(n).unwrap() + 1);
-            let socket = upstream.addresses()[0].socket();
+            let socket = socket_at(&upstream.addresses()[0]);
             forwarder.health.record(
                 n,
                 0,
@@ -25339,7 +25347,7 @@ mod tests {
     fn slowed(service: DnsService, upstreams: &[Upstream], n: usize) -> DnsService {
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let socket = upstreams[n].addresses()[0].socket();
+        let socket = socket_at(&upstreams[n].addresses()[0]);
         for _ in 0..8 {
             forwarder.health.record(
                 n,
@@ -25701,13 +25709,13 @@ mod tests {
 
         let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, good(300))));
         let (first, _, came, release) = held_upstream(held, ds).await;
-        let first_at = first.addresses()[0].socket();
+        let first_at = socket_at(&first.addresses()[0]);
         let (second, sent) = noted_after(
             chain_table(&root, &example, good(300)),
             Duration::from_millis(100),
         )
         .await;
-        let second_at = second.addresses()[0].socket();
+        let second_at = socket_at(&second.addresses()[0]);
         let upstreams = vec![first, second];
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
@@ -25814,7 +25822,7 @@ mod tests {
             async move {
                 let (fast, fast_asked) = scripted_after(fast, Duration::ZERO, None).await;
                 let (slow, _) = scripted_after(slow, Duration::from_millis(80), None).await;
-                let fast_at = fast.addresses()[0].socket();
+                let fast_at = socket_at(&fast.addresses()[0]);
                 let upstreams = vec![fast, slow];
                 let service = racing_with(
                     &upstreams,
@@ -25984,8 +25992,8 @@ mod tests {
         let (refused, _) =
             scripted_after(table(), Duration::from_millis(50), Some(Rcode::REFUSED)).await;
         let (servfail_at, refused_at) = (
-            servfail.addresses()[0].socket(),
-            refused.addresses()[0].socket(),
+            socket_at(&servfail.addresses()[0]),
+            socket_at(&refused.addresses()[0]),
         );
         let answer = fetched(vec![servfail, refused], None, None).await;
         let carrier = match answer.rcode {
@@ -28102,7 +28110,7 @@ mod tests {
     #[tokio::test]
     async fn a_later_half_records_its_steps() {
         let (upstream, _) = answering_upstream(vec![a_record("www.example")]).await;
-        let at = upstream.addresses()[0].socket();
+        let at = socket_at(&upstream.addresses()[0]);
         let service = DnsService::new().built_with(Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings()
@@ -28135,7 +28143,7 @@ mod tests {
     async fn an_alias_into_a_local_zone_keeps_the_step_of_the_upstream() {
         let (upstream, _) =
             answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
-        let at = upstream.addresses()[0].socket();
+        let at = socket_at(&upstream.addresses()[0]);
         let service = housed(
             tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
             upstream,
@@ -28187,7 +28195,7 @@ mod tests {
     async fn a_forwarded_row_names_the_upstream_that_answered() {
         let failing = coded_upstream(Rcode::SERVFAIL).await;
         let (good, _) = answering_upstream(vec![a_record("www.example")]).await;
-        let good_at = good.addresses()[0].socket();
+        let good_at = socket_at(&good.addresses()[0]);
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
         let settings = Settings {
@@ -28252,7 +28260,7 @@ mod tests {
     #[tokio::test]
     async fn the_waiters_of_one_resolution_share_its_path() {
         let (upstream, asked, gate) = gated_upstream(vec![a_record("www.example")]).await;
-        let at = upstream.addresses()[0].socket();
+        let at = socket_at(&upstream.addresses()[0]);
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
         let service = DnsService::new()
@@ -29427,7 +29435,7 @@ mod tests {
         let mut table = std::collections::HashMap::new();
         table.insert((".".to_string(), RecordType::DNSKEY), bare(&root));
         let (stripping_router, _asked) = scripted_upstream(table).await;
-        let router = stripping_router.addresses()[0].socket();
+        let router = socket_at(&stripping_router.addresses()[0]);
         let service = forwarding_suffixes(
             zoned(),
             vec![tadoru_core::Forward::new(
@@ -29472,7 +29480,7 @@ mod tests {
             resolver::Limits::default(),
         )
         .with_hints(vec![hint])
-        .with_route(hint, upstream.addresses()[0].socket());
+        .with_route(hint, socket_at(&upstream.addresses()[0]));
         let service = DnsService::new().built_with(Settings {
             walk: Some(WalkBase::Root(walk)),
             dnssec: Some(validating(root.anchor())),
@@ -30249,7 +30257,7 @@ mod tests {
                 let address = &upstream.addresses()[0];
                 (
                     upstream.protocol(),
-                    address.socket(),
+                    socket_at(address),
                     address.server_name().map(|name| name.to_str().into_owned()),
                 )
             })
@@ -30363,7 +30371,7 @@ mod tests {
                 forwarding: Forwarding::to(vec![public]),
                 forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                     name_of("home.lan"),
-                    tadoru_core::Forwarder::Plain(router.addresses()[0].socket()),
+                    tadoru_core::Forwarder::Plain(socket_at(&router.addresses()[0])),
                     Vec::new(),
                     tadoru_core::Dnssec::Insecure { note: None },
                     false,
@@ -30559,7 +30567,7 @@ mod tests {
                 zoned(),
                 vec![forward_to_router(
                     "home.lan",
-                    router.addresses()[0].socket(),
+                    socket_at(&router.addresses()[0]),
                 )],
                 vec![ordinary],
             )
@@ -30736,8 +30744,8 @@ mod tests {
             let service = forwarding_suffixes(
                 zoned(),
                 vec![
-                    forward_to_router("home.lan", parent.addresses()[0].socket()),
-                    forward_to_router("lab.home.lan", child.addresses()[0].socket()),
+                    forward_to_router("home.lan", socket_at(&parent.addresses()[0])),
+                    forward_to_router("lab.home.lan", socket_at(&child.addresses()[0])),
                 ],
                 vec![nowhere()],
             );
@@ -30940,7 +30948,7 @@ mod tests {
     #[tokio::test]
     async fn a_forward_for_arpa_leaves_resolver_arpa_here() {
         let (router, asked) = counting_upstream([198, 51, 100, 42]).await;
-        let destination = router.addresses()[0].socket();
+        let destination = socket_at(&router.addresses()[0]);
         let ordinary = fake_upstream([203, 0, 113, 7]).await;
         let service = forwarding_suffixes(
             served_zones_from(&[]),
@@ -38623,7 +38631,7 @@ mod tests {
         /// a `[[forward]]` for `example.com`, and the chase out of a local zone, whose alias
         /// `away.example.test` leads to `outside.example.com`. With the name each one is asked.
         fn routes(upstream: &Upstream) -> Vec<(&'static str, DnsService, &'static str)> {
-            let socket = upstream.addresses()[0].socket();
+            let socket = socket_at(&upstream.addresses()[0]);
             vec![
                 (
                     "the ordinary list",
@@ -41034,7 +41042,7 @@ mod tests {
 
             // The probe at the end of the rest answers, here by hand.
             let forwarder = Arc::clone(service.policy.load().forwarder.as_ref().unwrap());
-            let socket = forwarder.upstreams[0].addresses()[0].socket();
+            let socket = socket_at(&forwarder.upstreams[0].addresses()[0]);
             forwarder.health.heard(
                 0,
                 &tadoru_core::Destination::Address(socket),
@@ -45183,7 +45191,7 @@ mod tests {
         #[tokio::test]
         async fn an_insecure_forward_is_probed_with_the_ordinary_validator() {
             let (upstream, validator) = probed(tampered).await;
-            let socket = upstream.addresses()[0].socket();
+            let socket = socket_at(&upstream.addresses()[0]);
             let service = DnsService::new().built_with(Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
@@ -51562,7 +51570,7 @@ mod tests {
                 fn rest_the_forward(service: &DnsService) {
                     let policy = service.policy.load();
                     let forward = &policy.by_suffix[0].1;
-                    let socket = forward.upstreams[0].addresses()[0].socket();
+                    let socket = socket_at(&forward.upstreams[0].addresses()[0]);
                     let health = &forward.health;
                     let now = tokio::time::Instant::now();
                     for _ in 0..3 {
@@ -51610,7 +51618,7 @@ mod tests {
                     assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::SERVFAIL);
                     let policy = service.policy.load();
                     let forward = &policy.by_suffix[0].1;
-                    let socket = forward.upstreams[0].addresses()[0].socket();
+                    let socket = socket_at(&forward.upstreams[0].addresses()[0]);
                     forward.health.heard(
                         0,
                         &tadoru_core::Destination::Address(socket),

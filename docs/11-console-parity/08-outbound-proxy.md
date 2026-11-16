@@ -526,6 +526,31 @@ So two named upstreams have marks, counts and labels of their own. `manual/query
 `manual/observability.md` say that the column and the label can be `name:port`. This lands in a task
 of its own, before the forwarders take a route.
 
+**As built (task 10, decision 675).** The peer is `tadoru_core::Destination`, not a new type:
+`Address(SocketAddr)` or `Name { host, port }`. Its `Display` is the socket address or `name:port`,
+so every key, label and text of an upstream of today stays the same bytes.
+
+- **Raw identity, not the route target.** `resolver` builds the peer as `Destination::Address` of
+  the socket that the entry wrote, never through `Destination::of` or a `Target`, which write an
+  IPv4-mapped address as IPv4. The keys of state and the output for an operator use this raw peer.
+  The route of a connection comes from the whole `Target` of its entry (task 11).
+- **More sites than the table.** The compiler found the keys of one resolution: the allowances of
+  RFC 9520, the addresses that refused EDNS, the unwalkable ones, and the members of a race
+  (`Busy`, `Attempt` and `Placed`). Each holds the peer. So do the helpers that name the peer in an
+  error: the reading of a reply over a stream, the padding, the refusal of EDNS and the resend. The
+  quiet of a refused certificate and the drain of a replaced stream take it through `Key`.
+- **Sites that keep a socket address.** The memory of a lost large datagram, the socket calls of
+  UDP and TCP, the endpoints of QUIC, the walk, the stub zones, NOTIFY and the DNS client go direct
+  alone, so their own state keeps `SocketAddr`. A step of the walk holds `Destination::Address`.
+- **A name fails closed.** `client::direct` is the one place that reads a socket out of a peer. At
+  the top of `attempt`, a name fails with `UpstreamError::Unrouted`, with the label `unrouted`.
+  Nothing is taken before: no allowance, no budget, no socket and no pool slot. The attempt counts
+  in `dns_upstream_chosen_total`, with no sample and no change of rest, and the next upstream is
+  asked. With no sample, a named upstream keeps no history and stays first in each order, so a
+  reachable `Unrouted` costs one backoff on each query. It fails safe, and only a fault reaches
+  it, so tasks 11 and 15 must keep it unreachable (decision 687).
+- **The words for an operator** wait for task 15, where the first name can appear.
+
 ### What fails, and how (decision 334)
 
 A request that the proxy cannot carry fails. It never goes direct.
@@ -664,9 +689,10 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
 - `Addresses::ByProxy` counts as one upstream in the limit of 8 (`Forwarder::addresses_in`). Its
   display is the form a file writes, `scheme://name[:port][/path]` with no list, and the port only
   where it is not the transport's own. The label `name:port` of the query log and the metrics is the
-  display of `Peer`, in task 10. `EncryptedForwarder::sockets` yields no socket for it, so
-  `Upstream::of` makes no upstream of it until task 12, which makes one upstream with a
-  `Peer::Named`. No entry holds the named form before task 14, so nothing fails open meanwhile.
+  `Display` of the peer, `tadoru_core::Destination`, in task 10. `EncryptedForwarder::sockets`
+  yields no socket for it, so `Upstream::of` makes no upstream of it until task 12, which makes one
+  upstream with a `Destination::Name`. No entry holds the named form before task 14, so nothing
+  fails open meanwhile.
 - The check of a revision refuses a revision that takes away the SOCKS5 route of a named entry: one
   that removes the proxy, that turns `forwarders` off in `outbound_proxy_for`, or that puts the name
   in the bypass list.
@@ -782,7 +808,8 @@ Zeus logged these on autopilot, for the review of the maintainer.
 3. 335: HTTP `CONNECT` goes through `hyper` and its upgrade. SOCKS5 stays written by hand, with its
    fuzz target. Decision 483 and ADR-352 replace the part of HTTP: a reader of our own.
 4. 336 (this file): the named form `Addresses::ByProxy` of an encrypted forwarder in `core`, made by
-   the cross-file check, and `Peer` in `resolver`.
+   the cross-file check, and the peer of an upstream in `resolver`, which decision 675 made
+   `tadoru_core::Destination`.
 5. 337: the default of `outbound_proxy_for` is `blocklists`, `acme` and `updates`. The forwarders
    are opt-in, with a warning in the manual and a row for the 403.
 6. 338: a proxied connection of the pool has a connect limit of 30 seconds, and its handshake keeps
@@ -877,7 +904,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - a directory host of the bypass list, and a certificate URL on another host: the certificate
         goes through the proxy
       - a proxy that is down makes the order wait, with no direct request [about 300]
-- [ ] 10. `resolver`: the peer of an upstream, `tadoru_core::Destination` (decision 675), at
+- [x] 10. `resolver`: the peer of an upstream, `tadoru_core::Destination` (decision 675), at
       each site of the table "A peer with a name", with its key. No named upstream exists yet. The
       words for an operator wait for task 15 (decision 675). Tests: two named peers have their own
       EDNS marks, case marks, pool keys, allowances, health counts and labels. A name fails closed
@@ -887,13 +914,17 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         the peer, with every caller and every test of `Step.server`, those of `pipeline` included.
   - [x] 10b. The 19 variants of `UpstreamError` with an address hold the peer, with the same
         text, and `UpstreamError::Unrouted` joins them. Each caller passes the address of today.
-  - [ ] 10c. `UpstreamAddress`, the key of a pool and the keys of one resolution hold the peer.
+  - [x] 10c. `UpstreamAddress`, the key of a pool and the keys of one resolution hold the peer.
         `UpstreamError::Unrouted` fails a name before anything is taken.
 - [ ] 11. `resolver`: the route and the generation in the key of a pool. The connections of DoT, DoH
       and `tcp://` through `outbound`, with the bound socket of today and its permit. The connect
       limit of 30 seconds of a proxied connection, and a plain forwarder over TCP alone through a
       proxy. Needs the pool of `tcp://` of feature 05 (its task 14). The binary passes `Routes` with
-      no proxy until task 15. Tests:
+      no proxy until task 15. A connection selects its route by the whole `Target` of its entry. It
+      never recovers a route from the canonical form of a destination. It never compares a route
+      with a pool key, which keeps the raw peer (decision 675). The check of
+      `client::direct` at the top of `attempt` lets DoT, DoH and `tcp://` through on a proxied
+      route. Tests:
       - DoT, DoH and `tcp://` through a fake SOCKS5 proxy, with the address sent and the name only
         in TLS
       - a plain forwarder through a proxy: TCP alone, no datagram leaves, and its label is `tcp`
@@ -905,8 +936,8 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - the source address of `outbound_addresses` holds for the socket to the proxy [about 400]
 - [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
       `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::of` makes
-      one upstream with `Peer::Named` from an `Addresses::ByProxy` entry; until this task it makes
-      none, which fails closed (task 4). Tests, with each proxied name under `.invalid`:
+      one upstream with `Destination::Name` from an `Addresses::ByProxy` entry; until this task it
+      makes none, which fails closed (task 4). Tests, with each proxied name under `.invalid`:
       - a `[[forward]]` through the proxy under `resolution = "recurse"`, with the walk and the DS
         question above it direct
       - a named upstream through SOCKS5 is one upstream in the latency table, with the name sent
@@ -940,7 +971,11 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       since task 5 of `09-update-check.md`, whose check takes a `Way` of the routes and the
       password. This task still writes the live routes and credential into it. Docs:
       `manual/configuration.md` with the warning of decision 337, `manual/troubleshooting.md` and
-      `manual/blocking.md`. Also `manual/cli.md` for the DNS client and the rotation with the
+      `manual/blocking.md`. `manual/query-log.md` and `manual/observability.md`: the column
+      `upstream`, the `server` of a step and the label `upstream` can be `name:port`. The doc
+      comments of `server` (`crates/api/src/routes/query_path.rs`) and of `upstream`
+      (`crates/api/src/routes.rs`) say so too, and `manual/api.md` is written again (decision 675).
+      Also `manual/cli.md` for the DNS client and the rotation with the
       server stopped, and `manual/encrypted-dns.md`. Tests:
       - with a proxy and the default kinds, a list and an order go through it, and a forwarder goes
         direct

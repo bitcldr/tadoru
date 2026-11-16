@@ -128,7 +128,7 @@ impl Dot {
         budget: &SocketBudget,
         sends: &Sends,
     ) -> Result<Answer, UpstreamError> {
-        let target = address.socket();
+        let target = crate::client::direct(address)?;
         let Some(name) = address.server_name() else {
             // `Upstream::tls` takes a name, so no TLS address lacks one.
             return Err(UpstreamError::no_transport(UpstreamProtocol::Tls));
@@ -203,14 +203,14 @@ impl Streams {
             + Send
             + 'static,
     {
-        let target = key.socket;
+        let target = &key.peer;
         let protocol = key.protocol;
         // A message is at least a header, and the length prefix holds 65535 bytes at most.
         let length = match u16::try_from(query.len()) {
             Ok(length) if usize::from(length) >= Header::LEN => length,
             Ok(_) => {
                 return Err(UpstreamError::Unparsable {
-                    address: tadoru_core::Destination::Address(target),
+                    address: target.clone(),
                     source: ProtoError::UnexpectedEnd {
                         offset: 0,
                         needed: Header::LEN,
@@ -220,7 +220,7 @@ impl Streams {
             }
             Err(_) => {
                 return Err(UpstreamError::Unparsable {
-                    address: tadoru_core::Destination::Address(target),
+                    address: target.clone(),
                     source: ProtoError::MessageTooLong { len: query.len() },
                 });
             }
@@ -232,7 +232,7 @@ impl Streams {
         let mut first = sends
             .take(protocol, step)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 replied: false,
                 ceiling,
             })?;
@@ -262,7 +262,7 @@ impl Streams {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Busy) => {
                         return Err(UpstreamError::Busy {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                     // A connection that drains while a query still waits on it refuses this one, and
@@ -276,7 +276,7 @@ impl Streams {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                     // This ask closed a drained connection that nothing waits on. Its socket goes
@@ -292,7 +292,7 @@ impl Streams {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                     Err(Refusal::Lost { served }) => {
@@ -308,7 +308,7 @@ impl Streams {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                 }
@@ -317,7 +317,7 @@ impl Streams {
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
             .unwrap_or(Err(UpstreamError::TimedOut {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
             }));
         first.done();
         if let Some(again) = again {
@@ -363,16 +363,16 @@ async fn open(
     let rules = pool.rules();
     let stream = connect(target, rules.local())
         .await
-        .map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&key.peer, error))?;
     let local = stream
         .local_addr()
-        .map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&key.peer, error))?;
     // Each frame goes out in one write, so Nagle's wait for more bytes only delays it.
     let _ = stream.set_nodelay(true);
     let stream = tls
         .connect(name, stream)
         .await
-        .map_err(|error| handshake_error(target, error))?;
+        .map_err(|error| handshake_error(key.peer.clone(), error))?;
     let resumed = stream.get_ref().1.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
     counter!(
         UPSTREAM_HANDSHAKES,
@@ -1133,7 +1133,7 @@ pub(crate) mod tests {
     fn key(address: &UpstreamAddress) -> Key {
         Key {
             protocol: UpstreamProtocol::Tls,
-            socket: address.socket(),
+            peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: None,
         }
@@ -2714,7 +2714,7 @@ pub(crate) mod tests {
         let releasing: Releasing = Arc::default();
         let key = Key {
             protocol: UpstreamProtocol::Tls,
-            socket: SocketAddr::from(([127, 0, 0, 1], 853)),
+            peer: tadoru_core::Destination::Address(SocketAddr::from(([127, 0, 0, 1], 853))),
             name: None,
             path: None,
         };

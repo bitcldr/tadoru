@@ -1,7 +1,10 @@
 //! The pool of connections to the encrypted upstreams and to the `tcp://` ones: one per key,
 //! shared by every query.
 //!
-//! A key is the protocol, the socket address, the name and, for HTTPS, the path. A slot is a
+//! A key is the protocol, the peer, the name and, for HTTPS, the path. The peer is the socket
+//! address of the upstream as it was built, or the name and port of one that a proxy reaches by its
+//! name, so the slot, the quiet of a refused certificate (`warned`) and the drain of a replaced
+//! stream (`dot::Releasing`) are each the peer's own. A slot is a
 //! handshake that every query for the key waits on, an open connection, or a key that is down for
 //! a while after a failed connect. The pool holds a `std::sync::Mutex` around a map, and no lock is
 //! held across an `await` (`08-encrypted-transports/04-encrypted-forwarders.md`).
@@ -18,6 +21,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
+use tadoru_core::Destination;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -46,12 +50,12 @@ pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(30);
 /// closes between 30 and 35 seconds after its last query.
 pub(crate) const SWEEP_EVERY: Duration = Duration::from_secs(5);
 
-/// What a connection is for: the protocol, where, the name its certificate holds and, for HTTPS,
-/// the path.
+/// What a connection is for: the protocol, the peer, the name its certificate holds and, for
+/// HTTPS, the path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
     pub(crate) protocol: UpstreamProtocol,
-    pub(crate) socket: SocketAddr,
+    pub(crate) peer: Destination,
     pub(crate) name: Option<ServerName<'static>>,
     pub(crate) path: Option<String>,
 }
@@ -62,7 +66,7 @@ impl Key {
     pub(crate) fn of(protocol: UpstreamProtocol, address: &UpstreamAddress) -> Self {
         Self {
             protocol,
-            socket: address.socket(),
+            peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: address.path().map(str::to_owned),
         }
@@ -121,26 +125,20 @@ pub(crate) enum PoolError {
 
 impl PoolError {
     /// The error of a query to `address` that got no connection from the pool.
-    pub(crate) fn upstream(self, address: SocketAddr) -> UpstreamError {
+    pub(crate) fn upstream(self, address: &Destination) -> UpstreamError {
+        let address = address.clone();
         match self {
-            Self::Down(reason) => UpstreamError::Down {
-                address: tadoru_core::Destination::Address(address),
-                reason,
-            },
+            Self::Down(reason) => UpstreamError::Down { address, reason },
             Self::Failed(reason) => UpstreamError::unshared(reason),
-            Self::ConnectionLost => UpstreamError::ConnectionLost {
-                address: tadoru_core::Destination::Address(address),
-            },
-            Self::Timeout => UpstreamError::TimedOut {
-                address: tadoru_core::Destination::Address(address),
-            },
+            Self::ConnectionLost => UpstreamError::ConnectionLost { address },
+            Self::Timeout => UpstreamError::TimedOut { address },
         }
     }
 }
 
 /// The error of a failed handshake: `Certificate` where rustls refused the certificate, and
 /// `Handshake` for the rest.
-pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> UpstreamError {
+pub(crate) fn handshake_error(address: Destination, error: std::io::Error) -> UpstreamError {
     let certificate = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
@@ -149,10 +147,8 @@ pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> Ups
             _ => None,
         });
     match certificate {
-        Some(source) => {
-            UpstreamError::certificate(tadoru_core::Destination::Address(address), source)
-        }
-        None => UpstreamError::handshake(tadoru_core::Destination::Address(address), error),
+        Some(source) => UpstreamError::certificate(address, source),
+        None => UpstreamError::handshake(address, error),
     }
 }
 
@@ -497,7 +493,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
             }
             Err(_elapsed) => {
                 let error = UpstreamError::TimedOut {
-                    address: tadoru_core::Destination::Address(key.socket),
+                    address: key.peer.clone(),
                 };
                 Err(down(&mut slots, key, current, now, error))
             }
@@ -657,7 +653,7 @@ fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
     if warned.insert(key.clone()) {
         tracing::warn!(
             protocol = key.protocol.label(),
-            address = %key.socket,
+            address = %key.peer,
             %name,
             %reason,
             "the certificate of an encrypted upstream was refused"
@@ -665,7 +661,7 @@ fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
     } else {
         tracing::debug!(
             protocol = key.protocol.label(),
-            address = %key.socket,
+            address = %key.peer,
             %name,
             %reason,
             "the certificate of an encrypted upstream was refused again"
@@ -741,7 +737,7 @@ mod tests {
     fn key() -> Key {
         Key {
             protocol: UpstreamProtocol::Tls,
-            socket: "192.0.2.1:853".parse().unwrap(),
+            peer: tadoru_core::Destination::Address("192.0.2.1:853".parse().unwrap()),
             name: Some(ServerName::try_from("dns.example.test").unwrap()),
             path: None,
         }
@@ -879,7 +875,7 @@ mod tests {
 
         // A peer that fails the connect marks the key down the same way.
         let other = Key {
-            socket: "192.0.2.2:853".parse().unwrap(),
+            peer: tadoru_core::Destination::Address("192.0.2.2:853".parse().unwrap()),
             ..key()
         };
         let failed = pool
@@ -1299,7 +1295,8 @@ mod tests {
                 ),
             });
             let slot = Arc::clone(&kept);
-            let copy = PoolError::Failed(kept).upstream(address);
+            let copy =
+                PoolError::Failed(kept).upstream(&tadoru_core::Destination::Address(address));
             drop(slot);
             assert_eq!(copy.to_string(), error.to_string());
             for shown in [error.to_string(), format!("{error:?}"), format!("{copy:?}")] {
@@ -1398,5 +1395,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A key is one peer. With the protocol, the name of the certificate and the path the same,
+    /// one name at two ports, and a name beside an address, are three keys from `Key::of`, and an
+    /// open slot of one is seen by its key alone. A second name is a fourth key. The quiet of a
+    /// refused certificate is the peer's own too. Break: leave the peer out of `Key::of`, and the
+    /// keys of `a.invalid` at two ports and of the address are one.
+    #[tokio::test]
+    async fn each_peer_is_a_key_of_its_own() {
+        use crate::upstream::Upstream;
+        let name = ServerName::try_from("a.invalid").unwrap();
+        let upstreams = [
+            Upstream::named(UpstreamProtocol::Tls, "a.invalid", 853),
+            Upstream::named(UpstreamProtocol::Tls, "a.invalid", 443),
+            Upstream::tls(name, ["192.0.2.1:853".parse().unwrap()]),
+            Upstream::named(UpstreamProtocol::Tls, "b.invalid", 853),
+        ];
+        let keys: Vec<Key> = upstreams
+            .iter()
+            .map(|upstream| Key::of(UpstreamProtocol::Tls, &upstream.addresses()[0]))
+            .collect();
+        for key in &keys[..3] {
+            assert_eq!((&key.name, &key.path), (&keys[0].name, &keys[0].path));
+        }
+        for (n, one) in keys.iter().enumerate() {
+            for other in &keys[n + 1..] {
+                assert_ne!(one, other);
+            }
+        }
+        let pool = Pool::<Fake>::default();
+        let (count, closed) = (Arc::default(), Arc::default());
+        pool.get(
+            &keys[0],
+            in_secs(2),
+            connecting(Duration::ZERO, &count, &closed),
+        )
+        .await
+        .expect("it opens");
+        assert!(pool.is_open(&keys[0]));
+        for other in &keys[1..] {
+            assert!(!pool.is_open(other), "{:?}", other.peer);
+        }
+        refused(&mut pool.lock().warned, &keys[0], "a test");
+        assert!(pool.lock().warned.contains(&keys[0]));
+        assert!(!pool.lock().warned.contains(&keys[1]));
     }
 }

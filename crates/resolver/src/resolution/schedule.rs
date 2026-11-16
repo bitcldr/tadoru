@@ -21,7 +21,6 @@
 //!
 //! See `docs/11-console-parity/05-resolver-and-forwarders.md`, "The scheduler of a route".
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,7 +40,7 @@ use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose, Step};
 use crate::request::Request;
 use crate::telemetry::{UPSTREAM_QUERIES, UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
-use crate::upstream::Upstream;
+use crate::upstream::{Upstream, UpstreamAddress};
 
 /// How an attempt follows the attempts before it.
 ///
@@ -98,7 +97,7 @@ pub(super) struct Placed {
     chosen: usize,
     address: usize,
     rotated: Upstream,
-    target: SocketAddr,
+    target: Destination,
     /// Until when the backoff waits before the attempt, or `None` where it waits for none.
     wait: Option<Instant>,
 }
@@ -110,12 +109,21 @@ impl Placed {
     }
 }
 
-/// A member of a race that is out now: its upstream and the address it went to. The move after a
-/// socket shortage passes over it, so no pair asks one upstream or one address twice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A member of a race that is out now: its upstream and the peer it went to. The move after a
+/// socket shortage passes over it, so no pair asks one upstream or one peer twice. Two names are
+/// two peers, and a name is never the same peer as an address: nothing here looks a name up.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Busy {
     pub(super) upstream: usize,
-    pub(super) target: SocketAddr,
+    pub(super) target: Destination,
+}
+
+impl Busy {
+    /// Whether a place at `upstream` and `target` is this member again: its upstream, or its peer.
+    /// The admission of a race and the move after a socket shortage both ask it.
+    pub(super) fn clashes(&self, upstream: usize, target: Option<&Destination>) -> bool {
+        self.upstream == upstream || Some(&self.target) == target
+    }
 }
 
 /// What [`Schedule::begin`] answers.
@@ -180,14 +188,14 @@ pub(super) struct Schedule<'a> {
     /// Addresses that answered FORMERR or NOTIMP in this resolution, and what each address has
     /// left. At most one entry per attempt, so both are a handful of addresses and a scan beats a
     /// hash.
-    edns_blind: Vec<SocketAddr>,
-    allowances: Vec<(SocketAddr, Allowance)>,
+    edns_blind: Vec<Destination>,
+    allowances: Vec<(Destination, Allowance)>,
     /// Addresses that sent an answer whose alias chain cannot be walked, and the first such
     /// failure. Such an address is not asked again in this resolution: the next reply is the same
     /// zone, read the same way. The failure is what the resolution says where nobody answered and
     /// no upstream sent a failure code, whatever failed after it, so the client learns why. Found
     /// by review.
-    unwalkable: Vec<SocketAddr>,
+    unwalkable: Vec<Destination>,
     unwalked: Option<UpstreamError>,
     /// The size that the datagrams of the question offer, shared by every attempt: that of the
     /// budget, which a walk shares, where there is one. So an attempt after a large datagram that
@@ -208,7 +216,7 @@ pub(super) struct Attempt<'a> {
     address: usize,
     /// The upstream with that address first.
     rotated: Upstream,
-    target: SocketAddr,
+    target: Destination,
     deadline: Instant,
     /// Whether this attempt may wait its whole timeout. Only such an attempt can say that nothing
     /// came back: one the deadline cuts short says nothing of a server that answers in a second,
@@ -384,7 +392,7 @@ impl<'a> Schedule<'a> {
 
     /// Where `place` lands: the position of its upstream in the list, which of its addresses the
     /// rotation lands on, the upstream with that address first, and that address.
-    fn spot(&self, place: usize) -> (usize, usize, Upstream, SocketAddr) {
+    fn spot(&self, place: usize) -> (usize, usize, Upstream, Destination) {
         let at = place % self.ordered;
         let turn_of_address = place / self.ordered;
         let chosen = self.order.upstreams.get(at).copied().unwrap_or(0);
@@ -393,7 +401,7 @@ impl<'a> Schedule<'a> {
         // measurement goes against the machine that was actually asked.
         let address = turn_of_address % upstream.addresses().len().max(1);
         let rotated = upstream.rotated(turn_of_address);
-        let target = rotated.addresses()[0].socket();
+        let target = rotated.addresses()[0].peer().clone();
         (chosen, address, rotated, target)
     }
 
@@ -425,17 +433,17 @@ impl<'a> Schedule<'a> {
     /// Mark `target` as an address whose alias chain cannot be walked, so a test of a race skips
     /// its place.
     #[cfg(test)]
-    pub(super) fn mark_unwalkable(&mut self, target: SocketAddr) {
+    pub(super) fn mark_unwalkable(&mut self, target: Destination) {
         self.unwalkable.push(target);
     }
 
     /// What the address `target` has left over each transport, for a test that compares it with
     /// what its server heard.
     #[cfg(test)]
-    pub(super) fn allowance_of(&self, target: SocketAddr) -> Allowance {
+    pub(super) fn allowance_of(&self, target: &Destination) -> Allowance {
         self.allowances
             .iter()
-            .find(|(address, _)| *address == target)
+            .find(|(address, _)| address == target)
             .map_or(Allowance::FULL, |(_, allowance)| *allowance)
     }
 
@@ -554,21 +562,20 @@ impl<'a> Schedule<'a> {
             chosen,
             address,
             ref rotated,
-            target,
+            ref target,
             full,
             allowance,
             started,
             ..
         } = attempt;
         let protocol = rotated.protocol();
-        let peer = Destination::Address(target);
         let timeout = resolution.client.timeout();
         // The step of this attempt, at the address and over the transport it went to. A failure
         // that every upstream caused has its steps too.
         record(
             path,
             &exchange,
-            (peer.clone(), protocol),
+            (target.clone(), protocol),
             &self.request.question,
             started.elapsed(),
             Purpose::Answer,
@@ -581,7 +588,7 @@ impl<'a> Schedule<'a> {
         // that did not leave. An over-charge for a refusal of the OPT record spent a datagram
         // that no attempt sent, and a third attempt that would have answered was not made.
         // Found by review.
-        self.charge(target, allowance.after(exchange.used));
+        self.charge(target.clone(), allowance.after(exchange.used));
 
         // What that attempt cost, measured around the whole of it: the
         // EDNS retry and the stream fallback are part of what an answer
@@ -598,9 +605,9 @@ impl<'a> Schedule<'a> {
             // twenty. The explore share is what gives it another chance, and the
             // ordinary share is what it has to earn back. Found by review.
             Ok(reply) if is_failure_code(reply.rcode()) => {
-                health.record_unanswered(chosen, address, &peer, protocol.label(), timeout);
+                health.record_unanswered(chosen, address, target, protocol.label(), timeout);
             }
-            Ok(_) => health.record(chosen, address, &peer, protocol.label(), started.elapsed()),
+            Ok(_) => health.record(chosen, address, target, protocol.label(), started.elapsed()),
             // At the timeout value and not at what the clock says. An
             // attempt gets the smaller of its own timeout and what is left
             // of the deadline, so a late attempt gives up early, and
@@ -625,7 +632,7 @@ impl<'a> Schedule<'a> {
                 | UpstreamError::Protocol { .. }
                 | UpstreamError::Http { .. }
                 | UpstreamError::Unwalkable { .. },
-            ) => health.record_unanswered(chosen, address, &peer, protocol.label(), timeout),
+            ) => health.record_unanswered(chosen, address, target, protocol.label(), timeout),
             // A socket error after a query left is the network saying the server is not there,
             // such as an ICMP port unreachable on the connected datagram socket (RFC 9520
             // section 2.3). It sinks the upstream as a timeout does. Without it, a router whose
@@ -633,15 +640,19 @@ impl<'a> Schedule<'a> {
             // resolution. A socket error before anything left, such as a bind that failed, is
             // this machine's own and records nothing. Found by review of the plan.
             Err(UpstreamError::Socket { .. }) if exchange.used.total() > 0 => {
-                health.record_unanswered(chosen, address, &peer, protocol.label(), timeout);
+                health.record_unanswered(chosen, address, target, protocol.label(), timeout);
             }
+            // A peer that is a name, which no transport of this client reaches: nothing was sent,
+            // so there is no sample and no rest, but the attempt is counted against its upstream,
+            // so the refusal shows in `dns_upstream_chosen_total` (`08-outbound-proxy.md`).
+            Err(UpstreamError::Unrouted { .. }) => health.count(target, protocol.label()),
             // Everything else says nothing about how fast this upstream is.
             Err(_) => {}
         }
 
         // What the attempt says about whether the upstream is there, for its rest.
         if let Some(heard) = heard_from(&exchange, full) {
-            health.heard(chosen, &peer, protocol.label(), heard, Instant::now());
+            health.heard(chosen, target, protocol.label(), heard, Instant::now());
         }
 
         match exchange.reply {
@@ -666,7 +677,7 @@ impl<'a> Schedule<'a> {
                     && reply.edns.is_none()
                     && !resolution.client.edns_required(self.request, protocol)
                 {
-                    self.edns_blind.push(target);
+                    self.edns_blind.push(target.clone());
                 }
                 self.rejected = Some(reply);
             }
@@ -696,10 +707,8 @@ impl<'a> Schedule<'a> {
                         .get(next % ordered)
                         .is_some_and(|&index| {
                             let rotated = self.upstreams[index].rotated(next / ordered);
-                            let target = rotated.addresses().first().map(|at| at.socket());
-                            let out = busy
-                                .iter()
-                                .any(|busy| busy.upstream == index || Some(busy.target) == target);
+                            let target = rotated.addresses().first().map(UpstreamAddress::peer);
+                            let out = busy.iter().any(|busy| busy.clashes(index, target));
                             !out && resolution.client.is_connected(&rotated)
                         })
                 });
@@ -720,7 +729,7 @@ impl<'a> Schedule<'a> {
                 },
             ) => return Verdict::Ends(error),
             Err(error @ UpstreamError::Unwalkable { .. }) => {
-                self.unwalkable.push(target);
+                self.unwalkable.push(target.clone());
                 self.unwalked.get_or_insert(error);
             }
             Err(error) => self.last = Some(error),
@@ -753,16 +762,15 @@ impl<'a> Schedule<'a> {
         drop(exchange);
         let label = attempt.rotated.protocol().label();
         counter!(UPSTREAM_QUERIES, "protocol" => label).increment(1);
-        self.health
-            .count(&Destination::Address(attempt.target), label);
+        self.health.count(&attempt.target, label);
         let used = attempt.sends.left();
-        self.charge(attempt.target, attempt.allowance.after(used));
+        self.charge(attempt.target.clone(), attempt.allowance.after(used));
         if used.total() == 0 {
             return;
         }
         let question = &self.request.question;
         path.record(|| Step {
-            server: Destination::Address(attempt.target),
+            server: attempt.target.clone(),
             protocol: carried_by(attempt.rotated.protocol(), used),
             zone: None,
             name: question.name.clone().into_owned(),
@@ -775,7 +783,7 @@ impl<'a> Schedule<'a> {
     }
 
     /// Keep `after` as what the address `target` has left over each transport.
-    fn charge(&mut self, target: SocketAddr, after: Allowance) {
+    fn charge(&mut self, target: Destination, after: Allowance) {
         match self
             .allowances
             .iter_mut()
@@ -861,10 +869,10 @@ impl<'a> Attempt<'a> {
     }
 
     /// This attempt as a member that is out, for the move search of [`Schedule::end`].
-    pub(super) const fn busy(&self) -> Busy {
+    pub(super) fn busy(&self) -> Busy {
         Busy {
             upstream: self.chosen,
-            target: self.target,
+            target: self.target.clone(),
         }
     }
 }
@@ -872,7 +880,7 @@ impl<'a> Attempt<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::atomic::Ordering;
 
     use dns_proto::{Class, Name, Question, RecordType};
@@ -1108,7 +1116,7 @@ mod tests {
             let left = schedule
                 .allowances
                 .iter()
-                .find(|(at, _)| *at == address)
+                .find(|(at, _)| *at == tadoru_core::Destination::Address(address))
                 .map(|(_, allowance)| allowance.left(UpstreamProtocol::Udp));
             let steps: Vec<_> = path
                 .steps()
@@ -1181,7 +1189,7 @@ mod tests {
         let left = schedule
             .allowances
             .iter()
-            .find(|(address, _)| *address == at)
+            .find(|(address, _)| *address == tadoru_core::Destination::Address(at))
             .map(|(_, allowance)| allowance.left(UpstreamProtocol::Tls));
         assert_eq!(left, Some(2), "one query of three over TLS is spent");
         let steps: Vec<_> = path
@@ -1262,7 +1270,7 @@ mod tests {
                 let Begin::Send(moved) = schedule.begin(Turn::RetryBeside).await else {
                     panic!("the move goes out");
                 };
-                Some(moved.target)
+                Some(moved.rotated.addresses()[0].socket())
             }
             Verdict::NoSocket(_) => None,
             _ => panic!("a shortage is a move or no socket"),
@@ -1390,7 +1398,10 @@ mod tests {
         let Begin::Send(moved) = schedule.begin(Turn::RetryBeside).await else {
             panic!("the move goes out");
         };
-        assert_eq!(moved.target, upstreams[2].addresses()[0].socket());
+        assert_eq!(
+            moved.target,
+            tadoru_core::Destination::Address(upstreams[2].addresses()[0].socket())
+        );
     }
 
     /// `lose` sets the settle mark before it drops the exchange (review T6-01): an exchange that
@@ -1534,8 +1545,10 @@ mod tests {
             .unwrap();
             // The order starts at the first upstream, and the second turn goes to the second.
             match case {
-                "no allowance" => schedule.allowances.push((addresses[1], spent)),
-                "unwalkable" => schedule.unwalkable.push(addresses[1]),
+                "no allowance" => schedule
+                    .allowances
+                    .push((Destination::Address(addresses[1]), spent)),
+                "unwalkable" => schedule.unwalkable.push(Destination::Address(addresses[1])),
                 _ => {}
             }
             let mut did = Vec::new();
@@ -1567,5 +1580,291 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Two names at one port and one name at two ports are three peers in one resolution. A peer
+    /// that `charge` left no allowance, or that has an unwalkable chain, is skipped alone. A peer
+    /// that refused EDNS is asked without it alone. Each case marks `b.invalid:53`, and then
+    /// `a.invalid:53`, whose other port stays asked with EDNS. The control marks nothing. Breaks:
+    /// compare the keys by the port alone, and `a.invalid:53` is skipped with `b.invalid:53`; by
+    /// the host alone, and `a.invalid:5353` is skipped with `a.invalid:53`.
+    #[tokio::test(start_paused = true)]
+    async fn each_named_peer_has_keys_of_its_own_in_a_resolution() {
+        use crate::upstream::named;
+        let upstreams = [
+            Upstream::named(UpstreamProtocol::Udp, "a.invalid", 53),
+            Upstream::named(UpstreamProtocol::Udp, "b.invalid", 53),
+            Upstream::named(UpstreamProtocol::Udp, "a.invalid", 5353),
+        ];
+        let peers = [
+            named("a.invalid", 53),
+            named("b.invalid", 53),
+            named("a.invalid", 5353),
+        ];
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(500)),
+            RetryPolicy {
+                deadline: Duration::from_secs(3),
+                max_retries: 2,
+                backoff: Duration::from_millis(100),
+            },
+        );
+        let request = Request::new(question());
+        let spent = Allowance::FULL.after(
+            Used::one(UpstreamProtocol::Udp)
+                .and(Used::one(UpstreamProtocol::Udp))
+                .and(Used::one(UpstreamProtocol::Udp)),
+        );
+        let mut cases = vec![("control", 0)];
+        for marked in [1, 0] {
+            for case in ["no allowance", "unwalkable", "edns blind"] {
+                cases.push((case, marked));
+            }
+        }
+        for (case, marked) in cases {
+            let health = UpstreamHealth::new(&upstreams);
+            let mut path = Path::off();
+            let mut schedule = Schedule::start(
+                &resolution,
+                &request,
+                &upstreams,
+                &health,
+                (None, None),
+                None,
+                &mut path,
+            )
+            .await
+            .unwrap();
+            let peer = peers[marked].clone();
+            match case {
+                "no allowance" => schedule.charge(peer, spent),
+                "unwalkable" => schedule.unwalkable.push(peer),
+                "edns blind" => schedule.edns_blind.push(peer),
+                _ => {}
+            }
+            let mut seen = Vec::new();
+            for turn in [Turn::First, Turn::Retry, Turn::Retry] {
+                seen.push(match schedule.begin(turn).await {
+                    Begin::Send(attempt) => Some((attempt.target.clone(), attempt.blind)),
+                    Begin::Skip => None,
+                    Begin::Stop => panic!("{case}: the resolution stopped"),
+                });
+            }
+            let mut expected: Vec<_> = peers
+                .iter()
+                .map(|peer| Some((peer.clone(), false)))
+                .collect();
+            match case {
+                "control" => {}
+                "edns blind" => expected[marked] = Some((peers[marked].clone(), true)),
+                _ => expected[marked] = None,
+            }
+            assert_eq!(seen, expected, "{case} at {}", peers[marked]);
+        }
+    }
+
+    /// The move after a socket shortage goes to an open connection of a named peer, and passes
+    /// over a member out at that peer alone. `192.0.2.1:53` finds no socket. `a.invalid:53` and
+    /// `b.invalid:53`, named `tcp://` upstreams, hold open connections. The move goes to
+    /// `a.invalid:53` with nobody out, or with a member out at `a.invalid:5353` or at
+    /// `b.invalid:53`. It goes to `b.invalid:53` with a member out at `a.invalid:53`. Breaks:
+    /// compare the peer of a member by its port alone, and the member at `b.invalid:53` moves it
+    /// on; by its host alone, and the member at `a.invalid:5353` does.
+    #[tokio::test]
+    async fn a_move_after_a_shortage_passes_over_a_named_peer_that_is_out() {
+        use crate::upstream::named;
+        let upstreams = [
+            Upstream::tcp(["192.0.2.1:53".parse().unwrap()]),
+            Upstream::named(UpstreamProtocol::Tcp, "a.invalid", 53),
+            Upstream::named(UpstreamProtocol::Tcp, "b.invalid", 53),
+        ];
+        let client = UpstreamClient::new()
+            .with_max_sockets(0)
+            .with_timeout(Duration::from_millis(500));
+        let _held = [
+            client.hold_open_tcp(&upstreams[1]).await,
+            client.hold_open_tcp(&upstreams[2]).await,
+        ];
+        let resolution = Resolution::new(client, RetryPolicy::default());
+        let request = Request::new(question());
+        for (out, expected) in [
+            (None, named("a.invalid", 53)),
+            (Some(named("a.invalid", 5353)), named("a.invalid", 53)),
+            (Some(named("b.invalid", 53)), named("a.invalid", 53)),
+            (Some(named("a.invalid", 53)), named("b.invalid", 53)),
+        ] {
+            let health = UpstreamHealth::new(&upstreams);
+            let mut path = Path::off();
+            let mut schedule = Schedule::start(
+                &resolution,
+                &request,
+                &upstreams,
+                &health,
+                (None, None),
+                None,
+                &mut path,
+            )
+            .await
+            .unwrap();
+            let Begin::Send(short) = schedule.begin(Turn::First).await else {
+                panic!("the first upstream goes out");
+            };
+            let exchange = short.send().await;
+            assert!(
+                matches!(exchange.reply, Err(UpstreamError::NoSocketsLeft { .. })),
+                "{:?}",
+                exchange.reply
+            );
+            let busy: Vec<Busy> = out
+                .iter()
+                .map(|target| Busy {
+                    upstream: 99,
+                    target: target.clone(),
+                })
+                .collect();
+            assert!(matches!(
+                schedule.end(&short, exchange, &busy, &mut path),
+                Verdict::Failed
+            ));
+            let Begin::Send(moved) = schedule.begin(Turn::RetryBeside).await else {
+                panic!("the move goes out with {out:?} out");
+            };
+            assert_eq!(moved.target, expected, "with {out:?} out");
+        }
+    }
+
+    /// A member out clashes with a place at its upstream or at its peer, and a name is a peer of
+    /// its own: two names at one port, one name at two ports, and a name beside an address do not
+    /// clash. The control is the same peer at another upstream, which does. The admission of a
+    /// race and the move after a socket shortage both ask `Busy::clashes`. Breaks: compare the
+    /// peers by the port alone, and `b.invalid:853` clashes; drop the check of the peer, and the
+    /// control does not.
+    #[test]
+    fn a_named_peer_clashes_with_itself_alone() {
+        use crate::upstream::named;
+        let out = Busy {
+            upstream: 0,
+            target: named("a.invalid", 853),
+        };
+        let address = Destination::Address("192.0.2.1:853".parse().unwrap());
+        assert!(
+            out.clashes(0, Some(&named("b.invalid", 853))),
+            "its upstream"
+        );
+        assert!(
+            out.clashes(1, Some(&named("a.invalid", 853))),
+            "its peer at another upstream"
+        );
+        assert!(
+            out.clashes(1, Some(&named("A.invalid.", 853))),
+            "its peer in another case"
+        );
+        assert!(
+            !out.clashes(1, Some(&named("b.invalid", 853))),
+            "another name"
+        );
+        assert!(
+            !out.clashes(1, Some(&named("a.invalid", 443))),
+            "another port"
+        );
+        assert!(!out.clashes(1, Some(&address)), "an address");
+        assert!(!out.clashes(1, None), "no address");
+    }
+
+    /// An attempt at a named peer, which no transport reaches, is counted against its upstream in
+    /// `dns_upstream_chosen_total`, with no sample of its speed and no change of its rest, and
+    /// writes no step. The resolution goes on to the next upstream, and four such attempts make no
+    /// suspect. Breaks: leave `Unrouted` to the arm that records nothing (no count); record it as
+    /// unanswered (a sample in the average); read it as a silence in `heard_from` (a suspect).
+    #[tokio::test]
+    async fn an_unrouted_attempt_is_counted_and_samples_nothing() {
+        let upstreams = [
+            Upstream::named(UpstreamProtocol::Tls, "a.invalid", 853),
+            Upstream::udp(["192.0.2.1:53".parse().unwrap()]),
+        ];
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+            RetryPolicy::default(),
+        );
+        let request = Request::new(question());
+        let health = UpstreamHealth::new(&upstreams);
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let mut path = Path::new();
+        let mut schedule = Schedule::start(
+            &resolution,
+            &request,
+            &upstreams,
+            &health,
+            (None, None),
+            None,
+            &mut path,
+        )
+        .await
+        .unwrap();
+        let Begin::Send(attempt) = schedule.begin(Turn::First).await else {
+            panic!("the named upstream goes first");
+        };
+        assert_eq!(attempt.chosen, 0);
+        let exchange = attempt.send().await;
+        assert!(
+            matches!(exchange.reply, Err(UpstreamError::Unrouted { .. })),
+            "{:?}",
+            exchange.reply
+        );
+        assert!(matches!(
+            schedule.end(&attempt, exchange, &[], &mut path),
+            Verdict::Failed
+        ));
+        assert!(path.steps().is_empty(), "{:?}", path.steps());
+        let rendered = handle.render();
+        let lines: Vec<&str> = rendered
+            .lines()
+            .filter(|line| line.contains("a.invalid:853"))
+            .collect();
+        assert_eq!(
+            lines,
+            ["dns_upstream_chosen_total{upstream=\"a.invalid:853\",protocol=\"tls\"} 1"]
+        );
+        let order = health.order(&upstreams, Instant::now(), None).unwrap();
+        assert_eq!(
+            order.upstreams,
+            [0, 1],
+            "no sample moved the named one: {order:?}"
+        );
+        let Begin::Send(next) = schedule.begin(Turn::Retry).await else {
+            panic!("the resolution goes on");
+        };
+        assert_eq!(next.chosen, 1);
+        drop(next);
+        drop(schedule);
+        // Three more resolutions, each with one attempt that sent nothing: three silences would
+        // make the upstream suspect, and these are no silence.
+        for _ in 0..3 {
+            let mut path = Path::off();
+            let mut schedule = Schedule::start(
+                &resolution,
+                &request,
+                &upstreams,
+                &health,
+                (None, None),
+                None,
+                &mut path,
+            )
+            .await
+            .unwrap();
+            let Begin::Send(attempt) = schedule.begin(Turn::First).await else {
+                panic!("the named upstream goes first again");
+            };
+            assert_eq!(attempt.chosen, 0);
+            let exchange = attempt.send().await;
+            schedule.end(&attempt, exchange, &[], &mut path);
+        }
+        assert!(
+            !health.suspect(0),
+            "four attempts that sent nothing made it suspect"
+        );
+        assert!(!health.resting(0, Instant::now()));
     }
 }

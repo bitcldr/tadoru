@@ -77,7 +77,13 @@ impl UpstreamClient {
             Err(error) => return ended(NotifyOutcome::Failed(error), 0),
         };
         if let Err(error) = socket.connect(target).await {
-            return ended(NotifyOutcome::Failed(socket_error(target, error)), 0);
+            return ended(
+                NotifyOutcome::Failed(socket_error(
+                    &tadoru_core::Destination::Address(target),
+                    error,
+                )),
+                0,
+            );
         }
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         let mut sends = 0;
@@ -91,7 +97,13 @@ impl UpstreamClient {
                     return ended(NotifyOutcome::Unreachable, sends);
                 }
                 Err(error) => {
-                    return ended(NotifyOutcome::Failed(socket_error(target, error)), sends);
+                    return ended(
+                        NotifyOutcome::Failed(socket_error(
+                            &tadoru_core::Destination::Address(target),
+                            error,
+                        )),
+                        sends,
+                    );
                 }
             }
             let sleep = tokio::time::sleep_until(Instant::now() + *wait);
@@ -109,7 +121,7 @@ impl UpstreamClient {
                             return ended(NotifyOutcome::Unreachable, sends);
                         }
                         Err(error) => {
-                            return ended(NotifyOutcome::Failed(socket_error(target, error)), sends);
+                            return ended(NotifyOutcome::Failed(socket_error(&tadoru_core::Destination::Address(target), error)), sends);
                         }
                     },
                 }

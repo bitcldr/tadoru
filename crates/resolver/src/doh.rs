@@ -23,6 +23,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use metrics::counter;
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
+use tadoru_core::Destination;
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
@@ -103,19 +104,23 @@ impl Doh {
         budget: &SocketBudget,
         sends: &Sends,
     ) -> Result<Answer, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let (Some(name), Some(path)) = (address.server_name(), address.path()) else {
             // `Upstream::https` takes a name and a path, so no HTTPS address lacks one.
             return Err(UpstreamError::no_transport(UpstreamProtocol::Https));
         };
+        let at = crate::client::direct(address)?;
         if query.len() > MOST_BODY {
             return Err(UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         }
         let key = Key::of(UpstreamProtocol::Https, address);
-        let uri = format!("https://{}{path}", authority(name, target.port()));
+        let uri = format!(
+            "https://{}{path}",
+            authority(name, crate::upstream::port_of(target))
+        );
         let body = Bytes::copy_from_slice(query);
         // Taken before anything is set up, so a connection that fails holds the query until the
         // attempt ends, and an exchange dropped while it waits, such as the loser of a hedge, gives
@@ -124,7 +129,7 @@ impl Doh {
         let mut first = sends
             .take(UpstreamProtocol::Https, BoundStep::Initial)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 replied: false,
                 ceiling,
             })?;
@@ -143,7 +148,7 @@ impl Doh {
                     .get(&key, deadline, || {
                         open(
                             self.tls.clone(),
-                            target,
+                            (at, target.clone()),
                             name.clone(),
                             self.pool.clone(),
                             budget.clone(),
@@ -170,7 +175,7 @@ impl Doh {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                     Err(Refusal::Lost { served }) => {
@@ -186,7 +191,7 @@ impl Doh {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                 }
@@ -195,7 +200,7 @@ impl Doh {
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
             .unwrap_or(Err(UpstreamError::TimedOut {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
             }));
         first.done();
         if let Some(again) = again {
@@ -213,7 +218,7 @@ impl Doh {
 pub(crate) fn head(
     status: http::StatusCode,
     headers: &http::HeaderMap,
-    target: SocketAddr,
+    target: &Destination,
 ) -> Result<u32, UpstreamError> {
     let typed = headers
         .get(CONTENT_TYPE)
@@ -222,7 +227,7 @@ pub(crate) fn head(
         .is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE));
     if !status.is_success() || !typed {
         return Err(UpstreamError::Http {
-            address: tadoru_core::Destination::Address(target),
+            address: target.clone(),
             status: status.as_u16(),
         });
     }
@@ -246,12 +251,12 @@ pub(crate) fn authority(name: &ServerName<'_>, port: u16) -> String {
     }
 }
 
-/// Connect to `target`, make the TLS handshake for `name`, check that the server chose `h2`, and
-/// start HTTP/2 on the stream. The socket binds under the outbound rules of `pool`, which the
+/// Connect to the socket of `target`, make the TLS handshake for `name`, check that the server
+/// chose `h2`, and start HTTP/2 on the stream. Its errors name the peer of `target`. The socket binds under the outbound rules of `pool`, which the
 /// pool checks again once this ends.
 async fn open(
     tls: TlsConnector,
-    target: SocketAddr,
+    (at, target): (SocketAddr, Destination),
     name: ServerName<'static>,
     pool: Pool<DohConnection>,
     budget: SocketBudget,
@@ -259,24 +264,24 @@ async fn open(
     // The connection holds this place in the budget for as long as its socket lives.
     let permit = budget.acquire()?;
     let rules = pool.rules();
-    let stream = connect(target, rules.local())
+    let stream = connect(at, rules.local())
         .await
-        .map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&target, error))?;
     let local = stream
         .local_addr()
-        .map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&target, error))?;
     let _ = stream.set_nodelay(true);
     let stream = tls
         .connect(name, stream)
         .await
-        .map_err(|error| handshake_error(target, error))?;
+        .map_err(|error| handshake_error(target.clone(), error))?;
     let (_, session) = stream.get_ref();
     // rustls accepts a server that chose no protocol, and hyper starts HTTP/2 on any stream. So
     // the check is here, and the stream closes before an HTTP octet goes out.
     if session.alpn_protocol() != Some(b"h2") {
         // A category of its own, which the error of a library cannot give (review LS3-003).
         return Err(UpstreamError::Handshake {
-            address: tadoru_core::Destination::Address(target),
+            address: target.clone(),
             category: String::from("the server did not choose HTTP/2 (h2) in the TLS handshake"),
             source: crate::error::Withheld(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -296,12 +301,7 @@ async fn open(
         TokioIo::new(Budgeted::new(stream, permit)),
     )
     .await
-    .map_err(|error| {
-        UpstreamError::handshake(
-            tadoru_core::Destination::Address(target),
-            std::io::Error::other(error),
-        )
-    })?;
+    .map_err(|error| UpstreamError::handshake(target.clone(), std::io::Error::other(error)))?;
     // The driver ends once every handle of the connection dropped, with a GOAWAY, or once the
     // server closed it.
     tokio::spawn(driver);
@@ -345,7 +345,7 @@ impl DohConnection {
         &self,
         uri: &str,
         body: Bytes,
-        target: SocketAddr,
+        target: &Destination,
         permit: &mut SendPermit<'_>,
     ) -> Result<Answer, Refusal> {
         if self.sender.is_closed() {
@@ -376,7 +376,7 @@ impl DohConnection {
             Ok(collected) => collected.to_bytes(),
             Err(error) if error.is::<http_body_util::LengthLimitError>() => {
                 return Err(Refusal::Failed(UpstreamError::Unparsable {
-                    address: tadoru_core::Destination::Address(target),
+                    address: target.clone(),
                     source: ProtoError::MessageTooLong { len: MOST_BODY + 1 },
                 }));
             }
@@ -644,12 +644,32 @@ pub(crate) mod tests {
         let typed = headers(&[(CONTENT_TYPE, MEDIA_TYPE), (AGE, " 40 ")]);
         for status in [200, 204, 299] {
             let status = http::StatusCode::from_u16(status).unwrap();
-            assert_eq!(head(status, &typed, target).unwrap(), 40, "{status}");
+            assert_eq!(
+                head(status, &typed, &tadoru_core::Destination::Address(target)).unwrap(),
+                40,
+                "{status}"
+            );
         }
         let parameter = headers(&[(CONTENT_TYPE, "Application/DNS-Message; charset=x")]);
-        assert_eq!(head(http::StatusCode::OK, &parameter, target).unwrap(), 0);
+        assert_eq!(
+            head(
+                http::StatusCode::OK,
+                &parameter,
+                &tadoru_core::Destination::Address(target)
+            )
+            .unwrap(),
+            0
+        );
         let unread_age = headers(&[(CONTENT_TYPE, MEDIA_TYPE), (AGE, "soon")]);
-        assert_eq!(head(http::StatusCode::OK, &unread_age, target).unwrap(), 0);
+        assert_eq!(
+            head(
+                http::StatusCode::OK,
+                &unread_age,
+                &tadoru_core::Destination::Address(target)
+            )
+            .unwrap(),
+            0
+        );
         for (status, map) in [
             (http::StatusCode::NOT_FOUND, typed.clone()),
             (http::StatusCode::MULTIPLE_CHOICES, typed.clone()),
@@ -661,12 +681,30 @@ pub(crate) mod tests {
         ] {
             assert!(
                 matches!(
-                    head(status, &map, target),
+                    head(status, &map, &tadoru_core::Destination::Address(target)),
                     Err(UpstreamError::Http { status: got, .. }) if got == status.as_u16()
                 ),
                 "{status} {map:?}"
             );
         }
+    }
+
+    /// A refused head of an answer from a peer that is a name names that peer: the variant, its
+    /// field and its text. Break: build the error from a socket address, and it names none.
+    #[test]
+    fn a_refused_head_names_a_named_peer() {
+        let peer = crate::upstream::named("dns.invalid", 443);
+        let mut typed = http::HeaderMap::new();
+        typed.insert(CONTENT_TYPE, http::HeaderValue::from_static(MEDIA_TYPE));
+        let error = head(http::StatusCode::NOT_FOUND, &typed, &peer).unwrap_err();
+        assert!(
+            matches!(&error, UpstreamError::Http { address, status: 404 } if *address == peer),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "dns.invalid:443 answered over HTTPS with status 404 and no DNS message"
+        );
     }
 
     /// The query goes as a POST to the path, with the name as the authority, the media type in
