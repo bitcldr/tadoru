@@ -17,9 +17,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::Value;
 
 use crate::client::Client;
+
+pub(crate) mod proxy;
+
 use crate::order::{ChallengeKind, Plan};
 use crate::responder::Http01Tokens;
 use crate::run::{Issuance, Sinks};
+pub(crate) use proxy::{FakeProxy, Lookups, Silent, proxied_way};
 
 /// A canned answer for one request.
 #[derive(Clone)]
@@ -57,6 +61,9 @@ pub(crate) struct Seen {
 /// Its certificate is made for this run, and the client trusts it alone, so the handshake is
 /// a real one.
 pub(crate) struct Authority {
+    /// The host of [`Authority::url`]: `localhost`, or a name of [`NAMES`] that a fake proxy or the
+    /// lookup fixture maps to loopback.
+    host: &'static str,
     port: u16,
     roots: RootCertStore,
     seen: Arc<std::sync::Mutex<Vec<Seen>>>,
@@ -69,10 +76,31 @@ pub(crate) struct Authority {
 /// What a test does when the authority receives a request.
 pub(crate) type Hook = Box<dyn Fn(&Seen) + Send>;
 
+/// The names that the certificate of every test authority holds besides `localhost`: the hosts
+/// that the tests of the routes send through a fake proxy, under `.invalid`, which cannot resolve
+/// here, and one host of a bypass list, which the lookup fixture resolves.
+pub(crate) const NAMES: [&str; 8] = [
+    "ca.invalid",
+    "cert.invalid",
+    "acct.invalid",
+    "nonce.invalid",
+    "key.invalid",
+    "chall.invalid",
+    "other.invalid",
+    "ca.lan",
+];
+
 impl Authority {
     pub(crate) async fn start(answers: Vec<Canned>) -> Self {
+        Self::named("localhost", answers).await
+    }
+
+    /// An authority whose URLs name `host`, which is `localhost` or one of [`NAMES`].
+    pub(crate) async fn named(host: &'static str, answers: Vec<Canned>) -> Self {
         let key = rcgen::KeyPair::generate().unwrap();
-        let certificate = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+        let mut names = vec!["localhost".to_owned()];
+        names.extend(NAMES.iter().map(|name| (*name).to_owned()));
+        let certificate = rcgen::CertificateParams::new(names)
             .unwrap()
             .self_signed(&key)
             .unwrap();
@@ -169,6 +197,7 @@ impl Authority {
             }
         });
         Self {
+            host,
             port,
             roots,
             seen,
@@ -178,11 +207,27 @@ impl Authority {
     }
 
     pub(crate) fn url(&self, path: &str) -> String {
-        format!("https://localhost:{}{path}", self.port)
+        self.url_on(self.host, path)
+    }
+
+    /// A URL of this authority on `host`, which a fake proxy or the lookup fixture maps to it.
+    pub(crate) fn url_on(&self, host: &str, path: &str) -> String {
+        format!("https://{host}:{}{path}", self.port)
+    }
+
+    /// The port that the authority listens on, on loopback.
+    pub(crate) fn port(&self) -> u16 {
+        self.port
     }
 
     pub(crate) fn client(&self) -> Client {
-        Client::new(self.roots.clone(), "test")
+        Client::new(self.roots.clone(), "test", crate::client::Way::direct())
+    }
+
+    /// A client that trusts this authority, sends by `way`, and takes its lookups and its sockets
+    /// from `lookups`.
+    pub(crate) fn client_through(&self, way: crate::client::Way, lookups: &Arc<Lookups>) -> Client {
+        Client::new(self.roots.clone(), "test", way).with_lookups(lookups)
     }
 
     pub(crate) fn seen(&self) -> Vec<Seen> {

@@ -260,6 +260,8 @@ mod tests {
     use crate::testing::{Authority, Canned, Seen, canned, decode};
     use serde_json::Value;
 
+    mod proxied;
+
     /// An authority with a directory of the three resources, and a store that holds an account of
     /// it. Returns the store, its directory, and the PKCS #8 of the old key.
     fn account(authority: &Authority, dir: &std::path::Path) -> (Store, Vec<u8>) {
