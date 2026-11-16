@@ -38,6 +38,7 @@ const fn slot(protocol: UpstreamProtocol) -> usize {
         UpstreamProtocol::Tls => 2,
         UpstreamProtocol::Https => 3,
         UpstreamProtocol::Quic => 4,
+        UpstreamProtocol::Http3 => 5,
     }
 }
 

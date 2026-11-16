@@ -209,14 +209,9 @@ mod tests {
             UpstreamProtocol::Tls => "tls",
             UpstreamProtocol::Https => "https",
             UpstreamProtocol::Quic => "quic",
+            UpstreamProtocol::Http3 => "h3",
         };
-        for each in [
-            UpstreamProtocol::Udp,
-            UpstreamProtocol::Tcp,
-            UpstreamProtocol::Tls,
-            UpstreamProtocol::Https,
-            UpstreamProtocol::Quic,
-        ] {
+        for each in UpstreamProtocol::ALL {
             assert_eq!(each.label(), protocol(each));
         }
         let purpose = |purpose| match purpose {
@@ -277,13 +272,7 @@ mod tests {
                 0 => IpAddr::V4(Ipv4Addr::from(u32::try_from(self.below(1 << 32)).unwrap())),
                 _ => IpAddr::V6(Ipv6Addr::from(u128::from(self.next()) << 64)),
             };
-            let protocols = [
-                UpstreamProtocol::Udp,
-                UpstreamProtocol::Tcp,
-                UpstreamProtocol::Tls,
-                UpstreamProtocol::Https,
-                UpstreamProtocol::Quic,
-            ];
+            let protocols = UpstreamProtocol::ALL;
             let outcomes = [
                 Outcome::Answer,
                 Outcome::Referral,

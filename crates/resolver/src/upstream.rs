@@ -35,19 +35,28 @@ pub enum UpstreamProtocol {
     Https,
     /// DNS over QUIC (RFC 9250).
     Quic,
+    /// DNS over HTTPS on HTTP/3 (RFC 8484, RFC 9114): an `h3://` forwarder.
+    Http3,
 }
 
 impl UpstreamProtocol {
     /// Every protocol, each once. The count of transports of the allowance and of the count of
     /// the queries of an exchange is its length, so a new protocol takes a count of its own there.
-    pub const ALL: [Self; 5] = [Self::Udp, Self::Tcp, Self::Tls, Self::Https, Self::Quic];
+    pub const ALL: [Self; 6] = [
+        Self::Udp,
+        Self::Tcp,
+        Self::Tls,
+        Self::Https,
+        Self::Quic,
+        Self::Http3,
+    ];
 
     /// The port used when an address does not name one.
     pub const fn default_port(self) -> u16 {
         match self {
             Self::Udp | Self::Tcp => 53,
             Self::Tls | Self::Quic => 853,
-            Self::Https => 443,
+            Self::Https | Self::Http3 => 443,
         }
     }
 
@@ -59,7 +68,7 @@ impl UpstreamProtocol {
     pub const fn is_encrypted(self) -> bool {
         match self {
             Self::Udp | Self::Tcp => false,
-            Self::Tls | Self::Https | Self::Quic => true,
+            Self::Tls | Self::Https | Self::Quic | Self::Http3 => true,
         }
     }
 
@@ -72,6 +81,7 @@ impl UpstreamProtocol {
             Self::Tls => "tls",
             Self::Https => "https",
             Self::Quic => "quic",
+            Self::Http3 => "h3",
         }
     }
 }
@@ -216,6 +226,16 @@ impl Upstream {
         Self::encrypted(UpstreamProtocol::Https, name, Some(path), addresses)
     }
 
+    /// An upstream reached over DNS over HTTPS on HTTP/3 at these addresses and `path`, whose
+    /// certificate holds `name`: an `h3://` forwarder. It never falls back to HTTP/2.
+    pub fn http3(
+        name: ServerName<'static>,
+        path: tadoru_core::UrlPath,
+        addresses: impl IntoIterator<Item = SocketAddr>,
+    ) -> Self {
+        Self::encrypted(UpstreamProtocol::Http3, name, Some(path), addresses)
+    }
+
     /// An upstream reached over DNS over QUIC at these addresses, whose certificate holds `name`.
     pub fn quic(
         name: ServerName<'static>,
@@ -302,6 +322,7 @@ mod tests {
             UpstreamProtocol::Tls => 2,
             UpstreamProtocol::Https => 3,
             UpstreamProtocol::Quic => 4,
+            UpstreamProtocol::Http3 => 5,
         };
         let mut seen = [false; UpstreamProtocol::ALL.len()];
         for protocol in UpstreamProtocol::ALL {
@@ -320,6 +341,7 @@ mod tests {
         assert_eq!(UpstreamProtocol::Tls.default_port(), 853); // RFC 7858
         assert_eq!(UpstreamProtocol::Quic.default_port(), 853); // RFC 9250
         assert_eq!(UpstreamProtocol::Https.default_port(), 443); // RFC 8484
+        assert_eq!(UpstreamProtocol::Http3.default_port(), 443); // RFC 9114 section 3.1
     }
 
     /// Each encrypted constructor puts the name on every address, and the path on an HTTPS one.
@@ -349,6 +371,19 @@ mod tests {
         for address in doh.addresses() {
             assert_eq!(address.server_name(), Some(&name));
             assert_eq!(address.path(), Some("/dns-query"));
+        }
+        let http3 = Upstream::http3(
+            name.clone(),
+            tadoru_core::UrlPath::parse("/q").unwrap(),
+            sockets,
+        );
+        assert_eq!(http3.protocol(), UpstreamProtocol::Http3);
+        assert!(http3.protocol().is_encrypted());
+        assert_eq!(http3.protocol().label(), "h3");
+        for address in http3.addresses() {
+            assert_eq!(address.server_name(), Some(&name));
+            assert_eq!(address.path(), Some("/q"));
+            assert!(!address.reused());
         }
         // An address is a name too, and the certificate must list it.
         let by_address = Upstream::tls(

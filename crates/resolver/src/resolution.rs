@@ -3748,14 +3748,8 @@ mod dnssec_transports {
         Stripped,
     }
 
-    /// The five ways to ask an upstream, and the name that each case reports.
-    const PROTOCOLS: [UpstreamProtocol; 5] = [
-        UpstreamProtocol::Udp,
-        UpstreamProtocol::Tcp,
-        UpstreamProtocol::Tls,
-        UpstreamProtocol::Https,
-        UpstreamProtocol::Quic,
-    ];
+    /// Every way to ask an upstream, and the name that each case reports.
+    const PROTOCOLS: [UpstreamProtocol; 6] = UpstreamProtocol::ALL;
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -3976,6 +3970,29 @@ mod dnssec_transports {
                                 let _ = send.stopped().await;
                             }
                         });
+                    }
+                });
+                (upstream, roots)
+            }
+            UpstreamProtocol::Http3 => {
+                use crate::http3_quic::tests::{NAME, raw, serve_h3};
+                let mut server = raw(&[b"h3"], quinn::TransportConfig::default());
+                let upstream = Upstream::http3(
+                    rustls::pki_types::ServerName::try_from(NAME).unwrap(),
+                    tadoru_core::UrlPath::parse("/dns-query").unwrap(),
+                    [server.socket],
+                );
+                let roots = server.roots.clone();
+                tokio::spawn(async move {
+                    while let Some(connection) = server.connections.recv().await {
+                        let fixture = Arc::clone(&fixture);
+                        tokio::spawn(serve_h3(connection, move |query| {
+                            let head = http::Response::builder()
+                                .header(http::header::CONTENT_TYPE, "application/dns-message")
+                                .body(())
+                                .unwrap();
+                            (head, fixture.respond(&query))
+                        }));
                     }
                 });
                 (upstream, roots)
