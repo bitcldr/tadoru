@@ -1933,6 +1933,7 @@
           "tls": "{{server}} over DoT (DNS over TLS, encrypted)",
           "https": "{{server}} over DoH (DNS over HTTPS, encrypted)",
           "quic": "{{server}} over DoQ (DNS over QUIC, encrypted)",
+          "h3": "{{server}} over HTTP/3 (DNS over HTTPS on HTTP/3, encrypted)",
           "other": "{{server}} over {{protocol}}"
         },
         "question": "Asked for {{name}}, record type {{type}}",

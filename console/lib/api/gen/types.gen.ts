@@ -1808,8 +1808,8 @@ export type Forward = {
     /**
      * Where to send a query for a name inside the suffix. Each destination takes a form of
      * `forwarders`. A plain address takes a port after it, or defaults to 53, and so does
-     * `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://`
-     * entry holds its addresses in parentheses. One destination is
+     * `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://`, `quic://` or
+     * `h3://` entry holds its addresses in parentheses. One destination is
      * required, and 8 addresses in all. One forward holds plain destinations or encrypted ones,
      * not both. A wildcard address and a port of zero are refused. So is one of this machine's own
      * listeners, because a query to it comes back here and waits for itself.
@@ -2212,7 +2212,8 @@ export type Info = {
      */
     uptime_seconds: number;
     /**
-     * The version of the binary.
+     * The version of the binary. A release names its version, such as `0.1.0`, and a build of
+     * main names the version and the number of its run, such as `0.1.0-dev.42`.
      */
     version: string;
     /**
@@ -4108,7 +4109,7 @@ export type QueryStep = {
 /**
  * The transport of a step.
  */
-export type QueryStepProtocol = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
+export type QueryStepProtocol = 'udp' | 'tcp' | 'tls' | 'https' | 'quic' | 'h3';
 
 /**
  * Why the server asked: `answer` for the question of the query, `lookup` for the address of a
@@ -8690,7 +8691,7 @@ export type ReadError = ReadErrors[keyof ReadErrors];
 
 export type ReadResponses = {
     /**
-     * What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits
+     * What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits
      */
     200: Info;
 };

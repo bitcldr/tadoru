@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
@@ -185,6 +186,7 @@ test("a step of the forwarding mode has no zone, and each transport has its word
     ["tls", "queries.path.step.server.tls", "{{server}} over DoT (DNS over TLS, encrypted)"],
     ["https", "queries.path.step.server.https", "{{server}} over DoH (DNS over HTTPS, encrypted)"],
     ["quic", "queries.path.step.server.quic", "{{server}} over DoQ (DNS over QUIC, encrypted)"],
+    ["h3", "queries.path.step.server.h3", "{{server}} over HTTP/3 (DNS over HTTPS on HTTP/3, encrypted)"],
   ]
   for (const [protocol, key, text] of cases) {
     const [server] = pathOf(
@@ -206,6 +208,22 @@ test("a step of the forwarding mode has no zone, and each transport has its word
     [later?.key, later?.values],
     ["queries.path.step.server.other", { server: "192.0.2.1:53", protocol: "DNSCRYPT" }],
   )
+})
+
+// Each transport of a step that the server names in its OpenAPI document has words of its own, so
+// a word that the server adds, such as h3 with server 11.05 task 17, fails this test until the
+// console names it. A word that no document of this console holds still shows as "other".
+test("each transport of a step in the OpenAPI document has its own words", () => {
+  const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
+    components: { schemas: { QueryStepProtocol: { enum: Step["protocol"][] } } }
+  }
+  const words = document.components.schemas.QueryStepProtocol.enum
+  assert.ok(words.includes("h3"), "the document has no h3")
+  for (const protocol of words) {
+    const [server] = pathOf(row({ path: { left_out: 0, steps: [step({ protocol })] } }), devices, "en").servers
+    assert.equal(server?.key, `queries.path.step.server.${protocol}`, protocol)
+    assert.equal(typeof english(server?.key ?? ""), "string", protocol)
+  }
 })
 
 test("the question of a step gives the description of its record type, where the type has one", () => {

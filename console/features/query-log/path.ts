@@ -159,9 +159,10 @@ function leftOut(row: Query): PathLine[] {
 const STEP_ANSWERS = new Set(["answer", "referral", "nodata", "nxdomain", "unusable", "timeout", "failed", "lost"])
 
 // The transports of a step that have words of their own, with a short gloss,
-// such as "DoT (DNS over TLS, encrypted)". A transport of a later server gives
-// its own word in upper case.
-const STEP_PROTOCOLS = new Set(["udp", "tcp", "tls", "https", "quic"])
+// such as "DoT (DNS over TLS, encrypted)". `h3` is DNS over HTTPS on HTTP/3,
+// an h3:// forwarder. A transport of a later server gives its own word in
+// upper case.
+const STEP_PROTOCOLS = new Set(["udp", "tcp", "tls", "https", "quic", "h3"])
 
 // Why the server asked, where it was not for the answer to the question.
 const STEP_PURPOSES = new Set(["lookup", "chain", "probe"])

@@ -56,7 +56,8 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 - A privacy setting clears `client`, `client_name`, `via` or `name`. The field is then absent.
 - `path` holds each exchange that forwarding or recursion had with a server, in the order they
   started: `{ steps, left_out }`. A step holds `server`, `protocol`, `for`, `name`, `qtype`,
-  `zone`, `answer`, `elapsed_us` and `queries`. `answer` is `answer`, `referral`, `nodata`,
+  `zone`, `answer`, `elapsed_us` and `queries`. `protocol` is `udp`, `tcp`, `tls`, `https`, `quic`
+  or `h3`, DNS over HTTPS on HTTP/3. `answer` is `answer`, `referral`, `nodata`,
   `nxdomain`, `unusable`, `timeout`, `failed`, `lost`, or the name of a response code. `for` is
   `answer`, `lookup`, `chain` or `probe`. `zone` is absent in the forwarding mode. The log keeps the first steps: 64 at most,
   and no more than the 8192 bytes of its column. `left_out` counts the steps past either limit.
@@ -831,6 +832,7 @@ The words of each server that forwarding or recursion asked:
 | `queries.path.step.server.tls`      | {{server}} over DoT (DNS over TLS, encrypted)                                                      |
 | `queries.path.step.server.https`    | {{server}} over DoH (DNS over HTTPS, encrypted)                                                    |
 | `queries.path.step.server.quic`     | {{server}} over DoQ (DNS over QUIC, encrypted)                                                     |
+| `queries.path.step.server.h3`       | {{server}} over HTTP/3 (DNS over HTTPS on HTTP/3, encrypted)                                       |
 | `queries.path.step.server.other`    | {{server}} over {{protocol}}                                                                       |
 | `queries.path.step.question`        | Asked for {{name}}, record type {{type}}                                                           |
 | `queries.path.step.zone`            | In the zone {{zone}}                                                                               |
@@ -1007,6 +1009,14 @@ The lines that say what a result, a code or a step of the path means, with an ex
       and showed the words for any busy count, so only the words, the comments and the API types
       changed. The words name no filter and no count of searches, because the user cannot tell
       which other reads held the places.
+- [x] Give a step over `h3` its own words in the path of one answer, after task 17 of server 11.05:
+      `QueryStepProtocol` of `GET /api/queries` gains `h3`, DNS over HTTPS on HTTP/3, for a step
+      to an `h3://` forwarder. Run `pnpm api:fetch` and `pnpm api:types` against a server of main.
+      Tests: a step over `h3` gives `queries.path.step.server.h3`, a transport that the console does
+      not know still gives `queries.path.step.server.other`, and each word of the schema has its own
+      key. As built: the stop says "over HTTP/3", with the gloss "DNS over HTTPS on HTTP/3,
+      encrypted", the name of the transport in the server manual and in the picker of public forwarders. Before this task,
+      such a step said "over H3", the words of a transport that the console does not know.
 
 ## Testing
 
