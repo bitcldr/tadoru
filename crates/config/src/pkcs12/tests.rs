@@ -16,28 +16,43 @@ use super::{
 };
 
 mod bags;
+mod decrypt;
 mod files;
 
-/// Counts each call of the KDF of the MAC, as the reader makes it.
+/// Records each call of a KDF, as the reader makes it: its kind, the length it derives, and its
+/// iterations. The kinds are "mac", "key" and "iv" of the KDF of PKCS #12, and "pbkdf2".
 pub(super) mod trace {
     use std::cell::RefCell;
 
+    pub(in crate::pkcs12) type Call = (&'static str, usize, u32);
+
     thread_local! {
-        static CALLS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        static CALLS: RefCell<Vec<Call>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(in crate::pkcs12) fn record(rounds: u32) {
-        CALLS.with(|calls| calls.borrow_mut().push(rounds));
+    pub(in crate::pkcs12) fn record(kind: &'static str, length: usize, rounds: u32) {
+        CALLS.with(|calls| calls.borrow_mut().push((kind, length, rounds)));
     }
 
-    /// The result of `f`, and the iterations of each call of a KDF that it made, in order.
-    pub(super) fn calls<T>(f: impl FnOnce() -> T) -> (T, Vec<u32>) {
+    /// The result of `f`, and every call of a KDF that it made, in order.
+    pub(in crate::pkcs12) fn every<T>(f: impl FnOnce() -> T) -> (T, Vec<Call>) {
         CALLS.with(|calls| calls.borrow_mut().clear());
         let result = f();
         (
             result,
             CALLS.with(|calls| std::mem::take(&mut *calls.borrow_mut())),
         )
+    }
+
+    /// The result of `f`, and the iterations of each try of the MAC that it made, in order.
+    pub(super) fn calls<T>(f: impl FnOnce() -> T) -> (T, Vec<u32>) {
+        let (result, every) = every(f);
+        let tries = every
+            .iter()
+            .filter(|(kind, _, _)| *kind == "mac")
+            .map(|(_, _, rounds)| *rounds)
+            .collect();
+        (result, tries)
     }
 }
 
@@ -87,28 +102,37 @@ fn secret(text: &str) -> Secret {
 
 /// The file opened with its password, within the bounds of a server, and the calls of a KDF that
 /// it took. So every test but the two of `open` itself passes in a fuzz build too.
-fn opened<'a>(file: &'a [u8], password: &str) -> (Result<Opened<'a>, Unopened>, Vec<u32>) {
+fn opened(file: &[u8], password: &str) -> (Result<Opened, Unopened>, Vec<u32>) {
     opened_within(file, password, Bounds::FILE)
 }
 
-fn opened_within<'a>(
-    file: &'a [u8],
+fn opened_within(
+    file: &[u8],
     password: &str,
     bounds: Bounds,
-) -> (Result<Opened<'a>, Unopened>, Vec<u32>) {
+) -> (Result<Opened, Unopened>, Vec<u32>) {
     trace::calls(|| open_within(file, &secret(password), bounds))
 }
 
 /// A refusal that the preflight gives: the variant, and no call of a KDF.
 fn refused_before_any_kdf(file: &[u8], password: &str) -> Unopened {
-    let (result, calls) = opened(file, password);
+    let (result, calls) = trace::every(|| open_within(file, &secret(password), Bounds::FILE));
     let refusal = result.expect_err("a refusal");
-    assert_eq!(calls, Vec::<u32>::new(), "{refusal:?} ran a KDF");
+    assert_eq!(calls, Vec::new(), "{refusal:?} ran a KDF");
     refusal
 }
 
+/// The reader up to the MAC, with no decryption: the safes that the preflight read, the budget
+/// left after the MAC, and the form that the MAC took.
+fn up_to_mac<'a>(file: &'a [u8], password: &str) -> Result<(Vec<Safe<'a>>, u32, Form), Unopened> {
+    let mut budget = Budget::new(Bounds::FILE);
+    let preflight = super::preflight(file, &mut budget)?;
+    let form = super::check_mac(&preflight, password, &mut budget)?;
+    Ok((preflight.safes, budget.left, form))
+}
+
 /// The budget that a file left, after it opened.
-fn left(opened: &Opened<'_>) -> u32 {
+fn left(opened: &Opened) -> u32 {
     opened.budget.left
 }
 
@@ -383,7 +407,8 @@ fn a_file_of_openssl_3_opens_with_its_two_safes_and_its_budget() {
     assert_eq!(opened.form, Form::Terminated);
     // The MAC, PBKDF2 of the encrypted safe, and PBKDF2 of the key in the plain safe.
     assert_eq!(left(&opened), 400_000 - 2048 - 2048 - 2048);
-    let [Safe::Encrypted(sealed), Safe::Plain(plain)] = opened.safes.as_slice() else {
+    let (safes, _, _) = up_to_mac(OPENSSL3, SECRET).unwrap();
+    let [Safe::Encrypted(sealed), Safe::Plain(plain)] = safes.as_slice() else {
         panic!("an encrypted safe, then a plain one");
     };
     let Scheme::Pbes2 {
@@ -415,7 +440,8 @@ fn a_file_of_openssl_1_1_opens_with_a_mac_of_sha1_and_rc2_on_its_certificates() 
     assert_eq!(calls, vec![2048]);
     // A scheme of PBES1 pays twice, for the key and for the IV: the safe, then the key.
     assert_eq!(left(&opened), 400_000 - 2048 - 2 * 2048 - 2 * 2048);
-    let [Safe::Encrypted(sealed), Safe::Plain(_)] = opened.safes.as_slice() else {
+    let (safes, _, _) = up_to_mac(OPENSSL11, SECRET).unwrap();
+    let [Safe::Encrypted(sealed), Safe::Plain(_)] = safes.as_slice() else {
         panic!("an encrypted safe, then a plain one");
     };
     let Scheme::Pbes1 {
@@ -466,7 +492,7 @@ fn the_empty_password_opens_in_each_form() {
     assert_eq!(left(&opened), 400_000 - 4 * 2048);
     // OpenSSL 3 writes AES of PBES2 for the empty password too.
     assert!(matches!(
-        opened.safes.as_slice(),
+        up_to_mac(BARE_EMPTY, "").unwrap().0.as_slice(),
         [
             Safe::Encrypted(super::Sealed {
                 scheme: Scheme::Pbes2 {
@@ -493,9 +519,11 @@ fn a_password_outside_ascii_opens_files_of_pbes1_and_pbes2() {
         ("openssl11-wide-aes", file!("openssl11-wide-aes.p12"), true),
     ] {
         let (result, calls) = opened(file, WIDE);
-        let opened = result.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        // PBES1 takes the password as UTF-16 with its pair, and PBES2 as UTF-8: each decrypts.
+        result.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
         assert_eq!(calls, vec![2048], "{name}");
-        let Some(Safe::Encrypted(sealed)) = opened.safes.first() else {
+        let (safes, _, _) = up_to_mac(file, WIDE).unwrap();
+        let Some(Safe::Encrypted(sealed)) = safes.first() else {
             panic!("{name}: an encrypted safe first");
         };
         assert_eq!(
@@ -575,7 +603,10 @@ fn a_file_with_four_safes_opens() {
     let file = edit.write(&terminated(SECRET));
     let (result, calls) = opened(&file, SECRET);
     let opened = result.unwrap();
-    assert_eq!((opened.safes.len(), calls), (4, vec![2048]));
+    assert_eq!(
+        (up_to_mac(&file, SECRET).unwrap().0.len(), calls),
+        (4, vec![2048])
+    );
     // The MAC, two encrypted safes, and the key of each of the two plain safes.
     assert_eq!(left(&opened), 400_000 - 5 * 2048);
 }
@@ -602,7 +633,8 @@ fn a_file_of_exactly_64_kib_opens_and_one_byte_more_is_refused() {
         file = at(padding);
     }
     assert_eq!(file.len(), MAX_FILE);
-    assert_eq!(opened(&file, SECRET).0.unwrap().safes.len(), 3);
+    assert!(opened(&file, SECRET).0.is_ok());
+    assert_eq!(up_to_mac(&file, SECRET).unwrap().0.len(), 3);
     let file = at(padding + 1);
     assert_eq!(file.len(), MAX_FILE + 1);
     assert_eq!(
@@ -1011,10 +1043,9 @@ fn a_prf_outside_the_set_or_with_no_parameters_is_a_scheme_outside_the_set() {
     let file = Edit::of(OPENSSL3)
         .with_scheme(pbes2_by_hand(&fields))
         .write(&terminated(SECRET));
-    let (result, calls) = opened(&file, SECRET);
-    let opened = result.unwrap();
-    assert_eq!(calls, vec![2048]);
-    let Some(Safe::Encrypted(sealed)) = opened.safes.first() else {
+    // The scheme changed and the ciphertext did not, so the check stops at the MAC.
+    let (safes, _, _) = up_to_mac(&file, SECRET).unwrap();
+    let Some(Safe::Encrypted(sealed)) = safes.first() else {
         panic!("an encrypted safe first");
     };
     assert!(matches!(
@@ -1123,13 +1154,10 @@ fn a_safe_past_the_bounds_of_its_kdf_is_refused_before_the_mac() {
     let file = Edit::of(OPENSSL3)
         .with_scheme(aes(&[3; 64], 100_000))
         .write(&terminated(SECRET));
-    let (result, calls) = opened(&file, SECRET);
-    let at_bounds = result.unwrap();
-    assert_eq!(
-        (left(&at_bounds), calls),
-        (400_000 - 2048 - 100_000 - 2048, vec![2048])
-    );
-    let Some(Safe::Encrypted(sealed)) = at_bounds.safes.first() else {
+    // The scheme changed and the ciphertext did not, so the check stops at the MAC.
+    let (safes, left_after_mac, _) = up_to_mac(&file, SECRET).unwrap();
+    assert_eq!(left_after_mac, 400_000 - 2048 - 100_000 - 2048);
+    let Some(Safe::Encrypted(sealed)) = safes.first() else {
         panic!("an encrypted safe first");
     };
     let Scheme::Pbes2 {
@@ -1145,9 +1173,8 @@ fn a_safe_past_the_bounds_of_its_kdf_is_refused_before_the_mac() {
     let file = Edit::of(OPENSSL3)
         .with_scheme(pbes1(PBE_SHA1_3DES, &[3; 64], 100_000))
         .write(&terminated(SECRET));
-    let (result, _) = opened(&file, SECRET);
     assert_eq!(
-        result.map(|opened| left(&opened)),
+        up_to_mac(&file, SECRET).map(|(_, left, _)| left),
         Ok(400_000 - 2048 - 200_000 - 2048)
     );
 }
@@ -1259,8 +1286,8 @@ fn a_wrong_password_is_refused() {
 
 #[test]
 fn a_changed_byte_is_refused() {
-    let (result, _) = opened(OPENSSL3, SECRET);
-    let Some(Safe::Encrypted(sealed)) = result.unwrap().safes.into_iter().next() else {
+    let (safes, _, _) = up_to_mac(OPENSSL3, SECRET).unwrap();
+    let Some(Safe::Encrypted(sealed)) = safes.into_iter().next() else {
         panic!("an encrypted safe first");
     };
     // The place of the ciphertext in the file, from the slice that the preflight took of it.
@@ -1411,6 +1438,12 @@ fn every_refusal(password: &str) -> Vec<Unopened> {
     ] {
         refusals.push(opened(&file, password).0.unwrap_err());
     }
+    // The MAC of this file takes `other`, and its safes `secret`. Its text holds neither.
+    let undecrypted = opened(file!("two-passwords.p12"), "other").0.unwrap_err();
+    for word in ["other", "secret"] {
+        assert!(!undecrypted.to_string().contains(word), "{undecrypted}");
+    }
+    refusals.push(undecrypted);
     for algorithm in [
         pbes2(
             SCRYPT,
@@ -1460,11 +1493,12 @@ fn kind(refusal: &Unopened) -> usize {
         Unopened::NestedSafe => 16,
         Unopened::TooManyBags => 17,
         Unopened::KeyUnderRc2 => 18,
+        Unopened::Undecrypted => 19,
     }
 }
 
 /// The count of the kinds of `Unopened`.
-const KINDS: usize = 19;
+const KINDS: usize = 20;
 
 #[test]
 fn no_refusal_holds_the_password_and_no_debug_holds_a_safe() {
@@ -1490,5 +1524,8 @@ fn no_refusal_holds_the_password_and_no_debug_holds_a_safe() {
         }
     }
     let opened = opened(OPENSSL3, SECRET).0.unwrap();
-    assert_eq!(format!("{opened:?}"), "Opened { safes: 2, .. }");
+    assert_eq!(
+        format!("{opened:?}"),
+        r#"Opened { bags: ["certificate", "key"], .. }"#
+    );
 }
