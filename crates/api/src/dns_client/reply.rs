@@ -71,6 +71,9 @@ pub enum DnsClientTransport {
     Tls,
     Https,
     Quic,
+    /// DNS over HTTPS on HTTP/3.
+    #[serde(rename = "h3")]
+    Http3,
 }
 
 impl From<Transport> for DnsClientTransport {
@@ -81,6 +84,7 @@ impl From<Transport> for DnsClientTransport {
             Transport::Tls => Self::Tls,
             Transport::Https => Self::Https,
             Transport::Quic => Self::Quic,
+            Transport::Http3 => Self::Http3,
         }
     }
 }

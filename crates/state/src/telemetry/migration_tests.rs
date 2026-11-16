@@ -12,7 +12,9 @@
 //! Migration 13: the column `path`, with no check of room, and a crash inside it, from a file at
 //! version 12. Migration 14: the columns `transport` and `authoritative`, the same way from a file
 //! at version 13. Migration 15: the counts of an hour in `stats_hourly`, the same way from a file
-//! at version 14, with a bucket that the older build folded.
+//! at version 14, with a bucket that the older build folded. Migration 19: the count of DoH on
+//! HTTP/3, from a file at version 18, with a bucket that the older build folded, a redaction over
+//! it, the refusal of a build of 18, and a crash inside the step.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -2798,4 +2800,204 @@ fn a_log_at_version_17_copies_its_tallies_with_the_room_of_the_copy() {
         assert!(sql.trim_end().ends_with("STRICT, WITHOUT ROWID"), "{sql}");
         assert!(!has_table(&connection, &format!("{table}_new")));
     }
+}
+
+/// A file at version 18 with three questions in `HOUR` from three clients, two over DoH and one
+/// over UDP, folded by that build with every count of migration 15, and the watermark past the
+/// rows. A build of version 18 counted DoH on HTTP/3 in `https`.
+fn at_eighteen_folded(state_root: &Path) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..18],
+    )
+    .unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO queries
+                 (id, at, client, qtype, rcode, answers, elapsed_us, source, transport)
+                 VALUES (1, {HOUR} + 1, '192.0.2.1', 1, 0, 1, 10, 'forwarded', 'https'),
+                        (2, {HOUR} + 2, '192.0.2.2', 1, 0, 1, 10, 'forwarded', 'https'),
+                        (3, {HOUR} + 3, '192.0.2.3', 1, 0, 1, 10, 'forwarded', 'udp');
+             INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                  udp, tcp, tls, https, quic)
+                 VALUES ({HOUR}, 3, 0, 0, 0, 10, 10, 10, 3, 0, 3, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0);
+             INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, 3);"
+        ))
+        .unwrap();
+}
+
+/// The count of DoH on HTTP/3 of `hour` in `stats_hourly`, as the file holds it.
+fn h3_of(connection: &Connection, hour: i64) -> Option<i64> {
+    connection
+        .query_row(
+            "SELECT h3 FROM stats_hourly WHERE hour = ?1",
+            [hour],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Migration 19 adds the count of DoH on HTTP/3 to a log at version 18 with no free space at all:
+/// the step writes no row. The bucket that the older build folded keeps NULL, and reads 0 of
+/// HTTP/3 with its `https` as it was, because that build counted HTTP/3 there. Its row over DoH
+/// keeps `https`. A new row over HTTP/3 in the hour rebuilds it with `h3` 1 and the rest from its
+/// rows. `stats_hourly.h3` is a nullable integer, and `stats_kept.h3` an integer of 0 by default.
+/// Breaks: read the NULL as an absent breakdown, and the old bucket reads none; send version 19 to
+/// `index_room` in the prepare, and the open refuses with `NoRoom`.
+#[test]
+fn a_log_at_version_18_gains_the_count_of_http3_with_no_room_to_spare() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eighteen_folded(dir.path());
+    assert!(!has_column(&raw(dir.path()), "stats_hourly", "h3"));
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = opened(dir.path());
+        assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+        assert_eq!(h3_of(&raw(dir.path()), HOUR), None);
+        let hourly = |telemetry: &Telemetry| {
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .hourly(0, i64::MAX)
+                .unwrap()
+        };
+        let old = hourly(&telemetry);
+        assert_eq!(
+            old[0].breakdown.map(|parts| parts.transports),
+            Some(Transports {
+                udp: 1,
+                https: 2,
+                ..Transports::default()
+            })
+        );
+        let transport: String = raw(dir.path())
+            .query_row("SELECT transport FROM queries WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(transport, "https", "an old row keeps its word");
+
+        telemetry.log.record(QueryRow {
+            client: Some(IpAddr::from([192, 0, 2, 9])),
+            transport: Some(Transport::Http3),
+            authoritative: Some(false),
+            ..QueryRow::new(HOUR + 4, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        let rebuilt = hourly(&telemetry).swap_remove(0);
+        assert_eq!(
+            rebuilt.breakdown.map(|parts| parts.transports),
+            Some(Transports {
+                udp: 1,
+                https: 2,
+                h3: 1,
+                ..Transports::default()
+            })
+        );
+    }
+    assert_eq!(h3_of(&raw(dir.path()), HOUR), Some(1));
+    let find = |table: &str| {
+        columns(&raw(dir.path()), table)
+            .into_iter()
+            .find(|column| column.0 == "h3")
+            .unwrap()
+    };
+    let hourly = find("stats_hourly");
+    assert_eq!(
+        (hourly.1.as_str(), hourly.2, hourly.3, hourly.4),
+        ("INTEGER", false, None, 0)
+    );
+    let kept = find("stats_kept");
+    assert_eq!(
+        (kept.1.as_str(), kept.2, kept.3.as_deref(), kept.4),
+        ("INTEGER", true, Some("0"), 0)
+    );
+}
+
+/// A redaction of `client` over an hour that a build of version 18 folded copies 0 for its count
+/// of HTTP/3, which the bucket holds as NULL and `stats_kept` refuses as NULL. Before the
+/// redaction the bucket holds NULL and no row waits for a fold, so the fold of the redaction does
+/// not rebuild the bucket first. Its `https` stays. Break: copy `h3` with no `COALESCE`, and the
+/// redaction fails on the `NOT NULL` of `stats_kept`.
+#[test]
+fn a_redaction_over_an_hour_of_version_18_keeps_no_count_of_http3() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eighteen_folded(dir.path());
+    upgrade(dir.path());
+    {
+        let connection = raw(dir.path());
+        assert_eq!(h3_of(&connection, HOUR), None);
+        let newest: i64 = connection
+            .query_row("SELECT MAX(id) FROM queries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(watermark(&connection), Some(newest), "no row waits");
+    }
+    let telemetry = opened(dir.path());
+    telemetry.store.reload(Retention::default(), true, false);
+    telemetry
+        .log
+        .redact(Column::Client, false, "alice", 5000)
+        .unwrap();
+    drop(telemetry);
+    let kept: (i64, i64, i64) = raw(dir.path())
+        .query_row(
+            "SELECT udp, https, h3 FROM stats_kept WHERE hour = ?1",
+            [HOUR],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, (1, 2, 0));
+}
+
+/// A file that a build of version 19 wrote is from the future for a build of version 18, which
+/// refuses it and changes nothing: neither its version, its rows nor its columns. Break: let the
+/// open take a version it does not know, and it opens.
+#[test]
+fn a_log_at_version_19_is_refused_by_a_build_of_18() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eighteen_folded(dir.path());
+    upgrade(dir.path());
+    let refused = open(
+        &dir.path().join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..18],
+    )
+    .map(|_| ());
+    assert!(
+        matches!(refused, Err(StoreError::SchemaFromTheFuture { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
+    let connection = raw(dir.path());
+    assert_eq!(ids(&connection), [1, 2, 3]);
+    assert!(has_column(&connection, "stats_hourly", "h3"));
+    assert!(has_column(&connection, "stats_kept", "h3"));
+}
+
+/// A process killed inside the transaction of migration 19 leaves the file at version 18 with
+/// neither column, and a later open adds both. The two statements are one step, so the file never
+/// holds one alone. Break: the gate after the `COMMIT` of the step, and the version reads 19 after
+/// the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_count_of_http3_leaves_version_18() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eighteen_folded(dir.path());
+    killed_inside_a_step(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 18);
+    let connection = raw(dir.path());
+    assert!(!has_column(&connection, "stats_hourly", "h3"));
+    assert!(!has_column(&connection, "stats_kept", "h3"));
+    drop(connection);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let connection = raw(dir.path());
+    assert!(has_column(&connection, "stats_hourly", "h3"));
+    assert!(has_column(&connection, "stats_kept", "h3"));
 }

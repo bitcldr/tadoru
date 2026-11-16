@@ -549,7 +549,7 @@ fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
         let default = match asked {
             Transport::Udp | Transport::Tcp => 53,
             Transport::Tls | Transport::Quic => 853,
-            Transport::Https => 443,
+            Transport::Https | Transport::Http3 => 443,
         };
         let disagrees = match (own, transport) {
             (Some(own), Some(transport)) if own != transport => Some(transport),

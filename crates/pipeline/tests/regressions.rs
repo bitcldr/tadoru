@@ -71,13 +71,7 @@ fn context(control: &[u8]) -> QueryContext {
         client: pipeline::PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535)))
             .expect("not mapped"),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport: match control[0] % 5 {
-            0 => Transport::Udp,
-            1 => Transport::Tcp,
-            2 => Transport::Tls,
-            3 => Transport::Https,
-            _ => Transport::Quic,
-        },
+        transport: pipeline::fuzz_control(control[0]).0,
         max_udp_payload: u16::from_be_bytes([control[1], control[2]]),
         received_at: Instant::now(),
         client_address: None,

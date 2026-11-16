@@ -4957,7 +4957,9 @@ pub struct Query {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<QueryPath>,
     /// The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),
-    /// `https` (DNS over HTTPS, `doh.sock` included) or `quic` (DNS over QUIC). Absent for a row
+    /// `https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC)
+    /// or `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build before 11.05 task 21
+    /// wrote says `https`. Absent for a row
     /// written with `store_clients` off, and for a row an older build wrote. It follows
     /// `store_clients`, because on a network with one client of DNS over HTTPS it names that
     /// machine, and the redaction of `client` clears it.
@@ -4986,6 +4988,9 @@ pub enum QueryTransport {
     Https,
     /// DNS over QUIC (RFC 9250).
     Quic,
+    /// DNS over HTTPS on HTTP/3 (RFC 8484, RFC 9114).
+    #[serde(rename = "h3")]
+    Http3,
 }
 
 impl From<tadoru_core::Transport> for QueryTransport {
@@ -4998,6 +5003,7 @@ impl From<tadoru_core::Transport> for QueryTransport {
             tadoru_core::Transport::Tls => Self::Tls,
             tadoru_core::Transport::Https => Self::Https,
             tadoru_core::Transport::Quic => Self::Quic,
+            tadoru_core::Transport::Http3 => Self::Http3,
         }
     }
 }
@@ -5557,10 +5563,14 @@ pub struct HourTransports {
     pub tcp: u64,
     /// DNS over TLS.
     pub tls: u64,
-    /// DNS over HTTPS, `doh.sock` included.
+    /// DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before
+    /// 11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too.
     pub https: u64,
     /// DNS over QUIC.
     pub quic: u64,
+    /// DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which
+    /// counted those questions in `https`.
+    pub h3: u64,
 }
 
 impl From<state::telemetry::Hourly> for Hour {
@@ -5589,6 +5599,7 @@ impl From<state::telemetry::Hourly> for Hour {
                 tls: parts.transports.tls,
                 https: parts.transports.https,
                 quic: parts.transports.quic,
+                h3: parts.transports.h3,
             }),
             qtypes: hour.qtypes.as_deref().map(|list| named(list, type_name)),
             rcodes: hour.rcodes.as_deref().map(|list| named(list, code_name)),
@@ -5717,7 +5728,7 @@ pub const MAX_RANKED: usize = 1000;
     tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 60, "quic": 0}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false, "behind": false}])),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 48, "quic": 0, "h3": 12}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false, "behind": false}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -15370,20 +15381,41 @@ mod tests {
                 .contains("#/components/schemas/QueryTransport"),
             "{field}"
         );
-        let words = &document["components"]["schemas"]["QueryTransport"]["enum"];
         let transports = [
             tadoru_core::Transport::Udp,
             tadoru_core::Transport::Tcp,
             tadoru_core::Transport::Tls,
             tadoru_core::Transport::Https,
             tadoru_core::Transport::Quic,
+            tadoru_core::Transport::Http3,
         ];
         let labels: Vec<&str> = transports.map(tadoru_core::Transport::label).to_vec();
-        assert_eq!(*words, serde_json::json!(labels));
+        // The three enums of a transport of the answers: of a row of the query log, of an attempt
+        // of the DNS client, and of an entry of the catalog of forwarders. Each writes `h3` for
+        // HTTP/3, the word of the rows and the metrics (decision 678), and not `http3`, which
+        // `rename_all` makes of the variant. The document holds the two of the routes that exist;
+        // the route of the DNS client comes with 03 task 16. Break: leave out the `rename` of one.
+        for schema in ["QueryTransport", "ForwarderTransport"] {
+            let words = &document["components"]["schemas"][schema]["enum"];
+            assert_eq!(*words, serde_json::json!(labels), "{schema}");
+        }
         for transport in transports {
+            let label = transport.label();
             assert_eq!(
                 serde_json::to_value(QueryTransport::from(transport)).unwrap(),
-                transport.label()
+                label
+            );
+            assert_eq!(
+                serde_json::to_value(crate::dns_client::DnsClientTransport::from(transport))
+                    .unwrap(),
+                label
+            );
+            assert_eq!(
+                serde_json::to_value(crate::forwarder_catalog::ForwarderTransport::from(
+                    transport
+                ))
+                .unwrap(),
+                label
             );
         }
     }
@@ -17102,10 +17134,10 @@ mod tests {
             (Source::Stale, false, 2, 5),
             (Source::Synthesized, false, 2, 2),
             (Source::Synthesized, false, 3, 4),
-            (Source::Cache, false, 0, 39),
+            (Source::Cache, false, 0, 49),
             (Source::Blocked, false, 5, 16),
         ];
-        // 10 to 14 of the five, and 15 questions with no transport, so the sum of the transports
+        // 10 to 15 of the six, and 10 questions with no transport, so the sum of the transports
         // is less than the questions.
         let transports = [
             (Some(Transport::Udp), 10),
@@ -17113,7 +17145,8 @@ mod tests {
             (Some(Transport::Tls), 12),
             (Some(Transport::Https), 13),
             (Some(Transport::Quic), 14),
-            (None, 15),
+            (Some(Transport::Http3), 15),
+            (None, 10),
         ]
         .into_iter()
         .flat_map(|(transport, many)| std::iter::repeat_n(transport, many));
@@ -17139,7 +17172,7 @@ mod tests {
             });
             written += 1;
         }
-        assert_eq!(written, 75);
+        assert_eq!(written, 85);
         tokio::task::spawn_blocking(move || store.fold_now(&log))
             .await
             .unwrap()
@@ -17156,7 +17189,7 @@ mod tests {
         assert_eq!(hours.len(), 1, "{body}");
         let counted = &hours[0];
         let wanted = [
-            ("queries", 75),
+            ("queries", 85),
             ("devices", 9),
             ("authoritative", 1),
             ("local", 2),
@@ -17167,7 +17200,7 @@ mod tests {
             ("failures", 8),
             // SERVFAIL alone, as before.
             ("failed", 7),
-            ("cached", 39),
+            ("cached", 49),
             ("blocked", 16),
         ];
         let transported = [
@@ -17176,6 +17209,7 @@ mod tests {
             ("tls", 12),
             ("https", 13),
             ("quic", 14),
+            ("h3", 15),
         ];
         // The fixture holds to what it claims: two fields that share a number hide a read of one
         // for the other.
@@ -17198,7 +17232,7 @@ mod tests {
         }
         assert_eq!(
             counted["transports"].as_object().map(serde_json::Map::len),
-            Some(5),
+            Some(6),
             "{body}"
         );
         drop(writer);

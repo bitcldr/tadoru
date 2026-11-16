@@ -165,8 +165,9 @@ rows that an older build wrote. Turning `store_names` off also stops the server 
 path at all.
 
 `transport` says how the query came: `udp`, `tcp`, `tls` for DNS over TLS, `https` for DNS over
-HTTPS, or `quic` for DNS over QUIC. A query that a proxy sent on the local socket of DNS over
-HTTPS is `https`. `store_clients` covers it, because on a network with one client of DNS over
+HTTPS on HTTP/2 or HTTP/1.1, `quic` for DNS over QUIC, or `h3` for DNS over HTTPS on HTTP/3. A
+query that a proxy sent on the local socket of DNS over HTTPS is `https`. Rows from before this
+version say `https` for DNS over HTTPS on HTTP/3 too, and they keep that word. `store_clients` covers it, because on a network with one client of DNS over
 HTTPS, `https` names that machine.
 
 `authoritative` is `true` where the answer has the AA bit, which a zone of this server sets. An
@@ -364,8 +365,10 @@ Each hour also says how the questions were answered and how they came:
   the `source` of a row says. `authoritative` counts the `local` answers from a zone of this server,
   so it is at most `local`.
 - `failures` counts the answers that `failure=true` finds. `failed` counts SERVFAIL alone.
-- `transports` counts the questions that came over `udp`, `tcp`, `tls`, `https` and `quic`. A row
-  written with `store_clients` off has no transport, so the sum can be less than `queries`.
+- `transports` counts the questions that came over `udp`, `tcp`, `tls`, `https`, `quic` and `h3`.
+  A row written with `store_clients` off has no transport, so the sum can be less than `queries`.
+  An hour that an older version counted holds its questions over HTTP/3 in `https`, and `h3` reads
+  0 for it.
 - `qtypes` counts the questions by record type, such as `A`, `AAAA` or `TYPE65280` for a type with
   no name, and `rcodes` by response code, such as `NOERROR` or `RCODE23`. Each holds the 32 most
   frequent types, or the 16 most frequent codes, of the hour, and `other` holds the rest, so each

@@ -266,7 +266,11 @@ impl Bar {
     fn of(transport: Transport) -> Self {
         match transport {
             Transport::Udp => Self::Udp,
-            Transport::Tcp | Transport::Tls | Transport::Https | Transport::Quic => Self::Other,
+            Transport::Tcp
+            | Transport::Tls
+            | Transport::Https
+            | Transport::Quic
+            | Transport::Http3 => Self::Other,
         }
     }
 }

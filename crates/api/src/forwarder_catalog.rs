@@ -76,6 +76,9 @@ pub enum ForwarderTransport {
     Https,
     /// A `quic://` entry: DNS over QUIC.
     Quic,
+    /// An `h3://` entry: DNS over HTTPS on HTTP/3. The catalog lists none yet.
+    #[serde(rename = "h3")]
+    Http3,
 }
 
 impl From<Transport> for ForwarderTransport {
@@ -86,6 +89,7 @@ impl From<Transport> for ForwarderTransport {
             Transport::Tls => Self::Tls,
             Transport::Https => Self::Https,
             Transport::Quic => Self::Quic,
+            Transport::Http3 => Self::Http3,
         }
     }
 }

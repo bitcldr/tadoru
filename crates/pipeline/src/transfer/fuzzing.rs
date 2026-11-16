@@ -3,7 +3,8 @@
 //! here, so `cargo test` runs the seeds through the same checks as the target.
 //!
 //! An input is three control bytes, then the query, as the target reads every input. The first
-//! byte modulo 5 picks the transport. An input of the stream mode is a query that is not an update,
+//! byte picks the transport by [`super::fuzz_control`]: modulo 5 below 250, and DoH on HTTP/3 from 250,
+//! which this mode leaves to the mode of `handle`. An input of the stream mode is a query that is not an update,
 //! over TCP or TLS, whose first byte divided by 5 is odd. Divided by 10, an odd byte sends the
 //! query from a stranger, 198.51.100.7, and an even one from 192.168.0.1, which the transfer rule
 //! of `home.arpa` names. Divided by 20, an odd byte opens the gate `Settings::ixfr` to
@@ -41,6 +42,7 @@ use dns_proto::{
     Rcode, RecordType,
 };
 
+use super::{HTTP3_FROM, fuzz_control};
 use crate::{DnsService, Ended, QueryContext, Relays, Response, Stop, Streamed, Transport};
 
 /// The client that the transfer rule of `home.arpa` names.
@@ -119,6 +121,9 @@ struct Input<'a> {
 /// target. UDP is of this mode with the gate open alone.
 fn stream_input(data: &[u8]) -> Option<Input<'_>> {
     let (&control, rest) = data.split_first()?;
+    if control >= HTTP3_FROM {
+        return None;
+    }
     let server_limit = u16::from_be_bytes([*rest.first()?, *rest.get(1)?]);
     let query = rest.get(2..)?;
     let open = (control / 20) % 2 == 1;
@@ -394,7 +399,7 @@ pub fn padding_for_fuzzing(
             return Ok(());
         }
         (Transport::Tls, Some(edns)) => usize::from(edns.effective_payload_size(u16::MAX)),
-        (Transport::Https | Transport::Quic, Some(_)) => MAX_MESSAGE_LEN,
+        (Transport::Https | Transport::Quic | Transport::Http3, Some(_)) => MAX_MESSAGE_LEN,
     };
     let block = usize::from(Padding::RESPONSE_BLOCK);
     if padded {
@@ -999,5 +1004,46 @@ mod tests {
         assert_eq!(stream_input(&input(TCP, &update)), None, "an update");
         assert!(stream_input(&input(TCP, &axfr)).is_some(), "the control");
         assert!(stream_input(&input(25, &axfr)).is_some_and(|input| input.open));
+        for control in 250..=u8::MAX {
+            assert_eq!(stream_input(&input(control, &axfr)), None, "{control}");
+        }
+    }
+
+    /// Every byte below 250 picks the transport and the quotient that the saved inputs were written
+    /// with, and every byte from 250 is DoH on HTTP/3 with the quotient from 0, so the seeds of
+    /// `h3-update-*` reach the named sender, the stranger and the frozen zone. No saved input starts
+    /// with a byte from 250 (decision 679). Break: `byte % 6`, or HTTP/3 from 200.
+    #[test]
+    fn the_control_byte_keeps_the_meaning_of_saved_inputs() {
+        let old = [
+            Transport::Udp,
+            Transport::Tcp,
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+        ];
+        for control in 0..250u8 {
+            assert_eq!(
+                fuzz_control(control),
+                (old[usize::from(control % 5)], control / 5),
+                "{control}"
+            );
+        }
+        for (control, quotient) in (250..=u8::MAX).zip(0..) {
+            assert_eq!(fuzz_control(control), (Transport::Http3, quotient));
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
+        for dir in ["seeds", "regressions"] {
+            for entry in std::fs::read_dir(root.join(dir).join("pipeline")).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let first = std::fs::read(&path).unwrap()[0];
+                assert_eq!(
+                    first >= HTTP3_FROM,
+                    name.starts_with("h3-"),
+                    "{name} starts with {first}"
+                );
+            }
+        }
     }
 }
