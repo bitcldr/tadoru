@@ -16,7 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::{Edns, MAX_MESSAGE_LEN, Message, Opcode, Padded, Padding, ProtoError, Question};
 use tadoru_core::{
-    ClientQuestion, ClientTarget, ClientTransport, Encryption, PayloadSize, PeerName,
+    ClientEncryption, ClientQuestion, ClientTarget, ClientTransport, PayloadSize, PeerName,
     PlainTransport, Transport,
 };
 
@@ -74,12 +74,14 @@ pub enum AfterTruncation {
 pub enum ClientProtocol {
     /// Plain DNS over UDP or TCP.
     Plain(PlainTransport),
-    /// DNS over TLS, HTTPS or QUIC. The handshake checks the certificate against `name`.
+    /// DNS over TLS, HTTPS or QUIC. The handshake checks the certificate against `name`. The
+    /// transport holds no HTTP/3, which the DNS client does not send until task 21 of
+    /// `11-console-parity/05-resolver-and-forwarders.md` (review H3-K-001).
     Encrypted {
         /// The name of the certificate: a host name, or an address that the certificate lists.
         name: PeerName,
         /// The transport, with the path of DoH.
-        protocol: Encryption,
+        protocol: ClientEncryption,
     },
 }
 
@@ -89,11 +91,7 @@ impl ClientProtocol {
     pub fn transport(&self) -> Transport {
         match self {
             Self::Plain(plain) => plain.transport(),
-            Self::Encrypted { protocol, .. } => match protocol {
-                Encryption::Tls => Transport::Tls,
-                Encryption::Https { .. } => Transport::Https,
-                Encryption::Quic => Transport::Quic,
-            },
+            Self::Encrypted { protocol, .. } => protocol.transport(),
         }
     }
 }

@@ -93,7 +93,7 @@ fn an_encrypted_entry_keeps_its_addresses_and_its_port() {
         panic!("an encrypted entry");
     };
     assert_eq!(
-        Forwarder::Encrypted(entry),
+        Forwarder::Encrypted(entry.entry().clone()),
         Forwarder::parse("tls://dns.example (192.0.2.1)").unwrap()
     );
 }
@@ -697,7 +697,7 @@ fn any_text_reads_to_a_target_that_holds_its_rules_or_to_a_refusal() {
             ClientTarget::Encrypted(entry) => {
                 assert_eq!(
                     Forwarder::parse(&text),
-                    Ok(Forwarder::Encrypted(entry.clone())),
+                    Ok(Forwarder::Encrypted(entry.entry().clone())),
                     "{text}"
                 );
             }

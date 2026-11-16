@@ -1,27 +1,29 @@
-//! The `h3://` form of an entry, which the reader reads by the rules of `https://` and then refuses
-//! until a client of HTTP/3 sends it (`11-console-parity/05-resolver-and-forwarders.md`, task 16).
-//! Each case states its result in full, and the twin of `https://` is a further check on top.
+//! The `h3://` form of an entry, which the reader reads by the rules of `https://`
+//! (`11-console-parity/05-resolver-and-forwarders.md`, tasks 16 and 17), and which the DNS client
+//! refuses until task 21. Each case states its result in full, and the twin of `https://` is a
+//! further check on top.
 
 use super::*;
-use crate::{ClientTarget, ClientTargetError, Transport};
+use crate::{ClientEncryption, ClientEntry, ClientTarget, ClientTargetError, Transport};
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
 }
 
-/// The entry that the reader built beneath the refusal, by the production reader.
-fn beneath(rest: &str) -> EncryptedForwarder {
-    let (scheme, entry) = encrypted_entry("h3", rest).unwrap();
-    assert_eq!(scheme, Scheme::Http3, "{rest}");
-    entry
+/// The entry that the reader reads from `h3://` and `rest`.
+fn read_h3(rest: &str) -> EncryptedForwarder {
+    match Forwarder::parse(&format!("h3://{rest}")) {
+        Ok(Forwarder::Encrypted(entry)) => entry,
+        other => panic!("{rest}: {other:?}"),
+    }
 }
 
-/// An `h3://` entry that passes every rule is refused, and beneath the refusal it has the name, the
-/// port, the path and the addresses of the URI of `https`, port 443 where it names none. Port 53
-/// reads, as for `https://` (decision 626, Q3). Break: drop the refusal in `encrypted`, or read
-/// `h3` with the default port of QUIC.
+/// An `h3://` entry that passes every rule reads, with the name, the port, the path and the
+/// addresses of the URI of `https`, port 443 where it names none, and the transport of HTTP/3. Port
+/// 53 reads, as for `https://` (decision 626, Q3). It writes back as it reads. Break: read `h3`
+/// as `https`, or with the default port of QUIC.
 #[test]
-fn an_h3_entry_that_reads_is_refused() {
+fn an_h3_entry_reads_as_its_https_twin_on_http3() {
     let eight = "192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4, 192.0.2.5, 192.0.2.6, 192.0.2.7, \
                  192.0.2.8";
     let cases: [(String, &str, u16, &str, Vec<IpAddr>); 8] = [
@@ -84,27 +86,106 @@ fn an_h3_entry_that_reads_is_refused() {
     ];
     for (rest, name, port, path, listed) in cases {
         let text = format!("h3://{rest}");
-        assert_eq!(
-            Forwarder::parse(&text),
-            Err(ForwarderError::Http3NotYet),
-            "{text}"
-        );
-        let entry = beneath(&rest);
+        let entry = read_h3(&rest);
         assert_eq!(entry.name().to_string(), name, "{text}");
         assert_eq!(entry.port(), port, "{text}");
         assert_eq!(
             entry.protocol(),
-            &Encryption::https(path).unwrap(),
+            &Encryption::http3(path).unwrap(),
             "{text}"
         );
         assert_eq!(entry.addresses().listed(), listed.as_slice(), "{text}");
-        // The twin: the same text after `https://` reads to the same entry.
+        // The written form reads back to the same entry, with its scheme, port and path.
+        let written = entry.to_string();
+        assert!(written.starts_with("h3://"), "{written}");
+        assert!(written.contains(path), "{written}");
         assert_eq!(
-            Forwarder::parse(&format!("https://{rest}")),
-            Ok(Forwarder::Encrypted(entry)),
+            Forwarder::parse(&written),
+            Ok(Forwarder::Encrypted(entry.clone())),
+            "{written}"
+        );
+        // The twin: the same text after `https://` reads to the same entry on HTTP/2.
+        let Ok(Forwarder::Encrypted(twin)) = Forwarder::parse(&format!("https://{rest}")) else {
+            panic!("{text}: the twin");
+        };
+        assert_eq!(twin.protocol(), &Encryption::https(path).unwrap(), "{text}");
+        assert_eq!(
+            (twin.name(), twin.port(), twin.addresses()),
+            (entry.name(), entry.port(), entry.addresses()),
             "{text}"
         );
     }
+}
+
+/// The checks that a new variant could skip without a word name `h3` too (review H3-A-002): the
+/// written form keeps the port of 443 out and writes the path, an entry through a proxy refuses a
+/// path with `(`, and `path` gives it. Break: match `Encryption::Https` alone in `Display` or in
+/// `by_proxy`.
+#[test]
+fn the_checks_of_a_path_name_h3() {
+    let host = |text: &str| match PeerName::parse(text) {
+        Some(PeerName::Host(name)) => name,
+        other => panic!("{other:?}"),
+    };
+    let h3 = Encryption::http3("/q(v1)").unwrap();
+    assert_eq!(h3.path().map(UrlPath::as_str), Some("/q(v1)"));
+    assert_eq!(h3.scheme(), "h3");
+    assert_eq!(h3.default_port(), 443);
+    assert_eq!(Encryption::Tls.path(), None);
+    assert_eq!(Encryption::Quic.path(), None);
+    assert_eq!(
+        EncryptedForwarder::by_proxy(h3.clone(), host("dns.example"), None),
+        Err(ForwarderError::ParenthesisInPath("/q(v1)".into()))
+    );
+    let proxied = EncryptedForwarder::by_proxy(
+        Encryption::http3("/dns-query").unwrap(),
+        host("dns.example"),
+        Some(8443),
+    )
+    .unwrap();
+    assert_eq!(proxied.to_string(), "h3://dns.example:8443/dns-query");
+    let listed = EncryptedForwarder::new(
+        Encryption::http3("/dns-query").unwrap(),
+        PeerName::parse("dns.example").unwrap(),
+        Some(443),
+        vec![ip("192.0.2.1")],
+    )
+    .unwrap();
+    assert_eq!(listed.to_string(), "h3://dns.example/dns-query (192.0.2.1)");
+    // Port 53 is taken, as for `https`, and port 0 is not.
+    assert!(
+        EncryptedForwarder::new(
+            Encryption::http3("/q").unwrap(),
+            PeerName::parse("dns.example").unwrap(),
+            Some(53),
+            vec![ip("192.0.2.1")],
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        EncryptedForwarder::by_proxy(Encryption::http3("/q").unwrap(), host("x.example"), Some(0)),
+        Err(ForwarderError::PortZero)
+    );
+    // A `tls` or `quic` entry with a path says which entries take one.
+    assert_eq!(
+        Forwarder::parse("tls://dns.example/q (192.0.2.1)")
+            .unwrap_err()
+            .to_string(),
+        "has a path, and a tls entry has none. Only an https or an h3 entry takes a path"
+    );
+}
+
+/// The refusal of an unknown scheme names `h3` among the forms (task 17). Break: leave `h3` out of
+/// the words of `BadScheme`.
+#[test]
+fn the_refusal_of_a_scheme_names_h3() {
+    assert_eq!(
+        Forwarder::parse("udp://dns.example (192.0.2.1)")
+            .unwrap_err()
+            .to_string(),
+        "has a scheme other than tcp, tls, https, quic and h3. tcp:// asks over plain TCP, which \
+         is not encrypted, and tls://, https://, quic:// and h3:// are the encrypted forms"
+    );
 }
 
 /// Each rule of an `https://` entry refuses its `h3://` twin with the same refusal, in the order of
@@ -301,7 +382,7 @@ fn the_dns_client_refuses_an_h3_target_in_both_forms() {
     let refused = |text: &str, transport: Option<Transport>| {
         ClientTarget::parse(text, transport).expect_err(text)
     };
-    let not_yet = ClientTargetError::Entry(ForwarderError::Http3NotYet);
+    let not_yet = ClientTargetError::Http3NotYet;
     for text in [
         "h3://dns.example/dns-query (192.0.2.1)",
         "h3://dns.example/dns-query",
@@ -406,14 +487,14 @@ fn the_dns_client_refuses_an_h3_target_in_both_forms() {
         "{}",
         refused("h3://192.0.2.1/tok3n", None)
     );
-    // A later caller that passes `h3` to `encrypted_head` gets the refusal after the port.
-    assert_eq!(
-        encrypted_head("h3", "dns.example/dns-query"),
-        Err(ForwarderError::Http3NotYet)
-    );
+    // `encrypted_head` reads `h3` as the transport of HTTP/3, and leaves the port to its caller.
     assert_eq!(
         encrypted_head("h3", "dns.example:0/dns-query"),
-        Err(ForwarderError::PortZero)
+        Ok((
+            Encryption::http3("/dns-query").unwrap(),
+            PeerName::parse("dns.example").unwrap(),
+            Some(0)
+        ))
     );
     // The controls: the named targets of `https`, `tls` and `quic` read as before.
     for (text, transport, port, path) in [
@@ -453,22 +534,22 @@ fn the_dns_client_refuses_an_h3_target_in_both_forms() {
     }
 }
 
-/// The refusal says what to do, follows its entry, and shows no part of it. A path token of an
-/// entry that reaches the refusal, in both forms of the DNS client, is in neither `Display` nor
+/// The refusal of the DNS client says what to do, follows its target, and shows no part of it. A
+/// path token of a target that reaches the refusal, in both forms, is in neither `Display` nor
 /// `Debug`. A user and a password stop the read earlier, at the port, and stay hidden there too
-/// (review H3-P-005).
+/// (review H3-P-005). Decision 659, Q5: the advice holds only where the resolver speaks HTTP/2.
 #[test]
 fn the_refusal_of_h3_says_what_to_do_and_shows_nothing_of_the_entry() {
-    let error = Forwarder::parse("h3://dns.example/tok3n-a (192.0.2.1)").unwrap_err();
-    assert_eq!(error, ForwarderError::Http3NotYet);
+    let error = ClientTarget::parse("h3://dns.example/tok3n-a (192.0.2.1)", None).unwrap_err();
+    assert_eq!(error, ClientTargetError::Http3NotYet);
     assert!(error.follows_entry());
     assert_eq!(
         error.to_string(),
-        "asks over HTTP/3, which this version of Tadoru does not send. If the resolver supports \
+        "asks over HTTP/3, which the DNS client does not send yet. If the resolver supports \
          HTTP/2, replace the h3:// prefix with https://"
     );
     let named = ClientTarget::parse("h3://dns.example/tok3n-b", None).unwrap_err();
-    assert_eq!(named, ClientTargetError::Entry(ForwarderError::Http3NotYet));
+    assert_eq!(named, ClientTargetError::Http3NotYet);
     assert!(named.follows_entry());
     for shown in [
         error.to_string(),
@@ -491,10 +572,11 @@ fn the_refusal_of_h3_says_what_to_do_and_shows_nothing_of_the_entry() {
 /// Texts drawn from a fixed sequence never panic the reader. Most fill the five parts of an entry,
 /// each from a few right and wrong forms, and the rest join pieces of an entry in any order. After
 /// `h3://` each gives the result of the same text after `https://`, where an `https` entry that
-/// reads is `Http3NotYet`. The DNS client gives the result of its `https://` twin too, where a
-/// target that reads is `Http3NotYet` and an address with no list names `h3`. A bounded property
-/// in place of a fuzz target, because `core` has no fuzz workspace. Break: skip the check of the
-/// addresses for `h3`, or refuse an `h3` target of the DNS client before its checks, as v1 did.
+/// reads is the same entry on HTTP/3. The DNS client gives the result of its `https://` twin too,
+/// where a target that reads is `Http3NotYet` and an address with no list names `h3`. A bounded
+/// property in place of a fuzz target, because `core` has no fuzz workspace. Break: skip the check
+/// of the addresses for `h3`, or refuse an `h3` target of the DNS client before its checks, as v1
+/// did.
 #[test]
 fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
     const NAMES: [&str; 10] = [
@@ -577,10 +659,23 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
         };
         let h3 = Forwarder::parse(&format!("h3://{rest}"));
         match Forwarder::parse(&format!("https://{rest}")) {
-            Ok(_) => {
-                assert_eq!(h3, Err(ForwarderError::Http3NotYet), "{rest}");
+            Ok(Forwarder::Encrypted(twin)) => {
+                let Ok(Forwarder::Encrypted(entry)) = h3 else {
+                    panic!("{rest}: {h3:?}");
+                };
+                assert_eq!(entry.protocol().path(), twin.protocol().path(), "{rest}");
+                assert!(
+                    matches!(entry.protocol(), Encryption::Http3 { .. }),
+                    "{rest}"
+                );
+                assert_eq!(
+                    (entry.name(), entry.port(), entry.addresses()),
+                    (twin.name(), twin.port(), twin.addresses()),
+                    "{rest}"
+                );
                 read += 1;
             }
+            Ok(other) => panic!("{rest}: {other:?}"),
             Err(error) => {
                 assert_eq!(h3, Err(error), "{rest}");
                 other += 1;
@@ -592,7 +687,7 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
         let expected = match ClientTarget::parse(&format!("https://{rest}"), None) {
             Ok(_) => {
                 targets += 1;
-                Err(ClientTargetError::Entry(ForwarderError::Http3NotYet))
+                Err(ClientTargetError::Http3NotYet)
             }
             Err(ClientTargetError::AddressWithNoList { address, port, .. }) => {
                 no_list += 1;
@@ -617,4 +712,72 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
         targets > 200 && no_list > 50 && onion > 50,
         "{targets} {no_list} {onion}"
     );
+}
+
+/// A target of HTTP/3 that code builds by hand meets the refusal of the checked conversion, before
+/// any `Transport`: `ClientEntry::try_from` and `ClientEncryption::of` refuse it, and take every
+/// other transport with its name, port, path and addresses (review H3-K-001). A bounded property
+/// over every transport, a few names, ports and lists. Break: let `ClientEncryption::of` read
+/// `Http3` as `Https`.
+#[test]
+fn a_target_of_http3_built_by_hand_is_refused() {
+    let names = ["dns.example", "192.0.2.53", "2001:db8::53"];
+    let ports = [None, Some(53), Some(443), Some(8853)];
+    let lists: [&[&str]; 3] = [
+        &["192.0.2.1"],
+        &["192.0.2.1", "2001:db8::1"],
+        &["192.0.2.1", "192.0.2.2", "192.0.2.3"],
+    ];
+    let protocols = [
+        Encryption::Tls,
+        Encryption::https("/dns-query").unwrap(),
+        Encryption::Quic,
+        Encryption::http3("/dns-query").unwrap(),
+    ];
+    let mut built = 0;
+    for protocol in &protocols {
+        for name in names {
+            for port in ports {
+                for list in lists {
+                    let addresses = list.iter().map(|text| ip(text)).collect();
+                    let Ok(entry) = EncryptedForwarder::new(
+                        protocol.clone(),
+                        PeerName::parse(name).unwrap(),
+                        port,
+                        addresses,
+                    ) else {
+                        continue;
+                    };
+                    built += 1;
+                    let converted = ClientEncryption::of(entry.protocol());
+                    let target = ClientEntry::try_from(entry.clone());
+                    match protocol {
+                        Encryption::Http3 { .. } => {
+                            assert_eq!(converted, Err(ClientTargetError::Http3NotYet));
+                            assert_eq!(target, Err(ClientTargetError::Http3NotYet));
+                        }
+                        _ => {
+                            let converted = converted.unwrap();
+                            assert_eq!(&converted.encryption(), protocol);
+                            assert_eq!(converted.scheme(), protocol.scheme());
+                            assert_eq!(converted.default_port(), protocol.default_port());
+                            assert_eq!(converted.path(), protocol.path());
+                            let target = target.unwrap();
+                            assert_eq!(target.entry(), &entry);
+                            assert_eq!(target.protocol(), &converted);
+                            assert_eq!(
+                                (target.name(), target.port(), target.addresses()),
+                                (entry.name(), entry.port(), entry.addresses())
+                            );
+                            let target = ClientTarget::Encrypted(target);
+                            assert_eq!(target.transport(), converted.transport());
+                            assert_eq!(target.port(), entry.port());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Port 53 of TLS and QUIC does not build, and the rest do.
+    assert_eq!(built, protocols.len() * 3 * 4 * 3 - 2 * 3 * 3);
 }

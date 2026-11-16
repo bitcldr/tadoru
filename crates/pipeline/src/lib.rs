@@ -28713,20 +28713,22 @@ mod tests {
     /// A validating `[[forward]]` whose destination is encrypted, answered through `DnsService`
     /// (`07-dnssec-validation/01-chain-of-trust.md`). The cases of the client over every
     /// protocol are in `resolver` (`dnssec_transports`). These hold the pipeline to the same
-    /// verdict over DoT, DoH and DoQ: the AD bit of a Secure answer, and SERVFAIL for a Bogus one.
+    /// verdict over DoT, DoH on HTTP/2 and HTTP/3, and DoQ: the AD bit of a Secure answer, and
+    /// SERVFAIL for a Bogus one.
     /// A `[[forward]]` to a plain destination has the cases of the `corp_forward` tests, and the
     /// ordinary list those of `a_forwarded_answer_is_judged`.
     mod encrypted_forward {
         use super::*;
         use resolver::testing::{Peer, Signed};
 
-        /// The three encrypted transports of a `[[forward]]`, which the test server of `resolver`
-        /// speaks, with the path of its URL for DoH.
-        fn every_encryption() -> [tadoru_core::Encryption; 3] {
+        /// The four encrypted transports of a `[[forward]]`, which the test server of `resolver`
+        /// speaks, with the path of its URL for DoH on HTTP/2 and on HTTP/3 (review H3-P-003).
+        fn every_encryption() -> [tadoru_core::Encryption; 4] {
             [
                 tadoru_core::Encryption::Tls,
                 tadoru_core::Encryption::https(Peer::PATH).expect("the path of the peer"),
                 tadoru_core::Encryption::Quic,
+                tadoru_core::Encryption::http3(Peer::PATH).expect("the path of the peer"),
             ]
         }
 
@@ -28766,6 +28768,7 @@ mod tests {
                 tadoru_core::Encryption::Tls => Peer::over_tls(answer).await,
                 tadoru_core::Encryption::Https { .. } => Peer::over_https(answer).await,
                 tadoru_core::Encryption::Quic => Peer::over_quic(answer).await,
+                tadoru_core::Encryption::Http3 { .. } => Peer::over_http3(answer).await,
             };
 
             let entry = tadoru_core::EncryptedForwarder::new(
@@ -28813,9 +28816,9 @@ mod tests {
             heard
         }
 
-        /// A signed name answers with AD set over DoT, DoH and DoQ. The forward asks its peer for
-        /// the name and for the keys of `example`, and the DS set above it goes to the ordinary
-        /// route, as `Policy::chain_route` splits them.
+        /// A signed name answers with AD set over DoT, DoH, DoQ and DoH3. The forward asks its peer
+        /// for the name and for the keys of `example`, and the DS set above it goes to the
+        /// ordinary route, as `Policy::chain_route` splits them.
         #[tokio::test]
         async fn a_signed_name_behind_an_encrypted_forward_answers_with_ad() {
             for over in every_encryption() {
@@ -28863,7 +28866,7 @@ mod tests {
         }
 
         /// A record changed after it was signed is Bogus, so the client gets SERVFAIL with
-        /// Extended DNS Error 6 (DNSSEC Bogus) and no address, over DoT, DoH and DoQ.
+        /// Extended DNS Error 6 (DNSSEC Bogus) and no address, over DoT, DoH, DoQ and DoH3.
         #[tokio::test]
         async fn a_changed_record_behind_an_encrypted_forward_is_servfail() {
             for over in every_encryption() {

@@ -766,8 +766,8 @@ clients that broke the rules.
 ## Encrypted forwarders
 
 The server sends each question it cannot answer to the upstreams in `forwarders`. Over plain DNS,
-anybody on the path to them reads each name. An encrypted entry asks over TLS, HTTPS or QUIC
-instead:
+anybody on the path to them reads each name. An encrypted entry asks over TLS, HTTPS on HTTP/2 or
+HTTP/3, or QUIC instead:
 
 ```toml
 forwarders = [
@@ -794,6 +794,23 @@ Each cell is an entry as the service publishes it.
 A list holds encrypted entries alone, or plain entries alone. Name two services, so a bad day at
 either still answers. The server prefers the fastest address and keeps a small share going to the
 others.
+
+### DNS over HTTPS on HTTP/3
+
+An `h3://` entry asks DNS over HTTPS on HTTP/3, over UDP, as in
+`h3://dns.example.net/dns-query (192.0.2.1)`. It takes the form of an `https://` entry and the same
+answer: a 2xx status, the type `application/dns-message`, and a body of at most 65535 octets. The
+server never falls back from it to HTTP/2 or to plain DNS. A resolver that answers both is two
+entries. Where a network blocks UDP to port 443, the `h3://` entry fails and an `https://` entry
+still answers over TCP.
+
+DNS over QUIC and HTTP/3 share one UDP socket of the server for each address family. A query that
+the server no longer waits for, such as the slower of two in a race, resets its request, so the
+resolver stops its work. When a resolver closes a connection with a GOAWAY, the next query opens a
+new one. The query log names the step `h3`.
+
+The DNS client does not ask over HTTP/3 yet. It refuses an `h3://` server and says to write
+`https://` where the resolver supports HTTP/2.
 
 ### No plain fallback
 
@@ -835,10 +852,11 @@ $ dig @127.0.0.1 example.com A
 $ curl -s http://127.0.0.1:9153/metrics | grep 'dns_upstream_queries_total'
 ```
 
-The `protocol` label reads `tls`, `https` or `quic` for the encrypted upstreams.
+The `protocol` label reads `tls`, `https`, `quic` or `h3` for the encrypted upstreams.
 `dns_upstream_connections_open` shows the connections that are open now, and
 `dns_upstream_handshakes_total` counts each handshake. A DoT or DoH handshake that resumed an
-earlier session counts with `resumed="true"`, and a DoQ handshake counts with `resumed="unknown"`.
+earlier session counts with `resumed="true"`, and a handshake of DoQ or of `h3` counts with
+`resumed="unknown"`.
 
 ## Padding
 

@@ -503,8 +503,10 @@ pub fn no_forward_points_here(
         .map(endpoint)
         .collect();
     // An encrypted destination reaches the listener of its own transport: TLS reaches
-    // `tls_listen`, HTTPS reaches `https_listen` over TCP, and QUIC reaches `quic_listen`. Each also
-    // meets `listen`, which is an address of this machine. The root hints and a plain destination,
+    // `tls_listen`, HTTPS reaches `https_listen` over TCP, QUIC reaches `quic_listen`, and HTTP/3
+    // reaches `http3_listen` over UDP. An `h3://` entry does not meet `https_listen`, which is TCP,
+    // nor `quic_listen`, whose ALPN is `doq`. Each also meets `listen`, which is an address of
+    // this machine. The root hints and a plain destination,
     // or `tcp://`, of `forwarders` or of `[[forward]]`, are plain, and an encrypted listener does
     // not answer them, so they meet `listen` alone, which takes TCP too.
     let with = |extra: &[ListenEntry]| -> Vec<(std::net::IpAddr, u16, u32)> {
@@ -518,6 +520,7 @@ pub fn no_forward_points_here(
     let tls = with(node.tls_listen());
     let https = with(node.https_listen());
     let quic = with(node.quic_listen());
+    let http3 = with(node.http3_listen());
     // The first socket of `forwarder` that a listener of its transport on this machine holds.
     let loops = |forwarder: &tadoru_core::Forwarder| -> Option<std::net::SocketAddr> {
         let (sockets, listeners): (Vec<std::net::SocketAddr>, _) = match forwarder {
@@ -530,6 +533,7 @@ pub fn no_forward_points_here(
                     tadoru_core::Encryption::Tls => &tls,
                     tadoru_core::Encryption::Https { .. } => &https,
                     tadoru_core::Encryption::Quic => &quic,
+                    tadoru_core::Encryption::Http3 { .. } => &http3,
                 },
             ),
         };
@@ -1635,7 +1639,8 @@ mod tests {
     }
 
     /// An encrypted forwarder that names the listener of its own transport on this node is the
-    /// same loop, so it is refused. One that names the listener of another transport gets no
+    /// same loop, so it is refused: an `h3://` entry at an `http3_listen` among them. Break: match
+    /// `h3` against `https_listen`. One that names the listener of another transport gets no
     /// answer there rather than a loop, so it stays. A plain forwarder on the port of an encrypted
     /// listener stays for the same reason.
     #[test]
@@ -1650,18 +1655,23 @@ mod tests {
             "tls://dns.example.net (192.168.1.5)",
             "https://dns.example.net/dns-query (192.168.1.5)",
             "quic://dns.example.net:8853 (192.168.1.5)",
+            "h3://dns.example.net:8443/dns-query (192.168.1.5)",
             "tls://dns.example.net:5300 (127.0.0.1)",
+            "h3://dns.example.net:5300/dns-query (127.0.0.1)",
         ] {
             let server = server(&format!("forwarders = [{entry:?}]\n"));
             let error = no_forward_points_here(root(), &server, &node).expect_err(entry);
             assert_eq!(error.setting.as_deref(), Some("forwarders[0]"), "{entry}");
         }
-        // Another transport's listener: TLS at the QUIC port, QUIC at the TLS port, and HTTPS over
-        // TCP at the UDP port of HTTP/3.
+        // Another transport's listener: TLS at the QUIC port, QUIC at the TLS port, HTTPS over
+        // TCP at the UDP port of HTTP/3, HTTP/3 over UDP at the TCP port of HTTPS, and HTTP/3 at
+        // the port of DoQ, whose ALPN is `doq` (11.05 task 17).
         for entry in [
             "tls://dns.example.net:8853 (192.168.1.5)",
             "quic://dns.example.net:853 (192.168.1.5)",
             "https://dns.example.net:8443/dns-query (192.168.1.5)",
+            "h3://dns.example.net/dns-query (192.168.1.5)",
+            "h3://dns.example.net:8853/dns-query (192.168.1.5)",
         ] {
             let server = server(&format!("forwarders = [{entry:?}]\n"));
             assert!(
@@ -1686,6 +1696,14 @@ mod tests {
         .expect_err("the second destination is this server's TLS listener");
         assert_eq!(error.setting.as_deref(), Some("forward[0].to"));
         assert!(error.to_string().contains("192.168.1.5:853"), "{error}");
+        let error = no_forward_points_here(
+            root(),
+            &forward("h3://dns.example.net:8443/dns-query (192.168.1.5)"),
+            &node,
+        )
+        .expect_err("the second destination is this server's HTTP/3 listener");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].to"));
+        assert!(error.to_string().contains("192.168.1.5:8443"), "{error}");
         assert!(
             no_forward_points_here(
                 root(),

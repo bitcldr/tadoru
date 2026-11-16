@@ -94,16 +94,25 @@ enum Destination {
     },
 }
 
-/// The transport and the destination of `entry`, as the reader of an entry gives them.
-fn read(entry: &str) -> Option<(Transport, Destination)> {
+/// The transport and the destination of `entry`, as the reader of an entry gives them. An `h3://`
+/// entry has no transport of the catalog until task 21 of `05-resolver-and-forwarders.md` adds
+/// `Transport::Http3`, so it is of another transport under any.
+fn read(entry: &str) -> Option<(Option<Transport>, Destination)> {
     let read = match Forwarder::parse(entry).ok()? {
-        Forwarder::Plain(socket) => (Transport::Udp, Destination::Socket(Transport::Udp, socket)),
-        Forwarder::Tcp(socket) => (Transport::Tcp, Destination::Socket(Transport::Tcp, socket)),
+        Forwarder::Plain(socket) => (
+            Some(Transport::Udp),
+            Destination::Socket(Transport::Udp, socket),
+        ),
+        Forwarder::Tcp(socket) => (
+            Some(Transport::Tcp),
+            Destination::Socket(Transport::Tcp, socket),
+        ),
         Forwarder::Encrypted(encrypted) => {
             let transport = match encrypted.protocol() {
-                Encryption::Tls => Transport::Tls,
-                Encryption::Https { .. } => Transport::Https,
-                Encryption::Quic => Transport::Quic,
+                Encryption::Tls => Some(Transport::Tls),
+                Encryption::Https { .. } => Some(Transport::Https),
+                Encryption::Quic => Some(Transport::Quic),
+                Encryption::Http3 { .. } => None,
             };
             let mut addresses = encrypted.addresses().listed().to_vec();
             addresses.sort_unstable();
@@ -246,7 +255,7 @@ fn list_faults(
         let Some((read, destination)) = read(entry) else {
             continue;
         };
-        if read != transport {
+        if read != Some(transport) {
             faults.push(Fault::OtherTransport { id, entry });
         }
         if seen.contains(&destination) {
@@ -349,10 +358,6 @@ fn entries_that_server_toml_refuses_are_refused() {
         (Transport::Tls, "tls://dns.example.net:53 (192.0.2.1)"),
         (Transport::Tls, "tls://dns.example.net"),
         (Transport::Https, "https://dns.example.net (192.0.2.1)"),
-        (
-            Transport::Https,
-            "h3://dns.example.net/dns-query (192.0.2.1)",
-        ),
     ] {
         let profile = ForwarderProfile {
             entries: entries(vec![over(transport, texts(vec![entry.to_owned()]))]),
@@ -379,6 +384,11 @@ fn an_entry_of_another_transport_is_refused() {
         (
             Transport::Quic,
             "https://dns.example.net/dns-query (192.0.2.1)",
+        ),
+        // `server.toml` takes it since task 17, and no transport of the catalog names HTTP/3.
+        (
+            Transport::Https,
+            "h3://dns.example.net/dns-query (192.0.2.1)",
         ),
     ] {
         let profile = ForwarderProfile {

@@ -13,7 +13,7 @@ use quinn::{
     AsyncUdpSocket, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, ReadError,
     RecvStream, SendStream, TokioRuntime, TransportConfig, UdpPoller, VarInt, WriteError,
 };
-use tadoru_core::{Encryption, PeerName, Transport};
+use tadoru_core::{ClientEncryption, PeerName, Transport};
 use tokio::time::Instant;
 
 use super::attempt::Closes;
@@ -118,7 +118,7 @@ async fn exchange(
 ) -> AttemptOutcome {
     let ClientProtocol::Encrypted {
         name,
-        protocol: Encryption::Quic,
+        protocol: ClientEncryption::Quic,
     } = query.server.protocol()
     else {
         return AttemptOutcome::Local(Local::Unsent(Unsent::NotQuic));
