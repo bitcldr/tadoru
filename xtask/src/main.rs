@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::error::Error;
-use crate::event::Env;
+use crate::event::{Env, Trigger};
 
 #[derive(Parser)]
 #[command(
@@ -32,7 +32,7 @@ enum Command {
 #[derive(Subcommand)]
 enum Release {
     /// Read the event of the run and decide which commit it releases. It reads GITHUB_EVENT_NAME,
-    /// GITHUB_REF, GITHUB_SHA and GITHUB_REPOSITORY, and refuses a run that may
+    /// GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA and GITHUB_REPOSITORY, and refuses a run that may
     /// not release.
     Plan,
 }
@@ -58,9 +58,15 @@ fn plan() -> Result<(), Error> {
         sha: variable("GITHUB_SHA")?,
         repository: variable("GITHUB_REPOSITORY")?,
     };
-    let source = event::source(&env)?;
+    let path = std::path::PathBuf::from(variable("GITHUB_EVENT_PATH")?);
+    let json =
+        std::fs::read_to_string(&path).map_err(|source| Error::EventFile { path, source })?;
+    let source = event::source(&env, &json)?;
     println!("sha={}", source.sha.as_str());
     println!("kind={}", source.trigger.kind());
+    if let Trigger::Tag(tag) = &source.trigger {
+        println!("tag={tag}");
+    }
     println!("image={}", source.image);
     Ok(())
 }
