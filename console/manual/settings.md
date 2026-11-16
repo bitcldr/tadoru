@@ -606,6 +606,33 @@ leaves through a tunnel, the query tells that server what the tunnel hides. The 
 root, of the top-level domains, of the public suffixes and of "Zones without client subnet" never
 get it. Leave the list empty if the servers of each zone must not learn where your clients are.
 
+### The limit of queries over UDP
+
+"UDP queries per minute" in "Rate limits" on the Safety tab stands after "Queries per minute". It
+holds queries over plain UDP to a limit of their own. The sender of a UDP query can give a false
+address, and the answer then goes to that address. So you can hold UDP lower, and the server sends
+fewer answers to somebody who did not ask. A query over TCP proves its address in the handshake.
+
+The two limits use one count of each client. A query over UDP passes while the count is under
+"UDP queries per minute". A query over any other transport passes while the same count is under
+"Queries per minute". The other transports are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and
+DNS over HTTPS over HTTP/3. DNS over QUIC and HTTP/3 run on UDP too, but they keep "Queries per
+minute". For example, set 500 for UDP and 1000 for the rest. A client that sent 400 queries over TCP
+can then send 100 more over UDP, or 600 more over TCP.
+
+The field takes 0 to 1000000. While it says "Not set", UDP takes the limit of "Queries per minute",
+and the line under the limits names that value. To go back to that, click "Use the default" under
+the field, and save. 0 turns a limit off for its transports:
+
+| "Queries per minute" | "UDP queries per minute" | What the server does                                    |
+| -------------------- | ------------------------ | ------------------------------------------------------- |
+| A number             | A number                 | Counts every query, and holds each transport to its own |
+| A number             | 0                        | Counts every query, and drops none over UDP             |
+| 0                    | A number                 | Counts every query, and refuses none over the others    |
+| 0                    | 0, or not set            | Counts nothing                                          |
+
+The change needs no restart. The network of "Network of a client" can send eight times each limit.
+
 ### The count and the network of the rate limits
 
 "Rate limits" on the Safety tab ends with two settings that change what each limit counts:
@@ -623,9 +650,12 @@ A client can spend its whole count at once. With 60 minutes and 1000 queries per
 can send 60000 queries in its first minute, and then nothing for an hour. These limits act past
 the end of a count:
 
-- Past "Queries per minute" of the address, the server drops the queries of that client until the
-  count of the address ends. Past eight times it for the network, the server drops the queries of
-  each address of that network until the count of the network ends.
+- Past the limit of its transport, the server refuses each query of that client until the count
+  of the address ends. The limit is "UDP queries per minute" for plain UDP while it is set, and
+  "Queries per minute" for the rest. Over UDP, the server drops the query and sends no answer.
+  Over the other transports, it answers REFUSED and closes the connection. Past eight times the
+  limit for the network, the server refuses the queries of each address of that network the same
+  way, until the count of the network ends.
 - Past "Resolutions per minute", the server drops only the questions that the cache cannot
   answer. The client still gets the answers that the cache holds.
 - Past the new connections of "TCP connections", the server closes each new connection before it

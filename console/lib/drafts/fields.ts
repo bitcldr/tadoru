@@ -212,6 +212,9 @@ export const FIELDS: readonly Field[] = [
   ]),
   ...section("server", "rateLimits", [
     whole("rate_queries_per_minute"),
+    // The bar of plain UDP on the same count. While the file leaves it out,
+    // UDP takes the bar of all queries, so the read gives null.
+    { ...whole("rate_udp_queries_per_minute"), inherits: "rate_queries_per_minute" },
     whole("rate_resolutions_per_minute"),
     whole("rate_resolutions_in_flight"),
     whole("rate_connections"),

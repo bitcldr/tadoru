@@ -16551,7 +16551,7 @@
           "rate_queries_per_minute": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How many queries one client address can send in a minute, times `rate_window_minutes` in\nits window, before this server drops the rest until the window ends. 0 to 1000000, and\n1000 by default. Zero turns the limit off.\nThe subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight\ntimes as many.",
+            "description": "How many queries one client address can send in a minute over TCP, DoT, DoH, DoQ and DoH\nover HTTP/3, times `rate_window_minutes` in its window, before this server drops the rest\nuntil the window ends. A query over plain UDP spends the same count, and is held to this\nbar only where `rate_udp_queries_per_minute` is absent. 0 to 1000000, and 1000 by default.\nZero turns this bar off: a query over those transports is never refused, and it is still\ncounted where the bar of UDP is on. Where `rate_udp_queries_per_minute` is absent, zero\nturns the bar of UDP off too, and nothing is counted. The subnet of `rate_prefix` around\nthe address, a /24 or a /56 by default, is allowed eight times as many.",
             "default": 1000,
             "maximum": 1000000,
             "minimum": 0
@@ -16570,6 +16570,13 @@
             "description": "How many resolutions one client address can start in a minute, times `rate_window_minutes`\nin its window. A resolution is a question the cache could not answer, which costs this\nserver a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A\nclient past it still gets cached answers.",
             "default": 100,
             "maximum": 100000,
+            "minimum": 0
+          },
+          "rate_udp_queries_per_minute": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many queries over plain UDP one client address can send in a minute, times\n`rate_window_minutes` in its window. It is a second bar on the same count: a query over\nplain UDP passes under this bar, and a query over TCP, DoT, DoH, DoQ or DoH over HTTP/3\npasses under `rate_queries_per_minute`, so a query over TCP spends what UDP can send too.\n0 to 1000000. Without it, UDP takes `rate_queries_per_minute`, so the value of\n`rate_queries_per_minute` is its default. Zero turns this bar off, and queries over UDP are\nstill counted where the other bar is on. The subnet of `rate_prefix` is allowed eight\ntimes as many.",
+            "maximum": 1000000,
             "minimum": 0
           },
           "rate_window_minutes": {
@@ -16951,7 +16958,7 @@
           "rate_queries_per_minute": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How many queries one client address can send in a minute, times `rate_window_minutes` in\nits window, before this server drops the rest until the window ends. 0 to 1000000, and\n1000 by default. Zero turns the limit off.\nThe subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight\ntimes as many.",
+            "description": "How many queries one client address can send in a minute over TCP, DoT, DoH, DoQ and DoH\nover HTTP/3, times `rate_window_minutes` in its window, before this server drops the rest\nuntil the window ends. A query over plain UDP spends the same count, and is held to this\nbar only where `rate_udp_queries_per_minute` is absent. 0 to 1000000, and 1000 by default.\nZero turns this bar off: a query over those transports is never refused, and it is still\ncounted where the bar of UDP is on. Where `rate_udp_queries_per_minute` is absent, zero\nturns the bar of UDP off too, and nothing is counted. The subnet of `rate_prefix` around\nthe address, a /24 or a /56 by default, is allowed eight times as many.",
             "maximum": 1000000,
             "minimum": 0
           },
@@ -16967,6 +16974,13 @@
             "format": "int32",
             "description": "How many resolutions one client address can start in a minute, times `rate_window_minutes`\nin its window. A resolution is a question the cache could not answer, which costs this\nserver a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A\nclient past it still gets cached answers.",
             "maximum": 100000,
+            "minimum": 0
+          },
+          "rate_udp_queries_per_minute": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many queries over plain UDP one client address can send in a minute, times\n`rate_window_minutes` in its window. It is a second bar on the same count: a query over\nplain UDP passes under this bar, and a query over TCP, DoT, DoH, DoQ or DoH over HTTP/3\npasses under `rate_queries_per_minute`, so a query over TCP spends what UDP can send too.\n0 to 1000000. Without it, UDP takes `rate_queries_per_minute`, so the value of\n`rate_queries_per_minute` is its default. Zero turns this bar off, and queries over UDP are\nstill counted where the other bar is on. The subnet of `rate_prefix` is allowed eight\ntimes as many.",
+            "maximum": 1000000,
             "minimum": 0
           },
           "rate_window_minutes": {

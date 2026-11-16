@@ -478,7 +478,9 @@ rule, change in the task of that server change:
   minute, and the count runs over "Minutes in one count" (11.06 task 15). The help of
   `rate_queries_per_minute` says today "The server drops the rest until the minute ends", which
   becomes false. With "UDP queries per minute" set, `rate_queries_per_minute` is the bar of the
-  other transports alone, DoQ and DoH over HTTP/3 among them (11.06 task 17).
+  other transports alone, DoQ and DoH over HTTP/3 among them (11.06 task 17). Its short becomes
+  "How many queries one client address can send in a minute, over UDP too by default.", because
+  the old one is false for UDP while "UDP queries per minute" is set.
 - `stats_retention_days`: a node that keeps the query log in memory fits fewer days. On such a
   node, more days can turn the query log and the statistics off, and the DNS page refuses nothing
   (11.04 task 19). The help of today says "or the server refuses the change", which goes.
@@ -571,7 +573,7 @@ with `.label` and `.short`. The short text is one sentence of at most 16 words (
 | `server.edns_upstream_payload`       | Largest upstream answer        | The largest answer over UDP that the server asks upstream servers for.         |
 | `server.denial_without_soa_ttl`      | Time to remember a bare denial | How long the cache keeps a denial that comes with no SOA record.               |
 | `server.ecs_network`                 | Fixed client network           | The network that the walk sends as the client subnet, one for each family.     |
-| `server.rate_udp_queries_per_minute` | UDP queries per minute         | How many queries over UDP one client address can send in a minute.             |
+| `server.rate_udp_queries_per_minute` | UDP queries per minute         | How many queries over plain UDP one client address can send in a minute.       |
 | `server.rate_window_minutes`         | Minutes in one count           | How many minutes one count of the rate limits runs over.                       |
 | `server.rate_prefix`                 | Network of a client            | The prefix lengths that group the addresses of clients for the limits.         |
 | `node.tcp_idle_timeout_seconds`      | TCP idle time                  | How long a plain TCP connection can wait for its next query.                   |
@@ -999,12 +1001,22 @@ Server feature 11.06:
     `manual/settings.md` alone says what each limit does past its count, how a change of either
     setting acts on the counts that run, and that a zone transfer and the TLS sessions keep a /24
     and a /56.
-- [ ] 10b. `rate_udp_queries_per_minute` after `rate_queries_per_minute`, with `inherits` on
+- [x] 10b. `rate_udp_queries_per_minute` after `rate_queries_per_minute`, with `inherits` on
       `rate_queries_per_minute`, after 11.06 task 17. With it set, the help of
       `rate_queries_per_minute` names the bar of the other transports alone, DoQ and DoH over
       HTTP/3 among them. About 50 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
   - `tests/lib/drafts/values.test.ts`: the inherited line of `rate_udp_queries_per_minute`
+  - As built: the fixture and `lib/api/gen/` come from the document of server 65488a828. The
+    field takes 0 to 1000000 from the schema, with no default and no restart mark. While it says
+    "Not set", the line under its limits gives the value of "Queries per minute", and 0 there too.
+    The help of each bar quotes the label of the other. The help of the bar of UDP says why UDP
+    can take a lower bar, that the two bars share one count, with an example, and what 0 does.
+    The help of "Queries per minute" names the five other transports, and says that DNS over
+    QUIC and HTTP/3 keep that bar, though they run on UDP. Past the limit, it says that the server
+    drops a query over UDP, and answers REFUSED and closes the connection over the others.
+    `tests/features/settings/words.test.ts` holds the labels, the transports and the refusal.
+    `manual/settings.md` gives the table of what 0 does in each bar.
 
 Server feature 11.07:
 

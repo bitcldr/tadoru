@@ -739,8 +739,13 @@
       },
       "rate_queries_per_minute": {
         "label": "Queries per minute",
-        "short": "How many queries one client address can send in a minute.",
-        "help": "How many queries one client address can send in a minute, on average over \"Minutes in one count\". Past the limit, the server drops the rest until the count ends. The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
+        "short": "How many queries one client address can send in a minute, over UDP too by default.",
+        "help": "How many queries one client address can send in a minute, on average over \"Minutes in one count\". Past the limit, the server refuses the rest until the count ends. It drops a query over UDP with no answer. Over the other transports, it answers REFUSED and closes the connection. While \"UDP queries per minute\" is set, this limit holds only for the transports other than plain UDP. They are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTPS over HTTP/3. DNS over QUIC and HTTP/3 also run on UDP, but they keep this limit. The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off, and for UDP too while \"UDP queries per minute\" is not set. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
+      },
+      "rate_udp_queries_per_minute": {
+        "label": "UDP queries per minute",
+        "short": "How many queries over plain UDP one client address can send in a minute.",
+        "help": "How many queries over plain UDP one client address can send in a minute, on average over \"Minutes in one count\". The sender of a UDP query can give a false address, and the answer then goes to that address. So a lower limit for UDP sends fewer answers to somebody who did not ask. A query over TCP proves its address. This limit and \"Queries per minute\" use one count. A query over UDP passes while the count is under this limit. A query over any other transport passes while the same count is under \"Queries per minute\". For example, with 500 here and 1000 there, a client that sent 400 queries over TCP can send 100 more over UDP, or 600 more over TCP. While this is not set, UDP takes the limit of \"Queries per minute\". The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off for UDP, and the server still counts the queries over UDP while \"Queries per minute\" is on."
       },
       "rate_resolutions_per_minute": {
         "label": "Resolutions per minute",
