@@ -43,6 +43,7 @@ one command's own.
 | `config apply`      | Works. The change goes to the server over its socket            |
 | `config edit`       | Works. The same way, and it sends the revision back             |
 | `config rollback`   | Works. The same way                                             |
+| `config recover-pending` | Refused. It needs the state root to itself                 |
 | `accounts ...`      | Works. All five, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
 | `blocklist export`  | Works. It reads a file and takes no lock                        |
 | `blocklist import`  | Refused. The import does not go through the socket yet          |
@@ -142,6 +143,9 @@ tadoru config edit server.toml
 
 # Run an older revision's configuration again, as a new revision.
 tadoru config rollback 4
+
+# With the server stopped: set aside a record of owed lists that does not read.
+tadoru config recover-pending
 ```
 
 | Command               | Argument                 | Options             |
@@ -151,6 +155,7 @@ tadoru config rollback 4
 | `apply <file>`        | A path, or `-` for stdin | `--as-file NAME`    |
 | `edit <file>`         | A file name              |                     |
 | `rollback <revision>` | A revision number        |                     |
+| `recover-pending`     |                          |                     |
 
 `validate` takes a path or a config file's name. A relative path that is not in the current
 directory is read from the config root. So `tadoru config validate server.toml` means what
@@ -259,6 +264,10 @@ landed is not applied twice: the same text sent again prints that the file is un
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.
 It is also the way out of a damaged generation, which
 [When something is refused](troubleshooting.md) covers.
+
+`recover-pending` moves the record of owed lists, `pending-lists.toml` in the state root, to
+`pending-lists.toml.set-aside-<time>`, in UTC, and changes nothing else. Run it with the server
+stopped, then start the server.
 
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
 puts back. It counts from the serial witness, `serials.sqlite`: the last serial that the name of

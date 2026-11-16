@@ -221,6 +221,44 @@ pub(crate) fn confirm(state_root: &Path) -> Result<(), ConfigError> {
     os::confirm(state_root).map_err(|why| ConfigError::invalid(&path, "pending", why))
 }
 
+/// Move the record of `state_root` aside under a name with the time `now`, in seconds since 1970
+/// in UTC, and flush the state root: the way out of a record that does not read. The new name, or
+/// `None` where there is no record.
+pub fn set_aside(state_root: &Path, now: i64) -> Result<Option<PathBuf>, ConfigError> {
+    let path = state_root.join(FILE);
+    let stamp = stamp(now);
+    for at in 0..1000u32 {
+        let name = match at {
+            0 => format!("{FILE}.set-aside-{stamp}"),
+            at => format!("{FILE}.set-aside-{stamp}.{at}"),
+        };
+        match os::rename_new(state_root, &name) {
+            os::Moved::Done => return Ok(Some(state_root.join(name))),
+            os::Moved::Missing => return Ok(None),
+            os::Moved::Taken => continue,
+            os::Moved::Failed(why) => return Err(ConfigError::invalid(&path, "pending", why)),
+        }
+    }
+    Err(ConfigError::invalid(
+        &path,
+        "pending",
+        "a thousand copies set aside at this second are there already",
+    ))
+}
+
+/// `now` as `YYYYMMDDTHHMMSSZ`.
+fn stamp(now: i64) -> String {
+    let days = now.div_euclid(86_400);
+    let second = now.rem_euclid(86_400);
+    let (year, month, day) = tadoru_core::retry::civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        second / 3600,
+        second / 60 % 60,
+        second % 60
+    )
+}
+
 /// One spelling of a path, as `projected.toml` spells it.
 fn key(path: &Path) -> String {
     path.components()
@@ -329,6 +367,16 @@ mod os {
 
     use super::{FILE, Failed, Failure, MAX_BYTES, NEW, flush_fails, flushed, read_fails};
 
+    /// What a move aside did.
+    pub(super) enum Moved {
+        Done,
+        /// There is no record.
+        Missing,
+        /// An entry has the name already.
+        Taken,
+        Failed(String),
+    }
+
     fn root(state_root: &Path) -> Result<OwnedFd, String> {
         rustix::fs::open(
             state_root,
@@ -428,6 +476,28 @@ mod os {
             Err(error) => Err(Failure::Before(format!("the delete failed: {error}"))),
         }
     }
+
+    /// Rename the record, whatever kind of entry it is, to `name` where no entry has that name, and
+    /// flush. The caller owns the state root, so nothing makes the name in between.
+    pub(super) fn rename_new(state_root: &Path, name: &str) -> Moved {
+        let root = match root(state_root) {
+            Ok(root) => root,
+            Err(why) => return Moved::Failed(why),
+        };
+        match rustix::fs::statat(&root, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => {}
+            Ok(_) => return Moved::Taken,
+            Err(error) => return Moved::Failed(format!("the name aside does not read: {error}")),
+        }
+        match rustix::fs::renameat(&root, FILE, &root, name) {
+            Ok(()) => match flush(&root) {
+                Ok(()) => Moved::Done,
+                Err(why) => Moved::Failed(why),
+            },
+            Err(Errno::NOENT) => Moved::Missing,
+            Err(error) => Moved::Failed(format!("the move aside failed: {error}")),
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -435,6 +505,13 @@ mod os {
     use std::path::Path;
 
     use super::{FILE, Failed, Failure, MAX_BYTES, NEW, flush_fails, flushed, read_fails};
+
+    pub(super) enum Moved {
+        Done,
+        Missing,
+        Taken,
+        Failed(String),
+    }
 
     pub(super) fn confirm(_: &Path) -> Result<(), String> {
         match flush_fails() {
@@ -488,6 +565,17 @@ mod os {
             Ok(()) => confirm(state_root).map_err(Failure::Unflushed),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(Failure::Before(format!("the delete failed: {error}"))),
+        }
+    }
+
+    pub(super) fn rename_new(state_root: &Path, name: &str) -> Moved {
+        if std::fs::symlink_metadata(state_root.join(name)).is_ok() {
+            return Moved::Taken;
+        }
+        match std::fs::rename(state_root.join(FILE), state_root.join(name)) {
+            Ok(()) => Moved::Done,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Moved::Missing,
+            Err(error) => Moved::Failed(format!("the move aside failed: {error}")),
         }
     }
 }

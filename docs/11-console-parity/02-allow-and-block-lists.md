@@ -1450,7 +1450,7 @@ AB-A-021).
         flush fails, and the record on a system that is not Unix. Tests: written and read back,
         the bounds of the write and of the read, each form that does not read, a link, a
         directory and a pipe, and two thousand damaged records that never panic
-  - [ ] 10d3. `state`, `tadoru` and `config`: a restore deletes the record and its new copy under
+  - [x] 10d3. `state`, `tadoru` and `config`: a restore deletes the record and its new copy under
         its mark, refuses a name of the record that is no file before the mark, and refuses an
         archive that names it. `tadoru config recover-pending` moves a record aside. These come
         before any pass reads the record (review PL10-C-003). `manual/backup.md`, `manual/cli.md`

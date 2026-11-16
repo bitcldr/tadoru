@@ -183,6 +183,32 @@ fn a_link_a_directory_or_a_pipe_is_no_record() {
     assert!(unusable(dir.path()).contains("not a regular file"));
 }
 
+/// The way out moves the record aside under the time in UTC, with a number where that name is
+/// taken, whatever kind of entry it is, and says where. With no record it moves nothing.
+#[cfg(unix)]
+#[test]
+fn a_record_is_set_aside_under_its_time() {
+    let dir = state();
+    assert_eq!(set_aside(dir.path(), 0).unwrap(), None);
+    std::fs::write(dir.path().join(FILE), "damaged").unwrap();
+    let first = set_aside(dir.path(), 86_399).unwrap().unwrap();
+    assert_eq!(
+        first,
+        dir.path()
+            .join(format!("{FILE}.set-aside-19700101T235959Z"))
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), b"damaged");
+    std::fs::create_dir(dir.path().join(FILE)).unwrap();
+    let second = set_aside(dir.path(), 86_399).unwrap().unwrap();
+    assert_eq!(
+        second,
+        dir.path()
+            .join(format!("{FILE}.set-aside-19700101T235959Z.1"))
+    );
+    assert!(second.is_dir());
+    assert!(matches!(Record::read(dir.path()), Record::Absent));
+}
+
 /// Two thousand inputs made from a record by truncation and by a byte flipped, and of random
 /// bytes, from a fixed seed: none panics, and none reads as more lists than the record held.
 #[test]

@@ -3265,6 +3265,27 @@ A delete that fails after the mark, such as for the permissions of the state roo
 restore before it replaces a file. The message starts with `deleting the times of records:` and
 names the file. Fix the cause that it names, then run the same archive again.
 
+### A restore and the record of owed lists
+
+A restore deletes `pending-lists.toml` and `pending-lists.toml.new` in the state root, under its
+mark and before it replaces a file, and keeps each copy set aside. The lists that the record owed
+belong to the config root that the restore replaces. An archive with an entry under one of these
+names, in any case, is refused before the mark:
+
+```
+tadoru: checking the archive: pending-lists.toml is the record of the lists that a pass of the watcher of the node owes, which no archive holds and a restore deletes, so this archive is not one to unpack
+```
+
+A name of the record that is no file, such as a directory, refuses the restore before the mark,
+and the preview names it under `this cannot delete`:
+
+```
+tadoru: the restore cannot delete ./data/state/pending-lists.toml, because it is no file. A restore deletes the record of the lists that a pass of the watcher owes, and removes no directory at its name. Set it aside with `tadoru config recover-pending`, then run the same archive again
+```
+
+A delete that fails after the mark starts with `deleting the record of owed lists:` and names the
+file. Fix the cause that it names, then run the same archive again.
+
 ## A state root an older build wrote
 
 A state root from an earlier build does not open. This project has no release, so such a

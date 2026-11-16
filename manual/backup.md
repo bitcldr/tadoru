@@ -137,6 +137,9 @@ They are the text of saves that a change wrote over, and they belong to this mac
 neither replaces nor deletes them, so they are still there after it. `projected.toml`, the record
 of what the server wrote into the config root, is never in the archive either. A restore refuses
 an archive that names either one, in any case, so a crafted archive cannot replace them.
+`pending-lists.toml`, the record of the lists that a change of files still owes, is never in the
+archive. A restore deletes it and `pending-lists.toml.new`, under its mark and at each run, keeps
+each copy set aside, and refuses an archive that names one of them.
 [Troubleshooting](troubleshooting.md) says what they are and how to delete them.
 
 `record_times.sqlite` in the state root is the store of the time at which each record of a zone
