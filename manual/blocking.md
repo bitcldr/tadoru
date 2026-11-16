@@ -319,6 +319,17 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen
   write is not kept: the same request again reads the new revision and can land. A refusal before
   the import reads the file, such as `400`, `401`, `403` or `413`, is not kept either.
 
+`GET /api/blocking/export?list=block` gives your own entries of one list, as
+`tadoru blocklist export block` writes them: one name a line, sorted, with each note as `# ` lines
+above its name. Only those entries: no name of a source, no pattern, and nothing of the other list.
+It reads the revision that runs, not the config root, and its `ETag` names that revision. Any role
+can read it. The socket takes no word of the kernel for it: on the machine,
+`tadoru blocklist export` reads the config root.
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" "$API/api/blocking/export?list=block" > block.txt
+```
+
 ## A tracker behind an alias of the site
 
 The server tests the names inside an answer as well as the name that was asked for. A site can

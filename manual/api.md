@@ -3461,6 +3461,40 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### GET /api/blocking/export
+
+The names of the allow or the block list of the revision that runs, as a file.
+
+The file that `tadoru blocklist export` writes: one name a line, sorted, and the note of a name
+as `# ` lines above it. Only the operator's own entries of that list: the names of a source,
+the patterns of `[[regex]]` and the other list are not in it. The text and the tag name one
+revision, the one that runs, and not an edit of the config root that waits. An empty list is
+empty text. The import of this file into the same list adds nothing, and a note does not come
+back with it.
+
+Role: any. No socket: the offline `tadoru blocklist export` reads the config root.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `list` | [`ExportList`](#schema-exportlist) | yes | `allow` or `block`. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | string as `text/plain; charset=utf-8` | The names of the list, one a line, sorted, with the note of each name as `# ` lines above it. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | No `list`, a word that is not `allow` or `block`, or another query key. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/blocking/export?list=block"
+```
+
+```json
+"# the banner of the news site\nads.example.com\ntracker.example.net\n"
+```
+
 ### POST /api/blocking/import
 
 Import a file of names into the allow or the block list of `blocking.toml`, or a file of
@@ -4908,6 +4942,14 @@ A zone whose expiry sweep a check refused, or that failed.
 | `blocked` | [`BlockedReason`](#schema-blockedreason) | yes | `rule`, `cross-file` or `failed`. |
 | `retry_at` | integer | no | When the server tries the zone again, in seconds since 1970, an estimate. |
 | `zone` | string | yes | The id of the zone. |
+
+<a id="schema-exportlist"></a>
+
+### ExportList
+
+Which list an export writes.
+
+One of `allow`, `block`.
 
 <a id="schema-failure"></a>
 

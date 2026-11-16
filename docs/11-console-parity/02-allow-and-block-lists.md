@@ -1692,7 +1692,7 @@ AB-A-021).
       seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`, and
       `the_four_refusals_of_the_whole_file_hold` in `tests/regressions.rs` holds the four refusals.
       The smoke run of 60 seconds found no crash.
-- [ ] 26. `api`: `POST /api/blocking/import` with `writer_or_socket`, and `GET
+- [x] 26. `api`: `POST /api/blocking/import` with `writer_or_socket`, and `GET
       /api/blocking/export`. `admin-portal-gaps.md` C10 reads "Built" for the routes.
       `manual/api.md`, `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
       - an import of names, of patterns, and of a file with a bad line at line 5,000
@@ -1743,8 +1743,15 @@ AB-A-021).
       of task 26, the late repeat and the callers of decision 638, the no-op held to its base
       (IR-P-001), the credentials on the socket that prove nobody (IR-P-004), and the row of the
       guard.
-- [ ] 26c. `api`: `GET /api/blocking/export`, C10 of `admin-portal-gaps.md`, and the tick of task
-      26.
+- [x] 26c. `api`: `GET /api/blocking/export`, C10 of `admin-portal-gaps.md`, and the tick of task
+      26. As built: `crates/api/src/list_import/export.rs` writes `list_import::exported` of the
+      running snapshot, and the tag of the same revision, also where a revision lands between the
+      two. Its row of the guard takes no socket. Tests: the content of each list against a file of
+      every kind of entry, with notes of two lines and an edit of the config root that waits, an
+      empty list, the refusals of the query and of a caller, the socket, and the tag.
+- [ ] 26d. `api`: every settings write made from a body passes its charge into `Change.keep`, so a
+      write past its deadline keeps its bytes counted (review IR-K-001, decision 650). Tests: a write
+      held past its response deadline keeps its charge and gives it back when it ends. [about 120]
 - [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
       random key for each run and the retries of ADR-150 point 9. The offline path stays.
       `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry
