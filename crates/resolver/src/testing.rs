@@ -1,5 +1,6 @@
 //! What the tests of other crates borrow from this one: the signed tree of the chase, and a
-//! resolver on loopback that answers over DNS over TLS, DNS over HTTPS or DNS over QUIC. The
+//! resolver on loopback that answers over DNS over TLS, DNS over HTTPS on HTTP/2 or HTTP/3, or DNS
+//! over QUIC. The
 //! `test-signing` feature lends both. Nothing here is on a production path, and no production code
 //! calls it.
 //!
@@ -42,7 +43,7 @@ impl Peer {
     /// The name that the certificate holds.
     pub const NAME: &str = "dns.example.test";
 
-    /// The path of the URL that [`Peer::over_https`] answers at.
+    /// The path of the URL that [`Peer::over_https`] and [`Peer::over_http3`] answer at.
     pub const PATH: &str = "/dns-query";
 
     /// A server of DNS over TLS (RFC 7858). Each query arrives with its length field, as on TCP,
@@ -162,6 +163,71 @@ impl Peer {
                             let _ = send.finish();
                             // Wait until the client read it all, so a drop does not reset it.
                             let _ = send.stopped().await;
+                        });
+                    }
+                });
+            }
+        });
+        Self {
+            socket,
+            roots,
+            accepting,
+        }
+    }
+}
+
+impl Peer {
+    /// A server of DNS over HTTPS on HTTP/3 (RFC 8484, RFC 9114). A POST to [`Peer::PATH`] carries
+    /// a query as its body, and the reply that `answer` gives is the body of the response, as for
+    /// [`Peer::over_https`]. It runs `h3` on the glue of this crate.
+    pub async fn over_http3(answer: impl Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        use bytes::Buf;
+        let answer: Answer = Arc::new(answer);
+        let (tls, roots) = server_config(b"h3", &[&rustls::version::TLS13]);
+        let crypto = QuicServerConfig::try_from(Arc::new(tls)).expect("a QUIC server config");
+        let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+        let endpoint = quinn::Endpoint::server(config, SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("a port on loopback");
+        let socket = endpoint.local_addr().expect("the address of the port");
+        let accepting = tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let answer = Arc::clone(&answer);
+                tokio::spawn(async move {
+                    let Ok(connection) = incoming.await else {
+                        return;
+                    };
+                    let Ok(mut h3) = h3::server::builder()
+                        .build::<_, Bytes>(crate::http3_quic::Connection::new(connection))
+                        .await
+                    else {
+                        return;
+                    };
+                    while let Ok(Some(resolver)) = h3.accept().await {
+                        let answer = Arc::clone(&answer);
+                        tokio::spawn(async move {
+                            let Ok((request, mut stream)) = resolver.resolve_request().await else {
+                                return;
+                            };
+                            let mut query = Vec::new();
+                            while let Ok(Some(mut chunk)) = stream.recv_data().await {
+                                query.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+                            }
+                            let asked = request.method() == http::Method::POST
+                                && request.uri().path() == Peer::PATH;
+                            let (status, body) = match asked {
+                                true => (http::StatusCode::OK, answer(&query)),
+                                false => (http::StatusCode::NOT_FOUND, Vec::new()),
+                            };
+                            let head = http::Response::builder()
+                                .status(status)
+                                .header(http::header::CONTENT_TYPE, "application/dns-message")
+                                .body(())
+                                .expect("a response of the test");
+                            if stream.send_response(head).await.is_ok()
+                                && stream.send_data(Bytes::from(body)).await.is_ok()
+                            {
+                                let _ = stream.finish().await;
+                            }
                         });
                     }
                 });

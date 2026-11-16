@@ -58,6 +58,8 @@ pub enum QueryStepProtocol {
     Tls,
     Https,
     Quic,
+    /// DNS over HTTPS on HTTP/3, an `h3://` forwarder.
+    H3,
 }
 
 /// Why the server asked: `answer` for the question of the query, `lookup` for the address of a
@@ -97,7 +99,7 @@ mod tests {
     /// `for` under its own name. Break: drop the rename of `purpose`, and nothing reads.
     #[test]
     fn every_word_reads_and_answers_as_written() {
-        for protocol in ["udp", "tcp", "tls", "https", "quic"] {
+        for protocol in ["udp", "tcp", "tls", "https", "quic", "h3"] {
             for purpose in ["answer", "lookup", "chain", "probe"] {
                 let written = text(protocol, purpose);
                 let path = path_of(&written).expect(&written);
@@ -154,7 +156,7 @@ mod tests {
         );
         assert_eq!(
             schemas["QueryStepProtocol"]["enum"],
-            serde_json::json!(["udp", "tcp", "tls", "https", "quic"])
+            serde_json::json!(["udp", "tcp", "tls", "https", "quic", "h3"])
         );
         assert_eq!(
             schemas["QueryStepPurpose"]["enum"],
