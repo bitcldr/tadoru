@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedback/states"
+import { resolutionInput } from "@/features/settings/catalog"
 import { conflictId } from "@/features/settings/conflict"
 import { Setting } from "@/features/settings/field"
 import { sectionId, settingId } from "@/features/settings/find"
@@ -249,6 +250,7 @@ function FormTabs(props: FormTabsProps) {
                         refusedAt={refusal?.field === field.key ? refusal.problem.setting : undefined}
                         conflict={conflicts.find((conflict) => conflict.key === field.key)}
                         inherited={inheritedPhrase(field, draft, props.fields)}
+                        resolution={field.key === "forwarders" ? resolutionInput(props.fields, draft) : undefined}
                         writer={writer}
                         onInput={onInput}
                         onPick={onPick}

@@ -44,6 +44,8 @@ type SettingProps = {
   // The value that the setting takes from another setting while it has
   // none, from inheritedPhrase of lib/drafts/values.ts.
   inherited?: Phrase | null
+  // The shown input of "Resolution mode" in the draft, for the picker of Forwarders alone.
+  resolution?: string
   // Only an operator and an admin get inputs. A viewer sees the value as
   // text (ADR-007).
   writer: boolean
@@ -126,7 +128,11 @@ export function Setting(props: SettingProps) {
             />
             {picker ? (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <ForwarderButton shown={String(shownInput(field, input))} onPick={onInput} />
+                <ForwarderButton
+                  shown={String(shownInput(field, input))}
+                  resolution={props.resolution}
+                  onPick={onInput}
+                />
                 <UseDefault field={field} value={value} input={input} onInput={onInput} />
               </div>
             ) : (

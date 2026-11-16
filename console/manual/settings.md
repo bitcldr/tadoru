@@ -380,12 +380,23 @@ right of the page, or at the bottom on a phone.
 3. Pick a transport under "Transport". The first transport is encrypted where the service offers
    one. "In use" beside a transport says that the running configuration holds its entries already,
    in "Forwarders" or in a forward by name.
-4. Click "Use this forwarder". The entries under "These entries go into Forwarders:" replace the
-   lines of "Forwarders", and the panel closes.
-5. Click "Review and save" to send the change. Nothing changes on the server before that.
+4. Where "Forwarders" holds entries, pick under "What to do with the forwarders there now".
+   "Replace the forwarders" is picked first. "Add to the forwarders" keeps the lines there and adds
+   each entry that the field does not hold yet. The field shows a saved plain entry with its port,
+   such as 9.9.9.9:53, and the list of services writes it with no port, such as 9.9.9.9. So an add
+   of a plain service that is in use adds its addresses again. Use "Replace the forwarders" for
+   such a service, or remove the second lines before you save.
+5. Click "Use this forwarder". The entries under "These entries go into Forwarders:" go into
+   "Forwarders", and the panel closes.
+6. Click "Review and save" to send the change. Nothing changes on the server before that.
 
-The server refuses forwarders while "Resolution mode" is recurse. So in that mode, also set
-"Resolution mode" to forward before you save, or the check of the review refuses the change.
+The server refuses a list that mixes plain and encrypted entries, and a list of more than 8
+addresses. So an add can fail. The check of the review shows the refusal under "Forwarders" before
+the save.
+
+The server refuses forwarders while "Resolution mode" is recurse. In that mode, the panel says so
+in a line, and "Use this forwarder" also sets "Resolution mode" to forward. The review then shows
+both changes.
 
 If the list does not load, the panel says "The public forwarders did not load." and gives the words
 of the server. Click "Try again". A click on "Use this forwarder" with no service picked says "Pick
