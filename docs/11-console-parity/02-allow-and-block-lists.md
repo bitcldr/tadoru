@@ -1696,6 +1696,24 @@ AB-A-021).
       - a token or a cookie on the socket wins over the kernel's word, and the actor is `uid:<n>`
       - a TCP door takes no word of the kernel, and a session needs its forgery token
       - an export with notes, and a viewer's export
+- [x] 26a. `config` and `api`: the parts that the import shares, with no route yet.
+      `config::list_import::Untaken` gains `NoAddress { line }`, so a `;reply=IP` rule where
+      `blocking.toml` names no address keeps the line of the file that holds it, after comments
+      and blank lines too (review IR-P-003), and the command line prints what it printed. The steps
+      of the upload take an import: `list_upload::landing::Act::Import`, `write::stale_for`, and
+      `write::confirm`, which holds a base and an `If-Match` under the lock of the applier and
+      records nothing (review IR-P-001). The words of who owns a list file take their own
+      `list_upload::owner::Act`, of the upload and the delete alone. A refusal recorded under a key
+      can carry words of its own (`write::Request::summary`). Every body that the guard reads keeps
+      its bytes in a `Charge`, a small one too, so a task that holds the body past the answer keeps
+      them counted (review IR-C-001). `distinct_names_in` and `with_distinct_names` read and write
+      each name once and stop at the name past the bound, and `with_names` refuses at that name too
+      (review IR-A-002). Tests: the line of `NoAddress` and the stop at the bound in `config`, the
+      oracle of `list_import` holds that line and that the two reads of names agree, and `confirm`
+      against a base that moved and a stale `If-Match`.
+- [ ] 26b. `api`: `POST /api/blocking/import`.
+- [ ] 26c. `api`: `GET /api/blocking/export`, C10 of `admin-portal-gaps.md`, and the tick of task
+      26.
 - [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
       random key for each run and the retries of ADR-150 point 9. The offline path stays.
       `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry

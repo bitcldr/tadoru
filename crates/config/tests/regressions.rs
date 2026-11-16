@@ -682,7 +682,7 @@ fn import_seeds() -> Vec<(&'static str, Vec<u8>, list_import::Verdict)> {
         (
             "rule-reply-without-address",
             encode(List::Regex, "", b"# x\n\n^a\\.;reply=IP\n"),
-            Verdict::Unreadable,
+            Verdict::Line,
         ),
         (
             "regex-not-a-list",
@@ -773,4 +773,24 @@ fn the_four_refusals_of_the_whole_file_hold() {
             "{list:?}"
         );
     }
+}
+
+/// The two reads of names part where the read of the route stops at the bound: 10,001 different
+/// names and then a line that no import takes. The command line reads on and refuses the line, and
+/// the route refuses the file as too many, and the target holds both (review IR-K-002).
+#[test]
+fn the_two_reads_of_names_part_past_the_bound() {
+    use list_import::{List, Verdict, encode};
+    let max = config::blocking::MAX_ENTRIES;
+    let mut body: String = (0..=max).map(|at| format!("n{at}.example\n")).collect();
+    body.push_str("||x.example^$badfilter\n");
+    let data = encode(List::Block, "", body.as_bytes());
+    let input = list_import::decode(&data).expect("an input");
+    assert_eq!(list_import::check(&input), Verdict::Line);
+    let read = config::list_import::distinct_names_in(body.as_bytes()).expect("a read");
+    assert_eq!(read.names.len(), max + 1);
+    assert!(matches!(
+        config::list_import::with_distinct_names("", config::list_import::Which::Block, &read),
+        Err(config::list_import::Untaken::TooMany { .. })
+    ));
 }

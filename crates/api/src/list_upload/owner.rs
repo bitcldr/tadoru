@@ -10,8 +10,17 @@ use blocklist::SourceId;
 use config::blocking::{Blocking, Origin, Source};
 
 use super::identity::place_of;
-use super::landing::Act;
 use crate::problem::Problem;
+
+/// Which route asks who owns a list file: the upload or the delete. Its own type, and not
+/// [`super::landing::Act`], because the import of the entries names no list file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// `PUT /api/blocking/sources/{id}/list`.
+    Upload,
+    /// `DELETE /api/blocking/sources/{id}/list`.
+    Delete,
+}
 
 /// Who reads the place of the list, in the revision that the route read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

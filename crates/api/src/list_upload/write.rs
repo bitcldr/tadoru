@@ -71,6 +71,17 @@ pub async fn stale(
     base: u64,
     deadline: Instant,
 ) -> Result<Option<Problem>, Problem> {
+    stale_for(config, against, base, deadline, landing::Act::Upload).await
+}
+
+/// [`stale`] for the route `act`, whose words a thread that did not end takes.
+pub async fn stale_for(
+    config: &Arc<ConfigManager>,
+    against: Option<&config::Against>,
+    base: u64,
+    deadline: Instant,
+    act: landing::Act,
+) -> Result<Option<Problem>, Problem> {
     let Some(against) = against else {
         return Ok(None);
     };
@@ -105,11 +116,7 @@ pub async fn stale(
                 // The applier reads the record again under its lock, and decides.
                 Ok(Ok(Err(_))) => None,
                 Ok(Err(error)) => {
-                    return Err(landing::unjoined(
-                        &error,
-                        "the read of the record",
-                        landing::Act::Upload,
-                    ));
+                    return Err(landing::unjoined(&error, "the read of the record", act));
                 }
             }
         }
@@ -212,6 +219,10 @@ pub struct Request<'a> {
     pub deadline: Instant,
     /// Which route it is, for the words of its answers.
     pub act: landing::Act,
+    /// The words of the audit row of a refusal recorded under a key, where the words of the
+    /// identity say nothing a person reads, as for the import (review IR-A-003). `None` takes the
+    /// words of the identity.
+    pub summary: Option<&'a str>,
 }
 
 /// Submit `batch` against the base of `request`, and say how its command stands. With a key it is
@@ -231,6 +242,7 @@ pub async fn submit(
         base,
         deadline,
         act,
+        ..
     } = *request;
     if Instant::now() >= deadline {
         return Err(crate::routes::out_of_time());
@@ -302,6 +314,7 @@ pub async fn refuse<R>(
         base,
         deadline,
         act,
+        summary,
     } = *request;
     let against = crate::entity_tag::against(headers).map_err(Refusal::Problem)?;
     let keyed = crate::routes::keyed_id(headers, identity, caller)
@@ -322,6 +335,7 @@ pub async fn refuse<R>(
     };
     let config = Arc::clone(&state.config);
     let detail = String::from(detail);
+    let summary = summary.map(String::from);
     let now = crate::routes::now_seconds();
     let named = keyed.as_ref().map(|command| command.id.to_string());
     #[cfg(test)]
@@ -330,7 +344,14 @@ pub async fn refuse<R>(
         let _place = place;
         #[cfg(test)]
         hooks::reach(hooks::Kind::Write, &key);
-        config.refuse_on(keyed.as_ref(), None, against.as_ref(), &detail, base, now)
+        config.refuse_on(
+            keyed.as_ref(),
+            summary.as_deref(),
+            against.as_ref(),
+            &detail,
+            base,
+            now,
+        )
     });
     match tokio::time::timeout_at(deadline, recording).await {
         Err(_) => Err(Refusal::Problem(match named {
@@ -342,6 +363,42 @@ pub async fn refuse<R>(
             Some(name) => landing::unsettled(&error, "the record of the refusal", name, act),
             None => landing::unjoined(&error, "the record of the refusal", act),
         })),
+    }
+}
+
+/// Hold that the base of `request` still runs and that its `If-Match` names it, under the lock of
+/// the applier, for a request with no key that submits nothing: the import of a file that adds
+/// nothing (`crate::list_import`, review IR-P-001). Nothing is recorded. A base that moved is the
+/// `409` of the route, and a stale `If-Match` is the conflict that it always is. The check takes a
+/// place among the changes that wait, and waits until the deadline at most, as a refusal does.
+pub async fn confirm(request: &Request<'_>) -> Result<(), Problem> {
+    let Request {
+        state,
+        headers,
+        base,
+        deadline,
+        act,
+        ..
+    } = *request;
+    let against = crate::entity_tag::against(headers)?;
+    if Instant::now() >= deadline {
+        return Err(crate::routes::out_of_time());
+    }
+    let Ok(place) = state.writing.clone().try_acquire_owned() else {
+        return Err(crate::routes::too_many_changes());
+    };
+    let config = Arc::clone(&state.config);
+    let now = crate::routes::now_seconds();
+    let confirming = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        config.refuse_on(None, None, against.as_ref(), "", base, now)
+    });
+    match tokio::time::timeout_at(deadline, confirming).await {
+        Err(_) => Err(crate::routes::out_of_time()),
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(config::CommandError::Moved { .. }))) => Err(landing::moved(base, act)),
+        Ok(Ok(Err(error))) => Err(Problem::from(&error)),
+        Ok(Err(error)) => Err(landing::unjoined(&error, "the check of the revision", act)),
     }
 }
 

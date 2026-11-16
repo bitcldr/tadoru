@@ -54,7 +54,7 @@ pub fn deletion(
         path: place.clone(),
     });
     match owner_of(blocking, id) {
-        Err(unowned) => Err(unowned.problem(id, Act::Delete)),
+        Err(unowned) => Err(unowned.problem(id, super::owner::Act::Delete)),
         Ok(Owner::Uploaded(_)) => {
             let mut parts: Vec<Payload> = file.into_iter().collect();
             parts.push(without(blocking, id)?);
@@ -204,6 +204,7 @@ async fn deleted(
         base,
         deadline,
         act: Act::Delete,
+        summary: None,
     };
     match deletion(&snapshot.blocking, &id, &held, base) {
         Ok(batch) => write::submit(&request, batch, None).await,
