@@ -209,6 +209,51 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
     }
 }
 
+/// A rewrite of a query log at version 19 keeps the count of DoH on HTTP/3 of each hour as it is:
+/// NULL for a bucket that a build of version 18 folded, and the count of a bucket folded since,
+/// with what a redaction kept. The schema limit of the rewrite is the newest version of the log,
+/// so the build does not refuse its own file. Break: `TELEMETRY_NEWEST` of 18, and the rewrite
+/// refuses the file as of another schema.
+#[test]
+fn a_rewrite_keeps_the_counts_of_http3() {
+    let dir = tempfile::tempdir().unwrap();
+    made(dir.path(), Store::Telemetry);
+    let path = dir.path().join(crate::telemetry::FILE);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                  udp, tcp, tls, https, quic)
+                 VALUES (3600000, 2, 0, 0, 0, 10, 10, 10, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0);
+             INSERT INTO stats_hourly
+                 (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                  authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                  udp, tcp, tls, https, quic, h3)
+                 VALUES (7200000, 4, 0, 0, 0, 10, 10, 10, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3);
+             INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic, h3)
+                 VALUES (7200000, 1, 0, 0, 0, 0, 0, 2);",
+        )
+        .unwrap();
+    connection
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(connection);
+    let expected = forgotten(dump(&path));
+    rewrite_in(dir.path(), Store::Telemetry).unwrap();
+    assert_eq!(dump(&path), expected);
+    let counts: Vec<(i64, Option<i64>)> = Connection::open(&path)
+        .unwrap()
+        .prepare("SELECT hour, h3 FROM stats_hourly ORDER BY hour")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(counts, [(3_600_000, None), (7_200_000, Some(3))]);
+}
+
 /// R4b. A refusal of the query log after its hold leaves the source with its rows and its count of
 /// the lists as they were, known and with its epoch, folded from a log that held frames: the forget
 /// is in the copy alone. Break: the forget on the source.

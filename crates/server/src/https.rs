@@ -2750,6 +2750,35 @@ mod tests {
         assert_eq!(of("403"), 1, "the stranger of a proxy listener");
     }
 
+    /// A query over DoH on this listener counts under the transport `https`, and none under `h3`,
+    /// which DoH on HTTP/3 takes since 11.05 task 21 (decision 678). The control of the test of
+    /// HTTP/3 in `http3.rs`. Break: the context of a query here with `Transport::Http3`.
+    #[test]
+    fn a_query_over_doh_here_counts_under_https() {
+        let tally = crate::testing::Tally::default();
+        metrics::with_local_recorder(&tally, || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let (client, served, _) = serve_in_memory(service());
+                let (mut sender, connection) =
+                    hyper::client::conn::http1::handshake(TokioIo::new(client))
+                        .await
+                        .unwrap();
+                tokio::spawn(connection);
+                read(sender.send_request(get()).await.unwrap()).await;
+                served.abort();
+            });
+        });
+        assert_eq!(
+            tally.of(pipeline::telemetry::QUERIES, "transport", "https"),
+            1
+        );
+        assert_eq!(tally.of(pipeline::telemetry::QUERIES, "transport", "h3"), 0);
+    }
+
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.
     #[tokio::test]
     async fn a_client_that_offers_only_dot_fails_the_handshake() {

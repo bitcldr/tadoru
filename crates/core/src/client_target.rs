@@ -521,6 +521,7 @@ fn example(transport: Transport) -> &'static str {
     match transport {
         Transport::Https => "https://dns.example/dns-query (192.0.2.1)",
         Transport::Quic => "quic://dns.example (192.0.2.1)",
+        Transport::Http3 => "h3://dns.example/dns-query (192.0.2.1)",
         Transport::Udp | Transport::Tcp | Transport::Tls => "tls://dns.example (192.0.2.1)",
     }
 }
@@ -583,6 +584,7 @@ fn named_plain(
         Some(Transport::Tls) => ClientTransport::Encrypted(ClientEncryption::Tls),
         Some(Transport::Quic) => ClientTransport::Encrypted(ClientEncryption::Quic),
         Some(Transport::Https) => return Err(ClientTargetError::HttpsWithoutUrl),
+        Some(Transport::Http3) => return Err(ClientTargetError::Http3NotYet),
     };
     let (name, port) =
         forwarder::split_port(text).ok_or_else(|| ForwarderError::BadPort(text.into()))?;

@@ -124,6 +124,7 @@ fn worst(hour: i64, pass: i64) -> HourFold {
                 tls: part,
                 https: part,
                 quic: part,
+                h3: part,
             },
         },
     };
@@ -160,8 +161,8 @@ fn the_counts_of_the_worst_hour_fit_the_budget() {
         // What a redaction of `client` keeps of the hour, at the widest.
         connection
             .execute(
-                "INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic)
-                 VALUES (?1, ?2, ?2, ?2, ?2, ?2, ?2)",
+                "INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic, h3)
+                 VALUES (?1, ?2, ?2, ?2, ?2, ?2, ?2, ?2)",
                 params![hour, WIDEST],
             )
             .unwrap();

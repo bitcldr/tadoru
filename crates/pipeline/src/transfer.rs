@@ -26,6 +26,7 @@ use crate::{
 
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzzing;
+
 mod limits;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1069,4 +1070,33 @@ fn prohibited<'a>(coded: bool, text: Option<&'static str>) -> Answer<'a> {
         });
     }
     refused
+}
+
+/// The first control byte from which an input of the target `pipeline` is over DoH on HTTP/3.
+pub(crate) const HTTP3_FROM: u8 = 250;
+
+/// What the first control byte of an input of the target `pipeline` picks: the transport, and the
+/// quotient whose bits pick the rest. The fuzz target and the replay of its regressions
+/// (`tests/regressions.rs`) read the byte through this one rule.
+///
+/// A byte below 250 is the transport of `byte % 5` (UDP, TCP, TLS, HTTPS, QUIC) and the quotient
+/// `byte / 5`, as every saved input was written. A byte from 250 is DoH on HTTP/3, with the
+/// quotient `byte - 250`: no saved seed or regression starts with such a byte, so each keeps its
+/// meaning (decision 679). In the target, an even quotient sends an update from the sender that the
+/// rule of `home.arpa` names, and its second bit freezes the zone, so 250 is the named sender of a
+/// served zone, 251 a stranger, 252 the named sender of a frozen zone and 253 a stranger of it.
+#[doc(hidden)]
+#[must_use]
+pub fn fuzz_control(control: u8) -> (Transport, u8) {
+    if control >= HTTP3_FROM {
+        return (Transport::Http3, control - HTTP3_FROM);
+    }
+    let transport = match control % 5 {
+        0 => Transport::Udp,
+        1 => Transport::Tcp,
+        2 => Transport::Tls,
+        3 => Transport::Https,
+        _ => Transport::Quic,
+    };
+    (transport, control / 5)
 }

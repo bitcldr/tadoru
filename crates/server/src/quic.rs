@@ -74,11 +74,12 @@ impl Protocol {
         }
     }
 
-    /// The transport of a query on this protocol: DoQ is `quic`, and HTTP/3 is `https`.
+    /// The transport of a query on this protocol: DoQ is `quic`, and DoH on HTTP/3 is `h3`, apart
+    /// from `https` (decision 678).
     pub fn transport(self) -> pipeline::Transport {
         match self {
             Self::Doq => pipeline::Transport::Quic,
-            Self::Http3 => pipeline::Transport::Https,
+            Self::Http3 => pipeline::Transport::Http3,
         }
     }
 

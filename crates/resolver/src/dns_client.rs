@@ -205,9 +205,11 @@ impl ClientQuery {
     pub fn padding(&self, transport: Transport) -> QueryPadding {
         match (transport, self.edns.is_some()) {
             (Transport::Udp | Transport::Tcp, _) => QueryPadding::Unpadded,
-            (Transport::Tls | Transport::Https | Transport::Quic, true) => QueryPadding::Block,
+            (Transport::Tls | Transport::Https | Transport::Quic | Transport::Http3, true) => {
+                QueryPadding::Block
+            }
             (Transport::Quic, false) => QueryPadding::QuicPackets,
-            (Transport::Tls | Transport::Https, false) => QueryPadding::Unpadded,
+            (Transport::Tls | Transport::Https | Transport::Http3, false) => QueryPadding::Unpadded,
         }
     }
 
@@ -248,13 +250,13 @@ impl ClientQuery {
     }
 
     /// The query of one attempt over `transport`. The ID is random over UDP, TCP and TLS, and 0
-    /// over HTTPS and QUIC (RFC 8484 section 4.1, RFC 9250 section 4.2.1). The octets carry the
+    /// over HTTPS, on both versions, and QUIC (RFC 8484 section 4.1, RFC 9250 section 4.2.1). The octets carry the
     /// padding of [`ClientQuery::padding`] where it is [`QueryPadding::Block`], and a query that
     /// the writer could not pad is refused rather than sent without it.
     fn sent(&self, transport: Transport) -> Result<Sent, Unsent> {
         let id = match transport {
             Transport::Udp | Transport::Tcp | Transport::Tls => transaction_id(),
-            Transport::Https | Transport::Quic => 0,
+            Transport::Https | Transport::Quic | Transport::Http3 => 0,
         };
         let message = self.message(id);
         let padding = self.padding(transport);

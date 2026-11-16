@@ -67,6 +67,7 @@ fn server_over(transport: Transport) -> ClientServer {
         Transport::Tls => "tls://dns.example (192.0.2.53)",
         Transport::Https => "https://dns.example/dns-query (192.0.2.53)",
         Transport::Quic => "quic://dns.example (192.0.2.53)",
+        Transport::Http3 => panic!("the DNS client asks over HTTP/3 from 11.05 task 21b"),
     };
     let target = ClientTarget::parse(text, Some(transport)).unwrap();
     ClientServer::pinned(&target, "192.0.2.53".parse().unwrap()).unwrap()

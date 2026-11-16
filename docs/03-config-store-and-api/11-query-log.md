@@ -55,7 +55,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `kind`        | `query`, or `update` for a dynamic update, from phase 09 |
 | `client_group` | The group of the client, by its name, subject to the same as `client`, from phase 10 |
 | `path`        | The exchanges with servers that made the answer, as JSON, subject to the same as `name`, from phase 10 |
-| `transport`   | The transport the query came over: `udp`, `tcp`, `tls`, `https` or `quic`, subject to the same as `client`, from phase 10 |
+| `transport`   | The transport the query came over: `udp`, `tcp`, `tls`, `https` or `quic`, subject to the same as `client`, from phase 10, and `h3` for DNS over HTTPS on HTTP/3 from 11.05 task 21, which rows before it name `https` |
 | `authoritative` | 1 where the response the client got has the AA bit, 0 where it has not, from phase 10 |
 
 `elapsed_us` runs from the moment the transport handed the query over to the

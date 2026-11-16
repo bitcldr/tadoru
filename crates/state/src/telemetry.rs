@@ -1332,6 +1332,20 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE stats_rcodes_new RENAME TO stats_rcodes;
     ",
     },
+    Migration {
+        version: 19,
+        statements: "
+        -- The questions of an hour over DNS over HTTPS on HTTP/3, which a row names `h3` apart from
+        -- `https` from this build on (`11-console-parity/05-resolver-and-forwarders.md`, task 21,
+        -- decision 678). A row that an older build wrote keeps `https`, and so does the count of an
+        -- hour that it folded: nothing tells such a row from one over HTTP/2. So the bucket keeps
+        -- NULL until a new row lands in its hour and the fold rebuilds it, and the read gives 0
+        -- for NULL. `stats_kept` takes 0 for the hours it holds. `ADD COLUMN` writes no row, so the
+        -- prepare of this step checks no room.
+        ALTER TABLE stats_hourly ADD COLUMN h3 INTEGER;
+        ALTER TABLE stats_kept ADD COLUMN h3 INTEGER NOT NULL DEFAULT 0;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -3099,8 +3113,8 @@ fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreEr
     fold_pending(connection, privacy)?;
     connection
         .execute(
-            "INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic)
-             SELECT hour, devices, udp, tcp, tls, https, quic FROM stats_hourly
+            "INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic, h3)
+             SELECT hour, devices, udp, tcp, tls, https, quic, COALESCE(h3, 0) FROM stats_hourly
               WHERE udp IS NOT NULL
                 AND hour IN (SELECT at / ?1 * ?1 FROM queries
                               WHERE kind = 'query'
@@ -3112,7 +3126,8 @@ fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreEr
                  tcp = excluded.tcp,
                  tls = excluded.tls,
                  https = excluded.https,
-                 quic = excluded.quic",
+                 quic = excluded.quic,
+                 h3 = excluded.h3",
             params![HOUR_MS],
         )
         .map_err(|error| StoreError::failed("keeping the counts of a redaction", &error))?;
@@ -3820,12 +3835,13 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
 }
 
 /// Every transport, in the order of [`transport_index`].
-const TRANSPORTS: [Transport; 5] = [
+const TRANSPORTS: [Transport; 6] = [
     Transport::Udp,
     Transport::Tcp,
     Transport::Tls,
     Transport::Https,
     Transport::Quic,
+    Transport::Http3,
 ];
 
 /// Where `transport` stands in [`TRANSPORTS`]. A `match` with no catch-all, so a transport that
@@ -3837,6 +3853,7 @@ const fn transport_index(transport: Transport) -> usize {
         Transport::Tls => 2,
         Transport::Https => 3,
         Transport::Quic => 4,
+        Transport::Http3 => 5,
     }
 }
 
@@ -4559,6 +4576,7 @@ mod tests {
             Transport::Tls,
             Transport::Https,
             Transport::Quic,
+            Transport::Http3,
         ];
         let mut sent = Vec::new();
         for (at, transport) in (1_000..).zip(transports) {
@@ -4568,13 +4586,13 @@ mod tests {
                 ..QueryRow::new(at, 1, 0, Source::Local)
             });
         }
-        sent.push(QueryRow::new(1_005, 1, 0, Source::Forwarded));
+        sent.push(QueryRow::new(1_006, 1, 0, Source::Forwarded));
         for row in &sent {
             telemetry.log.record(row.clone());
         }
 
         let reader = telemetry.store.reader().unwrap();
-        wait_for_rows(&reader, 6);
+        wait_for_rows(&reader, 7);
         let mut read = reader.between(0, 2_000, None, 10).unwrap().rows;
         read.reverse();
         assert_eq!(read, sent);
@@ -4604,6 +4622,8 @@ mod tests {
             assert_eq!(transport_of(transport.label()), Some(transport));
         }
         assert_eq!(transport_of("UDP"), None);
+        assert_eq!(transport_of("h3"), Some(Transport::Http3));
+        assert_eq!(transport_of("http3"), None);
     }
 
     /// The transport follows `store_clients` on each path the address follows: the writer of a row
@@ -6969,6 +6989,9 @@ pub struct Transports {
     pub tls: u64,
     pub https: u64,
     pub quic: u64,
+    /// DNS over HTTPS on HTTP/3. An hour that a build before migration 19 counted holds 0 here,
+    /// and its questions over HTTP/3 in `https`.
+    pub h3: u64,
 }
 
 /// One name or one client in a top list.
@@ -7225,7 +7248,7 @@ impl Reader {
             .prepare(
                 "SELECT hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
                         authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                        udp, tcp, tls, https, quic
+                        udp, tcp, tls, https, quic, h3
                  FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2 ORDER BY hour",
             )
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
@@ -7240,6 +7263,9 @@ impl Reader {
                 for (place, part) in parts.iter_mut().enumerate() {
                     *part = count(9 + place)?;
                 }
+                // Not one of the parts: a bucket that a build before migration 19 folded holds NULL,
+                // and it counted its questions over HTTP/3 in `https`, so it read 0 of them.
+                let h3 = count(21)?.unwrap_or(0);
                 let breakdown = match parts {
                     [
                         Some(authoritative),
@@ -7268,6 +7294,7 @@ impl Reader {
                             tls,
                             https,
                             quic,
+                            h3,
                         },
                     }),
                     _ => None,
@@ -7992,7 +8019,7 @@ pub(crate) fn bucket_of(
     // The parts of "How answered" are disjoint by source: `authoritative` is `local` with the AA
     // bit, so an alias of a zone that an upstream finished counts in `forwarded` or `recursed`
     // alone. `failures` is the predicate of `failure=true` in the filters of a page.
-    let [udp, tcp, tls, https, quic] = TRANSPORTS.map(Transport::label);
+    let [udp, tcp, tls, https, quic, h3] = TRANSPORTS.map(Transport::label);
     let (queries, blocked, cached, failed, breakdown) = connection
         .query_row(
             "SELECT COUNT(*),
@@ -8010,9 +8037,10 @@ pub(crate) fn bucket_of(
                     SUM(transport = ?4),
                     SUM(transport = ?5),
                     SUM(transport = ?6),
-                    SUM(transport = ?7)
+                    SUM(transport = ?7),
+                    SUM(transport = ?8)
              FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
-            params![hour, ends, udp, tcp, tls, https, quic],
+            params![hour, ends, udp, tcp, tls, https, quic, h3],
             |row| {
                 let sum = |at: usize| -> rusqlite::Result<i64> {
                     Ok(row.get::<_, Option<i64>>(at)?.unwrap_or(0))
@@ -8037,6 +8065,7 @@ pub(crate) fn bucket_of(
                             tls: part(13)?,
                             https: part(14)?,
                             quic: part(15)?,
+                            h3: part(16)?,
                         },
                     },
                 ))
@@ -8073,7 +8102,7 @@ pub(crate) fn bucket_of(
     // that asked on both sides of the redaction counts twice in that hour.
     let kept = connection
         .query_row(
-            "SELECT devices, udp, tcp, tls, https, quic FROM stats_kept WHERE hour = ?1",
+            "SELECT devices, udp, tcp, tls, https, quic, h3 FROM stats_kept WHERE hour = ?1",
             params![hour],
             |row| {
                 Ok((
@@ -8084,6 +8113,7 @@ pub(crate) fn bucket_of(
                         tls: row.get(3)?,
                         https: row.get(4)?,
                         quic: row.get(5)?,
+                        h3: row.get(6)?,
                     },
                 ))
             },
@@ -8104,6 +8134,7 @@ pub(crate) fn bucket_of(
                 tls: rows.tls + kept.tls,
                 https: rows.https + kept.https,
                 quic: rows.quic + kept.quic,
+                h3: rows.h3 + kept.h3,
             };
             (
                 devices,
@@ -8730,9 +8761,9 @@ fn write_hour(
             "INSERT INTO stats_hourly
                  (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
                   authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                  udp, tcp, tls, https, quic, bands)
+                  udp, tcp, tls, https, quic, bands, h3)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?23)
+                     ?17, ?18, ?19, ?20, ?21, ?23, ?24)
              ON CONFLICT (hour) DO UPDATE SET
                  queries = excluded.queries,
                  blocked = excluded.blocked,
@@ -8754,7 +8785,8 @@ fn write_hour(
                  tls = excluded.tls,
                  https = excluded.https,
                  quic = excluded.quic,
-                 bands = excluded.bands",
+                 bands = excluded.bands,
+                 h3 = excluded.h3",
             params![
                 hour,
                 bucket.queries,
@@ -8779,6 +8811,7 @@ fn write_hour(
                 parts.transports.quic,
                 counted.clients.is_some(),
                 bucket.bands.map(|bands| bands.encode()),
+                parts.transports.h3,
             ],
         )
         .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;

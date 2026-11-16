@@ -596,7 +596,7 @@ a point in time is a Unix time in seconds.
 
 | Metric                           | Type      | Labels                | What it counts                                                  |
 | -------------------------------- | --------- | --------------------- | --------------------------------------------------------------- |
-| `dns_queries_total`              | counter   | `transport`, `opcode` | Queries that parsed. `transport` is `udp`, `tcp`, `tls`, `https` or `quic` |
+| `dns_queries_total`              | counter   | `transport`, `opcode` | Queries that parsed. `transport` is `udp`, `tcp`, `tls`, `https`, `quic` or `h3` |
 | `dns_responses_total`            | counter   | `transport`, `rcode`  | Answers written, by response code                               |
 | `dns_query_duration_seconds`     | histogram | `transport`           | The time from a query arriving to its answer being written      |
 | `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
@@ -623,6 +623,10 @@ a point in time is a Unix time in seconds.
 | `dns_ecs_ignored_total`          | counter   |                       | EDNS Client Subnet options that the server read and did not use |
 | `dns_designation_answers_total`  | counter   | `transport`           | Answers at `_dns.resolver.arpa` that name the encrypted endpoints of this server |
 | `dns_listener_errors_total`      | counter   | `transport`           | Reads and accepts of a listener that failed                     |
+
+The label `transport` names DNS over HTTPS on HTTP/3 `h3`, apart from `https`, which is DNS over
+HTTPS on HTTP/2 or HTTP/1.1 and the local socket. Older versions counted HTTP/3 under `https`, so a
+dashboard that sums `transport="https"` counts less from the upgrade on: add `h3` to it.
 
 A zone transfer that reaches its last message logs `sent a zone transfer` at the level `info`,
 with the zone, its serial, the client, the records, the messages, the octets and the seconds. A

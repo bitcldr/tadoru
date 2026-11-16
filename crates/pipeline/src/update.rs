@@ -768,9 +768,7 @@ pub(crate) fn judge(
             let Some(zone) = zones.covering_in(&update.zone().name, Origin::Operator) else {
                 return Verdict::Prohibited;
             };
-            if transport == Transport::Https
-                || !zone.allows(update, sender, transport == Transport::Udp)
-            {
+            if transport.is_http() || !zone.allows(update, sender, transport == Transport::Udp) {
                 return Verdict::Prohibited;
             }
             match zone.stopped() {
@@ -1937,7 +1935,7 @@ mod tests {
     /// them reaches the channel.
     #[tokio::test(start_paused = true)]
     async fn a_stopped_zone_answers_after_the_policy() {
-        use Transport::{Https, Tcp, Udp};
+        use Transport::{Http3, Https, Tcp, Udp};
         let named = "192.0.2.1";
         let cases = [
             (deleting(true, false), named, Udp, Rcode::REFUSED, vec![]),
@@ -1952,6 +1950,7 @@ mod tests {
                 vec![],
             ),
             (deleting(true, true), named, Https, Rcode::REFUSED, vec![18]),
+            (deleting(true, true), named, Http3, Rcode::REFUSED, vec![18]),
             (deleting(false, true), named, Udp, Rcode::REFUSED, vec![]),
             (deleting(false, true), named, Tcp, Rcode::SERVFAIL, vec![]),
         ];
@@ -2314,7 +2313,7 @@ mod tests {
     /// the apex, below it and in other zones.
     #[test]
     fn a_freeze_changes_only_an_allowed_update() {
-        use Transport::{Https, Quic, Tcp, Tls, Udp};
+        use Transport::{Http3, Https, Quic, Tcp, Tls, Udp};
         let served = zones();
         let frozen = frozen();
         let text = add(
@@ -2342,7 +2341,7 @@ mod tests {
             for list in &lists {
                 for sender in ["192.0.2.1", "198.51.100.7"] {
                     let sender: IpAddr = sender.parse().unwrap();
-                    for transport in [Udp, Tcp, Tls, Https, Quic] {
+                    for transport in [Udp, Tcp, Tls, Https, Quic, Http3] {
                         let before = judge(&served, list, &read, sender, transport);
                         let after = judge(&frozen, list, &read, sender, transport);
                         let expected = match before {
@@ -2365,6 +2364,31 @@ mod tests {
             assert!(
                 seen.contains(verdict),
                 "the table reaches {verdict}: {seen:?}"
+            );
+        }
+    }
+
+    /// An update that the policy lets in over TCP, TLS and DoQ is refused over DoH on HTTP/2 and on
+    /// HTTP/3 alike, because a proxy in front names its sender (ADR-071, decision 678). Break: the
+    /// refusal of `judge` that reads `== Transport::Https`, and HTTP/3 is let in.
+    #[test]
+    fn an_update_over_either_version_of_doh_is_prohibited() {
+        let served = zones();
+        let list = [dns_proto::IpNet::parse("0.0.0.0/0").unwrap()];
+        let query = inside("example.test");
+        let read = Update::parse(&query).unwrap();
+        let sender: IpAddr = "192.0.2.1".parse().unwrap();
+        for (transport, verdict) in [
+            (Transport::Tcp, Verdict::Allowed),
+            (Transport::Tls, Verdict::Allowed),
+            (Transport::Quic, Verdict::Allowed),
+            (Transport::Https, Verdict::Prohibited),
+            (Transport::Http3, Verdict::Prohibited),
+        ] {
+            assert_eq!(
+                judge(&served, &list, &read, sender, transport),
+                verdict,
+                "{transport:?}"
             );
         }
     }

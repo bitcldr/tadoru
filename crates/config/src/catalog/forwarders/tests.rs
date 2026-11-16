@@ -95,8 +95,7 @@ enum Destination {
 }
 
 /// The transport and the destination of `entry`, as the reader of an entry gives them. An `h3://`
-/// entry has no transport of the catalog until task 21 of `05-resolver-and-forwarders.md` adds
-/// `Transport::Http3`, so it is of another transport under any.
+/// entry is of `Transport::Http3` since task 21 of `05-resolver-and-forwarders.md`.
 fn read(entry: &str) -> Option<(Option<Transport>, Destination)> {
     let read = match Forwarder::parse(entry).ok()? {
         Forwarder::Plain(socket) => (
@@ -112,7 +111,7 @@ fn read(entry: &str) -> Option<(Option<Transport>, Destination)> {
                 Encryption::Tls => Some(Transport::Tls),
                 Encryption::Https { .. } => Some(Transport::Https),
                 Encryption::Quic => Some(Transport::Quic),
-                Encryption::Http3 { .. } => None,
+                Encryption::Http3 { .. } => Some(Transport::Http3),
             };
             let mut addresses = encrypted.addresses().listed().to_vec();
             addresses.sort_unstable();
@@ -241,10 +240,7 @@ fn list_faults(
     if list.entries.len() > TransportEntries::MAX_ENTRIES {
         faults.push(Fault::TooManyEntries { id, transport });
     }
-    let encrypted = matches!(
-        transport,
-        Transport::Tls | Transport::Https | Transport::Quic
-    );
+    let encrypted = transport.is_encrypted();
     if encrypted && list.entries.len() > 1 {
         faults.push(Fault::EncryptedSplit { id, transport });
     }
@@ -385,10 +381,15 @@ fn an_entry_of_another_transport_is_refused() {
             Transport::Quic,
             "https://dns.example.net/dns-query (192.0.2.1)",
         ),
-        // `server.toml` takes it since task 17, and no transport of the catalog names HTTP/3.
+        // An entry of HTTP/3 under HTTPS, and one of HTTPS under HTTP/3: the two versions of DoH
+        // are two transports since task 21.
         (
             Transport::Https,
             "h3://dns.example.net/dns-query (192.0.2.1)",
+        ),
+        (
+            Transport::Http3,
+            "https://dns.example.net/dns-query (192.0.2.1)",
         ),
     ] {
         let profile = ForwarderProfile {
@@ -415,6 +416,10 @@ fn an_entry_of_another_transport_is_refused() {
                 &["https://dns.example.net/dns-query (192.0.2.1)"],
             ),
             over(Transport::Quic, &["quic://dns.example.net (192.0.2.1)"]),
+            over(
+                Transport::Http3,
+                &["h3://dns.example.net/dns-query (192.0.2.1)"],
+            ),
         ]),
         ..GOOD
     };

@@ -921,6 +921,40 @@ Task 17 landed as four commits, after the plan pass of decision 659 and the deci
   No proxy carries a forwarder yet. Task 14 of `08-outbound-proxy.md`, still open, is to refuse
   `h3://` through a proxy with its refusal of QUIC, as its text says.
 
+#### As built (task 21)
+
+Task 21 lands as three commits, after the plan pass of decision 679.
+
+- **21a, the label.** `Transport::Http3` has the label `h3`, is encrypted and no datagram.
+  `Transport::is_http` holds for `Https` and `Http3`, and every rule of DoH reads it, so a new
+  transport cannot pass a rule of DoH quietly: the refusal of an update in `pipeline` `update.rs`
+  and again in the applier of `config` (ADR-071), and the oracle of the fuzz target `pipeline`.
+  The server gives a query over HTTP/3 `Protocol::Http3.transport()`, which is `Http3`, so the
+  query log, every metric with a `transport` label and `dns_forged_peers_total` name it `h3`.
+  `doh.sock` and the TCP listener of DoH stay `https`. ADR-362 records the reversal of the choice
+  of `08-encrypted-transports/03-doq.md`. HTTP/3 reads `encrypted_recursion`, pads to
+  the message limit, and has the bar of the rate limits that every stream has.
+- **21a, the store.** Migration 19 of the query log adds `stats_hourly.h3`, nullable, and
+  `stats_kept.h3`, `NOT NULL DEFAULT 0`. A bucket that a build of 18 folded holds NULL and reads
+  `h3: 0`, with its HTTP/3 in `https`, until a new row of its hour rebuilds it. The redaction of
+  `client` copies `COALESCE(h3, 0)`, so such an hour does not fail the `NOT NULL`. The rewrite
+  knows version 19 (`TELEMETRY_NEWEST`). Rows are not rewritten: an old row over HTTP/3 keeps
+  `https`, because nothing tells it from one over HTTP/2.
+- **21a, the API.** `QueryTransport`, `ForwarderTransport` and `DnsClientTransport` take `Http3`,
+  written `h3` by a `rename`, since `rename_all` makes `http3` of it. `HourTransports` has the
+  required field `h3`, 0 for an hour of an older build. A test holds the words of the two enums of
+  the document to `Transport::label`. The catalog of forwarders reads an `h3://` entry as of
+  `Http3`, and lists none.
+- **21a, the fuzz target.** `pipeline::fuzz_control` reads the first control byte for the target
+  and for the replay of its regressions alike: below 250 as before, and 250 to 255 as `Http3`, with
+  the quotient from 0, so every saved input keeps its meaning. The seeds `h3-update-add`,
+  `h3-update-add-frozen` and `h3-update-stranger` send an update that the policy lets in, the
+  same to a frozen zone, and one from a stranger: each is REFUSED.
+- **The console.** The task of the console that follows 21a shows `h3` as its own category in the
+  overview, the hourly chart and the query log, maps `http3_listen` to `h3`, says that an hour
+  before the upgrade counts HTTP/3 in `https`, regenerates its types and its fixture, and tests a
+  sum of old and new hours. Until it lands, the console puts `h3` under "other" (decision 679).
+
 ### A fixed network for EDNS Client Subnet (decision 301)
 
 `ecs_network` in `server.toml`, up to two prefixes, one of each family, such as
@@ -1127,7 +1161,7 @@ file.
   words of the table above, and `entries` is an array of `{transport, entries}`, one for each
   transport that the profile offers. `in_use` is an array of transport words, in the order of
   `entries`, and empty where nothing is in use. The words are `udp`, `tcp`, `tls`, `https` and
-  `quic`. `h3` waits for task 21.
+  `quic`, and `h3` since task 21, which no entry of the catalog has yet.
 - The route reads `forwarders` and the `to` of each `[[forward]]` of the running snapshot as the
   lists, reads each entry of the catalog with `Forwarder::parse`, and compares destinations: the
   transport, the name, the port, the path and the sorted set of addresses. It is the sameness that
@@ -1763,16 +1797,23 @@ top. The estimate of each is in brackets.
         in another order
       - a part of the list: not in use
       - a viewer reads it [about 250]
-- [ ] 21. `resolver` and `tadoru`: the DNS client of feature 03 takes `tcp://` and `h3://` as forms
-      of its target, and `tcp` and `h3` as transports. `manual/dns-client.md` and `manual/cli.md`.
-      `Transport::Http3` comes here, with its arms in `api` (`QueryTransport`,
-      `dns_client/reply.rs`), `state` (the `TRANSPORTS` of the telemetry) and `server`, and the
-      question of the label of a query that arrives over DoH on HTTP/3, which `server` labels
-      `https` today (`http3.rs`, `quic.rs`). A change of that label changes the query log and the
-      metrics, so it waits for the maintainer (review H3-A-001). It removes the refusal of an
-      `h3://` text that task 16 put in `ClientTarget::parse`, with the refusal of task 17 before a
-      `Transport` (review H3-K-001). Tests: a query over each, and `tadoru dig --transport h3`.
-      [about 250]
+- [ ] 21. `core`, `pipeline`, `config`, `state`, `api`, `server`, `resolver` and `tadoru`: the DNS
+      client of feature 03 takes `tcp://` with a host name and `h3://` as forms of its target, and
+      `h3` as a transport, and `Transport::Http3` comes with its arms. A query that arrives over DoH
+      on HTTP/3 gets its own label `h3` in the query log, the metrics and the API, apart from
+      `https`, and old rows keep `https` (decision 678, review H3-A-001). It removes the refusal of
+      an `h3://` text that task 16 put in `ClientTarget::parse`, with the refusal of task 17 before
+      a `Transport` (review H3-K-001). The route, `tadoru dig` and `manual/dns-client.md` stay in
+      feature 03, whose tasks 15 to 19 carry their HTTP/3 and named-TCP parts (decision 679). Plan
+      and its pass: decision 679. "As built (task 21)" below. [about 1000, in three commits]
+      - [x] 21a. `core`, `pipeline`, `config`, `state`, `api` and `server`: `Transport::Http3` and
+            the label `h3`, `Transport::is_http` for each rule of DoH (the refusal of an update),
+            migration 19 of the query log, the words of the API, and the selection of HTTP/3 in
+            the fuzz target `pipeline`. The DNS client still sends no HTTP/3
+      - [ ] 21b. `resolver`: the attempt of the DNS client over HTTP/3, with a target that code
+            builds
+      - [ ] 21c. `core`, `api` and `tadoru`: the forms `tcp://name` and `h3://`, the word `h3` of
+            the request, the lease of the HTTP/3 listener, and the lines of feature 03
 - [x] 22. `resolver`, a follow-up of task 15: a QUIC handshake that the client refuses with TLS
       alert 51 (`decrypt_error`) is a failure of the certificate, not of the handshake. rustls sends
       that alert where a root has the name of the issuer but did not sign the certificate

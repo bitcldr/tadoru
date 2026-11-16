@@ -105,6 +105,7 @@ Migration 15 adds these columns to `stats_hourly`, each nullable:
 | `synthesized`                        | `source = 'synthesized'`                             |
 | `failures`                           | Not blocked, with `rcode NOT IN (0, 3)`              |
 | `udp`, `tcp`, `tls`, `https`, `quic` | `transport` of each kind                             |
+| `h3`                                 | `transport = 'h3'`, since migration 19 (11.05 task 21); NULL for a bucket folded before it, read as 0 |
 
 `authoritative`, `recursed` and `forwarded` are the three parts of "How answered" that the console
 names: authoritative, resolved and forwarded. `local` stays, because it is a source of the log, and

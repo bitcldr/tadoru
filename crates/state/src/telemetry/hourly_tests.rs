@@ -76,7 +76,8 @@ fn the_parts_of_how_answered_are_disjoint_by_source() {
         (Source::Blocked, 0, Some(false), 0),
         (Source::Cache, 0, Some(false), 0),
     ];
-    // The transports of the first 15 rows: 1, 2, 3, 4 and 5 of each. The other 13 have none.
+    // The transports of the first 21 rows: 1, 2, 3, 4, 5 and 6 of each, so a column or a parameter
+    // that two transports swap shows. The other 7 have none.
     let transports = [
         Transport::Udp,
         Transport::Tcp,
@@ -93,6 +94,12 @@ fn the_parts_of_how_answered_are_disjoint_by_source() {
         Transport::Quic,
         Transport::Quic,
         Transport::Quic,
+        Transport::Http3,
+        Transport::Http3,
+        Transport::Http3,
+        Transport::Http3,
+        Transport::Http3,
+        Transport::Http3,
     ];
     let rows = kinds
         .iter()
@@ -135,6 +142,7 @@ fn the_parts_of_how_answered_are_disjoint_by_source() {
                 tls: 3,
                 https: 4,
                 quic: 5,
+                h3: 6,
             },
         }
     );
@@ -427,4 +435,62 @@ fn a_redaction_of_clients_keeps_the_counts_of_an_hour() {
             ..Transports::default()
         })
     );
+}
+
+/// A redaction of `client` keeps the count of DoH on HTTP/3 of an hour beside the others, from a
+/// folded row and from one that waits, and a fold after it adds the new rows to it. A second
+/// redaction runs the update of a kept hour, and the count stays. The counts differ, so a column
+/// that `keep_counts`, its update or the sum of the kept counts swaps or drops shows. Breaks: leave
+/// `h3` out of the insert of `keep_counts`, and the read after the first fold gives 1; leave it out
+/// of its update, and the second redaction gives 2; leave `kept.h3` out of the sum, and the read
+/// after the first fold gives 1.
+#[test]
+fn a_redaction_of_clients_keeps_the_count_of_http3() {
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry = opened(dir.path());
+    // As above: past the first passes of the writer, only the calls of the test fold.
+    std::thread::sleep(BATCH_WAIT * 3);
+    let reader = telemetry.store.reader().unwrap();
+    let from = |at: i64, last: u8, transport: Transport| QueryRow {
+        client: Some(IpAddr::from([192, 0, 2, last])),
+        transport: Some(transport),
+        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    };
+    telemetry.log.record(from(HOUR + 1, 1, Transport::Http3));
+    telemetry.log.record(from(HOUR + 2, 2, Transport::Https));
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    telemetry.log.record(from(HOUR + 3, 3, Transport::Http3));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reader.count().unwrap() < 3 {
+        assert!(Instant::now() < deadline, "the row was never written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let transports = |telemetry: &Telemetry| {
+        bucket(telemetry, HOUR)
+            .breakdown
+            .map(|parts| (parts.transports.https, parts.transports.h3))
+    };
+
+    telemetry.store.reload(Retention::default(), true, false);
+    telemetry
+        .log
+        .redact(Column::Client, false, "alice", 5000)
+        .unwrap();
+    assert_eq!(transports(&telemetry), Some((1, 2)), "after the redaction");
+
+    telemetry.store.reload(Retention::default(), true, true);
+    telemetry.log.record(from(HOUR + 4, 4, Transport::Http3));
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    assert_eq!(transports(&telemetry), Some((1, 3)), "a new row adds to it");
+
+    telemetry.store.reload(Retention::default(), true, false);
+    telemetry
+        .log
+        .redact(Column::Client, false, "alice", 5000)
+        .unwrap();
+    telemetry
+        .log
+        .record(QueryRow::new(HOUR + 5, 1, 0, Source::Forwarded));
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    assert_eq!(transports(&telemetry), Some((1, 3)), "the second redaction");
 }

@@ -558,7 +558,7 @@ fn policy_refusal(
         // No address: the reason goes into the row of the command, which a backup keeps.
         return Some(format!("the sender is outside query_from of zone {id}"));
     }
-    if transport == tadoru_core::Transport::Https {
+    if transport.is_http() {
         return Some(format!(
             "zone {id} takes no update over DNS over HTTPS, whose sender a proxy can name"
         ));
@@ -26149,9 +26149,10 @@ pub(super) mod tests {
     }
 
     /// The transport is read again under the lock too. The rule of `example.test` takes no UDP, so
-    /// an update over UDP is refused, and one over DNS over HTTPS is refused whatever the rules say.
-    /// Once a generation sets `udp = true`, the same update over UDP applies, and over HTTPS it is
-    /// still refused.
+    /// an update over UDP is refused, and one over DNS over HTTPS, on HTTP/2 or HTTP/3, is refused
+    /// whatever the rules say. Once a generation sets `udp = true`, the same update over UDP
+    /// applies, and over either version of DoH it is still refused. Break: the check that reads
+    /// `== Transport::Https`, and the update over HTTP/3 applies.
     #[test]
     fn udp_without_its_rule_is_refused_under_the_lock() {
         let (_dir, manager, _live) = serving();
@@ -26178,6 +26179,9 @@ pub(super) mod tests {
         assert_eq!(outcome.unwrap(), UpdateDone::Applied);
         assert!(refused(
             manager.submit_update(over("h2", Transport::Https), 300)
+        ));
+        assert!(refused(
+            manager.submit_update(over("h3", Transport::Http3), 300)
         ));
     }
 

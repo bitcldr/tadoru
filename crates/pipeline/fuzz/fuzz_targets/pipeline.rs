@@ -139,8 +139,9 @@ fuzz_target!(|data: &[u8]| {
     // Three control bytes, then the query. The transport decides whether a
     // budget applies at all and whether the answer is padded, and the payload
     // size is half of what the budget is made from, so both come from the input.
-    // The first byte modulo 5 picks the transport, so the seeds of 0 and 1 kept
-    // UDP and TCP when the encrypted transports joined.
+    // The first byte picks the transport and a quotient through `fuzz_control`: modulo 5 below
+    // 250, so the seeds of 0 and 1 kept UDP and TCP when the encrypted transports joined, and DoH
+    // on HTTP/3 from 250, which no saved input starts with.
     if data.len() < 3 {
         return;
     }
@@ -150,23 +151,17 @@ fuzz_target!(|data: &[u8]| {
         }
         return;
     }
-    let transport = match data[0] % 5 {
-        0 => Transport::Udp,
-        1 => Transport::Tcp,
-        2 => Transport::Tls,
-        3 => Transport::Https,
-        _ => Transport::Quic,
-    };
+    let (transport, quotient) = pipeline::fuzz_control(data[0]);
     let server_limit = u16::from_be_bytes([data[1], data[2]]);
     let query = &data[3..];
     let update = Header::parse(query)
         .ok()
         .filter(|header| !header.is_response() && header.flags.opcode() == Opcode::UPDATE);
     // A query keeps the client inside `allow_recursion`, below.
-    let named = update.is_none() || (data[0] / 5) % 2 == 0;
+    let named = update.is_none() || quotient % 2 == 0;
     // The next bit of the quotient freezes `home.arpa` for an update. The seeds below 10 keep it
     // served.
-    let frozen = update.is_some() && (data[0] / 10) % 2 == 1;
+    let frozen = update.is_some() && (quotient / 2) % 2 == 1;
 
     let ctx = QueryContext {
         // A client the default `allow_recursion` holds. The documentation address `192.0.2.1` is
@@ -405,7 +400,7 @@ fn expected(
         Ok(true) => {
             let held = zones().covering(&apex()).cloned();
             let sender = std::net::IpAddr::from([192, 168, 0, 1]);
-            let allowed = transport != Transport::Https
+            let allowed = !transport.is_http()
                 && held
                     .is_some_and(|zone| zone.allows(&update, sender, transport == Transport::Udp));
             // A code goes over a connection alone, and only in an OPT record.

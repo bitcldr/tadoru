@@ -755,7 +755,9 @@ curl -sS --http3-only -H 'Accept: application/dns-message' \
   'https://dns.example.net/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE' | xxd
 ```
 
-`dns_quic_connections_open` counts the open connections by `protocol`, `doq` or `h3`.
+`dns_quic_connections_open` counts the open connections by `protocol`, `doq` or `h3`. A query over
+DNS over HTTPS on HTTP/3 has the transport `h3` in the query log and on `dns_queries_total`, apart
+from `https`. Older versions named it `https`, and their rows keep that word.
 `dns_quic_retries_total` counts the attempts the server asked to prove their address. It asks a
 client that has not proven its address yet, when the server is busy with handshakes or the client
 is at its connection cap. `dns_quic_connections_refused_total` counts refusals by `reason`: `budget` where a

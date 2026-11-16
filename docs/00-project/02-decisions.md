@@ -11697,3 +11697,31 @@ workspace, was not used.
     intermediate is left out.
   - A name costs its walk as DER and the compares of its bytes. The root `Cargo.toml` and
     `Cargo.lock` do not change.
+
+## ADR-362: DNS over HTTPS on HTTP/3 is a transport of its own, `h3` (reverses the rejected choice of `08-encrypted-transports/03-doq.md`)
+
+Decided 2026-11-16 by the maintainer (decision 678, review H3-A-001 of task 17 of
+`11-console-parity/05-resolver-and-forwarders.md`), and recorded by task 21 of that file.
+
+- **Context:**
+  - Phase 08 served DoH on HTTP/3 with `Transport::Https`, and `03-doq.md` rejected a variant of its
+    own: one transport for every version of HTTP, and the version as a label of a metric.
+  - Task 21 gives the DNS client a transport of HTTP/3, so one word has to name HTTP/3 in the
+    request and the answer of the DNS client. The words `h3` of `UpstreamProtocol`, of
+    `Encryption::Http3` and of a step of the path of a query (task 17) already name it.
+- **Decision:**
+  1. `tadoru_core::Transport` gains `Http3`, with the label `h3`. A query over DoH on HTTP/3 carries
+     it in the query log, in every metric with a `transport` label, and in the API, apart from
+     `https`, which keeps DoH on HTTP/2, HTTP/1.1 and `doh.sock`.
+  2. Every rule of DoH reads `Transport::is_http`, which holds for both, so a new transport cannot
+     pass a rule of DoH by a comparison with `Https`.
+  3. Rows and hours that an older build wrote keep `https`. The query log adds the count `h3` of an
+     hour in migration 19, NULL and read as 0 for an hour that an older build counted.
+- **What it changes of older rules:** the "Rejected: a new `Transport::Http3` variant" of
+  `03-doq.md`, which this reverses. Every ADR stands.
+- **Rejected:** one `https` with the version of HTTP in a label alone, the old rule. The DNS client
+  and its answer would need a word that the query log and the API do not have.
+- **Consequences:**
+  - A dashboard or a report that reads `transport="https"` counts less from the upgrade on, and
+    adds `h3` to keep its sum. The manual says so.
+  - A query log of version 19 is from the future for a build of 18.

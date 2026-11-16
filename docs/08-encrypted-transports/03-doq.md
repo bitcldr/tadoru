@@ -164,13 +164,17 @@ two variants of one enum are not two implementations of a contract (ADR-006).
 provider. The h3 crate is still at version 0.0, so the workspace pins it to one minor version, and
 the HTTP/3 tests hold its behavior.
 
-The query context reads `Transport::Quic` for DoQ and `Transport::Https` for DoH3. `core` already
-has both variants. `Transport::Quic` is already not a datagram transport, so the pipeline never
-truncates a DoQ answer.
+The query context reads `Transport::Quic` for DoQ. `Transport::Quic` is already not a datagram
+transport, so the pipeline never truncates a DoQ answer. DoH3 read `Transport::Https` until 11.05
+task 21. Since then it reads `Transport::Http3`, with the label `h3` in the query log, the metrics
+and the API, and rows that an older build wrote keep `https` (ADR-362, decision 678). Every rule of
+DoH reads `Transport::is_http`, which holds for both versions, so the pipeline still treats DoH the
+same on every version of HTTP.
 
-Rejected: a new `Transport::Http3` variant. The pipeline treats DoH the same on every version of
-HTTP. A query log column that splits HTTPS in two makes every report count two rows for one
-transport. The HTTP version goes into a metric label instead.
+Rejected at first, and taken by ADR-362: a new `Transport::Http3` variant. The reason was that a
+query log column that splits HTTPS in two makes every report count two rows for one transport.
+Task 21 needs one word for HTTP/3 in the DNS client, its request and its answer, so the maintainer
+chose the variant.
 
 ### Configuration
 

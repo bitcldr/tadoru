@@ -73,6 +73,8 @@ pub use gate::ConnectionGate;
 pub use search::{
     Bypass, Decision, Search, SearchAsk, SearchClient, SearchMatch, SearchRule, Searched,
 };
+#[doc(hidden)]
+pub use transfer::fuzz_control;
 #[cfg(fuzzing)]
 pub use transfer::fuzzing::{answer_for_fuzzing, padding_for_fuzzing, stream_for_fuzzing};
 pub use transfer::{
@@ -721,7 +723,9 @@ impl Settings {
     pub fn recursion_for(&self, transport: Transport) -> &tadoru_core::Recursion {
         match transport {
             Transport::Udp | Transport::Tcp => &self.recursion,
-            Transport::Tls | Transport::Https | Transport::Quic => &self.encrypted_recursion,
+            Transport::Tls | Transport::Https | Transport::Quic | Transport::Http3 => {
+                &self.encrypted_recursion
+            }
         }
     }
 
@@ -11694,12 +11698,13 @@ fn write_answer(
 /// How the answer to `query` is padded over `transport`. `None` on plain UDP and TCP, because
 /// padding there hides nothing (RFC 7830 section 6), and `None` for a query with no OPT record.
 ///
-/// DoT pads up to the payload size the query advertised. DoH and DoQ pad up to the message limit,
-/// because RFC 8484 section 6 and RFC 9250 section 4.6 tell the server to ignore that size.
+/// DoT pads up to the payload size the query advertised. DoH, on either version of HTTP, and DoQ
+/// pad up to the message limit, because RFC 8484 section 6 and RFC 9250 section 4.6 tell the server
+/// to ignore that size.
 fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
     let ceiling = match transport {
         Transport::Tls => Ceiling::Advertised,
-        Transport::Https | Transport::Quic => Ceiling::MessageLimit,
+        Transport::Https | Transport::Quic | Transport::Http3 => Ceiling::MessageLimit,
         Transport::Udp | Transport::Tcp => return None,
     };
     Padding::response_to(query, ceiling)
@@ -14644,7 +14649,12 @@ mod tests {
     async fn an_encrypted_transport_pads_the_answer_and_a_plain_one_does_not() {
         let name = b"\x07example\x04test\x00";
         let query = query_with_edns(name, RecordType::A, 1232);
-        for transport in [Transport::Tls, Transport::Https, Transport::Quic] {
+        for transport in [
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+            Transport::Http3,
+        ] {
             let (response, out) = answer(&query, transport).await;
             assert_eq!(response, Response::Answered);
             assert_eq!(out.len(), 468, "{transport:?}");
@@ -14667,11 +14677,44 @@ mod tests {
 
         let plain = query_for(name, RecordType::A);
         let (_, unpadded) = answer(&plain, Transport::Udp).await;
-        for transport in [Transport::Tls, Transport::Https, Transport::Quic] {
+        for transport in [
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+            Transport::Http3,
+        ] {
             let (response, out) = answer(&plain, transport).await;
             assert_eq!(response, Response::Answered);
             assert_eq!(out, unpadded, "{transport:?}");
             assert!(Message::parse(&out).unwrap().edns.is_none());
+        }
+    }
+
+    /// A query over DoH on HTTP/3 reads `encrypted_recursion`, as every encrypted transport does,
+    /// and plain UDP and TCP read `recursion`. The two lists are told apart by where they live.
+    /// Break: `Http3` under `recursion`.
+    #[test]
+    fn http3_reads_the_encrypted_list_of_recursion() {
+        let settings = Settings::default();
+        for transport in [Transport::Udp, Transport::Tcp] {
+            assert!(std::ptr::eq(
+                settings.recursion_for(transport),
+                &settings.recursion
+            ));
+        }
+        for transport in [
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+            Transport::Http3,
+        ] {
+            assert!(
+                std::ptr::eq(
+                    settings.recursion_for(transport),
+                    &settings.encrypted_recursion
+                ),
+                "{transport:?}"
+            );
         }
     }
 
@@ -14703,9 +14746,10 @@ mod tests {
         out.len()
     }
 
-    /// DoT pads up to the size the query advertised, and DoH and DoQ up to the message limit. An
-    /// answer of 1389 octets to a query that advertised 1232 goes out unpadded over DoT, because
-    /// it is past that ceiling. It goes out at 1404 over DoH and DoQ, which is three blocks.
+    /// DoT pads up to the size the query advertised, and DoH, on both versions of HTTP, and DoQ up
+    /// to the message limit. An answer of 1389 octets to a query that advertised 1232 goes out
+    /// unpadded over DoT, because it is past that ceiling. It goes out at 1404 over DoH and DoQ,
+    /// which is three blocks. Break: the ceiling of `Http3` that is the advertised size.
     #[tokio::test]
     async fn the_ceiling_of_the_padding_follows_the_transport() {
         let mut text = String::from(
@@ -14727,6 +14771,7 @@ mod tests {
             Transport::Tls,
             Transport::Https,
             Transport::Quic,
+            Transport::Http3,
         ] {
             let mut out = Vec::new();
             let response = service.handle(&query, context(transport), &mut out).await;
@@ -14734,7 +14779,7 @@ mod tests {
             assert_eq!(Message::parse(&out).unwrap().answers.len(), 84);
             sizes.push(out.len());
         }
-        assert_eq!(sizes, [1389, 1389, 1404, 1404]);
+        assert_eq!(sizes, [1389, 1389, 1404, 1404, 1404]);
     }
 
     #[tokio::test]

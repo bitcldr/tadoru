@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
-use pipeline::{DnsService, QueryContext, Transport};
+use pipeline::{DnsService, QueryContext};
 use tracing::debug;
 
 use crate::https::help::Door;
@@ -82,14 +82,16 @@ pub async fn serve(
                 while requests.try_join_next().is_some() {}
                 // A connection that moved to a peer in the mapped form is on a forged path
                 // (`04-blocking-and-first-deploy/05-client-identity.md`).
-                let Some(client) = crate::peer_of(quic.remote_address(), "https") else {
+                let Some(client) =
+                    crate::peer_of(quic.remote_address(), Protocol::Http3.transport().label())
+                else {
                     quic.close(Protocol::Http3.no_error(), b"");
                     break;
                 };
                 let context = QueryContext {
                     client,
                     arrived_on,
-                    transport: Transport::Https,
+                    transport: Protocol::Http3.transport(),
                     max_udp_payload,
                     received_at: std::time::Instant::now(),
                     client_address: None,
@@ -449,7 +451,7 @@ mod tests {
             });
         });
         assert_eq!(
-            tally.of(pipeline::telemetry::QUERIES, "transport", "https"),
+            tally.of(pipeline::telemetry::QUERIES, "transport", "h3"),
             1,
             "the pipeline read the query that ended on the mapped path"
         );
@@ -675,6 +677,35 @@ mod tests {
         assert_eq!(
             tally.of(pipeline::telemetry::HTTPS_RESPONSES, "status", "200"),
             1
+        );
+    }
+
+    /// A query over DoH on HTTP/3 counts under the transport `h3`, apart from `https`, which
+    /// DoH on HTTP/2 keeps (decision 678). On IPv4 loopback, so it runs on every machine. Break:
+    /// `Protocol::transport` of `Http3` that answers `Https`.
+    #[test]
+    fn a_query_over_http3_counts_under_h3() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (address, root) = serving();
+                let mut send = client(address, root).await;
+                let post = Request::post("https://example.test/dns-query")
+                    .header(CONTENT_TYPE, "application/dns-message")
+                    .body(())
+                    .unwrap();
+                let (response, body) = ask(&mut send, post, Some(query())).await;
+                holds_the_answer(&response, &body);
+            });
+        });
+        assert_eq!(tally.of(pipeline::telemetry::QUERIES, "transport", "h3"), 1);
+        assert_eq!(
+            tally.of(pipeline::telemetry::QUERIES, "transport", "https"),
+            0
         );
     }
 }
