@@ -354,9 +354,11 @@ test("a new part of the name reads its own newest page, and a late count of the 
   fresh.stop()
 })
 
-// Decision 633: two reads with name_contains run at once, and a third waits a second for a place,
-// then gets 429 busy with Retry-After: 1. The page reads once more after that second.
-const namesBusy = () => problem(429, { type: "/problems/busy", title: "Busy" })
+// Decision 633 and task 22 of server 11.04: two reads that can pass over many rows run at once,
+// and a third waits a second for a place, then gets 429 busy with Retry-After: 1. Such a read has a
+// filter other than the device alone, a sort by duration, a before, or a count with a filter or a
+// range. The page reads once more after that second.
+const busy = () => problem(429, { type: "/problems/busy", title: "Busy" })
 const guardBusy = () => problem(429, { type: "/problems/too-many-in-flight", title: "Too many attempts at once" })
 
 async function until(check: () => boolean, deadline = 3000): Promise<void> {
@@ -369,7 +371,7 @@ async function until(check: () => boolean, deadline = 3000): Promise<void> {
 
 test("the first busy reads the page once more after one second", async () => {
   const ads: LogFilters = { ...ALL, name: "ads" }
-  const { urls, send } = server(namesBusy, page({}, row(NOW, "ads.example.")))
+  const { urls, send } = server(busy, page({}, row(NOW, "ads.example.")))
   const { observer, stop } = watch(send, ads)
   await new Promise((resolve) => setTimeout(resolve, 500))
   assert.equal(urls.length, 1)
@@ -381,12 +383,12 @@ test("the first busy reads the page once more after one second", async () => {
 
 test("a second busy gives the problem, and a 429 of the guard gives it at once", async () => {
   const ads: LogFilters = { ...ALL, name: "ads" }
-  const twice = server(namesBusy, namesBusy)
-  const busy = watch(twice.send, ads)
-  await until(() => busy.observer.getCurrentResult().error !== null)
+  const twice = server(busy, busy)
+  const refused = watch(twice.send, ads)
+  await until(() => refused.observer.getCurrentResult().error !== null)
   assert.equal(twice.urls.length, 2)
-  assert.equal(busy.observer.getCurrentResult().error?.type, "/problems/busy")
-  busy.stop()
+  assert.equal(refused.observer.getCurrentResult().error?.type, "/problems/busy")
+  refused.stop()
   const guard = server(guardBusy)
   const guarded = watch(guard.send, ads)
   await until(() => guarded.observer.getCurrentResult().error !== null)
@@ -395,9 +397,74 @@ test("a second busy gives the problem, and a 429 of the guard gives it at once",
   guarded.stop()
 })
 
+// RL-A-002. A filter that is not a part of a name takes a place too, so its first busy reads once
+// more after a second as well.
+test("the first busy of a page of a type reads that page once more after one second", async () => {
+  const typed: LogFilters = { ...ALL, type: "AAAA" }
+  const { urls, send } = server(busy, page({}, row(NOW, "v6.example.")))
+  const { observer, stop } = watch(send, typed)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(urls.length, 1)
+  await until(() => observer.getCurrentResult().data !== undefined)
+  assert.deepEqual(urls, ["GET /api/queries?qtype=28&limit=100", "GET /api/queries?qtype=28&limit=100"])
+  assert.deepEqual(names(observer.getCurrentResult().data), ["v6.example."])
+  stop()
+})
+
+// RL-A-002. Every older page takes a place, with no filter too. Its first busy reads it once more,
+// and a second one gives the problem of that page. afterProblem in paging.test.ts holds that a
+// busy keeps the walk.
+test("an older page reads once more after a busy, and a second busy gives the problem of that page", async () => {
+  const { urls, send } = server(
+    page({ before: "b1" }, row(NOW, "a")),
+    busy,
+    page({ before: "b2" }, row(NOW - 1, "b")),
+    busy,
+    busy,
+  )
+  const newest = watch(send)
+  await pause()
+  const older = watch(send, ALL, newest.client, "b1")
+  await until(() => older.observer.getCurrentResult().data !== undefined)
+  assert.deepEqual(names(older.data()), ["b"])
+  const oldest = watch(send, ALL, newest.client, "b2")
+  await until(() => oldest.observer.getCurrentResult().error !== null)
+  assert.equal(oldest.observer.getCurrentResult().error?.type, "/problems/busy")
+  assert.deepEqual(urls, [
+    "GET /api/queries?limit=100",
+    "GET /api/queries?limit=100&before=b1",
+    "GET /api/queries?limit=100&before=b1",
+    "GET /api/queries?limit=100&before=b2",
+    "GET /api/queries?limit=100&before=b2",
+  ])
+  newest.stop()
+  older.stop()
+  oldest.stop()
+})
+
+// RL-A-002. A count with a range or a filter takes a place. A busy count gives its problem at once,
+// with no second try, and the rows and the count stay. The next poll counts from the same after.
+test("a busy count gives its problem, keeps the count, and the next poll counts again from the same after", async () => {
+  const day: LogFilters = { ...ALL, range: "24h" }
+  const { urls, send } = server(page({}, row(NOW, "a")), busy, page({ after: "a2" }, row(NOW + 1, "n")))
+  const { client, stop, data } = watch(send, day)
+  await pause()
+  const before = data()
+  const failed = await pollLog(client, day, DOWN, signal(), send)
+  assert.ok(failed !== null && failed !== "refused")
+  assert.equal(failed.type, "/problems/busy")
+  assert.equal(urls.length, 2)
+  assert.equal(data(), before)
+  assert.equal(await pollLog(client, day, DOWN, signal(), send), null)
+  assert.match(urls[1] ?? "", /^GET \/api\/queries\?from=\d+&limit=100&after=a1$/)
+  assert.match(urls[2] ?? "", /^GET \/api\/queries\?from=\d+&limit=100&after=a1$/)
+  assert.deepEqual(data()?.fresh, { after: "a2", count: 1, more: false })
+  stop()
+})
+
 test("busy gets the words of the page, and every other problem shows as it comes", () => {
   const t = (key: string) => `<${key}>`
-  const busy = { type: "/problems/busy", title: "Busy", status: 429, detail: "Two reads ran" }
+  const busy = { type: "/problems/busy", title: "Busy", status: 429, detail: "This read got no place within 1 second" }
   assert.deepEqual(shownProblem(busy, t), { ...busy, title: "<queries.busy>", detail: undefined })
   const guard = { type: "/problems/too-many-in-flight", title: "Too many", status: 429 }
   assert.equal(shownProblem(guard, t), guard)
