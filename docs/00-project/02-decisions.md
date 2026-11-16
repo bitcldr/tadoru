@@ -10620,6 +10620,9 @@ TS-A-017, TS-C-001 to TS-C-002 and A342-001 to A342-008. The landing fixes the n
 
 ## ADR-343: A certificate can come from a PKCS #12 file that a reader of our own opens, and a node keeps its own secrets in files of mode 0600 that a route and the socket write (extends ADR-059 and rule 5 of ADR-012, amends point 3 of ADR-025 for three routes, and amends point 3 of ADR-088)
 
+**Superseded in part by ADR-361**: the reader reads the names of a certificate in place with `der`
+and compares their bytes, so `config` takes no `x509-cert` (point 4 and the Consequences).
+
 Decided 2026-11-07 by the maintainer (decisions 325, 326 and 329), for
 `11-console-parity/07-web-service.md`. Zeus decided 331 and 339, and the hand-off of review
 WS-A-003. Decision 339 came with the design of `11-console-parity/08-outbound-proxy.md`. Zeus listed
@@ -11657,3 +11660,40 @@ to H3C-P-003). The landing fixes the number.
     glue then changes in the commit of the update, and its tests pin what the client relies on.
   - A server that sends many unknown frames on its control stream over a long time passes the bound
     of 16 KiB. Its connection closes, and the next query pays one new handshake.
+
+## ADR-361: The reader of PKCS #12 reads the names of a certificate in place with `der`, and takes no `x509-cert` (supersedes part of ADR-343 point 4 and of its Consequences)
+
+Decided 2026-11-16 by Zeus (decision 665 Q3, after the plan pass PB-P-002 and PB-P-003 of task 13
+of `11-console-parity/07-web-service.md`). The grant N1 of decision 665, to add `x509-cert` to the
+workspace, was not used.
+
+- **Context:**
+  - ADR-343 point 4 lists `x509-cert` 0.2.5 as a dependency of `config`, and its Consequences say
+    that it joins the readers of X.509 of the binary "for the names in the reader".
+  - Rule 10 orders the chain by the DER bytes of the names. The decoder of `x509-cert` sorts the
+    values of each SET of a name, so a name decoded and encoded again is not the bytes of the
+    file. `webpki` compares the issuer and the subject as the bytes of the certificate.
+  - The decoder of the whole certificate in `x509-cert` also refuses what `webpki` takes, such as
+    a serial past 21 bytes.
+- **Decision:**
+  1. The reader reads each certificate in place with the reader of `der`. It reads the Certificate,
+     its TBS and the optional version. The serial is an INTEGER of any length. Then come the
+     algorithm, the issuer, the validity and the subject, and after the TBS the algorithm and the
+     signature. The rest of the TBS is for the judge.
+  2. The issuer and the subject are kept as the bytes of the file, and rule 10 compares those
+     bytes. No SET of a name is decoded, sorted or encoded again.
+  3. `config` takes no `x509-cert`. It stays in the build only as a dependency of `pkcs12`.
+- **What it changes of older rules:** the entry of `x509-cert` in point 4 of ADR-343, and the line
+  of its Consequences that gives `x509-cert` the names in the reader. The rest of ADR-343 stands,
+  and ADR-061 stands whole.
+- **Rejected:**
+  - The names decoded with the types of `x509-cert`: two orders of one SET then compare equal, and
+    the reader refuses certificates that the judge and a client take.
+  - The names decoded with `x509-cert` and compared as the bytes of the file: the decode adds the
+    same refusals, and its sort of each SET costs time that grows with the square of its values.
+- **Consequences:**
+  - Two encodings of one name in the view of RFC 5280, such as a PrintableString and a UTF8String
+    of one text, are two names. A file whose chain needs them to be one is refused, or its
+    intermediate is left out.
+  - A name costs its walk as DER and the compares of its bytes. The root `Cargo.toml` and
+    `Cargo.lock` do not change.

@@ -329,14 +329,17 @@ whole.
    only certificates, which are public. OpenSSL 1.1 writes its certificates that way by default. A
    key under RC2 is refused, with the `openssl pkcs12` command that writes the file again.
 9. The file holds exactly one key. Every key bag counts, before any filter by its attributes.
-10. The chain is ordered by the DER bytes of the names, with no check of a signature. The leaf is
-    the certificate whose subject is the issuer of no other certificate of the file. Each next one
-    is the certificate whose subject equals the issuer of the one before. The chain stops at a
-    certificate whose issuer is its own subject, a root, or whose issuer no certificate of the file
-    holds. Both stops come before the search for another link. A single certificate that signs
-    itself is a chain of one. Two leaves, two certificates that fit one place, or a cycle between
-    two distinct certificates, are refused. A certificate that is not on the chain is left out, with
-    a note in the log. The judge then checks that the key matches the leaf.
+10. The chain is ordered by the DER bytes of the names as the file holds them, with no check of a
+    signature (decision 665, ADR-361). A certificate whose DER is byte for byte that of an earlier one is
+    folded into it and left out as a copy, with a note (decision 663). The leaf is the certificate
+    whose subject is the issuer of no other certificate of the file. Each next one is the
+    certificate whose subject equals the issuer of the one before. The chain stops at a root, a
+    certificate whose issuer is its own subject, before the search for another link. It also stops
+    where the search finds no certificate whose subject is the issuer. A single certificate that signs
+    itself is a chain of one. Two leaves, two certificates that fit one place on the chain, or a
+    cycle on the chain, are refused. A certificate that is not on the chain is left out, with a
+    note in the log, a cycle among such certificates too (decision 663). The judge then checks that
+    the key matches the leaf.
 11. A bag of another type, such as a secret bag or a CRL bag, is refused. So is a certificate bag
     that is not X.509.
 
@@ -368,7 +371,8 @@ version, the digest of the MAC and the KDF from `pkcs12`. It checks the MAC with
 of `pkcs12`, which takes the password as bytes. It decrypts PBES2 with `pbkdf2`, `aes` and `cbc`,
 and reads its IV with the types of `pkcs5`. It decrypts the schemes of PBES1 with the KDF of
 `pkcs12` and `cbc`, `des` and `rc2`. It reads the names of a
-certificate with the types of `x509-cert`, which `pkcs12` uses, and parses no DER by hand. In a fuzz
+certificate in place with the reader of `der`, as the bytes of the file, and parses no DER by
+hand. It does not take `x509-cert` (decision 665 Q3, N1 not used, ADR-361). In a fuzz
 build (`cfg(fuzzing)`) the bounds of rule 7 are 16 iterations and a budget of 64, so a target runs
 fast.
 
@@ -385,12 +389,12 @@ dependencies below in `config`, adds 20 packages (as built, task 12b):
 | `des`, `rc2`  | 0.8.1, 0.8.1 | `zeroize`                        | Triple DES and RC2 of PBES1, wiped the same way       |
 | `pbkdf2`      | 0.12.2  | default (`hmac`)                      | PBKDF2 of PBES2, run by the reader so that the key it derives is wiped (decision 649) |
 | `der`         | 0.7.10  | `alloc`, `oid`                        | `Decode` and the types of DER that the reader names   |
-| `x509-cert`   | 0.2.5   | default                               | The subject and the issuer of a certificate           |
+| `x509-cert`   | 0.2.5   | not a dependency of `config`          | Nothing: the reader reads the names with `der` (decision 665 Q3, N1 not used, ADR-361). It stays in the build through `pkcs12` |
 | `cms`         | 0.2.3   | default                               | The type of an encrypted safe                         |
 | `spki`        | 0.7.3   | default                               | The identifier of an algorithm                        |
 
-The reader names the types of the last four itself, and `pkcs12` does not export them, so `config`
-takes them as direct dependencies. `sha2` 0.10.9 is in the workspace already. Through `pkcs12`,
+The reader names the types of `der`, `cms` and `spki` itself, and `pkcs12` does not export them, so
+`config` takes them as direct dependencies (`cms` for the tests alone). `sha2` 0.10.9 is in the workspace already. Through `pkcs12`,
 `pkcs5` and the ciphers, they bring in the rest of the 20:
 
 - `const-oid` 0.9.6
@@ -455,9 +459,9 @@ ciphers.
   an encrypted one. So its scheme sits in the clear too, and task 12 adds it to the preflight.
 - **The crates** come with the task that uses them, because Rust 1.100 warns about a dependency
   that no code uses: `pkcs12`, `hmac`, `sha1` and `der` with task 11a, and `pkcs5` and `spki` with
-  11b. The rest come with tasks 12 and 13. `zeroize` is already in the workspace.
-  `cms` is a dependency of the tests alone, for the encoder that writes the files that no exporter
-  writes.
+  11b. The rest come with task 12, and `x509-cert` comes with none (decision 665 Q3, N1 not
+  used). `zeroize` is already in the workspace. `cms` is a dependency of the tests alone, for the
+  encoder that writes the files that no exporter writes.
 - **The fuzz target `pkcs12_read`** (task 11c) opens any bytes as a whole file, with three
   passwords: `secret`, the empty text, and `another-password`, which one seed takes. Its oracle
   tells the phase of a refusal by what the reader says it reached, not by the refusal:
@@ -528,6 +532,45 @@ ciphers.
   `PrivateKeyInfo` inside it. The reader refuses
   some things that the RFC allows: BER, the modes of public-key integrity and privacy, a MAC of
   PBMAC1 (RFC 9579), and every scheme outside rule 5.
+
+**As built, task 13 (decisions 663 and 665, the plan pass PB-P-001 to PB-P-008).**
+
+- **The order of the rules.** After the MAC and every decryption, rule 11 runs first, over the
+  bags in file order: a bag of another type is `BagType`, and a certificate that is not X.509 is
+  `CertificateType`. Then rule 9 counts every key: `NoKey` or `ManyKeys`. Then rule 10. A file that
+  the MAC refuses is `Refused`, never a bag of the wrong type.
+- **The names in place (decision 665 Q3, ADR-361).** Each certificate is read with the reader of `der`: the
+  Certificate, its TBS, the optional version, the serial as an INTEGER of any length, the
+  algorithm, the issuer, the validity and the subject, then the algorithm and the signature. The
+  rest of the TBS is skipped for the judge. The issuer and the subject are compared as the bytes of
+  the file, as `webpki` reads them. No SET is decoded, sorted or encoded again. So two orders of
+  one SET, two orders of the RDNs, and one text as PrintableString and as UTF8String are two
+  names. A serial of 22 bytes reads, which a decoder of the profile of RFC 5280 refuses. A
+  certificate that does not read this way is `CertificateUnreadable`, with its place and the error
+  of `der`, after the MAC and the decryption. `x509-cert` is not taken, so the root `Cargo.toml` and
+  the lock do not change. ADR-361 supersedes point 4 of ADR-343 and its Consequences for that.
+- **A place** is the rank of a certificate among the certificates of the file, from 1, in file
+  order. Keys and other bags do not count. Every refusal and every note names places.
+- **Copies (decision 663).** A certificate byte for byte equal to an earlier one is noted as
+  `LeftOut::Copy { place, of }` before the order, so a copy of the leaf, an intermediate, a root
+  or a self-issued certificate changes no chain. Two certificates that differ in any byte are two.
+- **The walk.** No leaf is `NoLeaf`, two are `TwoLeaves`. Two certificates that fit the place
+  after a link are `OnePlace`, with the place of that link, and a next link already on the chain is
+  `Cycle`. The stop at a root comes before the search, so it matters only for a link that issued
+  itself. Two roots of one name after an intermediate are `OnePlace`, and the walk prefers neither
+  (PB-P-001). Every certificate that the walk does not reach is `LeftOut::OffChain`, two of one
+  name or a cycle among them too.
+- **The hand-off.** `Opened` holds the chain, leaf first, the place of each link, the notes, and
+  the key in a buffer that is wiped. `key()` is a borrow. Task 15 wraps it as a borrowed PKCS #8 key
+  for rustls, and keeps `Opened` alive while rustls and the judge read it, so no owned copy of the
+  key outlives the buffer unwiped (PB-P-007). `Debug` shows the places and the notes alone. The
+  attributes of a bag are walked as DER and not kept, because no rule reads them.
+- **The cost of a name.** A name is bytes to compare, so a file costs its walk and a few passes of
+  64 by 64 compares: a constant times the square of the count of certificates, at most 64. Each
+  compare of names or of DER reads no more bytes than the two hold, and the file holds them all
+  within 64 KiB. A chain of two whose link is one RDN of 2,200 values in reverse order, a name of
+  about 28 KiB held twice in a file of 57 KiB behind a valid MAC, opens in about 6 ms in a debug
+  build.
 
 ### The secrets of a node (decision 326)
 
@@ -984,8 +1027,10 @@ Task 2 writes three, after ADR-342 of feature 06:
   node keeps its own secrets in files of mode 0600 that a route and the socket write". It extends
   ADR-059 and ADR-012 rule 5, and amends point 3 of ADR-025 for the three routes of a secret. A PKCS
   #12 file is a third source of the certificate of the node, so it amends point 3 of ADR-088 too. It
-  says that `x509-cert`, which `pkcs12` uses, joins the readers of X.509 that the binary holds:
-  `x509-parser` for the dates, as ADR-061 says, `webpki`, and the reader of `acme::der`. Its points
+  said that `x509-cert`, which `pkcs12` uses, joins the readers of X.509 that the binary holds, for
+  the names. ADR-361 supersedes that part: the reader reads the names in place with `der`, and
+  `config` takes no `x509-cert`. The readers of X.509 stay `x509-parser` for the dates, as ADR-061
+  says, `webpki`, and the reader of `acme::der`. Its points
   are the third source, the checks of a key file, and the rules and bounds of the reader. It names
   the crates of RustCrypto with their versions, why it takes no pre-release, and what a change of a
   crate takes. It gives the hand-off to the judge of `certificates.rs`, so ADR-061 stands. It also
@@ -1253,8 +1298,9 @@ brackets.
         Tests against `key.der` and `cert.der`, with the trace of each call. Tests of the budget
         across late keys, of padding that fails, and of a file of two passwords. A property test
         computes the MAC again around generated contents.
-- [ ] 13. `config`: the third part. The bags, rules 9, 10 and 11, the order of the chain by the
-      names, and the hand-off of the chain and the key. The crate `x509-cert`. Tests:
+- [x] 13. `config`: the third part. The bags, rules 9, 10 and 11, the order of the chain by the
+      names, and the hand-off of the chain and the key. The names are read in place with `der`, not
+      with the crate `x509-cert` (decision 665 Q3, N1 not used, ADR-361), and copies fold (decision 663). Tests:
       - two keys, a key with no attributes beside another, two leaves, two certificates for one
         place, a cycle, and a CRL bag: refused
       - a certificate off the chain is left out with a note

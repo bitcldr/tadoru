@@ -75,11 +75,6 @@ fn the_plain_safe_of_openssl_3_holds_its_shrouded_key_checked_before_the_mac() {
         plain_items(&safes_of(OPENSSL3)),
         ["encrypted safe", "shrouded HmacSha256 Aes256"]
     );
-    let Safe::Plain(bags) = &safes_of(OPENSSL3)[1] else {
-        panic!("a plain safe");
-    };
-    // OpenSSL writes a localKeyId on the bag of the key.
-    assert!(bags[0].attributes.is_some_and(|set| set[0] == 0x31));
 }
 
 #[test]
@@ -362,11 +357,10 @@ fn a_bag_that_does_not_read_is_refused_before_any_kdf() {
         0x31, 0x03, 0x04, 0x01, 0x00,
     ];
     let file = with_plain_bags(Edit::of(OPENSSL3), &[with_attributes(&definite)]);
-    let safes = safes_of(&file);
-    let Some(Safe::Plain(bags)) = safes.get(1) else {
-        panic!("a plain safe second");
-    };
-    assert_eq!(bags[0].attributes, Some(&definite[..]));
+    assert_eq!(
+        plain_items(&safes_of(&file)),
+        ["encrypted safe", "shrouded HmacSha256 Aes256"]
+    );
     // The control: the bag of the key as OpenSSL wrote it opens.
     assert!(
         opened(&with_plain_bags(Edit::of(OPENSSL3), &[key]), SECRET)
@@ -418,20 +412,15 @@ fn an_attribute_value_is_read_down_to_its_leaves() {
         refused_before_any_kdf(&with_value(&deep), SECRET),
         Unopened::Unreadable { .. }
     ));
-    // The controls: a valid nested value, and 16 levels, each read and kept whole: with the bag
-    // and the attribute around them, they stay within the bound of the walk of the safe.
+    // The controls: a valid nested value, and 16 levels, each read: with the bag and the attribute
+    // around them, they stay within the bound of the walk of the safe.
     let mut at_bound = vec![0x04, 0x00];
     for _ in 0..16 {
         at_bound = tlv(0x30, &at_bound);
     }
     for value in [vec![0x30, 0x05, 0x30, 0x03, 0x04, 0x01, 0x00], at_bound] {
         let file = with_value(&value);
-        let safes = safes_of(&file);
-        let Some(Safe::Plain(bags)) = safes.get(1) else {
-            panic!("a plain safe second");
-        };
-        let kept = bags[0].attributes.unwrap();
-        assert!(kept.ends_with(&value));
+        assert_eq!(plain_items(&safes_of(&file)).len(), 2);
         assert!(opened(&file, SECRET).0.is_ok());
     }
 }

@@ -64,6 +64,13 @@ fuzz build. `src/pkcs12/tests/seeds.rs` copies them, with `openssl3-iter-8.p12`,
 | `openssl3-other-iter-8.p12` | 3.6.5, `-passout pass:another-password -iter 8` | `another-password` | The third password of the target, which this file alone takes |
 | `openssl3-sha1-iter-8.p12` | 3.6.5, AES-128-CBC for both, `-macalg sha1 -iter 8` | `secret` | AES-128 under a MAC of SHA-1 |
 
+Task 13 added these, which `./make.sh task13` writes again alone:
+
+| File | Written by | Password | For |
+| --- | --- | --- | --- |
+| `openssl3-chain-iter-8.p12` | 3.6.5, `-certfile` of an intermediate and a root, `-iter 8` | `secret` | A chain of three that OpenSSL issued, which orders |
+| `chain-leaf.der`, `chain-ca.der`, `chain-root.der` | 3.6.5, `x509 -outform DER` | | The oracle of its order: the leaf for the test key, the intermediate `CN=pkcs12.test-ca` and the root `CN=pkcs12.test-root`. Their keys were thrown away |
+
 To write them again:
 
 ```bash

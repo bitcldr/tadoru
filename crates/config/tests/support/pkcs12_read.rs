@@ -25,8 +25,11 @@
 //!   whose MAC passed opens, or is refused after it with something other than `Refused`.
 //! - At most one of the three passwords passes the MAC.
 //! - A file that opens is refused with one more byte after it, or with its last byte cut.
+//! - A file that opens hands on a key and a chain of at least one certificate. The places of the
+//!   chain and of the certificates left out are each place from 1 to their count once. A copy
+//!   names an earlier place that is not itself a copy (task 13).
 
-use config::pkcs12::{self, MAX_FILE, Opened, Reached, Unopened};
+use config::pkcs12::{self, LeftOut, MAX_FILE, Opened, Reached, Unopened};
 use tadoru_core::Secret;
 
 /// The password of the seeds that open with a password.
@@ -115,14 +118,15 @@ pub fn check(file: &[u8]) -> Verdict {
         .collect();
     assert!(passed.len() <= 1, "the MAC takes {passed:?}");
     let mut verdict = None;
-    for ((password, result, _), opened) in
+    for ((password, result, _), which) in
         opens
             .iter()
             .zip([Verdict::Password, Verdict::Empty, Verdict::Other])
     {
-        if result.is_ok() {
+        if let Ok(opened) = result {
+            holds_its_chain(opened);
             holds_only_its_own_bytes(file, password);
-            verdict = Some(opened);
+            verdict = Some(which);
         }
     }
     if let Some(verdict) = verdict {
@@ -132,6 +136,29 @@ pub fn check(file: &[u8]) -> Verdict {
         Ok(_) => Verdict::Password,
         Err(refusal) => Verdict::Refused(refusal.clone()),
     }
+}
+
+/// The chain and the key that a file hands on.
+fn holds_its_chain(opened: &Opened) {
+    assert!(!opened.key().is_empty(), "no key");
+    assert!(!opened.chain().is_empty(), "no chain");
+    assert_eq!(opened.chain().len(), opened.places().len());
+    let mut places: Vec<usize> = opened.places().to_vec();
+    for left in opened.left_out() {
+        places.push(left.place());
+        if let LeftOut::Copy { place, of } = *left {
+            assert!(of < place, "{left:?}");
+            assert!(
+                !opened
+                    .left_out()
+                    .iter()
+                    .any(|other| matches!(*other, LeftOut::Copy { place, .. } if place == of)),
+                "{left:?} is a copy of a copy"
+            );
+        }
+    }
+    places.sort_unstable();
+    assert_eq!(places, (1..=places.len()).collect::<Vec<_>>(), "{opened:?}");
 }
 
 /// A file that opens with `password`, with a byte more or a byte less: refused. The file that opens
