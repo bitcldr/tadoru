@@ -19,7 +19,7 @@ tadoru/
 │   ├── blocklist/    # Compiles lists, entries and pattern rules into what a query is tested against. Pure. Fuzzable.
 │   ├── blocklist-sources/ # Fetches a source and keeps the sets current: HTTPS, files, the timer.
 │   ├── zone/         # Authoritative engine: compiles a master file, then answers from it. Pure. Fuzzable.
-│   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ, DNSSEC validation. Depends on cache, never the reverse.
+│   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ/DoH3, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry, serials, record times. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
@@ -52,7 +52,9 @@ Dependency rules that prevent cycles (from external review):
 - `resolver` holds the client side of the encrypted transports, and `server` the listener side.
   Neither depends on the other. `resolver` reads no file: the binary reads the trust store of the
   machine and hands the roots to `resolver::TlsClients`
-  (`08-encrypted-transports/04-encrypted-forwarders.md`).
+  (`08-encrypted-transports/04-encrypted-forwarders.md`). Both speak HTTP/3 with `h3` and QUIC
+  with quinn. `server` runs `h3` on `h3-quinn`, and `resolver` on a glue of its own,
+  `resolver/src/http3_quic.rs` (ADR-360).
 - `zone` takes master file text and answers from what it compiled. It never opens a file
   or a database. `config` reads the two files of a zone and compiles them while it checks a
   generation. The query path then holds zones that already parsed

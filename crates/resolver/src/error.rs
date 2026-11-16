@@ -158,12 +158,14 @@ pub enum UpstreamError {
     #[error("{address} answered over HTTPS with status {status} and no DNS message")]
     Http { address: SocketAddr, status: u16 },
 
-    /// A DoQ upstream broke the protocol on a stream: an end before a whole answer, an octet
-    /// after it, or an ID other than 0 (RFC 9250 section 4.3.3). The connection closed with
-    /// `DOQ_PROTOCOL_ERROR`.
-    #[error("{address} broke the DNS over QUIC protocol: {reason}")]
+    /// An upstream broke the protocol of its transport. Over DoQ: an end before a whole answer, an
+    /// octet after it, or an ID other than 0 (RFC 9250 section 4.3.3), and the connection closed
+    /// with `DOQ_PROTOCOL_ERROR`. Over HTTP/3: a header section over 16 KiB, a frame where none may
+    /// stand, or a stream past its bound of octets (`http3.rs`). `protocol` names the transport.
+    #[error("{address} broke {protocol}: {reason}")]
     Protocol {
         address: SocketAddr,
+        protocol: &'static str,
         reason: &'static str,
     },
 
@@ -337,8 +339,13 @@ impl UpstreamError {
                 address: *address,
                 status: *status,
             },
-            Self::Protocol { address, reason } => Self::Protocol {
+            Self::Protocol {
+                address,
+                protocol,
+                reason,
+            } => Self::Protocol {
                 address: *address,
+                protocol,
                 reason,
             },
             Self::DeadlineSpent { deadline } => Self::DeadlineSpent {

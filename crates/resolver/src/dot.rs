@@ -3195,7 +3195,7 @@ pub(crate) mod tests {
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
         let spent = |slot: usize| {
-            let mut counts = [0; 5];
+            let mut counts = [0; crate::allowance::TRANSPORTS];
             counts[slot] = 3;
             crate::client::Sends::within(Allowance::FULL.after(Used::from_counts(counts)))
         };
