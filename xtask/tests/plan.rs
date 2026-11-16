@@ -7,7 +7,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -113,12 +114,13 @@ fn repos() -> Repos {
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(dir.path().join("gh")).unwrap();
-    std::fs::write(bin.join("gh"), FAKE_GH).unwrap();
-    std::fs::set_permissions(
-        bin.join("gh"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    // Written under another name and closed before the rename, so no program starts a file that
+    // is still open for writing, which Linux refuses as busy.
+    let draft = bin.join("gh.new");
+    std::fs::write(&draft, FAKE_GH).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&draft, mode).unwrap();
+    std::fs::rename(&draft, bin.join("gh")).unwrap();
     Repos { dir, work }
 }
 
@@ -130,6 +132,14 @@ fn commit(work: &Path, message: &str) -> String {
 /// Runs the command in `dir` and returns whether it passed, and what it printed.
 fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool, String) {
     let root = dir.parent().unwrap();
+    let out = root.join("out/plan.json");
+    plan_in(dir, root, &out, [event, git_ref, sha, json])
+}
+
+/// Runs the command in `dir`, with the fakes of `root`, and writes the plan to `out`. The event
+/// is its name, GITHUB_REF, GITHUB_SHA and the JSON of the event file.
+fn plan_in(dir: &Path, root: &Path, out: &Path, event: [&str; 4]) -> (bool, String) {
+    let [event, git_ref, sha, json] = event;
     let path = root.join("event.json");
     let bin = root.join("bin");
     answer(
@@ -145,21 +155,23 @@ fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool,
     answer(root, TAGS, ".[]", "", false);
     let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     std::fs::write(&path, json).unwrap();
-    let done = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .args(["release", "plan"])
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GITHUB_EVENT_NAME", event)
-        .env("GITHUB_REF", git_ref)
-        .env("GITHUB_SHA", sha)
-        .env("GITHUB_REPOSITORY", "bitcldr/tadoru")
-        .env("GITHUB_EVENT_PATH", &path)
-        .env("GITHUB_RUN_NUMBER", "42")
-        .env("PATH", search)
-        .env("FAKE_GH", root.join("gh"))
-        .output()
-        .expect("xtask starts");
+    let done = output(
+        Command::new(HELPER)
+            .args(["release", "plan", "--out"])
+            .arg(out)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_REF", git_ref)
+            .env("GITHUB_SHA", sha)
+            .env("GITHUB_REPOSITORY", "bitcldr/tadoru")
+            .env("GITHUB_EVENT_PATH", &path)
+            .env("GITHUB_RUN_ID", "9000")
+            .env("GITHUB_RUN_NUMBER", "42")
+            .env("PATH", search)
+            .env("FAKE_GH", root.join("gh")),
+    );
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&done.stdout),
@@ -513,4 +525,20 @@ fn a_passing_run_after_a_failed_one_releases() {
     answer(root, &jobs, ".jobs[]", "", true);
     let (passed, text) = dispatch(&repos.work, &sha);
     assert!(passed, "{text}");
+}
+
+const HELPER: &str = env!("CARGO_BIN_EXE_xtask");
+
+/// Starts a program and waits for it. On Linux a program written a moment ago can be busy, while
+/// a fork of another test thread still holds it open for writing, so that start is tried again.
+fn output(command: &mut Command) -> Output {
+    for _ in 0..20 {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done.expect("the program starts"),
+        }
+    }
+    panic!("the program stays busy")
 }

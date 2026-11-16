@@ -136,6 +136,16 @@ pub fn declared_version(dir: &Path) -> Result<String, Error> {
         })
 }
 
+/// The top level of the work tree that holds `dir`, with every link resolved.
+pub fn top_level(dir: &Path) -> Result<std::path::PathBuf, Error> {
+    let found = run::output(dir, "git", &["rev-parse", "--show-toplevel"])?;
+    let top = found.trim_end();
+    std::fs::canonicalize(top).map_err(|source| Error::PlanFile {
+        path: top.into(),
+        source,
+    })
+}
+
 fn rev_parse(dir: &Path, name: &str) -> Result<String, Error> {
     let found = run::output(dir, "git", &["rev-parse", "--verify", name])?;
     Ok(found.trim_end().to_owned())

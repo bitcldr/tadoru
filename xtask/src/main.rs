@@ -5,9 +5,10 @@ mod checkout;
 mod error;
 mod event;
 mod gate;
+mod plan;
 mod run;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -16,6 +17,7 @@ use crate::error::Error;
 use tadoru_core::{Version, dev_version};
 
 use crate::event::{Env, Source, Trigger};
+use crate::plan::{Kind, Plan};
 
 #[derive(Parser)]
 #[command(
@@ -37,18 +39,24 @@ enum Command {
 
 #[derive(Subcommand)]
 enum Release {
-    /// Read the event of the run and decide which commit and version it releases. It reads
-    /// GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY and, for a
-    /// build of main, GITHUB_RUN_NUMBER, and refuses a run that may not release. Run it in a full
-    /// checkout of the source commit: git fetches main, and the tag of a tag run, from origin, and
-    /// `gh` reads the CI runs, releases and tags of the repository with GH_TOKEN.
-    Plan,
+    /// Read the event of the run and decide which commit and version it releases, and write
+    /// plan.json with the SHA-256 of this helper binary. It reads GITHUB_EVENT_NAME,
+    /// GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_RUN_ID and
+    /// GITHUB_RUN_NUMBER, for every trigger, and refuses a run that may not release. Run it in a
+    /// full checkout of the source commit: git fetches main, and the tag of a tag run, from
+    /// origin, and `gh` reads the CI runs, releases and tags of the repository with GH_TOKEN. It
+    /// prints `helper=<path>`, the binary whose digest the plan holds.
+    Plan {
+        /// Where plan.json goes, outside the checkout.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let done = match cli.command {
-        Command::Release(Release::Plan) => plan(),
+        Command::Release(Release::Plan { out }) => plan(&out),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -59,7 +67,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn plan() -> Result<(), Error> {
+fn plan(out: &Path) -> Result<(), Error> {
     let env = Env {
         event_name: variable("GITHUB_EVENT_NAME")?,
         git_ref: variable("GITHUB_REF")?,
@@ -69,6 +77,8 @@ fn plan() -> Result<(), Error> {
     let path = std::path::PathBuf::from(variable("GITHUB_EVENT_PATH")?);
     let json =
         std::fs::read_to_string(&path).map_err(|source| Error::EventFile { path, source })?;
+    let run_id = number("GITHUB_RUN_ID")?;
+    let run_number = number("GITHUB_RUN_NUMBER")?;
     let source = event::source(&env, &json)?;
     let dir = Path::new(".");
     checkout::confirm(dir, &source)?;
@@ -80,8 +90,7 @@ fn plan() -> Result<(), Error> {
     let version = match &source.trigger {
         Trigger::Tag(tag) => gate::tag_version(tag, &declared)?,
         Trigger::Main => {
-            let version =
-                Version::parse(&dev_version(&declared, &variable("GITHUB_RUN_NUMBER")?)?)?;
+            let version = Version::parse(&dev_version(&declared, &run_number.to_string())?)?;
             if let Some(newest) = gate::newest_dev(&releases) {
                 checkout::not_older(dir, &source.sha, newest, &format!("v{version}"))?;
             }
@@ -91,6 +100,24 @@ fn plan() -> Result<(), Error> {
     let tags: Vec<gate::Tag> =
         run::gh_api(&format!("repos/{repository}/tags?per_page=100"), ".[]")?;
     gate::order(&version, &tags)?;
+    let (helper, helper_sha256) = plan::helper()?;
+    let notes_from = gate::notes_base(&version, &releases).map(str::to_owned);
+    let planned = Plan {
+        sha: source.sha.clone(),
+        kind: match source.trigger {
+            Trigger::Main => Kind::Main,
+            Trigger::Tag(_) => Kind::Tag,
+        },
+        tag: format!("v{version}"),
+        version: version.to_string(),
+        cargo_version: declared,
+        image: source.image.clone(),
+        notes_from: notes_from.clone(),
+        run_id,
+        run_number,
+        helper_sha256,
+    };
+    planned.write(out, &checkout::top_level(dir)?)?;
     println!("sha={}", source.sha.as_str());
     println!("kind={}", source.trigger.kind());
     if let Trigger::Tag(tag) = &source.trigger {
@@ -98,10 +125,8 @@ fn plan() -> Result<(), Error> {
     }
     println!("image={}", source.image);
     println!("version={version}");
-    println!(
-        "notes_from={}",
-        gate::notes_base(&version, &releases).unwrap_or_default()
-    );
+    println!("notes_from={}", notes_from.unwrap_or_default());
+    println!("helper={}", helper.display());
     Ok(())
 }
 
@@ -135,6 +160,10 @@ fn check_ci(source: &Source, repository: &str) -> Result<(), Error> {
     Err(refused.unwrap_or(Error::NoCiRun {
         sha: sha.to_owned(),
     }))
+}
+
+fn number(name: &'static str) -> Result<u64, Error> {
+    plan::number(name, &variable(name)?)
 }
 
 fn variable(name: &'static str) -> Result<String, Error> {
