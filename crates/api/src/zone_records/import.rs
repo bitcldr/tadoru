@@ -25,6 +25,7 @@ use super::request::{caller_of, key_of, precondition_of, scope_of};
 use super::{
     ChangeResult, READS, RecordProblem, RecordRefusal, answer, read_on_a_place, settled, submitted,
 };
+use crate::guard::Charge;
 use crate::routes::now_seconds;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
@@ -125,8 +126,12 @@ pub async fn merge(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<MergeQuery>, QueryRejection>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> Response {
+    // Each task that holds the body, or the submission made of it, keeps its charge until it ends,
+    // also past the answer (review IR-K-001).
+    let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -141,15 +146,25 @@ pub async fn merge(
     };
     let replace = asked.replace.unwrap_or(false);
     let deadline = tokio::time::Instant::now() + WRITE_TIMEOUT;
+    #[cfg(test)]
+    let stall = super::Stall::of(super::Stage::Read);
     let read = {
         let (id, headers, caller) = (id.clone(), headers.clone(), caller.clone());
-        move || read(id, &headers, body, &caller, replace)
+        let keep = charge.clone();
+        move || {
+            let _keep = keep;
+            #[cfg(test)]
+            if let Some(stall) = stall {
+                stall.wait();
+            }
+            read(id, &headers, body, &caller, replace)
+        }
     };
     let unread = match read_on_a_place(&READS, deadline, &id, read).await {
         Ok(submission) => Arc::new(submission),
         Err(answer) => return answer,
     };
-    if let Some(answer) = settled(&state, &unread, deadline).await {
+    if let Some(answer) = settled(&state, &unread, charge.clone(), deadline).await {
         return answer::response_of(answer, &id);
     }
     // The file, against the apex of the zone that the snapshot holds now. A zone that it does not
@@ -167,16 +182,26 @@ pub async fn merge(
             #[cfg(test)]
             PARSES.with(|parses| parses.set(parses.get() + 1));
             let (sent, config, zone) = (Arc::clone(&unread), Arc::clone(&state.config), id.clone());
-            let parse = move || match RecordSubmission::clone(&sent).read_import(apex) {
-                Ok(read) => Ok(Parsed::Read(Box::new(read))),
-                // A refusal of the file depends on the apex now, so the row of the key answers
-                // first: a settled exact retry gets its stored answer, though the lookup before
-                // the parse did not run, as where every place among the lookups is taken
-                // (review ZI24-001). A ledger that does not answer says to send it again.
-                Err(refused) => match config.record_answer_now(&sent, now_seconds()) {
-                    Some(answer) => Ok(Parsed::Answered(answer)),
-                    None => Err(refusal_of(&zone, refused)),
-                },
+            let keep = charge.clone();
+            #[cfg(test)]
+            let stall = super::Stall::of(super::Stage::Parse);
+            let parse = move || {
+                let _keep = keep;
+                #[cfg(test)]
+                if let Some(stall) = stall {
+                    stall.wait();
+                }
+                match RecordSubmission::clone(&sent).read_import(apex) {
+                    Ok(read) => Ok(Parsed::Read(Box::new(read))),
+                    // A refusal of the file depends on the apex now, so the row of the key answers
+                    // first: a settled exact retry gets its stored answer, though the lookup before
+                    // the parse did not run, as where every place among the lookups is taken
+                    // (review ZI24-001). A ledger that does not answer says to send it again.
+                    Err(refused) => match config.record_answer_now(&sent, now_seconds()) {
+                        Some(answer) => Ok(Parsed::Answered(answer)),
+                        None => Err(refusal_of(&zone, refused)),
+                    },
+                }
             };
             match read_on_a_place(&READS, deadline, &id, parse).await {
                 Ok(Parsed::Read(read)) => Arc::from(read),
@@ -185,7 +210,7 @@ pub async fn merge(
             }
         }
     };
-    submitted(&state, &id, submission, deadline).await
+    submitted(&state, &id, submission, charge, deadline).await
 }
 
 /// What the read of the file against the apex gives: the submission with its file read, or the

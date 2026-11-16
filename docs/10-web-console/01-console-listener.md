@@ -568,7 +568,8 @@ and an unknown path keep their 405 and 404.
    after the role check. A part that cannot take its bytes within 5 seconds answers 503 `busy`.
    A body past the limit of the row answers 413. A body that is not whole 10 seconds after the
    head, the waits for room included, answers 408 and gives its bytes back. Otherwise the handler
-   gets the body whole, and the bytes come back when the handler has its answer.
+   gets the body whole, and the bytes come back when the handler has its answer and the last task
+   that holds the body ends (reviews IR-C-001 and IR-K-001).
 
 The plan took the declared length from the budget before the body. Review found that a head that
 sends nothing then held 16 KiB for 10 seconds, so 256 empty heads refused every login. Bytes that
@@ -591,15 +592,18 @@ What the budgets do not count, each with its bound:
   the requests: 256 connections, each with 32 streams of HTTP/2.
 - **A copy in the handler.** A handler that turns its body into text holds a second copy, as long
   as the body.
-- **A change that outlives its answer.** A change or a refusal that runs past its deadline
-  keeps its text in the write path after the answer gives the bytes back. `WRITING_AT_ONCE`
-  bounds those to 8 together, of at most 1 MiB each.
+- **A small write that outlives its answer.** The writes of a node secret, an account, a token
+  and a password, of 16 KiB at most each, give their bytes back when the handler answers, though
+  a task of the write can still hold a copy (task 26e of
+  `11-console-parity/02-allow-and-block-lists.md`). A change, a check or a refusal of the write
+  path keeps its body counted until its task ends, also after it answered `still-writing` or
+  `still-checking`, so a `busy` that follows a `still-writing` means that the write path is held.
 - **A read of the ledger that outlives its answer.** A read for a key that runs past the deadline
   answers `ledger-unread` and runs on, with no body text. The caps of a door and the threads of
   the blocking pool bound those reads.
-- **The time of the handler.** A body holds its bytes until the handler has its answer. A login
-  waits up to 5 seconds for the hashing permit, so a stranger's login holds its body for about
-  15 seconds.
+- **The time of the handler.** A body holds its bytes until the handler has its answer and the
+  last task that holds the body ends. A login waits up to 5 seconds for the hashing permit, so a
+  stranger's login holds its body for about 15 seconds.
 
 The semaphore of each budget serves the parts in turn, so a part waits behind the parts that
 came before it, whatever their size.

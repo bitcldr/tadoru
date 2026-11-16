@@ -1749,9 +1749,22 @@ AB-A-021).
       two. Its row of the guard takes no socket. Tests: the content of each list against a file of
       every kind of entry, with notes of two lines and an edit of the config root that waits, an
       empty list, the refusals of the query and of a caller, the socket, and the tag.
-- [ ] 26d. `api`: every settings write made from a body passes its charge into `Change.keep`, so a
-      write past its deadline keeps its bytes counted (review IR-K-001, decision 650). Tests: a write
-      held past its response deadline keeps its charge and gives it back when it ends. [about 120]
+- [x] 26d. `api`: every settings write made from a body passes its charge into `Change.keep`, so a
+      write past its deadline keeps its bytes counted (review IR-K-001, decision 650). As built:
+      `PATCH` and `PUT` of `/api/server`, `/api/node`, `/api/blocking` and `/api/clients` pass the
+      charge through `patch_file`, `replace_file` and `apply` into `Change.keep`. The four checks,
+      `POST /api/<file>/check`, keep it in the task of the check. `POST /api/zones` and
+      `PATCH /api/zones/{id}` keep it in the change and in the record of a refusal under a key, which
+      `routes::Refused::keep` carries. `POST /api/zones/{id}/records` and `.../records/import` keep it
+      in the read, the lookup of a repeat and the write of the change. A rollback, the deletion of a
+      zone and the freeze pass none, because their payload is made of the path. `apply_and_say`
+      lost the two arguments that each caller set to the same value. Tests: for each of those 18
+      requests, a write held behind the lock past its deadline answers `503`, keeps its bytes in the
+      protected budget, and gives them back when it ends. A test hook holds the reads and the repeat
+      lookups of the two record routes inside their tasks, and the charge stays until it lets go.
+- [ ] 26e. `api`: the small bodies of node secrets and of the account, token and password writes
+      keep their charge in the task that holds them (review of 26d, decision 655). Tests: of the
+      shape of 26d. [about 80]
 - [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
       random key for each run and the retries of ADR-150 point 9. The offline path stays.
       `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry

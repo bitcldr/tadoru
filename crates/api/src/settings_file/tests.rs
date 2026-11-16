@@ -60,7 +60,16 @@ async fn patch(
     body: Bytes,
 ) -> Response {
     let body = String::from_utf8(body.to_vec()).unwrap();
-    crate::routes::patch_file(&state, &headers, named(&name), &body, &caller(), Vec::new()).await
+    crate::routes::patch_file(
+        &state,
+        &headers,
+        named(&name),
+        &body,
+        &caller(),
+        Vec::new(),
+        None,
+    )
+    .await
 }
 
 async fn put(
@@ -69,7 +78,7 @@ async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    crate::routes::replace_file(&state, &headers, named(&name), &body, &caller()).await
+    crate::routes::replace_file(&state, &headers, named(&name), &body, &caller(), None).await
 }
 
 async fn check(
@@ -78,7 +87,7 @@ async fn check(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    crate::dry_run::check_file(&state, &headers, &caller(), named(&name), &body).await
+    crate::dry_run::check_file(&state, &headers, &caller(), named(&name), &body, None).await
 }
 
 struct Fixture {

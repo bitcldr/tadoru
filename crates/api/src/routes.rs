@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -25,7 +26,7 @@ use config::{Command, CommandError, Payload};
 use serde::Serialize;
 use tadoru_core::Role;
 
-use crate::guard::TheGuardAnswers;
+use crate::guard::{Charge, TheGuardAnswers};
 use crate::list_upload::read::ListFileIsBinary;
 use crate::list_upload::route::RefusalsAreEither;
 use crate::problem::Problem;
@@ -2501,6 +2502,7 @@ async fn patch_blocking(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/node`.
@@ -2514,6 +2516,7 @@ async fn patch_blocking(
     };
     // The payload comes from the body and the file alone, and reads no state. Whether the
     // generation holds the file is the applier's to decide, under its lock.
+    let keep = charge.map(|axum::Extension(charge)| charge);
     patch_file(
         &state,
         &headers,
@@ -2521,6 +2524,7 @@ async fn patch_blocking(
         &body,
         &caller,
         Vec::new(),
+        keep,
     )
     .await
 }
@@ -2560,6 +2564,7 @@ async fn replace_blocking(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/server`. Whether the generation holds the
@@ -2568,7 +2573,16 @@ async fn replace_blocking(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    replace_file(&state, &headers, SettingsFile::Blocking, &body, &caller).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    replace_file(
+        &state,
+        &headers,
+        SettingsFile::Blocking,
+        &body,
+        &caller,
+        keep,
+    )
+    .await
 }
 
 /// Who has an account, and what each of them is allowed to do.
@@ -3258,6 +3272,7 @@ async fn patch_server(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
@@ -3276,6 +3291,7 @@ async fn patch_server(
     // is when the old value is still readable. The counting happens after, so a row
     // written in between is in the number (`12-privacy-levels.md`).
     let turned_off = turning_off(&state, &body);
+    let keep = charge.map(|axum::Extension(charge)| charge);
     patch_file(
         &state,
         &headers,
@@ -3283,6 +3299,7 @@ async fn patch_server(
         &body,
         &caller,
         turned_off,
+        keep,
     )
     .await
 }
@@ -3420,6 +3437,7 @@ async fn patch_node(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
@@ -3434,6 +3452,7 @@ async fn patch_node(
         Ok(body) => body,
         Err(problem) => return problem.into_response(),
     };
+    let keep = charge.map(|axum::Extension(charge)| charge);
     patch_file(
         &state,
         &headers,
@@ -3441,6 +3460,7 @@ async fn patch_node(
         &body,
         &caller,
         Vec::new(),
+        keep,
     )
     .await
 }
@@ -3480,13 +3500,15 @@ async fn replace_server(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    replace_file(&state, &headers, SettingsFile::Server, &body, &caller).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    replace_file(&state, &headers, SettingsFile::Server, &body, &caller, keep).await
 }
 
 /// Replace `node.toml` with the text in the body.
@@ -3524,28 +3546,32 @@ async fn replace_node(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    replace_file(&state, &headers, SettingsFile::Node, &body, &caller).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    replace_file(&state, &headers, SettingsFile::Node, &body, &caller, keep).await
 }
 
 /// Replace `file` with the text of `body`: one `ReplaceFile`.
 ///
 /// The payload comes from the body alone, as for [`patch_file`]. The applier adds a
-/// `blocking.toml` or a `clients.toml` that the generation does not hold, under its lock.
+/// `blocking.toml` or a `clients.toml` that the generation does not hold, under its lock. The
+/// write keeps `keep`, the charge of the body, as [`patch_file`] does.
 pub(crate) async fn replace_file(
     state: &ApiState,
     headers: &HeaderMap,
     file: SettingsFile,
     body: &[u8],
     caller: &auth::Caller,
+    keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     match replace_payload(file, body) {
-        Ok(payload) => apply(state, headers, payload, caller).await,
+        Ok(payload) => apply(state, headers, payload, caller, keep).await,
         Err(problem) => problem.into_response(),
     }
 }
@@ -4581,6 +4607,7 @@ async fn patch_clients(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/blocking`.
@@ -4594,6 +4621,7 @@ async fn patch_clients(
     };
     // The payload comes from the body and the file alone. The applier checks the two files
     // together under its lock, so a change of `blocking.toml` that races this one sees its result.
+    let keep = charge.map(|axum::Extension(charge)| charge);
     patch_file(
         &state,
         &headers,
@@ -4601,6 +4629,7 @@ async fn patch_clients(
         &body,
         &caller,
         Vec::new(),
+        keep,
     )
     .await
 }
@@ -4640,6 +4669,7 @@ async fn replace_clients(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The credential first, then the body, as for `/api/blocking`. The applier checks the file
@@ -4649,7 +4679,16 @@ async fn replace_clients(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    replace_file(&state, &headers, SettingsFile::Clients, &body, &caller).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    replace_file(
+        &state,
+        &headers,
+        SettingsFile::Clients,
+        &body,
+        &caller,
+        keep,
+    )
+    .await
 }
 
 /// What a range query asks for.
@@ -6933,13 +6972,9 @@ async fn rollback(
     // them. Two earlier attempts at guarding it, one comparing the revisions outside
     // the write lock, are both gone.
 
-    apply(
-        &state,
-        &headers,
-        Payload::Rollback { to: revision },
-        &caller,
-    )
-    .await
+    // The payload is the number in the path, so nothing of the body reaches the write.
+    let payload = Payload::Rollback { to: revision };
+    apply(&state, &headers, payload, &caller, None).await
 }
 
 /// What a change answers with.
@@ -7070,6 +7105,9 @@ impl utoipa::ToSchema for ServerPatch {
 ///
 /// The payload comes from the body and the file alone. Whether the generation holds the file is the
 /// applier's to decide, under its lock, so two writers that race see one outcome.
+///
+/// `keep` is the charge of the body. The payload is a copy of the body, so the write keeps the
+/// charge until it ends, also past a `503 still-writing` (review IR-K-001).
 pub(crate) async fn patch_file(
     state: &ApiState,
     headers: &HeaderMap,
@@ -7077,20 +7115,10 @@ pub(crate) async fn patch_file(
     body: &str,
     caller: &auth::Caller,
     turned_off: Vec<state::telemetry::Column>,
+    keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     match settings_payload(headers, file.path(), body) {
-        Ok(payload) => {
-            apply_and_say(
-                state,
-                headers,
-                payload,
-                None,
-                caller,
-                turned_off,
-                no_refinement,
-            )
-            .await
-        }
+        Ok(payload) => apply_and_say(state, headers, payload, caller, turned_off, keep).await,
         Err(problem) => problem.into_response(),
     }
 }
@@ -7344,23 +7372,16 @@ fn json_as_value(value: &serde_json::Value) -> Option<toml_edit::Value> {
     }
 }
 
-/// Submit one payload as a command, and answer the way HTTP spells the outcome.
+/// Submit one payload as a command, and answer the way HTTP spells the outcome. The write keeps
+/// `keep`, the charge of the body that the payload copies, until it ends.
 pub(crate) async fn apply(
     state: &ApiState,
     headers: &HeaderMap,
     payload: Payload,
     caller: &auth::Caller,
+    keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
-    apply_and_say(
-        state,
-        headers,
-        payload,
-        None,
-        caller,
-        Vec::new(),
-        no_refinement,
-    )
-    .await
+    apply_and_say(state, headers, payload, caller, Vec::new(), keep).await
 }
 
 /// How a route answers a refusal of the applier in its own words, where the shared answer is not
@@ -7451,6 +7472,8 @@ pub(crate) async fn refuse_keyed(
     base: u64,
     deadline: tokio::time::Instant,
 ) -> Step {
+    // The callers of this pass an identity of the path or of a digest, which holds nothing of the
+    // body. A route whose identity copies its body calls `refuse_keyed_as` with its charge.
     let refusal = Refused {
         identity,
         summary: None,
@@ -7458,6 +7481,7 @@ pub(crate) async fn refuse_keyed(
         problem,
         base,
         deadline,
+        keep: None,
     };
     refuse_keyed_as(state, headers, refusal).await
 }
@@ -7475,6 +7499,9 @@ pub(crate) struct Refused<'a> {
     pub(crate) base: u64,
     /// When the record has to have settled.
     pub(crate) deadline: tokio::time::Instant,
+    /// What the blocking task of the record holds until it ends, as [`Change::keep`]: the charge of
+    /// the body where the identity is made of it.
+    pub(crate) keep: Option<Arc<Charge>>,
 }
 
 /// [`refuse_keyed`], with `summary` as the words of the audit row of a recorded refusal, for a
@@ -7491,6 +7518,7 @@ pub(crate) async fn refuse_keyed_as(
         problem,
         base,
         deadline,
+        keep,
     } = refusal;
     let against = match crate::entity_tag::against(headers) {
         Ok(revision) => revision,
@@ -7519,6 +7547,7 @@ pub(crate) async fn refuse_keyed_as(
     let named = keyed.as_ref().map(|command| command.id.to_string());
     let recording = tokio::task::spawn_blocking(move || {
         let _place = place;
+        let _keep = keep;
         config.refuse_on(
             keyed.as_ref(),
             summary.as_deref(),
@@ -7581,20 +7610,19 @@ async fn apply_and_say(
     state: &ApiState,
     headers: &HeaderMap,
     payload: Payload,
-    identity: Option<&Payload>,
     caller: &auth::Caller,
     turned_off: Vec<state::telemetry::Column>,
-    refine: Refinement,
+    keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     let change = Change {
         payload,
-        identity,
+        identity: None,
         caller,
         turned_off,
-        refine,
+        refine: no_refinement,
         base: None,
         deadline: None,
-        keep: None,
+        keep,
     };
     match change_on(state, headers, change).await {
         Step::Answer(answer) => answer,
@@ -7619,9 +7647,12 @@ pub(crate) struct Change<'a> {
     /// change still answers inside `REQUEST_TIMEOUT`. `None` is `WRITE_TIMEOUT` from now. Found
     /// by review.
     pub(crate) deadline: Option<tokio::time::Instant>,
-    /// What the blocking task of the change holds until it ends: the place and the bytes of a
-    /// large body whose text the payload carries ([`crate::guard::Charge`]).
-    pub(crate) keep: Option<std::sync::Arc<crate::guard::Charge>>,
+    /// What the blocking task of the change holds until it ends: the charge of the body whose text
+    /// the payload carries, its bytes and, for a large body, its place ([`crate::guard::Charge`]).
+    /// `None` only where nothing of the body reaches the payload, such as a payload of the path.
+    /// Review found every settings write passing `None`, so a write held past its answer kept a
+    /// copy of its body that the budget called free (review IR-K-001).
+    pub(crate) keep: Option<Arc<Charge>>,
 }
 
 /// What a route does next with a change.
@@ -8242,6 +8273,11 @@ mod patch_clients_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/put_clients_tests.rs"]
 mod put_clients_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/write_charge_tests.rs"]
+mod write_charge_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

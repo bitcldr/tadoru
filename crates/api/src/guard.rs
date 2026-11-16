@@ -783,8 +783,9 @@ const LARGE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// (`10-web-console/01-console-listener.md`, "The guards of every door").
 ///
 /// A request takes the bytes of each part of its body from one of them as the part arrives, and
-/// gives them back when the handler has its answer. So the bodies that the API reads, and hands to
-/// its handlers, never pass 32 MiB, and a stranger who fills the open budget leaves the protected
+/// gives them back when the handler has its answer and the last task that holds the body, or a
+/// copy of it, ends ([`Charge`]). So the bodies that the API reads, and hands to its handlers and
+/// their tasks, never pass 32 MiB, and a stranger who fills the open budget leaves the protected
 /// one whole. A head that sends no body takes nothing.
 ///
 /// A large body, which its row lets take more than half of its budget, first takes the one place
@@ -901,9 +902,9 @@ impl Charge {
 /// or the request answers 503 where the budget stays full for 5 seconds. A declared length is
 /// taken whole at the first part, so a body of 9 MiB holds 9 MiB, not the 16 MiB that doubling
 /// its buffer would reach. Past the limit of the row it answers 413, and a body that is not whole
-/// 10 seconds after the head answers 408. The handler gets the body whole, and the bytes go back
-/// when the handler has its answer. A large body takes its place first, and its bytes go back
-/// with its [`Charge`].
+/// 10 seconds after the head answers 408. The handler gets the body whole, with its [`Charge`],
+/// and the bytes go back when the handler has its answer and the last task that holds a clone of
+/// the charge ends. A large body takes its place first, and the place goes back with its bytes.
 ///
 /// The parts are copied into one buffer, rather than kept as they came, because a part is a
 /// handle of 32 bytes however short it is. A body of 16,384 one-byte parts kept that way held 512
