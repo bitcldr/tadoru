@@ -2470,8 +2470,32 @@ pub enum ArchiveCommand {
     },
 }
 
+/// The version that a backup and a restore name: the one of `Cargo.toml`, never the release name of
+/// `crate::RELEASE_VERSION`, so a build of main and the release of its version read each other's
+/// archives.
+///
+/// The field is private, and [`ArchiveVersion::DECLARED`] is the one value, so the caller of
+/// [`archive`] cannot hand it the release name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveVersion(&'static str);
+
+impl ArchiveVersion {
+    /// The version of `Cargo.toml`.
+    pub const DECLARED: Self = Self(env!("CARGO_PKG_VERSION"));
+
+    /// The version as text.
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
 /// Run a backup or a restore.
-pub fn archive(command: ArchiveCommand, roots: &Roots, version: &str) -> std::process::ExitCode {
+pub fn archive(
+    command: ArchiveCommand,
+    roots: &Roots,
+    version: ArchiveVersion,
+) -> std::process::ExitCode {
+    let version = version.as_str();
     let outcome = match command {
         ArchiveCommand::Backup {
             output,
@@ -4611,7 +4635,7 @@ fn rotate_account_key(roots: &Roots) -> Result<(), String> {
         ));
     };
     let trust = crate::trust_store::TrustStore::load();
-    let client = acme::client::Client::new(trust.roots(), env!("CARGO_PKG_VERSION"));
+    let client = acme::client::Client::new(trust.roots(), crate::RELEASE_VERSION);
     let store = acme::store::Store::new(&roots.state.path);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -6242,7 +6266,7 @@ fn pass_over_offline(
         .enable_all()
         .build()
         .map_err(|error| format!("this needs a runtime to fetch a list: {error}"))?;
-    let fetcher = match blocklist_sources::Fetcher::new(env!("CARGO_PKG_VERSION")) {
+    let fetcher = match blocklist_sources::Fetcher::new(crate::RELEASE_VERSION) {
         Ok(fetcher) => Some(fetcher),
         Err(why) => {
             eprintln!(

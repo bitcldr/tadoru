@@ -61,7 +61,7 @@ impl Renewal {
         let reporter = Arc::clone(listeners);
         let live_changes = live.changed();
         let task = acme::task::Task {
-            client: acme::client::Client::new(roots, env!("CARGO_PKG_VERSION")),
+            client: acme::client::Client::new(roots, crate::RELEASE_VERSION),
             store: self.store.clone(),
             sinks: listeners.acme_sinks((
                 place(Arc::clone(&live)),

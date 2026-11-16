@@ -233,7 +233,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       request runs all hosted, a push runs all self-hosted, and a skipped job fails `ci passed`. [about 150]
 - [x] 4. `tadoru-core`: `dev_version` and `effective_version`. Tests: the version table, the refusals, the
       bounds, and both orders of the Spec. [about 330]
-- [ ] 5. `tadoru`: `TADORU_RELEASE_VERSION` in `build.rs` and its uses. Tests: `--version`, `GET /api/info` and
+- [x] 5. `tadoru`: `TADORU_RELEASE_VERSION` in `build.rs` and its uses. Tests: `--version`, `GET /api/info` and
       the startup log show the release version. The archive keeps the Cargo version. [about 110]
 - [ ] 6. `xtask`: the crate, `error.rs`, `release plan` with G1, G4, G6. Tests: each trigger, a run on another
       branch, an owner with capitals. [about 350]

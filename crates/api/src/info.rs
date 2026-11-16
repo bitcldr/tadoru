@@ -39,7 +39,7 @@ impl Started {
 /// What the binary knows about itself, handed to the API once at the start.
 #[derive(Debug, Clone)]
 pub struct Process {
-    /// The version of the binary.
+    /// The version that the binary names: of a release, or of a build of main with its run.
     pub version: &'static str,
     /// The commit of the build, where the build knew it.
     pub build: Option<&'static str>,
@@ -78,7 +78,8 @@ impl Process {
 /// What runs: the version of the binary and of the API, the build, and since when.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Info {
-    /// The version of the binary.
+    /// The version of the binary. A release names its version, such as `0.1.0`, and a build of
+    /// main names the version and the number of its run, such as `0.1.0-dev.42`.
     pub version: String,
     /// The commit of the build, absent where the build did not know it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,7 +110,7 @@ pub struct Info {
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]})),
+        (status = 200, body = Info, description = "What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),

@@ -733,7 +733,7 @@ async fn the_request_tells_its_agent_and_nothing_more() {
     let mut want = vec![
         String::from("accept: application/vnd.github+json"),
         format!("host: {NAME}:{}", fake.port()),
-        format!("user-agent: tadoru/{}", env!("CARGO_PKG_VERSION")),
+        format!("user-agent: tadoru/{}", crate::RELEASE_VERSION).to_ascii_lowercase(),
         String::from("x-github-api-version: 2022-11-28"),
     ];
     want.sort();
