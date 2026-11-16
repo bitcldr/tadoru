@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import {
+  afterUse,
   chosenTransport,
   draftInput,
   holdsEntries,
@@ -12,6 +13,8 @@ import {
   offersPicker,
   outcomeOfUse,
   pickChanges,
+  pickerFocus,
+  pickerFooter,
   pickerView,
   profileFacts,
   resolutionInput,
@@ -429,6 +432,37 @@ test("the view of the entry form of a forward follows pick, back, use and close"
   assert.equal(pickerView("form", "close"), "drawer")
   assert.equal(pickerView("picker", "pick"), "picker")
   assert.equal(pickerView("form", "back"), "form")
+})
+
+// pickerFocus, pickerFooter and afterUse: the picker as the second view of the entry form (task 3b).
+
+test("the picker takes the focus as it shows only as a second view: the search, or the drawer", () => {
+  // The first view gets its focus from the open of the drawer.
+  assert.equal(pickerFocus(false, false, true), null)
+  assert.equal(pickerFocus(false, true, true), null)
+  assert.equal(pickerFocus(true, false, true), "search")
+  // On a phone the drawer takes it, so the keyboard does not cover the list.
+  assert.equal(pickerFocus(true, true, true), "drawer")
+  // A failed read and an empty catalog show no search.
+  assert.equal(pickerFocus(true, false, false), "drawer")
+})
+
+test("the footer of the picker says Cancel as a first view, and Back with the edit of the form as a second", () => {
+  assert.deepEqual(pickerFooter(undefined), { word: "cancel", edited: false, onBack: undefined })
+  const onBack = () => undefined
+  assert.deepEqual(pickerFooter({ onBack, edited: true }), { word: "back", edited: true, onBack })
+  assert.deepEqual(pickerFooter({ onBack, edited: false }), { word: "back", edited: false, onBack })
+})
+
+test("Use this forwarder sets each input that the pick changes, and keeps the others", () => {
+  const inputs = { suffix: "house.lan.", to: "192.168.1.1:53", dnssec: "validate", rebind_protection: true }
+  assert.deepEqual(afterUse(inputs, [{ key: "to", input: "tls://dns.quad9.net (9.9.9.9)" }]), {
+    ...inputs,
+    to: "tls://dns.quad9.net (9.9.9.9)",
+  })
+  assert.deepEqual(afterUse(inputs, []), inputs)
+  // The inputs of the form stay as they were: the form keeps them for Cancel.
+  assert.equal(inputs.to, "192.168.1.1:53")
 })
 
 // chosenTransport and outcomeOfUse: the click on "Use this forwarder" (task 2a).

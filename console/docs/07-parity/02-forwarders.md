@@ -102,8 +102,9 @@ landing of this file:
 Task 2b added a seventh row: "The catalog writes plain entries as the server shows them (11.05)".
 The catalog writes a plain entry with no port, such as `9.9.9.9`, and the field shows a saved one
 with its port, `9.9.9.9:53`. So until that row lands, "Add to the forwarders" adds the addresses of
-a plain service in use again, and the manual says so. The task that removes the row drops that
-sentence of the manual and the test of `nextList` that records it.
+a plain service in use again, and the manual says so. Task 3b says the same of "Servers" of a
+forward, in "Lists of entries". The task that removes the row drops both sentences of the manual
+and the test of `nextList` that records it.
 
 The task that uses each server change removes its row.
 
@@ -254,17 +255,26 @@ the part of the picked service scroll together.
   forwarder", a link button under "Servers". `offersPicker` with the target `forward` says whether
   it shows.
 - A form does not open another form (ADR-050). So the picker takes the place of the entry form in
-  the same drawer, as the review takes the place of a form (ADR-049, point 5). The title of the
-  drawer stays.
+  the same drawer, as the review takes the place of a form (ADR-049, point 5). The title and the
+  line of the drawer stay those of the entry form. So the picker gives its own line at its top,
+  above "Find a service", as ADR-070.1 asks of a picker: `settings.catalog.aboutForward`. It also
+  shows where the catalog did not load or is empty.
 - The switch happens inside `EntryForm`. It keeps `opened` and `inputs` in its state as today, and
   gains the state of the view, `form` or `picker`. In the view `picker`, it renders
   `ForwarderPicker` in place of the `<form>` element, not inside it. So the inputs stay, and Enter
   in "Find a service" does not send the entry form.
-- In the view `picker`, the footer gives "Back" and "Use this forwarder". The footer still tells
-  the drawer `edited = entryEdited(table, opened, inputs)`, as the entry form does.
+- In the view `picker`, the footer gives "Back" and "Use this forwarder". "Back" is the button of
+  the drawer, `FormDrawerCancel` with `word="back"`, so its words are `feedback.back`, as in a
+  review. The footer still tells the drawer `edited = entryEdited(table, opened, inputs)`, as the
+  entry form does.
 - "Back" goes to the entry form with each input as the user left it. "Use this forwarder" puts the
   entries in "Servers" by the rules of the field, and goes back to the entry form. The forward goes
   into the list only with "Done", as today.
+- The focus. The button that opens the picker goes with the entry form, so the picker takes the
+  focus as it shows: "Find a service" on a wide screen, and the drawer on a phone, as an open of
+  the drawer does, and where no search shows. After "Back", "Use this forwarder" or a close in the picker, the focus goes to
+  "Pick a public forwarder" (ADR-070.3). Each show of the picker starts with no search and no
+  pick.
 - In the view `picker`, Escape, a click outside, the close button and a swipe act as "Back". They
   hold the drawer open, and go back to the entry form with its inputs. In the entry form, the next
   close follows ADR-049, point 4: it arms Cancel where the entry is edited, and closes where it is
@@ -277,7 +287,12 @@ the part of the picked service scroll together.
   does not change.
 - `pickerView(view, event)` of `catalog.ts` holds the rule of the view. The events are `pick`,
   `back`, `use` and `close`. A `close` in the view `picker` gives `form`. A `close` in the view
-  `form` gives `drawer`, which means that the drawer applies ADR-049, point 4.
+  `form` gives `drawer`, which means that the drawer applies ADR-049, point 4. The entry form sends
+  only `pick`, `back` and `use`: the drawer runs `onBack` for each close in the picker, and handles
+  each close in the form itself.
+- `pickerFocus` says where the focus goes as the picker shows, `pickerFooter` gives the word,
+  `edited` and `onBack` of its footer, and `afterUse` gives the inputs of the entry form after "Use
+  this forwarder".
 - The words name "Servers", not "Forwarders": "These entries go into Servers:", "What to do with
   the servers there now", "Replace the servers" and "Add to the servers". There is no line of
   `recurse`, because a forward by name works in both modes.
@@ -346,7 +361,9 @@ not know gives the line "Needs {{value}}.". The profile still shows by the mark 
   - `pickChanges`: the inputs that a pick sets, with "Resolution mode". `setsForward` says whether
     the line of `recurse` shows, and `resolutionInput` gives the input of "Resolution mode" that
     `form.tsx` passes to the setting "Forwarders".
-  - `pickerView`: the view of the entry form, `form` or `picker`, and its close.
+  - `pickerView`: the view of the entry form, `form` or `picker`, and its close. `pickerFocus`,
+    `pickerFooter` and `afterUse`: the focus, the footer and the inputs of the picker as the
+    second view.
 - `features/settings/forwarder-picker.tsx`: the picker, for the field and for the entry form.
 - `features/settings/field.tsx`: the button of the field, and the input of "Resolution mode" that
   it passes to `pickChanges`.
@@ -378,6 +395,7 @@ the table holds the text of the tasks that landed. Each of tasks 2b, 4 and 5 add
 | `settings.catalog.openForward`            | Pick a public forwarder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `settings.catalog.title`                  | Add a public forwarder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `settings.catalog.about`                  | Public DNS services that this release of Tadoru knows. Pick a service and a transport. Nothing is saved until Review and save.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `settings.catalog.aboutForward`           | Public DNS services that this release of Tadoru knows. Pick a service and a transport. The entries go into Servers, and the forward goes into the list with Done.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `settings.catalog.find`                   | Find a service                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `settings.catalog.findPlaceholder`        | A service or its operator                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `settings.catalog.services`               | Services                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -434,7 +452,6 @@ the table holds the text of the tasks that landed. Each of tasks 2b, 4 and 5 add
 | `settings.catalog.recurse`                | Resolution mode is recurse, and the server refuses forwarders in that mode. This pick also sets it to forward.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `settings.catalog.pickService`            | Pick a service.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `settings.catalog.use`                    | Use this forwarder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `settings.catalog.back`                   | Back                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `settingsFields.server.forwarders.help`   | The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. "Add a public forwarder" fills the list from the services that Tadoru knows. Empty by default, and then every name that no zone and no entry of "Forwarding by name" holds gets NXDOMAIN, the answer that the name does not exist. |
 | `settingsTableMembers.forward.to.help`    | One server on each line, such as 192.168.1.1 or 192.168.1.1:5353. A tls://, https:// or quic:// server works too. Up to 8 addresses.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
@@ -485,10 +502,12 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
       of a view with `backLoses` has its own words (ADR-054), which the view gives. No page uses
       them yet. Tests: `closeStep` and `cancelStep` with and without `onBack`, and with
       `backLoses`, in `tests/lib/form-close.test.ts`.
-- [ ] 3b. The picker of a forward by name: the button in the entry form of
+- [x] 3b. The picker of a forward by name: the button in the entry form of
       `features/settings/table-field.tsx`, the view `picker` in place of the `<form>` element,
       "Back", and the close that acts as "Back". Update the part "Lists of entries" of
-      `manual/settings.md`. About 250 lines. Tests: the cases of `pickerView` in `catalog.test.ts`.
+      `manual/settings.md`. About 250 lines. Tests: the cases of `pickerView`, `pickerFocus`,
+      `pickerFooter` and `afterUse` in `catalog.test.ts`, and the row of
+      `settings.catalog.aboutForward` in `words.test.ts`.
 - [ ] 4. The help of "Forwarders" and "Servers" with `tcp://` and `h3://`, as "The help of the two
       fields" gives it. It waits for 11.05 tasks 14, 16 and 17 alone, not for the catalog. Update
       `manual/settings.md`. Remove the row "The forms `tcp://` and `h3://`" from
@@ -528,6 +547,11 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
     not saved. The picker of a forward never sets "Resolution mode".
   - `pickerView`: `pick` from the form, `back` and `use` from the picker, `close` in the view
     `picker`, which gives `form`, and `close` in the view `form`, which gives `drawer`.
+  - `pickerFocus`: no move in a first view; the search on a wide screen, and the drawer on a phone
+    or with no search, in a second view.
+  - `pickerFooter`: Cancel with no edit in a first view, and "Back" with the edit of the entry form
+    and its `onBack` in a second view.
+  - `afterUse`: the inputs that the pick changes, the others kept, and no change of the old inputs.
 - `tests/lib/form-close.test.ts`: a close by the user with `onBack` gives `back` and holds the
   drawer, with and without an edit. Without `onBack`, each step stays as today. The back gesture
   closes in both cases.

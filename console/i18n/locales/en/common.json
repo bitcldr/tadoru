@@ -367,6 +367,7 @@
       "openForward": "Pick a public forwarder",
       "title": "Add a public forwarder",
       "about": "Public DNS services that this release of Tadoru knows. Pick a service and a transport. Nothing is saved until Review and save.",
+      "aboutForward": "Public DNS services that this release of Tadoru knows. Pick a service and a transport. The entries go into Servers, and the forward goes into the list with Done.",
       "find": "Find a service",
       "findPlaceholder": "A service or its operator",
       "services": "Services",
@@ -450,8 +451,7 @@
       "addHelp": "The server refuses a list that mixes plain and encrypted entries, or that holds more than 8 addresses.",
       "recurse": "Resolution mode is recurse, and the server refuses forwarders in that mode. This pick also sets it to forward.",
       "pickService": "Pick a service.",
-      "use": "Use this forwarder",
-      "back": "Back"
+      "use": "Use this forwarder"
     }
   },
   "settingsSections": {
