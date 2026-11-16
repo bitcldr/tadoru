@@ -128,7 +128,7 @@ impl Doq {
         };
         let Ok(length) = u16::try_from(query.len()) else {
             return Err(UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         };
@@ -143,7 +143,7 @@ impl Doq {
         let mut first = sends
             .take(UpstreamProtocol::Quic, BoundStep::Initial)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 replied: false,
                 ceiling,
             })?;
@@ -174,7 +174,7 @@ impl Doq {
                     Err(Refusal::Broken(reason)) => {
                         self.pool.lost(&key, pooled.generation);
                         return Err(UpstreamError::Protocol {
-                            address: target,
+                            address: tadoru_core::Destination::Address(target),
                             protocol: "DNS over QUIC",
                             reason,
                         });
@@ -185,7 +185,9 @@ impl Doq {
                             moved = true;
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
@@ -199,14 +201,18 @@ impl Doq {
                             }
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                 }
             }
         };
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+            .unwrap_or(Err(UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(target),
+            }));
         first.done();
         if let Some(again) = again {
             again.done();

@@ -885,7 +885,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       623):
   - [x] 10a. The steps of a path, the EDNS marks, the case marks and the labels of the health take
         the peer, with every caller and every test of `Step.server`, those of `pipeline` included.
-  - [ ] 10b. The 19 variants of `UpstreamError` with an address hold the peer, with the same
+  - [x] 10b. The 19 variants of `UpstreamError` with an address hold the peer, with the same
         text, and `UpstreamError::Unrouted` joins them. Each caller passes the address of today.
   - [ ] 10c. `UpstreamAddress`, the key of a pool and the keys of one resolution hold the peer.
         `UpstreamError::Unrouted` fails a name before anything is taken.

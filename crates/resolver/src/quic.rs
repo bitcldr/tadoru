@@ -213,7 +213,12 @@ impl Endpoints {
             .map_err(|error| socket_error(target, error))?;
         let connecting = endpoint
             .connect_with(client.clone(), target, &name.to_str())
-            .map_err(|error| UpstreamError::handshake(target, std::io::Error::other(error)))?;
+            .map_err(|error| {
+                UpstreamError::handshake(
+                    tadoru_core::Destination::Address(target),
+                    std::io::Error::other(error),
+                )
+            })?;
         let connection = connecting
             .await
             .map_err(|error| connect_error(target, error))?;
@@ -311,7 +316,9 @@ impl Endpoints {
             return Ok(endpoint.clone());
         }
         if !fits(&made, &rules) {
-            return Err(UpstreamError::ConnectionLost { address: target });
+            return Err(UpstreamError::ConnectionLost {
+                address: tadoru_core::Destination::Address(target),
+            });
         }
         if let Some(old) = slot.take() {
             retire(old);
@@ -360,16 +367,21 @@ fn connect_error(address: SocketAddr, error: ConnectionError) -> UpstreamError {
         if refused {
             let reason = rustls::OtherError(Arc::new(error.clone()));
             return UpstreamError::certificate_alert(
-                address,
+                tadoru_core::Destination::Address(address),
                 u8::try_from(code & 0xff).unwrap_or_default(),
                 rustls::Error::InvalidCertificate(rustls::CertificateError::Other(reason)),
             );
         }
     }
     if matches!(error, ConnectionError::TimedOut) {
-        return UpstreamError::TimedOut { address };
+        return UpstreamError::TimedOut {
+            address: tadoru_core::Destination::Address(address),
+        };
     }
-    UpstreamError::handshake(address, std::io::Error::other(error))
+    UpstreamError::handshake(
+        tadoru_core::Destination::Address(address),
+        std::io::Error::other(error),
+    )
 }
 
 #[cfg(test)]

@@ -109,7 +109,7 @@ impl Http3 {
         };
         if query.len() > MOST_BODY {
             return Err(UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         }
@@ -120,7 +120,7 @@ impl Http3 {
         let mut first = sends
             .take(UpstreamProtocol::Http3, BoundStep::Initial)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 replied: false,
                 ceiling,
             })?;
@@ -156,7 +156,9 @@ impl Http3 {
                             moved = true;
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
@@ -167,14 +169,18 @@ impl Http3 {
                             }
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                 }
             }
         };
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+            .unwrap_or(Err(UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(target),
+            }));
         first.done();
         if let Some(again) = again {
             again.done();
@@ -206,7 +212,7 @@ impl Http3 {
             connection.close(quinn::VarInt::from_u32(0), b"");
             let why = "the server did not choose HTTP/3 (h3) in the TLS handshake";
             return Err(UpstreamError::Handshake {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 category: String::from(why),
                 source: crate::error::Withheld(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -224,7 +230,12 @@ impl Http3 {
         let (mut driver, sender) = http3_quic::builder()
             .build::<_, _, Bytes>(http3_quic::Connection::new(connection.clone()))
             .await
-            .map_err(|error| UpstreamError::handshake(target, std::io::Error::other(error)))?;
+            .map_err(|error| {
+                UpstreamError::handshake(
+                    tadoru_core::Destination::Address(target),
+                    std::io::Error::other(error),
+                )
+            })?;
         let (driven, state) = watch::channel(Driven::Open);
         // The driver reads the control stream and the QPACK streams. It ends once the connection
         // closes: the server closed it, it broke, or the last handle of the connection dropped,
@@ -411,7 +422,7 @@ impl H3Connection {
                 .take(&chunk.copy_to_bytes(chunk.remaining()))
                 .map_err(|TooLong| {
                     Refusal::Failed(UpstreamError::Unparsable {
-                        address: target,
+                        address: tadoru_core::Destination::Address(target),
                         source: ProtoError::MessageTooLong { len: MOST_BODY + 1 },
                     })
                 })?;
@@ -435,7 +446,7 @@ impl H3Connection {
     fn refused(&self, error: StreamError, served: bool, target: SocketAddr) -> Refusal {
         let broke = |reason| {
             Refusal::Failed(UpstreamError::Protocol {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 protocol: PROTOCOL,
                 reason,
             })
@@ -453,12 +464,12 @@ impl H3Connection {
             )) => broke("a stream past its bound of octets"),
             // `h3` refuses a request after a GOAWAY before it opens anything.
             StreamError::RemoteClosing => Refusal::Closed,
-            StreamError::RemoteTerminate { .. } => {
-                Refusal::Failed(UpstreamError::ConnectionLost { address: target })
-            }
-            _ if self.going_away() => {
-                Refusal::Failed(UpstreamError::ConnectionLost { address: target })
-            }
+            StreamError::RemoteTerminate { .. } => Refusal::Failed(UpstreamError::ConnectionLost {
+                address: tadoru_core::Destination::Address(target),
+            }),
+            _ if self.going_away() => Refusal::Failed(UpstreamError::ConnectionLost {
+                address: tadoru_core::Destination::Address(target),
+            }),
             _ => Refusal::Lost { served },
         }
     }

@@ -1164,7 +1164,11 @@ pub(crate) mod tests {
             replied,
             lost_large: false,
         };
-        let timed_out = || Err(UpstreamError::TimedOut { address });
+        let timed_out = || {
+            Err(UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(address),
+            })
+        };
         let silence = Some(Heard::Silence(None));
 
         assert_eq!(heard_from(&exchange(timed_out(), false), true), silence);
@@ -1193,7 +1197,7 @@ pub(crate) mod tests {
         );
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
         let socket = Err(UpstreamError::Socket {
-            address,
+            address: tadoru_core::Destination::Address(address),
             source: refused,
         });
         assert_eq!(
@@ -3428,7 +3432,9 @@ pub(crate) mod tests {
                 Exchange {
                     queries: 1,
                     used: datagram,
-                    reply: Err(UpstreamError::TimedOut { address }),
+                    reply: Err(UpstreamError::TimedOut {
+                        address: tadoru_core::Destination::Address(address),
+                    }),
                     replied: false,
                     lost_large: false,
                 },
@@ -3440,7 +3446,9 @@ pub(crate) mod tests {
                 Exchange {
                     queries: 1,
                     used: none,
-                    reply: Err(UpstreamError::TimedOut { address }),
+                    reply: Err(UpstreamError::TimedOut {
+                        address: tadoru_core::Destination::Address(address),
+                    }),
                     replied: false,
                     lost_large: false,
                 },
@@ -3452,7 +3460,10 @@ pub(crate) mod tests {
                 Exchange {
                     queries: 1,
                     used: none,
-                    reply: Err(UpstreamError::handshake(address, io())),
+                    reply: Err(UpstreamError::handshake(
+                        tadoru_core::Destination::Address(address),
+                        io(),
+                    )),
                     replied: false,
                     lost_large: false,
                 },
@@ -3464,7 +3475,9 @@ pub(crate) mod tests {
                 Exchange {
                     queries: 2,
                     used: both,
-                    reply: Err(UpstreamError::TimedOut { address }),
+                    reply: Err(UpstreamError::TimedOut {
+                        address: tadoru_core::Destination::Address(address),
+                    }),
                     replied: true,
                     lost_large: false,
                 },
@@ -3477,7 +3490,7 @@ pub(crate) mod tests {
                     queries: 2,
                     used: datagram,
                     reply: Err(UpstreamError::Socket {
-                        address,
+                        address: tadoru_core::Destination::Address(address),
                         source: io(),
                     }),
                     replied: true,
@@ -3492,7 +3505,7 @@ pub(crate) mod tests {
                     queries: 1,
                     used: datagram,
                     reply: Err(UpstreamError::Bounded {
-                        address,
+                        address: tadoru_core::Destination::Address(address),
                         replied: true,
                         ceiling: Ceiling::Resolution,
                     }),
@@ -3519,7 +3532,9 @@ pub(crate) mod tests {
                 Exchange {
                     queries: 1,
                     used: none,
-                    reply: Err(UpstreamError::Busy { address }),
+                    reply: Err(UpstreamError::Busy {
+                        address: tadoru_core::Destination::Address(address),
+                    }),
                     replied: false,
                     lost_large: false,
                 },
@@ -3532,7 +3547,7 @@ pub(crate) mod tests {
                     queries: 1,
                     used: none,
                     reply: Err(UpstreamError::Socket {
-                        address,
+                        address: tadoru_core::Destination::Address(address),
                         source: io(),
                     }),
                     replied: false,
@@ -3547,7 +3562,7 @@ pub(crate) mod tests {
                     queries: 0,
                     used: none,
                     reply: Err(UpstreamError::Bounded {
-                        address,
+                        address: tadoru_core::Destination::Address(address),
                         replied: false,
                         ceiling: Ceiling::Resolution,
                     }),
