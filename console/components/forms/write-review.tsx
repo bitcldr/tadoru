@@ -5,7 +5,7 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { RefusalLines } from "@/components/forms/list-parts"
 import { Button } from "@/components/ui/button"
 import type { Problem } from "@/lib/api/problem"
-import { placeOfProblem } from "@/lib/drafts/problems"
+import { placeOfProblem, type ProblemPlace } from "@/lib/drafts/problems"
 import { problemText } from "@/lib/feedback/problem-message"
 import { reviewFooter, takesDone } from "@/lib/form-close"
 import { errorKey, type Phrase, textOf } from "@/lib/phrase"
@@ -20,8 +20,10 @@ export type WriteFact = { label: Phrase; value: Phrase | string; mono?: boolean 
 // under that field. Any other refusal shows above the change. `phrase` gives
 // the words of the console for it, where it has its own, with the words of
 // the server under them. `lines` gives more lines under them, such as the
-// counts of a list that the server cannot use. The file and the setting that
-// the problem names follow, as RefusalLines shows them. `action` comes last,
+// counts of a list that the server cannot use. `places` gives a label and a
+// value each, such as "Line" and the number of the line of a file that an
+// import cannot take. The file and the setting that the problem names follow
+// them, as RefusalLines shows them. `action` comes last,
 // such as the link to the Devices page for a refusal of clients.toml. The
 // page keeps the problem in its state, so the focus moves only when a new
 // refusal comes.
@@ -30,6 +32,7 @@ export type WriteRefusal = {
   field: boolean
   phrase: Phrase | null
   lines?: readonly Phrase[]
+  places?: readonly ProblemPlace[]
   action?: ReactNode
 }
 
@@ -148,7 +151,7 @@ function ReviewView({ review, onBack }: ViewProps) {
       <FormDrawerBody className="gap-3">
         {above ? (
           <div id={ids.refusal} tabIndex={-1} className="outline-none">
-            {above.phrase === null && !above.lines?.length ? (
+            {above.phrase === null && !above.lines?.length && !above.places?.length ? (
               <div className="flex flex-col gap-2">
                 <RefusalLines problem={above.problem} />
                 {above.action}
@@ -221,7 +224,7 @@ function ReviewView({ review, onBack }: ViewProps) {
 function RefusalWords({ refusal, small = false }: { refusal: WriteRefusal; small?: boolean }): ReactNode {
   const { t } = useTranslation()
   const { problem, phrase, lines = [], action } = refusal
-  const places = placeOfProblem(problem)
+  const places = [...(refusal.places ?? []), ...placeOfProblem(problem)]
   return (
     <div className={`flex flex-col gap-1 break-words ${small ? "text-xs" : "text-sm"}`}>
       <div role="alert" className="flex flex-col gap-0.5">

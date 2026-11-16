@@ -3,7 +3,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { readFileSync } from "node:fs"
+
 import {
+  EXPORTS,
   IMPORT_LIMIT,
   importFileError,
   importHelp,
@@ -12,6 +15,8 @@ import {
   importReview,
   importWaits,
   linesToRead,
+  offersExport,
+  offersImport,
   STALE_LINE,
   UNKNOWN_LINE,
 } from "../../../features/rules/import.ts"
@@ -22,7 +27,7 @@ import { type Entry, keyMaker } from "../../../lib/drafts/list-changes.ts"
 import { initialLists, type ListsState, withListsRead } from "../../../lib/drafts/lists-draft.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, readFixture } from "../../helpers.ts"
+import { english, readFixture, ROOT } from "../../helpers.ts"
 
 // A stub of t that gives the English text, as the page does. A key with no
 // text fails the test, so each key that a helper gives has its words.
@@ -82,11 +87,17 @@ test("each refusal of the file field has its words, and the bound of 4 MiB has i
   assert.equal(words({ ok: true, text: "ads.example.com\n" }), null)
 })
 
-test("the import waits for a change in the draft first, then for a save, and names the cause", () => {
-  assert.equal(say(importWaits(true, false) ?? ""), "An import saves at once. Save or discard your changes first.")
-  assert.deepEqual(importWaits(true, true), importWaits(true, false))
-  assert.equal(say(importWaits(false, true) ?? ""), "This waits until the save ends.")
-  assert.equal(importWaits(false, false), null)
+test("the import waits for a change in the draft first, then for a save, then for a read, and names the cause", () => {
+  const draft = "An import saves at once. Save or discard your changes first."
+  assert.equal(say(importWaits(true, false, true) ?? ""), draft)
+  assert.deepEqual(importWaits(true, true, true), importWaits(true, false, true))
+  assert.equal(say(importWaits(true, false, false) ?? ""), draft)
+  assert.equal(say(importWaits(false, true, true) ?? ""), "This waits until the save ends.")
+  assert.equal(say(importWaits(false, true, false) ?? ""), "This waits until the save ends.")
+  // After a save, the page has no tag for If-Match until it reads
+  // blocking.toml again.
+  assert.equal(say(importWaits(false, false, false) ?? ""), "This waits until the page reads blocking.toml again.")
+  assert.equal(importWaits(false, false, true), null)
 })
 
 const READ: Record<string, Entry[]> = {
@@ -193,11 +204,17 @@ test("linesToRead counts a last line with no newline once, and a final newline a
 })
 
 // The reader of names trims the ASCII white space, and the reader of patterns
-// the white space of Unicode, so a line of a no-break space or of a vertical
-// tab is a line of names to read, and a blank line of patterns.
+// the white space of Unicode, so a line of a no-break space, a next line, a
+// line separator or a vertical tab is a line of names to read, and a blank
+// line of patterns.
 test("linesToRead trims as each reader of the server trims", () => {
-  for (const space of ["\u00a0", "\u3000", "\v"]) {
+  for (const space of ["\u00a0", "\u3000", "\u0085", "\u2028", "\v"]) {
     assert.equal(linesToRead(`${space}\nads.example.com`, "block"), 2, JSON.stringify(space))
+    assert.equal(linesToRead(`${space}\n^ads\\.`, "regex"), 1, JSON.stringify(space))
+  }
+  // The ASCII white space is blank for both readers.
+  for (const space of ["\f", "\t", " \f\t"]) {
+    assert.equal(linesToRead(`${space}\nads.example.com`, "block"), 1, JSON.stringify(space))
     assert.equal(linesToRead(`${space}\n^ads\\.`, "regex"), 1, JSON.stringify(space))
   }
   assert.equal(linesToRead("\u00a0# a note", "regex"), 0)
@@ -300,4 +317,64 @@ test("an import that adds nothing gives the info toast, with a key and with none
   // With a key, the server makes a revision all the same.
   assert.deepEqual(toast({ revision: 10, command: "api:0be1", added: 0, already: 4 }, "block"), unchanged)
   assert.deepEqual(toast({ revision: 9, added: 0, already: 4, unchanged: true }, "regex"), unchanged)
+})
+
+test("the import and the export show only where the server has their routes", () => {
+  const spec = readFixture()
+  assert.equal(offersImport(spec), true)
+  assert.equal(offersExport(spec), true)
+  const older = { ...spec, paths: {} }
+  assert.equal(offersImport(older), false)
+  assert.equal(offersExport(older), false)
+  // The export is a read, and the import a write.
+  assert.equal(offersImport({ ...spec, paths: { "/api/blocking/import": { get: {} } } }), false)
+  assert.equal(offersExport({ ...spec, paths: { "/api/blocking/export": { post: {} } } }), false)
+})
+
+test("the menu Export saves each list of names under its file, and has no item for patterns", () => {
+  assert.deepEqual(
+    EXPORTS.map((item) => [item.list, t(item.label), item.file]),
+    [
+      ["block", "Export blocked names", "blocked-names.txt"],
+      ["allow", "Export allowed names", "allowed-names.txt"],
+    ],
+  )
+  assert.equal(t("rules.export.saved"), "The file holds the saved lists, not your changes.")
+  assert.equal(t("rules.export.failed"), "The list did not download.")
+})
+
+// The tests run no browser, so they read the source of the page and of the
+// drawer for the rules that wire them.
+test("the page shows the import to a writer alone and the export to every role", () => {
+  const page = readFileSync(`${ROOT}/features/rules/page.tsx`, "utf8")
+  assert.ok(page.includes('const importing = writer && api.kind === "ready" && offersImport(api.spec)'), "import")
+  assert.ok(page.includes('const exporting = api.kind === "ready" && offersExport(api.spec)'), "export")
+  assert.ok(page.includes("waits: importWaits(edit.count > 0, edit.saving, state.etag !== undefined)"), "waits")
+  assert.ok(page.includes("const imports = useImport(state.etag)"), "the tag of the read")
+  assert.ok(page.includes("<ExportMenu edited={edit.count > 0} />"), "the line of the saved lists")
+  assert.ok(page.includes("onImported={openTab}"), "the tab of the list")
+})
+
+// The decoder drops a byte order mark, and the server would read it as a
+// part of the first line, so the drawer sends the decoded text.
+test("the drawer sends the decoded text of the file, never the file", () => {
+  const drawer = readFileSync(`${ROOT}/features/rules/import-drawer.tsx`, "utf8")
+  assert.ok(drawer.includes("const text = await fileText(file, IMPORT_LIMIT)"))
+  assert.ok(drawer.includes("request: { into, text: text.text }"))
+  assert.ok(!/link\.send\([^)]*file/.test(drawer))
+})
+
+// The review shows the line of a refusal as a label and a value, before the
+// file and the setting that the problem names.
+test("the review shows the line of a refusal with the file and the setting", () => {
+  const drawer = readFileSync(`${ROOT}/features/rules/import-drawer.tsx`, "utf8")
+  assert.ok(drawer.includes("{ ...refusal, places: [place] }"))
+  const review = readFileSync(`${ROOT}/components/forms/write-review.tsx`, "utf8")
+  assert.ok(review.includes("const places = [...(refusal.places ?? []), ...placeOfProblem(problem)]"))
+})
+
+test("the decoded text of a file has no byte order mark", async () => {
+  const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("ads.example.com\n")])
+  const blob = { size: bytes.length, arrayBuffer: async () => bytes.buffer }
+  assert.deepEqual(await fileText(blob, IMPORT_LIMIT), { ok: true, text: "ads.example.com\n" })
 })
