@@ -4429,7 +4429,7 @@
         "operationId": "read",
         "responses": {
           "200": {
-            "description": "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits",
+            "description": "What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits",
             "content": {
               "application/json": {
                 "schema": {
@@ -12924,7 +12924,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to send a query for a name inside the suffix. Each destination takes a form of\n`forwarders`. A plain address takes a port after it, or defaults to 53, and so does\n`tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://`\nentry holds its addresses in parentheses. One destination is\nrequired, and 8 addresses in all. One forward holds plain destinations or encrypted ones,\nnot both. A wildcard address and a port of zero are refused. So is one of this machine's own\nlisteners, because a query to it comes back here and waits for itself.",
+            "description": "Where to send a query for a name inside the suffix. Each destination takes a form of\n`forwarders`. A plain address takes a port after it, or defaults to 53, and so does\n`tcp://` and an address, which asks over TCP alone. A `tls://`, `https://`, `quic://` or\n`h3://` entry holds its addresses in parentheses. One destination is\nrequired, and 8 addresses in all. One forward holds plain destinations or encrypted ones,\nnot both. A wildcard address and a port of zero are refused. So is one of this machine's own\nlisteners, because a query to it comes back here and waits for itself.",
             "maxItems": 8,
             "minItems": 1
           }
@@ -13454,7 +13454,7 @@
           },
           "version": {
             "type": "string",
-            "description": "The version of the binary."
+            "description": "The version of the binary. A release names its version, such as `0.1.0`, and a build of\nmain names the version and the number of its run, such as `0.1.0-dev.42`."
           },
           "waits_for_restart": {
             "type": "array",
@@ -15509,7 +15509,7 @@
       "QueryStepProtocol": {
         "type": "string",
         "description": "The transport of a step.",
-        "enum": ["udp", "tcp", "tls", "https", "quic"]
+        "enum": ["udp", "tcp", "tls", "https", "quic", "h3"]
       },
       "QueryStepPurpose": {
         "type": "string",
