@@ -143,6 +143,8 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/latency", get(latency))
         .route("/logs", get(crate::logs::route::logs))
         .route("/blocking/search", get(crate::search::search))
+        // The import of the operator's own entries (gap C10).
+        .route("/blocking/import", post(crate::list_import::import_entries))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
         .route(
@@ -225,6 +227,7 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/refresh",
     "/api/blocking/state",
     "/api/blocking/search",
+    "/api/blocking/import",
     "/api/cache",
     "/api/cache/flush",
     "/api/zones",
@@ -7861,6 +7864,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::list_upload::route::upload,
         crate::list_upload::read::read_list_file,
         crate::list_upload::delete::delete_list_file,
+        crate::list_import::import_entries,
         blocking_state,
         set_blocking_state,
         openapi,
@@ -7989,6 +7993,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::catalog::CatalogEntry,
         crate::list_upload::route::ListUploaded,
         crate::list_upload::route::UploadAction,
+        crate::list_import::ListImported,
+        crate::list_import::ImportInto,
         crate::list_upload::problem::ListUnusable,
         crate::list_upload::problem::ListShrinks,
         crate::list_upload::problem::UnusableGate,
