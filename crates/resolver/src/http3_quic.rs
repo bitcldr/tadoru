@@ -21,6 +21,10 @@
 //!
 //! The stream of a request marks [`Opened`] when quinn opens it, so the caller counts a query as
 //! sent once its stream holds credit, the rule of DoQ.
+//!
+//! `resolver::testing::Peer::over_http3`, a server of the tests of other crates, runs the server
+//! of `h3` on this glue too. Its request streams then take the drop rules of a client, which no
+//! such test reads (review H3C-A-011).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -251,8 +255,9 @@ impl<B: Buf> quic::Connection<B> for Connection {
         }))
     }
 
-    /// The limit of 0 keeps the peer from opening a bidirectional stream, so this never ends with
-    /// a stream. `h3` would refuse one with `H3_STREAM_CREATION_ERROR`.
+    /// The limit of 0 of the client keeps the peer from opening a bidirectional stream, so for the
+    /// client this never ends with a stream, and `h3` would refuse one with
+    /// `H3_STREAM_CREATION_ERROR`. The test server of `resolver::testing` takes its requests here.
     fn poll_accept_bidi(
         &mut self,
         cx: &mut Context<'_>,

@@ -5969,7 +5969,7 @@ One exchange with one server.
 
 The transport of a step.
 
-One of `udp`, `tcp`, `tls`, `https`, `quic`.
+One of `udp`, `tcp`, `tls`, `https`, `quic`, `h3`.
 
 <a id="schema-querysteppurpose"></a>
 

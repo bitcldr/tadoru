@@ -11636,7 +11636,10 @@ to H3C-P-003). The landing fixes the number.
      because the feature drops a mark of `non_exhaustive`, and the listener matches
      `StreamError::RemoteClosing` as a plain unit variant: without the feature, `server` would not
      build alone.
-  6. The rest of ADR-341 point 7 stands: the client shares the QUIC endpoint of DoQ, each connection
+  6. `resolver::testing::Peer::over_http3`, a test server behind the feature `test-signing`, runs
+     the server of `h3` on the same glue. Its request streams then take the drop rules of a client,
+     which no test of a server reads.
+  7. The rest of ADR-341 point 7 stands: the client shares the QUIC endpoint of DoQ, each connection
      has the client configuration and the pool of its own protocol, and it never falls back to
      HTTP/2 or to plain DNS. `server` keeps `h3-quinn` for its listener.
 - **What it changes of older rules:** ADR-341 point 7 named `h3-quinn` for the client. The client
