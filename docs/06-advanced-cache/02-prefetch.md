@@ -310,13 +310,16 @@ taking what a client needs, and all three say the same thing. A prefetch spends 
 of a budget. The second half stays for queries a client waits on.
 
 **The client whose hit found the entry due pays for a hit prefetch.** It is charged a resolution,
-through a new `RateTable::start_prefetch`. That method tests both keys of the client, the address
-and the prefix, before it charges anything. It admits only where both are under half of
-`rate_resolutions_per_minute` and under half of `rate_resolutions_in_flight`. Otherwise it refuses
-on its own, so a refused prefetch sets no `warned` bit. The warning line of a real refusal later in
-that window still comes. Where it admits, it charges what `start_resolution` charges, under the same
-lock, and that charge cannot reach a limit. So a prefetch counts against the client's budget and
-never spends its second half.
+through a new `RateTable::start_prefetch`. That method locks the shards of both keys of the client,
+the address and the prefix, and tests them before it charges anything. Each place that it charges
+has to be under half of its resolutions of the window and of its resolutions in flight. For an
+address, those are `rate_resolutions_per_minute` times `rate_window_minutes` and
+`rate_resolutions_in_flight`, and a prefix has eight times them. An address that a full table sends
+to the shared bucket charges no prefix, so only the bucket is tested. If a charged place is not
+under half, the method refuses on its own, so a refused prefetch sets no `warned` bit. The warning
+line of a real refusal later in that window still comes. Where it admits, it charges what
+`start_resolution` charges, under the same locks, and that charge cannot reach a limit. So a
+prefetch counts against the client's budget and never spends its second half.
 
 Charging nobody is a hole. A client inside the access list first fills the cache, which costs its
 resolution budget. It then asks for those names in their last tenth, which costs only its query

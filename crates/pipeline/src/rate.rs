@@ -413,6 +413,17 @@ impl Spend {
         probe.refusing(cost, budget).is_none()
     }
 
+    /// Whether this key has spent less than half of its resolutions of the window and of its
+    /// resolutions in flight, which a prefetch needs (ADR-039). It reads a rolled copy, as
+    /// [`Spend::admits`] does, so a refusal changes nothing: no count, no warning bit, no `used`.
+    /// A limit of 1 has a half of 0, so it admits no prefetch.
+    fn under_half(&self, budget: Budget, now: Instant) -> bool {
+        let mut probe = *self;
+        probe.roll(now, budget.window.length());
+        let below = |count: u32, limit: Option<u32>| limit.is_none_or(|limit| count < limit / 2);
+        below(probe.resolutions, budget.resolutions) && below(probe.in_flight, budget.in_flight)
+    }
+
     /// One resolution or one connection of this key ended.
     fn release(&mut self, cost: Cost) {
         match cost {
@@ -562,6 +573,10 @@ enum Stage {
     Snapshot,
     /// In the drop of a permit, after its address got its count back and before its prefix.
     Address,
+    /// In a prefetch, after both keys passed the half check and before either is charged, with
+    /// the locks of their shards held and under the read side. A hook here must not lock those
+    /// shards.
+    Checked,
 }
 
 impl Default for RateTable {
@@ -897,12 +912,16 @@ impl RateTable {
     /// Admit one prefetch paid for by `client`, or refuse it with nothing counted
     /// (`06-advanced-cache/02-prefetch.md`, ADR-039).
     ///
-    /// A prefetch spends only the first half of the client's resolution budget. Both keys, the
-    /// address and the prefix, are tested under half of the resolutions a minute and half of the
-    /// resolutions in flight before anything is charged, so a refusal here charges nothing and sets
-    /// no warning bit: the line of a real refusal later in the window still comes. Where both are
-    /// under half, the charge is what `start_resolution` charges, and it cannot reach a limit. A
-    /// client in `rate_bypass`, and limits that are off, pay nothing, as they pay nothing for a miss.
+    /// A prefetch spends only the first half of the client's resolution budget. Each place that
+    /// it charges is tested under half of the resolutions of the window and half of the
+    /// resolutions in flight, before anything is charged: the address where its charge lands, and
+    /// the prefix unless the address lands in the shared bucket, which stands for both. The two
+    /// shards stay locked from the test to the charge (review RW-P-003), so prefetches
+    /// that run at once cannot pass the half together, and a refusal charges nothing, evicts
+    /// nothing and sets no warning bit: the line of a real refusal later in the window still
+    /// comes. Where both are under half, the charge is what `start_resolution` charges, and it
+    /// cannot reach a limit. A client in `rate_bypass`, and limits that are off, pay nothing, as
+    /// they pay nothing for a miss.
     pub fn start_prefetch(
         self: &Arc<Self>,
         client: IpAddr,
@@ -915,14 +934,7 @@ impl RateTable {
         if off || limits.bypasses(client) {
             return Some(Permit::free(Cost::Resolution));
         }
-        let address = Key::Address(client);
-        let prefix = Key::Prefix(prefix_within(client, shape.grouping));
-        if !self.under_half(address, budget, now) || !self.under_half(prefix, budget, now) {
-            return None;
-        }
-        let charged = self
-            .charge_both(client, Cost::Resolution, budget, shape.grouping, now)
-            .ok()?;
+        let charged = self.charge_half(client, budget, shape.grouping, now)?;
         let epoch = shape.epoch;
         // The guard goes before the permit is made, so no path of this call can drop a permit
         // under it.
@@ -930,24 +942,60 @@ impl RateTable {
         Some(self.counted(Cost::Resolution, client, charged, epoch))
     }
 
-    /// Whether `key` has spent less than half of its resolutions of the window and of its
-    /// resolutions in flight. A key the table does not track has spent nothing.
-    fn under_half(&self, key: Key, budget: Budget, now: Instant) -> bool {
-        let mut keys = self.lock(key);
-        let below = |count: u32, limit: Option<u32>| limit.is_none_or(|limit| count < limit / 2);
-        let (spend, own) = match keys.spends.contains_key(&key) {
-            true => (keys.spends.get_mut(&key), budget.scaled(key)),
-            // A key the table has no room for is charged to the shared bucket with the limits of
-            // one address, so the test reads that bucket. The first version called it spent-nothing,
-            // and a refused charge there set the bucket's warning bit. Found by review.
-            false if keys.spends.len() >= keys.most => (Some(&mut keys.shared), budget),
-            false => return true,
-        };
-        let Some(spend) = spend else {
-            return true;
-        };
-        spend.roll(now, budget.window.length());
-        below(spend.resolutions, own.resolutions) && below(spend.in_flight, own.in_flight)
+    /// Charge one resolution to the address and then to the prefix of `client` by `grouping`,
+    /// where both are under half of their budget, and answer where each landed. `None` charges
+    /// nothing.
+    ///
+    /// The shards of the two keys are locked together, in the order of their index, and once where
+    /// they are one shard. Every other call of the table holds one shard at a time and waits for
+    /// no other while it holds one, so this order cannot meet a reverse one. Under both locks, the
+    /// test reads the address where its charge lands (see [`Keys::admits_half`]). Where that is
+    /// the shared bucket, the charge skips the prefix, so the test does too (review PL-C-001).
+    /// Otherwise it reads the prefix, and only then does the charge run. So no other call sees a
+    /// count of this prefetch that a refusal takes back, and no real query is refused for it
+    /// (review PL-P-001).
+    fn charge_half(
+        &self,
+        client: IpAddr,
+        budget: Budget,
+        grouping: Grouping,
+        now: Instant,
+    ) -> Option<Charged> {
+        let cost = Cost::Resolution;
+        let address = Key::Address(client);
+        let prefix = Key::Prefix(prefix_within(client, grouping));
+        let mut pair = Pair::of(self, address, prefix);
+        let lands = pair
+            .address()
+            .admits_half(address, budget, Full::Share, now)?;
+        if lands != Landed::Shared {
+            pair.prefix().admits_half(prefix, budget, Full::Skip, now)?;
+        }
+        #[cfg(test)]
+        self.at(Stage::Checked);
+        // Neither charge can refuse: each key is under half of a limit that it now meets, and the
+        // address, once charged, runs a resolution, so the eviction of the prefix cannot take it.
+        // Where one did, the address gets its charge back here, under the same locks.
+        let (landed, period) = pair
+            .address()
+            .charge(address, cost, budget, Full::Share, now)
+            .ok()?;
+        if landed == Landed::Shared {
+            return Some(Charged {
+                address: landed,
+                prefix: Landed::Skipped,
+            });
+        }
+        match pair.prefix().charge(prefix, cost, budget, Full::Skip, now) {
+            Ok((prefix, _)) => Some(Charged {
+                address: landed,
+                prefix,
+            }),
+            Err(_) => {
+                pair.address().refund(address, landed, period, cost);
+                None
+            }
+        }
     }
 
     /// Admit one connection from `client`, or say which key refused it.
@@ -1099,16 +1147,7 @@ impl RateTable {
     /// of the new window is then not this charge's (review RW-P-002). It runs inside the call, under
     /// its read of the shape, so no regroup comes between the charge and the refund.
     fn refund(&self, key: Key, landed: Landed, period: u32, cost: Cost) {
-        let mut keys = self.lock(key);
-        match landed {
-            Landed::Tracked => {
-                if let Some(spend) = keys.spends.get_mut(&key) {
-                    spend.refund(cost, period);
-                }
-            }
-            Landed::Shared => keys.shared.refund(cost, period),
-            Landed::Skipped => {}
-        }
+        self.lock(key).refund(key, landed, period, cost);
     }
 
     /// Give back the counts of now of a permit (`06-transport-settings.md`, "A permit knows where
@@ -1169,8 +1208,12 @@ impl RateTable {
     }
 
     fn lock(&self, key: Key) -> MutexGuard<'_, Keys> {
-        let index = usize::try_from(self.hasher.hash_one(key)).unwrap_or(0) % self.shards.len();
-        lock(&self.shards[index])
+        lock(&self.shards[self.shard_of(key)])
+    }
+
+    /// The index of the shard of `key`.
+    fn shard_of(&self, key: Key) -> usize {
+        usize::try_from(self.hasher.hash_one(key)).unwrap_or(0) % self.shards.len()
     }
 
     /// Run the hook of a test at `stage`, where one is set. The hook is cloned out first, so its
@@ -1263,6 +1306,45 @@ fn lock(shard: &Mutex<Keys>) -> MutexGuard<'_, Keys> {
     }
 }
 
+/// The locks of the shards of one client's address and of its prefix, held together by a
+/// prefetch: in the order of their index, and one lock where the two keys share a shard.
+struct Pair<'a> {
+    first: MutexGuard<'a, Keys>,
+    /// The shard of the higher index, where the two keys are in two shards.
+    second: Option<MutexGuard<'a, Keys>>,
+    /// Whether the address is in the first shard.
+    address_first: bool,
+}
+
+impl<'a> Pair<'a> {
+    fn of(table: &'a RateTable, address: Key, prefix: Key) -> Self {
+        let (at, other) = (table.shard_of(address), table.shard_of(prefix));
+        let first = lock(&table.shards[at.min(other)]);
+        let second = (at != other).then(|| lock(&table.shards[at.max(other)]));
+        Self {
+            first,
+            second,
+            address_first: at <= other,
+        }
+    }
+
+    /// The shard of the address.
+    fn address(&mut self) -> &mut Keys {
+        match (&mut self.second, self.address_first) {
+            (Some(second), false) => second,
+            _ => &mut self.first,
+        }
+    }
+
+    /// The shard of the prefix.
+    fn prefix(&mut self) -> &mut Keys {
+        match (&mut self.second, self.address_first) {
+            (Some(second), true) => second,
+            _ => &mut self.first,
+        }
+    }
+}
+
 /// What a new key does where its shard is full and nothing in it can go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Full {
@@ -1350,13 +1432,76 @@ impl Keys {
         admitted.then_some(landed)
     }
 
+    /// Where [`Keys::charge`] of a prefetch of `key` lands now, where less than half of the
+    /// resolutions of the window and of those in flight are spent there, or `None` where they are
+    /// not. It charges nothing, evicts nothing and draws nothing (review PL-P-004), as
+    /// [`Keys::admits`] does for a connection. It reads the place where the charge lands:
+    ///
+    /// - the entry of the key, against its own limits: `Tracked`;
+    /// - a fresh entry, where the shard has room, or where it is at its bound and an eviction
+    ///   takes an entry: `Tracked`. A fresh entry passes unless a limit is 1;
+    /// - for an address with no room, the shared bucket, against the limits of one address:
+    ///   `Shared`;
+    /// - for a prefix with no room, nothing: its charge is skipped, so it passes as `Skipped`.
+    ///
+    /// A charge of the address that runs next under the same lock draws the same sample, so it
+    /// lands where this read. A prefix in the shard of its address is read before the address is
+    /// charged, and that charge can take the last room or evict the entry of the prefix (review
+    /// PL-A-003). The prefix then lands in a fresh entry or is skipped, and both pass, so the
+    /// answer still holds, though its place can differ.
+    fn admits_half(&self, key: Key, budget: Budget, full: Full, now: Instant) -> Option<Landed> {
+        let own = budget.scaled(key);
+        if let Some(spend) = self.spends.get(&key) {
+            return spend.under_half(own, now).then_some(Landed::Tracked);
+        }
+        let room = self.spends.len() < self.most
+            || (self.spends.len() == self.most && self.victim(budget, now).0.is_some());
+        match (room, full) {
+            (true, _) => Spend::fresh(now, 0)
+                .under_half(own, now)
+                .then_some(Landed::Tracked),
+            (false, Full::Share) => self
+                .shared
+                .under_half(budget, now)
+                .then_some(Landed::Shared),
+            (false, Full::Skip) => Some(Landed::Skipped),
+        }
+    }
+
+    /// Take back a resolution or a connection that `key` was charged for in window `period` and
+    /// never started, where it landed (see [`RateTable::refund`]).
+    fn refund(&mut self, key: Key, landed: Landed, period: u32, cost: Cost) {
+        match landed {
+            Landed::Tracked => {
+                if let Some(spend) = self.spends.get_mut(&key) {
+                    spend.refund(cost, period);
+                }
+            }
+            Landed::Shared => self.shared.refund(cost, period),
+            Landed::Skipped => {}
+        }
+    }
+
     /// Drop the least recently used of a sample of entries that eviction may take. Answers
     /// whether one went. Each entry is read against its own limits, from the address `budget`.
     fn evict(&mut self, budget: Budget, now: Instant) -> bool {
+        let (oldest, draws) = self.victim(budget, now);
+        self.draws = draws;
+        let Some(key) = oldest else {
+            return false;
+        };
+        self.remove(key);
+        true
+    }
+
+    /// The entry that [`Keys::evict`] would drop now, and the turn of the draws after its sample.
+    /// It changes nothing, so a prefetch can read it and evict only once it is admitted.
+    fn victim(&self, budget: Budget, now: Instant) -> (Option<Key>, u64) {
+        let mut draws = self.draws;
         let mut oldest: Option<(Instant, Key)> = None;
         for _ in 0..SAMPLE {
-            self.draws = self.draws.wrapping_add(1);
-            let index = usize::try_from(mix(self.draws)).unwrap_or(0) % self.slots.len().max(1);
+            draws = draws.wrapping_add(1);
+            let index = usize::try_from(mix(draws)).unwrap_or(0) % self.slots.len().max(1);
             let Some(key) = self.slots.get(index).copied() else {
                 continue;
             };
@@ -1369,11 +1514,7 @@ impl Keys {
                 oldest = Some((spend.used, key));
             }
         }
-        let Some((_, key)) = oldest else {
-            return false;
-        };
-        self.remove(key);
-        true
+        (oldest.map(|(_, key)| key), draws)
     }
 
     fn remove(&mut self, key: Key) {
@@ -2332,10 +2473,11 @@ mod tests {
 
     static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    /// Runs between the address and the prefix of a charge: the write side of the window cannot
-    /// be taken there, so no change of the window comes in the middle of a call.
+    /// Runs between the address and the prefix of a charge, or between the check and the charge
+    /// of a prefetch: the write side of the window cannot be taken there, so no change of the
+    /// window comes in the middle of a call.
     fn held_across(table: &RateTable, stage: Stage) {
-        if stage != Stage::Between {
+        if !matches!(stage, Stage::Between | Stage::Checked) {
             return;
         }
         assert!(
@@ -3860,5 +4002,692 @@ mod tests {
                 "seed {seed}"
             );
         }
+    }
+
+    // The half check of a prefetch and its charge under the locks of their shards (task 15a,
+    // reviews RW-P-003 and PL-P-001 to PL-P-005).
+
+    /// Whether the shard of each of `keys` is locked now. A probe from the thread that holds a
+    /// lock is refused as well, so a hook can ask it of its own call.
+    fn locked(table: &RateTable, keys: &[Key]) -> bool {
+        keys.iter().all(|key| {
+            matches!(
+                table.shards[table.shard_of(*key)].try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        })
+    }
+
+    /// Run `call` in a worker, and answer its result where it ends within [`STEP`], or `None`
+    /// where it does not (see [`within_for`]).
+    fn within<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        within_for(STEP, call)
+    }
+
+    /// The bound of the body of a test of prefetches in turn, which waits up to [`STEP`] twice.
+    const BODY: Duration = Duration::from_secs(15);
+
+    /// Run `call` in a worker, and answer its result where it ends within `bound`, or `None` where
+    /// it does not. A worker is joined only once its end came, so a call that hangs fails the test
+    /// and does not hang it (review PL-P-003). A body that holds counted permits runs here whole,
+    /// with their drops, so the test thread holds no permit whose drop waits for a shard that a
+    /// stuck worker holds (review PL-C-002). It answers plain values.
+    fn within_for<T: Send + 'static>(
+        bound: Duration,
+        call: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (done, ended) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let _ = done.send(call());
+        });
+        let result = ended.recv_timeout(bound).ok()?;
+        worker.join().unwrap();
+        Some(result)
+    }
+
+    /// The fields of an entry that a refused prefetch must leave as they are: its five counts, its
+    /// start, its last use, its warning bits and its window.
+    type Mark = (u32, u32, u32, u32, u32, Instant, Instant, u8, u32);
+
+    /// The [`Mark`] of `spend`.
+    fn mark(spend: &Spend) -> Mark {
+        (
+            spend.queries,
+            spend.resolutions,
+            spend.in_flight,
+            spend.connections,
+            spend.open,
+            spend.since,
+            spend.used,
+            spend.warned,
+            spend.period,
+        )
+    }
+
+    /// What [`in_turn`] saw: whether the shards of the first prefetch were locked between its
+    /// check and its charge, and the answers of the two prefetches, `None` where a worker did not
+    /// end.
+    struct Turns {
+        held: bool,
+        first: Option<Option<Permit>>,
+        second: Option<Option<Permit>>,
+    }
+
+    /// Whether the locks were held, whether the first ended and passed, and whether the second
+    /// ended and passed.
+    type Plain = (bool, Option<bool>, Option<bool>);
+
+    /// The first passes and the second is refused, with the locks held between the check and the
+    /// charge of the first.
+    const PASSED_ONCE: Plain = (true, Some(true), Some(false));
+
+    impl Turns {
+        /// What was seen, as plain values. The permits drop here, in the body that holds them.
+        fn plain(self) -> Plain {
+            (
+                self.held,
+                self.first.map(|permit| permit.is_some()),
+                self.second.map(|permit| permit.is_some()),
+            )
+        }
+    }
+
+    /// Two prefetches in turn. `first` runs in a worker. Where it passed its half check, a hook
+    /// at [`Stage::Checked`] reads that the shards of its address and its prefix are locked, and
+    /// starts `second` in another worker, which has to wait for those locks. So the second reads
+    /// the charge of the first. The hook cannot read the counts there: its thread holds the locks.
+    /// Every wait has a deadline, and a worker is joined only once its end came (review PL-P-003).
+    fn in_turn(
+        table: &Arc<RateTable>,
+        first: IpAddr,
+        second: IpAddr,
+        limits: &RateLimits,
+        now: Instant,
+    ) -> Turns {
+        let grouping = table.grouping().0;
+        let keys = [
+            Key::Address(first),
+            Key::Prefix(prefix_within(first, grouping)),
+        ];
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (done, ended) = std::sync::mpsc::sync_channel(1);
+        let start = Mutex::new(Some((Arc::clone(table), limits.clone(), done)));
+        let worker = Arc::new(Mutex::new(None));
+        {
+            let held = Arc::clone(&held);
+            let worker = Arc::clone(&worker);
+            set_hook(table, move |table, stage| {
+                if stage != Stage::Checked {
+                    return;
+                }
+                let Some((table_of_second, limits, done)) = lock_held(&start).take() else {
+                    return;
+                };
+                held.store(locked(table, &keys), std::sync::atomic::Ordering::SeqCst);
+                *lock_held(&worker) = Some(std::thread::spawn(move || {
+                    let _ = done.send(table_of_second.start_prefetch(second, &limits, now));
+                }));
+            });
+        }
+        let first = {
+            let table = Arc::clone(table);
+            let limits = limits.clone();
+            within(move || table.start_prefetch(first, &limits, now))
+        };
+        let second = ended.recv_timeout(STEP).ok();
+        // The hook holds the table, so it goes, and the cycle with it.
+        *lock_held(&table.hook) = None;
+        if second.is_some()
+            && let Some(worker) = lock_held(&worker).take()
+        {
+            worker.join().unwrap();
+        }
+        Turns {
+            held: held.load(std::sync::atomic::Ordering::SeqCst),
+            first,
+            second,
+        }
+    }
+
+    /// Two prefetches of one address at 24 of a half of 25, in turn: the first passes and the
+    /// second is refused, and no warning bit is set, so a real refusal later in the window still
+    /// writes its line. The body runs in a worker that holds every counted permit, so the test
+    /// thread holds none (review PL-C-002). Breaks: the check of each key under its own lock, let
+    /// go before the charge (the hook reads the shards free); the test and the charge as two lock
+    /// spans, as before (both pass, 26).
+    #[test]
+    fn two_prefetches_of_one_address_at_24_of_a_half_of_25_pass_once() {
+        let seen = within_for(BODY, || {
+            let table = Arc::new(RateTable::default());
+            table.set_window(five());
+            let t0 = Instant::now();
+            let limits = resolving(10, 100);
+            let client = ip("192.0.2.1");
+            for _ in 0..24 {
+                drop(table.start_resolution(client, &limits, t0).unwrap());
+            }
+            let turns = in_turn(&table, client, client, &limits, t0).plain();
+            let spend = entry(&table, Key::Address(client));
+            let after = (spend.resolutions, spend.in_flight, spend.warned);
+            for _ in 0..25 {
+                drop(table.start_resolution(client, &limits, t0).unwrap());
+            }
+            let over = table
+                .start_resolution(client, &limits, t0)
+                .err()
+                .map(|over| (over.limit, over.scope, over.first));
+            (turns, after, over)
+        });
+        let Some((turns, after, over)) = seen else {
+            panic!("the body did not end");
+        };
+        assert_eq!(turns, PASSED_ONCE);
+        assert_eq!(after, (25, 0, 0));
+        assert_eq!(over, Some((Limit::Resolutions, Scope::Address, true)));
+    }
+
+    /// Two prefetches of two new addresses of one prefix at 39 of a half of 40, in turn: the first
+    /// passes and the second is refused by the prefix, with no entry made for its address.
+    /// Breaks: as for one address (the prefix ends at 41).
+    #[test]
+    fn two_prefetches_of_one_prefix_at_39_of_a_half_of_40_pass_once() {
+        let seen = within_for(BODY, || {
+            let table = Arc::new(RateTable::default());
+            let t0 = Instant::now();
+            let limits = resolving(10, 100);
+            for (host, times) in [(1, 9), (2, 9), (3, 9), (4, 9), (5, 3)] {
+                for _ in 0..times {
+                    drop(
+                        table
+                            .start_resolution(ip(&format!("192.0.2.{host}")), &limits, t0)
+                            .unwrap(),
+                    );
+                }
+            }
+            let prefix = prefix_key("192.0.2.1", Grouping::DEFAULT);
+            let before = spent(&table, prefix).1;
+            let turns = in_turn(&table, ip("192.0.2.6"), ip("192.0.2.7"), &limits, t0).plain();
+            let refused = Key::Address(ip("192.0.2.7"));
+            let made = table.lock(refused).spends.contains_key(&refused);
+            (before, turns, spent(&table, prefix).1, made)
+        });
+        let Some((before, turns, after, made)) = seen else {
+            panic!("the body did not end");
+        };
+        assert_eq!(before, 39);
+        assert_eq!(turns, PASSED_ONCE);
+        assert_eq!(after, 40);
+        assert!(!made, "the refused address got an entry");
+    }
+
+    /// Two prefetches of two clients that the full table sends to the shared bucket, at 24 of a
+    /// half of 25, in turn: the first passes and the second is refused, and the table keeps its
+    /// keys. The pinning permits live in the body worker. Breaks: as for one address.
+    #[test]
+    fn two_prefetches_in_the_shared_bucket_at_24_of_a_half_of_25_pass_once() {
+        let seen = within_for(BODY, || {
+            let table = Arc::new(RateTable::holding(10, 1));
+            table.set_window(five());
+            let t0 = Instant::now();
+            let limits = resolving(10, 100);
+            let held = pinned(&table, &limits, t0);
+            for _ in 0..24 {
+                drop(
+                    table
+                        .start_resolution(ip("203.0.113.9"), &limits, t0)
+                        .unwrap(),
+                );
+            }
+            let turns = in_turn(&table, ip("100.64.0.9"), ip("203.0.113.9"), &limits, t0).plain();
+            let keys = lock(&table.shards[0]);
+            let after = (
+                keys.shared.resolutions,
+                keys.shared.warned,
+                keys.spends.len(),
+            );
+            drop(keys);
+            drop(held);
+            (turns, after)
+        });
+        let Some((turns, after)) = seen else {
+            panic!("the body did not end");
+        };
+        assert_eq!(turns, PASSED_ONCE);
+        assert_eq!(after, (25, 0, 10));
+    }
+
+    /// Two prefetches of one address at 4 of a half of 5 in flight, in turn: the first passes and
+    /// runs, and the second is refused. The running permits live in the body worker. Breaks: as
+    /// for one address (6 in flight).
+    #[test]
+    fn two_prefetches_at_4_of_a_half_of_5_in_flight_pass_once() {
+        let seen = within_for(BODY, || {
+            let table = Arc::new(RateTable::default());
+            let t0 = Instant::now();
+            let limits = resolving(100, 10);
+            let client = ip("192.0.2.1");
+            let running: Vec<Permit> = (0..4)
+                .map(|_| table.start_resolution(client, &limits, t0).unwrap())
+                .collect();
+            let turns = in_turn(&table, client, client, &limits, t0);
+            let flying = live(&table, Key::Address(client));
+            let turns = turns.plain();
+            drop(running);
+            (turns, flying)
+        });
+        let Some((turns, flying)) = seen else {
+            panic!("the body did not end");
+        };
+        assert_eq!(turns, PASSED_ONCE);
+        assert_eq!(flying, Some((5, 0)));
+    }
+
+    /// A shard that stays locked after the check of a prefetch fails its test within the bound of
+    /// the body, though the body holds counted permits, whose drop waits for that shard (review
+    /// PL-C-002). A hook at [`Stage::Checked`] keeps the locks of the first prefetch until it is
+    /// let go, which stands for a worker that never ends. The bound holds whatever the body does
+    /// after it, because the test thread holds no permit and waits for nothing past the bound.
+    #[test]
+    fn a_shard_held_past_its_check_fails_the_test_within_its_bound() {
+        let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
+        let released = Mutex::new(released);
+        let start = Instant::now();
+        let seen = within_for(BODY, move || {
+            let table = Arc::new(RateTable::default());
+            let t0 = Instant::now();
+            let limits = resolving(100, 10);
+            let client = ip("192.0.2.1");
+            let running: Vec<Permit> = (0..4)
+                .map(|_| table.start_resolution(client, &limits, t0).unwrap())
+                .collect();
+            set_hook(&table, move |_, stage| {
+                if stage == Stage::Checked {
+                    // Held until the test lets it go, and at most for a minute.
+                    let _ = lock_held(&released).recv_timeout(Duration::from_secs(60));
+                }
+            });
+            let first = {
+                let table = Arc::clone(&table);
+                let limits = limits.clone();
+                within(move || table.start_prefetch(client, &limits, t0).is_some())
+            };
+            // The prefetch is stuck under the locks, so this drop waits for its shard.
+            drop(running);
+            first
+        });
+        let waited = start.elapsed();
+        let _ = release.send(());
+        assert!(seen.is_none(), "the body ended with a shard held");
+        assert!(
+            waited < BODY + STEP,
+            "the test waited {waited:?}, past its bound of {BODY:?}"
+        );
+    }
+
+    /// A prefetch never takes for a moment a resolution that a real one needs (review PL-P-001).
+    /// The prefix is at its half of 8, and the limit of an address is 2. A new address and an
+    /// address with an entry and nothing spent each ask a prefetch, which is refused before
+    /// anything is charged: it never reaches the stage between its check and its charge. The new
+    /// address gets no entry, and the entry of the other keeps its counts, its start, its last use
+    /// and its warning bits. Two real resolutions of each then pass. Break: a charge of the address
+    /// before the check of the prefix, which a refund takes back. The new address then keeps an
+    /// entry (the assert on `contains_key` fails), and the other gets a new last use (its mark
+    /// changes).
+    #[test]
+    fn a_prefetch_that_its_prefix_refuses_takes_nothing_from_a_real_resolution() {
+        let table = Arc::new(RateTable::default());
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_secs(1);
+        let limits = RateLimits::new(100, Vec::new()).with_resolutions(2, 100);
+        for host in 1..=4 {
+            for _ in 0..2 {
+                drop(
+                    table
+                        .start_resolution(ip(&format!("192.0.2.{host}")), &limits, t0)
+                        .unwrap(),
+                );
+            }
+        }
+        let known = ip("192.0.2.10");
+        assert!(table.charge_query(known, &limits, t0).is_ok());
+        let kept = mark(&entry(&table, Key::Address(known)));
+        let checked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let checked = Arc::clone(&checked);
+            set_hook(&table, move |_, stage| {
+                if stage == Stage::Checked {
+                    checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+        let client = ip("192.0.2.9");
+        assert!(table.start_prefetch(client, &limits, later).is_none());
+        assert!(table.start_prefetch(known, &limits, later).is_none());
+        *lock_held(&table.hook) = None;
+        assert_eq!(checked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let address = Key::Address(client);
+        assert!(!table.lock(address).spends.contains_key(&address));
+        assert_eq!(mark(&entry(&table, Key::Address(known))), kept);
+        for asker in [client, known] {
+            let real: Vec<Permit> = (0..2)
+                .map(|_| table.start_resolution(asker, &limits, later).unwrap())
+                .collect();
+            assert_eq!(spent(&table, Key::Address(asker)).1, 2);
+            drop(real);
+        }
+    }
+
+    /// An address that the full table sends to the shared bucket charges no prefix, so its
+    /// prefetch reads no prefix (review PL-C-001). The shard of the address is full of an entry
+    /// that runs a resolution, the prefix is at 40 of 80 in another shard, and the bucket is at
+    /// 0. The prefetch is admitted as `Shared` and `Skipped`, and the prefix keeps its count.
+    /// Break: a check of the prefix wherever the address lands.
+    #[test]
+    fn a_prefetch_in_the_shared_bucket_reads_no_prefix() {
+        let table = Arc::new(RateTable::holding(2, 2));
+        let t0 = Instant::now();
+        let limits = resolving(10, 100);
+        let prefix = prefix_key("192.0.2.1", Grouping::DEFAULT);
+        let shard_of_prefix = table.shard_of(prefix);
+        let client = (1..=254)
+            .map(|host| ip(&format!("192.0.2.{host}")))
+            .find(|client| table.shard_of(Key::Address(*client)) != shard_of_prefix)
+            .unwrap();
+        let shard = table.shard_of(Key::Address(client));
+        let other = (1..=254)
+            .map(|host| Key::Address(ip(&format!("198.51.100.{host}"))))
+            .find(|key| table.shard_of(*key) == shard)
+            .unwrap();
+        {
+            let mut keys = lock(&table.shards[shard_of_prefix]);
+            keys.put(prefix, Spend::fresh(t0, 0)).resolutions = 40;
+        }
+        {
+            let mut keys = lock(&table.shards[shard]);
+            keys.put(other, Spend::fresh(t0, 0)).in_flight = 1;
+            assert_eq!(keys.spends.len(), keys.most);
+        }
+        let permit = table.start_prefetch(client, &limits, t0).unwrap();
+        assert_eq!(
+            permit.held.as_ref().map(|held| held.charged),
+            Some(Charged {
+                address: Landed::Shared,
+                prefix: Landed::Skipped,
+            })
+        );
+        assert_eq!(lock(&table.shards[shard]).shared.resolutions, 1);
+        drop(permit);
+        assert_eq!(spent(&table, prefix), (0, 40, 0));
+        let keys = lock(&table.shards[shard]);
+        assert_eq!((keys.shared.in_flight, keys.spends.len()), (0, 1));
+    }
+
+    /// The fields of the entry of `key`, the draws of its shard and the keys of the table. Each
+    /// guard goes before the next lock is taken.
+    fn address_state(table: &RateTable, key: Key) -> (Mark, u64, usize) {
+        let fields = mark(&entry(table, key));
+        let draws = table.lock(key).draws;
+        (fields, draws, table.len())
+    }
+
+    /// A refused prefetch leaves an address entry at its half, and the shared bucket at its half,
+    /// as they were: every count, the start of the window, the last use, the warning bits, the
+    /// window, the draws of the shard and its keys. Break: a refusal at the half that sets `used`
+    /// or a warning bit.
+    #[test]
+    fn a_refused_prefetch_charges_nothing() {
+        let t0 = Instant::now();
+        let later = t0 + MINUTE;
+        let limits = resolving(10, 100);
+
+        let table = Arc::new(RateTable::default());
+        table.set_window(five());
+        let client = ip("192.0.2.1");
+        for _ in 0..25 {
+            drop(table.start_resolution(client, &limits, t0).unwrap());
+        }
+        let address = Key::Address(client);
+        let before = address_state(&table, address);
+        assert!(table.start_prefetch(client, &limits, later).is_none());
+        let after = address_state(&table, address);
+        assert_eq!(after, before);
+
+        let table = Arc::new(RateTable::holding(10, 1));
+        table.set_window(five());
+        let _held = pinned(&table, &limits, t0);
+        for _ in 0..25 {
+            drop(
+                table
+                    .start_resolution(ip("203.0.113.9"), &limits, t0)
+                    .unwrap(),
+            );
+        }
+        let state = |table: &RateTable| {
+            let keys = lock(&table.shards[0]);
+            (mark(&keys.shared), keys.draws, keys.spends.len())
+        };
+        let before = state(&table);
+        assert!(
+            table
+                .start_prefetch(ip("100.64.0.9"), &limits, later)
+                .is_none()
+        );
+        assert_eq!(state(&table), before);
+    }
+
+    /// A shard that a regroup left past its bound, with entries that eviction may take, and its
+    /// shared bucket at its half: a prefetch of a new address is refused, and evicts nothing and
+    /// draws nothing, because the one eviction of a charge would leave the shard full and the
+    /// charge would land in the bucket (review PL-P-004). Once the window of the bucket ends, the
+    /// prefetch is admitted, and only then evicts. Break: an eviction before the check.
+    #[test]
+    fn a_prefetch_into_an_overfull_shard_evicts_only_once_admitted() {
+        let table = Arc::new(RateTable::holding(10, 1));
+        table.set_window(five());
+        let t0 = Instant::now();
+        let past = t0 + 5 * MINUTE;
+        let limits = resolving(10, 100);
+        let held = pinned(&table, &limits, t0);
+        assert!(table.regroup(grouped(32, 128), &limits, t0).is_some());
+        assert_eq!(table.len(), 16);
+        for _ in 0..25 {
+            drop(
+                table
+                    .start_resolution(ip("203.0.113.9"), &limits, t0)
+                    .unwrap(),
+            );
+        }
+        // Every entry can go now, so a sample finds one wherever it draws.
+        drop(held);
+        let draws = |table: &RateTable| lock(&table.shards[0]).draws;
+        let before = draws(&table);
+        assert!(
+            table
+                .start_prefetch(ip("100.64.0.9"), &limits, t0)
+                .is_none()
+        );
+        assert_eq!((table.len(), draws(&table)), (16, before));
+        let permit = table
+            .start_prefetch(ip("100.64.0.9"), &limits, past)
+            .unwrap();
+        assert_eq!(
+            permit.held.as_ref().map(|held| held.charged.address),
+            Some(Landed::Shared)
+        );
+        assert_eq!(table.len(), 15, "the admitted charge made its one eviction");
+    }
+
+    /// A limit of 1 has a half of 0, so it admits no prefetch: for an address the table does not
+    /// hold, for one it holds with nothing spent, and for one in the shared bucket. A limit of 2
+    /// admits one. Break: a fresh entry that passes the check unread.
+    #[test]
+    fn a_limit_of_one_admits_no_prefetch() {
+        let t0 = Instant::now();
+        let one = resolving(1, 100);
+        let client = ip("192.0.2.1");
+
+        let table = Arc::new(RateTable::default());
+        assert!(table.start_prefetch(client, &one, t0).is_none());
+        assert!(table.is_empty());
+        assert!(
+            table
+                .start_prefetch(client, &resolving(2, 100), t0)
+                .is_some()
+        );
+
+        let table = Arc::new(RateTable::default());
+        let queried = RateLimits::new(100, Vec::new()).with_resolutions(1, 100);
+        assert!(table.charge_query(client, &queried, t0).is_ok());
+        assert!(table.start_prefetch(client, &queried, t0).is_none());
+        assert_eq!(spent(&table, Key::Address(client)), (1, 0, 0));
+
+        let table = Arc::new(RateTable::holding(10, 1));
+        let _held = pinned(&table, &one, t0);
+        assert!(table.start_prefetch(ip("100.64.0.9"), &one, t0).is_none());
+        let keys = lock(&table.shards[0]);
+        assert_eq!((keys.shared.resolutions, keys.shared.in_flight), (0, 0));
+        drop(keys);
+
+        let table = Arc::new(RateTable::default());
+        let flight = resolving(100, 1);
+        assert!(table.start_prefetch(client, &flight, t0).is_none());
+    }
+
+    /// A shard at its bound, every entry of which eviction may take, and its shared bucket at its
+    /// half: a prefetch of a new address takes the room that an eviction makes, and does not
+    /// read the bucket. Break: a check that reads the bucket wherever the shard is full.
+    #[test]
+    fn a_prefetch_takes_the_room_of_an_eviction_past_a_shared_bucket_at_its_half() {
+        let table = Arc::new(RateTable::holding(10, 1));
+        table.set_window(five());
+        let t0 = Instant::now();
+        let limits = resolving(10, 100);
+        let held = pinned(&table, &limits, t0);
+        for _ in 0..25 {
+            drop(
+                table
+                    .start_resolution(ip("203.0.113.9"), &limits, t0)
+                    .unwrap(),
+            );
+        }
+        drop(held);
+        let permit = table.start_prefetch(ip("100.64.0.9"), &limits, t0).unwrap();
+        assert_eq!(
+            permit.held.as_ref().map(|held| held.charged.address),
+            Some(Landed::Tracked)
+        );
+        assert_eq!(spent(&table, Key::Address(ip("100.64.0.9"))).1, 1);
+        let keys = lock(&table.shards[0]);
+        assert_eq!((keys.shared.resolutions, keys.spends.len()), (25, 10));
+    }
+
+    /// A tracked address whose prefix the full table has no room for: the prefetch skips the
+    /// prefix, as its charge does, even with the shared bucket at its half. Break: a check of a
+    /// prefix with no room that reads the shared bucket, as before.
+    #[test]
+    fn a_prefetch_skips_a_prefix_with_no_room_past_a_shared_bucket_at_its_half() {
+        let table = Arc::new(RateTable::holding(10, 1));
+        table.set_window(five());
+        let t0 = Instant::now();
+        let limits = resolving(10, 100);
+        let mut held: Vec<Permit> = ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"]
+            .into_iter()
+            .chain(["198.51.100.1", "198.51.100.2", "198.51.100.3"])
+            .map(|client| table.start_resolution(ip(client), &limits, t0).unwrap())
+            .collect();
+        assert_eq!(table.len(), 9);
+        let client = ip("203.0.113.5");
+        let skipped = table.start_resolution(client, &limits, t0).unwrap();
+        assert_eq!(
+            skipped.held.as_ref().map(|held| held.charged),
+            Some(Charged {
+                address: Landed::Tracked,
+                prefix: Landed::Skipped,
+            })
+        );
+        held.push(skipped);
+        for _ in 0..25 {
+            drop(
+                table
+                    .start_resolution(ip("100.64.0.9"), &limits, t0)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(lock(&table.shards[0]).shared.resolutions, 25);
+        let permit = table.start_prefetch(client, &limits, t0).unwrap();
+        assert_eq!(
+            permit.held.as_ref().map(|held| held.charged),
+            Some(Charged {
+                address: Landed::Tracked,
+                prefix: Landed::Skipped,
+            })
+        );
+        assert_eq!(spent(&table, Key::Address(client)).1, 2);
+        assert_eq!(lock(&table.shards[0]).shared.resolutions, 25);
+    }
+
+    /// Twenty workers, two for each of ten addresses of one prefix, start at one gate and send
+    /// eight prefetches each. With 10 resolutions a minute, each address ends at 5 or less and the
+    /// prefix at 40, its half, for every order of the workers: the count of the prefix only grows,
+    /// a refusal by the prefix means it held 40, and ten addresses of 5 would make 50. A
+    /// supplement to the tests in turn above, which are the breaks: the code of before passes it
+    /// where the workers do not meet. Every wait has a deadline (review PL-P-003).
+    #[test]
+    fn prefetches_at_once_never_pass_the_half_of_their_keys() {
+        let table = Arc::new(RateTable::default());
+        let t0 = Instant::now();
+        let limits = resolving(10, 100);
+        let clients: Vec<IpAddr> = (1..=10)
+            .map(|host| ip(&format!("192.0.2.{host}")))
+            .collect();
+        let (done, ended) = std::sync::mpsc::channel();
+        let mut gates = Vec::new();
+        let mut workers = Vec::new();
+        for (index, client) in clients.iter().chain(clients.iter()).copied().enumerate() {
+            let (go, gate) = std::sync::mpsc::sync_channel::<()>(1);
+            gates.push(go);
+            let (table, limits, done) = (Arc::clone(&table), limits.clone(), done.clone());
+            workers.push(Some(std::thread::spawn(move || {
+                let started = gate.recv_timeout(STEP).is_ok();
+                if started {
+                    for _ in 0..8 {
+                        drop(table.start_prefetch(client, &limits, t0));
+                    }
+                }
+                let _ = done.send((index, started));
+            })));
+        }
+        drop(done);
+        for go in &gates {
+            let _ = go.send(());
+        }
+        let deadline = Instant::now() + 2 * STEP;
+        let mut finished = 0;
+        while finished < workers.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok((index, started)) = ended.recv_timeout(left) else {
+                break;
+            };
+            assert!(started, "worker {index} saw no start");
+            if let Some(worker) = workers[index].take() {
+                worker.join().unwrap();
+            }
+            finished += 1;
+        }
+        assert_eq!(finished, workers.len(), "a worker did not end");
+        // An address whose prefetches all came after the prefix filled has no entry.
+        for client in &clients {
+            let address = Key::Address(*client);
+            let resolutions = table
+                .lock(address)
+                .spends
+                .get(&address)
+                .map_or(0, |spend| spend.resolutions);
+            assert!(resolutions <= 5, "{client}: {resolutions}");
+        }
+        assert_eq!(
+            spent(&table, prefix_key("192.0.2.1", Grouping::DEFAULT)).1,
+            40
+        );
     }
 }

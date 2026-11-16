@@ -931,6 +931,34 @@ RP-P-008).
 - The refusal names `rate_prefix`, and reads `is "7/56", and it takes two prefix lengths such as
   "24/56": 8 to 32 bits of an IPv4 address and 32 to 128 of an IPv6 one`.
 
+**As built (task 15a).** The plan had a Codex pass (decision 637, reviews PL-P-001 to PL-P-005).
+
+- `RateTable::start_prefetch` locks the shard of the address and the shard of the prefix together,
+  in the order of their index, and once where they are one shard. Under both locks it checks each
+  place that it charges against half of its budget, and only then charges them. Where the address
+  lands in the shared bucket, that bucket is the one place, and the prefix is skipped. So prefetches
+  that run at once cannot pass the half together. Every other call of the table holds one shard at a
+  time. It waits for no other shard while it holds one, so this order cannot meet a reverse one.
+- The plan first had the check and the charge of each key under its own lock, the address first.
+  The address then held the charge of the prefetch while its prefix was not yet checked. So a real
+  resolution of that client was refused for it, and the refund came too late (PL-P-001).
+- The check reads the address where its charge lands, and answers that place, as
+  `Keys::admits` does for a connection. That is its entry, or a fresh entry where the shard has
+  room or an eviction makes it. For an address with no room, it is the shared bucket.
+- Where the address lands in the shared bucket, the charge skips the prefix, so the check skips
+  it too (PL-C-001). Otherwise it reads the prefix: its entry, a fresh entry, or nothing where the
+  prefix has no room, because its charge skips it. Before, a key with no entry in a full shard
+  read the shared bucket, whatever the charge did.
+- In the shard of its address, a prefix is read before the address is charged. That charge can
+  take the last room or evict the entry of the prefix, which then lands in a fresh entry or is
+  skipped. Both pass, so the answer of the check still holds (PL-A-003).
+- The check reads a copy, and picks an eviction without making it. So a refused prefetch changes
+  nothing: no count, no warning bit, no last use, no entry, no eviction and no draw (PL-P-004).
+- A limit of 1 has a half of 0, so it admits no prefetch. That holds for a key with an entry and
+  for a key without one (decision 637, Q1).
+- A hook of the tests runs between the check and the charge, with both locks held, and reads that
+  they are (PL-P-002).
+
 #### UDP and the other transports (decision 313)
 
 One count, and two bars.
@@ -1542,7 +1570,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - the shared bucket and the half-budget check of a prefetch read the same window
       - property: for random windows and charges, a key never passes its limit times its minutes
         [about 300]
-- [ ] 15a. `pipeline`: the half check of a prefetch and its charge under one lock of a shard
+- [x] 15a. `pipeline`: the half check of a prefetch and its charge under one lock of a shard
       (review RW-P-003, older than task 15). Today `start_prefetch` reads each key under half of its
       budget, lets go of the lock, and then charges against the whole budget. So two prefetches of
       one client that both read 24 resolutions against a half of 25 both pass, and the key ends at
