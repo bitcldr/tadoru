@@ -130,7 +130,7 @@ impl Feed {
             port,
             path: String::from(path),
             tls: TlsConnector::from(Arc::new(config)),
-            agent: format!("tadoru/{}", env!("CARGO_PKG_VERSION")),
+            agent: format!("tadoru/{}", crate::RELEASE_VERSION),
             net,
         }
     }

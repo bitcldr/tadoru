@@ -199,7 +199,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Info`](#schema-info) as `application/json` | What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits |
+| 200 | [`Info`](#schema-info) as `application/json` | What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -5232,7 +5232,7 @@ What runs: the version of the binary and of the API, the build, and since when.
 | `node` | string | no | The name of the node: `name` of `node.toml`, or else the host name of the machine. Absent with neither. |
 | `started_at` | integer | yes | The wall clock at the start of the process, in seconds since the Unix epoch. |
 | `uptime_seconds` | integer | yes | The seconds since the start, by the monotonic clock. A move of the wall clock leaves it alone. |
-| `version` | string | yes | The version of the binary. |
+| `version` | string | yes | The version of the binary. A release names its version, such as `0.1.0`, and a build of main names the version and the number of its run, such as `0.1.0-dev.42`. |
 | `waits_for_restart` | array of string | no | The settings of the running revision whose change waits for a restart, in the order of the rules of `node.toml`. Absent while none waits. |
 
 <a id="schema-lastattempt"></a>
