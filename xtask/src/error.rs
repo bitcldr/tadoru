@@ -230,6 +230,32 @@ pub enum Error {
     PlanOtherCargo { plan: String, declared: String },
 
     #[error(
+        "the plan names the version {plan}, and its Cargo version, kind and run give {expected}"
+    )]
+    PlanOtherVersion { plan: String, expected: String },
+
+    #[error("the plan names the tag {plan}, and its version gives {expected}")]
+    PlanOtherTag { plan: String, expected: String },
+
+    #[error(
+        "the plan is of a tag run, and its Cargo version {declared} ends in dev.N, which only a build of main has; this is not a plan that release plan writes"
+    )]
+    PlanTagDev { declared: String },
+
+    #[error(
+        "the plan is of a {kind} run of the tag {tag}, and this run came from the event {event} of {git_ref}; download the plan of this run"
+    )]
+    PlanOtherEvent {
+        kind: &'static str,
+        tag: String,
+        event: String,
+        git_ref: String,
+    },
+
+    #[error("the plan names the image {plan}, and the repository of this run gives {expected}")]
+    PlanOtherImage { plan: String, expected: String },
+
+    #[error(
         "the plan is of the run {plan}, and this is the run {run}; download the plan of this run"
     )]
     PlanOtherRun { plan: String, run: String },

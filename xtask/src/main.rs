@@ -51,7 +51,9 @@ enum Release {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Refuse a plan.json that is not of this run: GITHUB_RUN_ID and GITHUB_RUN_NUMBER. The build job names its checkout, which must be the clean top level of
+    /// Refuse a plan.json that is not of this run: GITHUB_RUN_ID, GITHUB_RUN_NUMBER,
+    /// GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_REPOSITORY, or whose version does not follow from
+    /// its Cargo version. The build job names its checkout, which must be the clean top level of
     /// a work tree at the planned commit and Cargo version.
     CheckPlan {
         /// The plan.json of the plan job.
@@ -145,6 +147,9 @@ fn plan(out: &Path) -> Result<(), Error> {
 fn check_plan(path: &Path, dir: &Path) -> Result<(), Error> {
     let (planned, _) = Plan::read(path)?;
     planned.check_run(number("GITHUB_RUN_ID")?, number("GITHUB_RUN_NUMBER")?)?;
+    planned.check_version()?;
+    planned.check_event(&variable("GITHUB_EVENT_NAME")?, &variable("GITHUB_REF")?)?;
+    planned.check_image(&event::image(&variable("GITHUB_REPOSITORY")?)?)?;
     if !dir.is_dir() {
         return Err(Error::NoCheckout {
             path: dir.to_owned(),

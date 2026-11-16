@@ -224,7 +224,7 @@ fn tag_push(env: &Env, event_json: &str) -> Result<(), Error> {
 
 /// G6: the image name, from `owner/name`. A registry name is lower case, and an owner on GitHub is
 /// letters, digits and hyphens.
-fn image(repository: &str) -> Result<String, Error> {
+pub fn image(repository: &str) -> Result<String, Error> {
     let refused = || Error::Repository {
         value: repository.to_owned(),
     };

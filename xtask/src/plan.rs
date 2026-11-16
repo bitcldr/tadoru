@@ -8,9 +8,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tadoru_core::{Version, dev_version};
 
 use crate::error::Error;
 use crate::event::Sha;
+use crate::gate;
 
 /// What started the release, as the plan records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +20,16 @@ use crate::event::Sha;
 pub enum Kind {
     Main,
     Tag,
+}
+
+impl Kind {
+    /// The name in plan.json and in the `kind` output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Tag => "tag",
+        }
+    }
 }
 
 /// The identity of one release, as the plan job decided it.
@@ -100,6 +112,74 @@ impl Plan {
             source,
         })?;
         Ok((plan, bytes))
+    }
+
+    /// The version and tag follow from the kind, the Cargo version and the run number, as
+    /// `release plan` derives them.
+    pub fn check_version(&self) -> Result<(), Error> {
+        let expected = match self.kind {
+            Kind::Main => Version::parse(&dev_version(
+                &self.cargo_version,
+                &self.run_number.to_string(),
+            )?)?,
+            Kind::Tag => {
+                let tag = format!("v{}", self.cargo_version);
+                if gate::dev_number(&tag).is_some() {
+                    return Err(Error::PlanTagDev {
+                        declared: self.cargo_version.clone(),
+                    });
+                }
+                Version::parse_tag(&tag)?
+            }
+        };
+        if self.version != expected.to_string() {
+            return Err(Error::PlanOtherVersion {
+                plan: self.version.clone(),
+                expected: expected.to_string(),
+            });
+        }
+        if self.tag != format!("v{expected}") {
+            return Err(Error::PlanOtherTag {
+                plan: self.tag.clone(),
+                expected: format!("v{expected}"),
+            });
+        }
+        Ok(())
+    }
+
+    /// The plan is of the event of this run: a tag run of its tag, or a build of main.
+    pub fn check_event(&self, event_name: &str, git_ref: &str) -> Result<(), Error> {
+        let matches = match event_name {
+            "push" => {
+                self.kind == Kind::Tag && git_ref.strip_prefix("refs/tags/") == Some(&self.tag)
+            }
+            "workflow_run" | "workflow_dispatch" => self.kind == Kind::Main,
+            other => {
+                return Err(Error::UnknownEvent {
+                    name: other.to_owned(),
+                });
+            }
+        };
+        if !matches {
+            return Err(Error::PlanOtherEvent {
+                kind: self.kind.name(),
+                tag: self.tag.clone(),
+                event: event_name.to_owned(),
+                git_ref: git_ref.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The image is the one of the repository of this run (G6).
+    pub fn check_image(&self, image: &str) -> Result<(), Error> {
+        if self.image != image {
+            return Err(Error::PlanOtherImage {
+                plan: self.image.clone(),
+                expected: image.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// The checkout is at the planned commit.
