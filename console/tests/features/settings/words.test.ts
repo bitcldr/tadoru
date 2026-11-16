@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 69, node: 55, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 55, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -223,6 +223,7 @@ const LANDED_FIELDS = [
   "server.edns_upstream_payload",
   "server.denial_without_soa_ttl",
   "server.ecs_network",
+  "server.rate_udp_queries_per_minute",
   "server.rate_window_minutes",
   "server.rate_prefix",
   "node.tcp_idle_timeout_seconds",
@@ -425,6 +426,33 @@ test("the help of the rate limits quotes the labels of the window and of the net
   }
   for (const key of ["rate_queries_per_minute", "rate_connections"]) {
     assert.ok(help("rate_window_minutes").includes(label(key)), `rate_window_minutes: ${key}`)
+  }
+})
+
+// 07.01 task 10b: with "UDP queries per minute" set, "Queries per minute" is
+// the bar of the other transports alone, DoQ and DoH over HTTP/3 among them.
+// The help of each bar quotes the label of the other, and the bar of UDP
+// counts over the window and the network as the other bar does.
+test("the help of the two bars of queries quotes the label of the other and names the transports", () => {
+  const label = (key: string) => `"${english(`settingsFields.server.${key}.label`)}"`
+  const help = (key: string) => String(english(`settingsFields.server.${key}.help`))
+  assert.ok(help("rate_queries_per_minute").includes(label("rate_udp_queries_per_minute")))
+  const queries = help("rate_queries_per_minute")
+  // A shorter name matches inside a longer one, such as "DNS over HTTPS" in
+  // "DNS over HTTPS over HTTP/3", so the list is one whole sentence.
+  assert.ok(
+    queries.includes("They are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTPS over HTTP/3."),
+  )
+  assert.match(queries, /DNS over QUIC and HTTP\/3 [^.]*\bkeep this limit\./)
+  // Past the limit, a query over UDP gets no answer, and the others get
+  // REFUSED and lose their connection, so the help does not say "drops" alone.
+  assert.ok(!queries.includes("drops the rest"))
+  assert.match(
+    queries,
+    /drops a query over UDP[^.]*\. Over the other transports, it answers REFUSED and closes the connection\./,
+  )
+  for (const key of ["rate_queries_per_minute", "rate_window_minutes", "rate_prefix"]) {
+    assert.ok(help("rate_udp_queries_per_minute").includes(label(key)), `rate_udp_queries_per_minute: ${key}`)
   }
 })
 

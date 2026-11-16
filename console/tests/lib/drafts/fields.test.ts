@@ -121,6 +121,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     rebinding: ["rebind_protection", "rebind_allow", "rebind_inside", "rebind_nat64"],
     rateLimits: [
       "rate_queries_per_minute",
+      "rate_udp_queries_per_minute",
       "rate_resolutions_per_minute",
       "rate_resolutions_in_flight",
       "rate_connections",
@@ -265,6 +266,7 @@ for (const file of FILES) {
 const INHERITS: Record<string, string> = {
   forwarder_timeout_ms: "upstream_timeout_ms",
   forwarder_retries: "max_retries",
+  rate_udp_queries_per_minute: "rate_queries_per_minute",
 }
 
 test("each field that inherits names a whole field of its file, with the same unit", () => {
@@ -369,13 +371,15 @@ test("the section sockets holds the TCP waits, the backlog and the UDP buffers, 
 })
 
 // 07.01 task 10a: "Rate limits" ends with the window in minutes and the
-// network of a client as text, whose lengths the server checks.
+// network of a client as text, whose lengths the server checks. Task 10b puts
+// the bar of UDP right after the bar that it takes while it is not set.
 test("the section rateLimits ends with the window in minutes and the network of a client as text", () => {
   const limits = fieldsOf("server").filter((field) => field.section === "rateLimits")
   assert.deepEqual(
     limits.map((field) => [field.key, field.kind, field.unit]),
     [
       ["rate_queries_per_minute", "whole", undefined],
+      ["rate_udp_queries_per_minute", "whole", undefined],
       ["rate_resolutions_per_minute", "whole", undefined],
       ["rate_resolutions_in_flight", "whole", undefined],
       ["rate_connections", "whole", undefined],
@@ -574,6 +578,9 @@ test("limitsPhrase gives a field that inherits its range and no default", () => 
   ])
   assert.deepEqual(limitsPhrase(fieldOf("forwarder_retries")), [
     { key: "settings.limits.range", values: { least: 0, most: 10 } },
+  ])
+  assert.deepEqual(limitsPhrase(fieldOf("rate_udp_queries_per_minute")), [
+    { key: "settings.limits.range", values: { least: 0, most: 1000000 } },
   ])
 })
 

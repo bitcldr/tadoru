@@ -431,6 +431,27 @@ test("inheritedPhrase gives nothing while the input that it inherits is empty or
   assert.equal(inherited("forwarder_timeout_ms", {}, { ...READ, upstream_timeout_ms: null }), null)
 })
 
+// 07.01 task 10b: while "UDP queries per minute" is not set, UDP takes the
+// bar of "Queries per minute", 1000 by default, and 0 is a value that the
+// line names too, as the bar is then off for UDP as well.
+test("inheritedPhrase names the bar of all queries for the bar of UDP while it is not set", () => {
+  const base = { rate_udp_queries_per_minute: null, rate_queries_per_minute: 600 }
+  const udp = (edits: Record<string, Input> = {}, read: Record<string, unknown> = base) =>
+    inherited("rate_udp_queries_per_minute", edits, read)
+  assert.deepEqual(udp(), {
+    key: "settings.inheritsBare",
+    values: { label: "settingsFields.server.rate_queries_per_minute.label", value: 600 },
+  })
+  assert.equal(udp({ rate_queries_per_minute: null })?.values.value, 1000)
+  assert.equal(udp({ rate_queries_per_minute: "0" })?.values.value, 0)
+  assert.equal(
+    udp({ rate_udp_queries_per_minute: null }, { ...base, rate_udp_queries_per_minute: 200 })?.values.value,
+    600,
+  )
+  assert.equal(udp({}, { ...base, rate_udp_queries_per_minute: 200 }), null)
+  assert.equal(udp({ rate_udp_queries_per_minute: "0" }), null)
+})
+
 test("inheritedPhrase gives nothing for a field with no inherits, or whose other field the form lacks", () => {
   assert.equal(inherited("max_retries", {}, { ...READ, max_retries: null }), null)
   assert.equal(inheritedPhrase(ruled("forwarder_timeout_ms"), { base: READ, edits: {} }, []), null)
