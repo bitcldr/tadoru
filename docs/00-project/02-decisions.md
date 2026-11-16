@@ -11486,3 +11486,117 @@ Decided 2026-11-13 by the maintainer, with `11-console-parity/09-update-check.md
     the request redirects and the check fails with `unavailable`, which costs a failed check and
     nothing more.
   - The website keeps its own repository, which this decision does not name.
+
+## ADR-358: One workflow publishes each release, built once and never replaced (amends ADR-350)
+
+Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
+(P1 to P14), and its first docs had two reviews (D1 to D11, E1 to E22).
+
+- **Context:**
+  - ADR-350 kept four workflows and left image publication outside them. Nothing publishes a binary or an
+    image today, and `manual/install.md` says that there is no release.
+  - The CI (continuous integration) jobs of pull requests ran on the self-hosted runner, so code of any pull
+    request ran on the machine that a release builds on.
+  - The first draft held the release logic in Node scripts, which no check of the repository covers, and
+    built arm64 under emulation.
+- **Decision:**
+  1. A fifth workflow, `release.yml`, publishes releases. A successful CI run of a push to main, a push of a
+     tag `v*`, or a run by hand on main asks for a release. The gates below decide whether one is made. Its
+     jobs are `plan`, `build`, `test` and `publish`.
+  2. A run publishes only the source of one commit that is on main and whose CI run of a push has a
+     successful job `ci passed`. That job needs every other job of `ci.yml`, and the gate reads no other job
+     name.
+  3. Every job of a push to main runs on the self-hosted runner, so the gate needs no hosted minute. A pull
+     request or a run by hand runs `ci.yml` on GitHub-hosted runners with a read-only token. This routing is
+     not the control that keeps the code of a pull request off the runner, because a pull request can change
+     the routing. The control is the state of the repository: it is private, workflows of fork pull requests
+     are off, and the maintainer is the only collaborator. Before the repository goes public, it requires
+     approval for every outside contributor.
+  4. The build of a release runs on the self-hosted runner with no write token. Publication runs on a hosted
+     runner and alone holds the write and signing permissions. It compiles nothing: it runs a helper that the
+     read-only `plan` job built, and it checks the helper's digest.
+  5. The logic of a release is a Rust crate `xtask`. It is not shipped.
+  6. A build of main is version `X.Y.Z-dev.N`, or `X.Y.Z-P.dev.N` where Cargo has the prerelease `P`. N is the
+     run number of `release.yml`. A tag must be `v` and the Cargo version. The order rule counts tags only. A
+     tag must rank above every earlier tag. A build of main must rank above the newest tag. A build of main
+     never blocks a tag. A build of main from a commit that is the commit of the newest dev release, or an
+     ancestor of it, is refused.
+  7. One publication runs at a time, across all refs, in a queue that keeps up to 100 waiting runs
+     (`queue: max`). A run past 100 is cancelled and needs a re-run. A release with the same tag, commit and
+     bytes is completed, and no order rule refuses it. Before it creates a release, publication checks the
+     order rule, the rule on old commits and the floor of pruning again.
+  8. The binary reports this version in `--version`, `GET /api/info`, the log and its user agents. An archive
+     of the configuration keeps the Cargo version. The update check must compare this version too.
+  9. The owner and the image name come from the repository of the run: `ghcr.io/<owner>/tadoru` (the GitHub
+     Container Registry). Image tags are versions alone. No tag moves.
+  10. A tag, a release asset or an image tag is never replaced with other bytes. A rerun adds what is missing
+      and keeps what matches.
+  11. Each asset has the digest that GitHub records, and `SHA256SUMS`. While the repository is private, these
+      are the whole check. Once it is public, each archive and the image also get a build provenance
+      attestation of GitHub.
+  12. `packaging.yml` can be called with a staged payload, and then tests those bytes on amd64 and on arm64.
+  13. Each publish run deletes the dev releases past the newest 20, with their tags and their images. A
+      stable, alpha, beta or rc release is never deleted. The repository holds the admin role on the image
+      package for this, and no token secret is kept.
+  14. A run by hand takes the input `stop_after_upload`, off by default. On the first attempt of a run, it
+      fails the publication on purpose after the uploads, so the maintainer can prove the recovery.
+- **What it changes of older rules:** the count of four workflows of ADR-350, its consequence that runner
+  assignments stay the same, and its consequence that image publication stays outside. It also amends the
+  word "public" of ADR-357, and nothing else of it. The repository is private for now. The owner, the name
+  and the rules of the update feed stand. A download of a release needs a login, and the update check, which
+  sends no token, reports `unavailable` until the repository is public.
+- **Accepted risk:** build scripts, procedural macros and the build of the payload run only in read-only jobs.
+  But the runtime code of the helper's dependencies runs in `publish` with the write token, and `publish`
+  trusts the helper that `plan` built. The digest of the helper detects a change in transfer, not a bad build.
+  So the helper keeps a small set of dependencies, fixed by `Cargo.lock`.
+- **Rejected:**
+  - Node scripts for the logic: no lint, format, type check or test of the repository reaches them.
+  - Shell alone: the gate and the conflict rules read JSON and compare digests, which shell cannot test well.
+  - A signed manifest of our own: GitHub's asset digests, and its attestations once public, cover the need.
+  - Keyless signing with `cosign` while private: the public log then holds the name of the private repository.
+  - A list of required CI job names in the gate: a renamed step then stops every release, and nothing says why.
+  - An order rule over dev builds too: a dev build of `0.2.0` then blocks the tag `v0.2.0-beta.1`, because
+    `dev` sorts after `beta`.
+  - The default concurrency queue of one waiting run: a third publication then cancels the waiting second one.
+- **Consequences:**
+  - Each eligible push to main makes a prerelease, and the release list keeps 20 of them.
+  - A refused build of main fails the run, and the message says to raise the version in Cargo.toml.
+  - Dev versions can go down in SemVer order. After `0.2.0-dev.60`, a Cargo version of `0.2.0-beta.1` gives
+    `0.2.0-beta.1.dev.61`, which sorts lower. A node on `0.2.0-dev.60` is not told of it.
+  - A pull request fuzzes each target for 10 seconds on a hosted runner. A push to main fuzzes for 60 seconds.
+  - The recovery from a failed publication is "Re-run failed jobs", within the 30 days of GitHub.
+  - `plan`, `test` and `publish` run on hosted runners. A minutes outage stops publication, but not CI.
+  - A tag run uses `release.yml` as it is at the tag.
+
+## ADR-359: A release image takes the binaries of the release build (supersedes point 8 of ADR-351 for release builds)
+
+Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`.
+
+- **Context:**
+  - Point 8 of ADR-351 builds the console in a Node stage and the server in a Rust stage of the image. For two
+    architectures, that compiles the server two times, and arm64 under emulation, five to ten times slower.
+  - A release also ships archives. Two builds of one version give two sets of bytes, and nothing proves that
+    the image runs the binary of the archive.
+- **Decision:**
+  1. A release builds the console once with `just build-console`, and the server once per target with
+     `cargo zigbuild` for `x86_64-unknown-linux-gnu.2.31` and `aarch64-unknown-linux-gnu.2.31`, on the x86_64
+     self-hosted runner. No build runs under emulation.
+  2. The binaries link against glibc 2.31 or older, so they run on Debian 11 and on the 64-bit Raspberry Pi
+     OS 11, and later. The build refuses a binary that needs a newer symbol.
+  3. `packaging/release/Release.Dockerfile` copies those binaries into the runtime layout of
+     `packaging/Dockerfile`. It compiles nothing, and no stage of the target platform runs a command.
+  4. The release checks the exported image: two platforms, the binary of each archive, and the file capability
+     on each binary.
+  5. The full packaging test runs on amd64 and on GitHub's hosted arm64 runner, on the same bytes.
+  6. `packaging/Dockerfile` and point 8 of ADR-351 stay for developers and for the packaging test of a pull
+     request.
+- **What the build trusts:** `console/out/` of a release comes from a clean checkout of the planned commit and
+  `pnpm-lock.yaml`, as ADR-351 says. The release job deletes any `console/out/` before the build.
+- **Rejected:**
+  - Emulated arm64 builds: slow, and a second compiler path to keep.
+  - Emulated arm64 tests: GitHub's hosted arm64 runners work in private repositories since 2026-01-29.
+  - A static musl build: it changes the allocator of the DNS path, which needs a measurement first.
+  - `cross`: it needs Docker for each target and pins its own glibc per image.
+- **Consequences:**
+  - The release needs `zig` and `cargo-zigbuild`, pinned in `mise.release.toml`.
+  - An arm64 hosted runner has 2 vCPUs and takes minutes of the plan of the account.
