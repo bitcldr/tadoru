@@ -1800,7 +1800,7 @@
     "nameAny": "Any name",
     "nameHelp": "Shows each name that holds this text, in any case. For example, ads finds ads.example.com and myads.example.net.",
     "nameInvalid": "Type part of a name with no space, 255 characters at most, such as ads. Write letters outside ASCII as the log shows them: in the xn-- form, or as escapes such as \\195.",
-    "busy": "The server already runs two searches by part of a name. Try again in a moment.",
+    "busy": "The server is busy with other searches of the query log. Try again in a moment.",
     "type": "Type",
     "typeAny": "Any type",
     "resultLabel": "Result",

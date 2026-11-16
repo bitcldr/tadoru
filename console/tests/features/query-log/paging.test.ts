@@ -134,6 +134,7 @@ test("a refused cursor shows the newest page and restarts the log, and any other
   const walk = ["a", "b"]
   assert.deepEqual(afterProblem(walk, problem(BAD_CURSOR_PROBLEM_TYPE)), { walk: NEWEST, restart: true })
   assert.deepEqual(afterProblem(walk, problem("/problems/unavailable")), { walk, restart: false })
+  assert.deepEqual(afterProblem(walk, problem("/problems/busy")), { walk, restart: false })
   assert.deepEqual(afterProblem(walk, null), { walk, restart: false })
   assert.deepEqual(afterProblem(NEWEST, problem(BAD_CURSOR_PROBLEM_TYPE)), { walk: NEWEST, restart: false })
 })

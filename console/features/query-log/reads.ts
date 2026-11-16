@@ -28,25 +28,27 @@ export function pageKey(filters: LogFilters, before: string | null) {
   return keys.queryPage({ ...filters, before })
 }
 
-// The problem type of a 429 of a read with a part of a name, while two such reads run. The guard
-// of the credentials answers 429 too, with another type, and a second try at once does not help it.
-const NAMES_BUSY = "/problems/busy"
+// The problem type of a 429 of a read that got no place within a second. The server runs two
+// reads at once that can pass over many rows: a page with a filter other than the device alone,
+// a page sorted by duration, an older page, and a count with a filter or a range (decision 633,
+// task 22 of server 11.04). The guard of the credentials answers 429 too, with another type, and a
+// second try at once does not help it.
+const LOG_BUSY = "/problems/busy"
 
-// Whether two other reads with a part of a name run on the server (decision 633).
-function isNamesBusy(problem: Problem): boolean {
-  return problem.status === 429 && problem.type === NAMES_BUSY
+// Whether other reads held both places of the query log on the server.
+function isLogBusy(problem: Problem): boolean {
+  return problem.status === 429 && problem.type === LOG_BUSY
 }
 
-// The words of the page for two other reads with a part of a name. Any other problem shows as it
-// comes.
+// The words of the page for a read that got no place. Any other problem shows as it comes.
 export function shownProblem(problem: Problem, t: Translate): Problem {
-  return isNamesBusy(problem) ? { ...problem, title: t("queries.busy"), detail: undefined } : problem
+  return isLogBusy(problem) ? { ...problem, title: t("queries.busy"), detail: undefined } : problem
 }
 
 // The query of one page. A page with a cursor gives the same rows at each read, so it is never
 // stale, and "Newer" shows it again with no read while the walk keeps it in the cache. The first
-// busy gets one more read after a second (busyRetryMs), the second that the server asks for in
-// Retry-After. busyRetryMs reads any 429, so the type is checked first.
+// busy of any page gets one more read after a second (busyRetryMs), the second that the server
+// asks for in Retry-After. busyRetryMs reads any 429, so the type is checked first.
 export function pageQuery(filters: LogFilters, before: string | null, send?: typeof fetch) {
   // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -55,7 +57,7 @@ export function pageQuery(filters: LogFilters, before: string | null, send?: typ
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LogPage> =>
       firstLog(unwrap(await readQueries(pageRead(filters, before, Date.now()), signal, send))),
     staleTime: before === null ? 0 : Infinity,
-    retry: (failures: number, problem: Problem) => isNamesBusy(problem) && busyRetryMs(problem, failures) !== null,
+    retry: (failures: number, problem: Problem) => isLogBusy(problem) && busyRetryMs(problem, failures) !== null,
     retryDelay: (failures: number, problem: Problem) => busyRetryMs(problem, failures) ?? 0,
   }
 }
@@ -112,7 +114,8 @@ export function leaveNewest(client: QueryClient, filters: LogFilters): Promise<v
 // in flight. That read keeps its problem in the query. `count` counts the rows written since the
 // newest page, and the rows do not move. It gives "refused" for a refused cursor, with no failure,
 // and the panel then restarts the walk (restartLog). It gives the problem of a failed count, or
-// null. A stopped read gives null, because the page has closed or has new filters.
+// null. A busy count gets no second try, and the next poll counts again from the same `after`. A
+// stopped read gives null, because the page has closed or has new filters.
 export async function pollLog(
   client: QueryClient,
   filters: LogFilters,

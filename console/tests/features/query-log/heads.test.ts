@@ -133,8 +133,8 @@ test("the head Name has no box, and a line says what the text finds", () => {
 })
 
 // CN-A-002: a 400 of a read with a part of a name shows the words of the server under the head,
-// the field names them, and two other searches by a part of a name get the words of the page in
-// the place of the rows and in the poll bar.
+// the field names them, and a read that got no place among the other searches gets the words of
+// the page in the place of the rows and in the poll bar.
 test("the panel shows a refusal of the part of the name under the head, and the busy words", () => {
   const page = source("features/query-log/page.tsx")
   assert.match(page, /const refused = data === undefined && nameRefused\(filters, page\?\.error \?\? null\)/)

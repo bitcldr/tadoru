@@ -28,13 +28,20 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
   does not run answers 503.
 - The filters of the rows: `name_contains` finds each name that holds a text, in any case, as a
   plain substring with no wildcard. It takes 1 to 255 characters from `!` to `~`, and a bad text
-  answers 400 of type `/problems/bad-request`. It uses no index, so two such reads run at once on
-  the server. A third waits up to one second for a place, and then answers 429 of type
-  `/problems/busy` with `Retry-After: 1`. `name` with `subtree` is the exact match, which the console no longer sends. `qtype`, `rcode`,
+  answers 400 of type `/problems/bad-request`. `name` with `subtree` is the exact match, which the console no longer sends. `qtype`, `rcode`,
   `source` and `policy` take a list with commas, and any value of the list matches. `group` is
   one group, as the row names it in `client_group`. `failure=true` finds the failed answers: a
   query, not blocked, with a code other than NOERROR and NXDOMAIN.
   `failure=false` finds every other row. Two filters match together.
+- Some reads can pass over many rows that they do not give, so the server runs two of them at
+  once (task 22 of server 11.04). Each one takes a place: a read with no cursor that has a filter
+  other than `name` alone or `client` alone, every read sorted by duration with no `after`, every
+  read with `before`, and a read with `after` that has a filter, a `from` above 0 or a `to` below
+  the largest number. A read waits up to one second for a place, and then answers 429 of type
+  `/problems/busy` with `Retry-After: 1`. For the console, that is a page with any filter but the
+  device alone, a page sorted by duration, every older page, and a count with a filter, the
+  device or a time range. The newest page with no filter or with the device alone, sorted by
+  time, never waits. Its count over "Everything" with no filter and no device never waits either.
 - `before` reads the next page of a walk, newest first the older rows. It holds the place that the
   walk reached and the newest row that it can give. So the same `before` gives the same rows, and
   each row comes once across the pages of one walk. `after` reads the rows written since an
@@ -201,12 +208,13 @@ head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them.
   the page checks every other filter itself (`nameRefused` in `features/query-log/paging.ts`).
   Its words show under the head in the place of the rows, as a refusal of the page does, and the
   field names them with `aria-describedby`.
-- A 429 of type `/problems/busy` reads the page once more after one second, the second of
-  `Retry-After` (`busyRetryMs` of `lib/busy-retry.ts`). A second one shows "The server already runs
-  two searches by part of a name. Try again in a moment." with "Try again" (`shownProblem` in
-  `features/query-log/reads.ts`). A count that gets it shows the same words in the poll bar, and
-  the next poll counts again. A 429 of the guard of the credentials has another type, and shows as
-  it comes.
+- A 429 of type `/problems/busy` of any page reads that page once more after one second, the
+  second of `Retry-After` (`busyRetryMs` of `lib/busy-retry.ts`). A second one shows "The server is
+  busy with other searches of the query log. Try again in a moment." with "Try again"
+  (`shownProblem` in `features/query-log/reads.ts`). The words name no filter, because a page of
+  a type, an older page and a count get the same 429. A count that gets it reads no second time.
+  It shows the same words in the poll bar, keeps its count, and the next poll counts again from the
+  same `after`. A 429 of the guard of the credentials has another type, and shows as it comes.
 - The page does not probe for `name_contains`. The server builds and embeds its console
   (ADR-071), so the console always runs with a server that has it. Only `pnpm dev` against an older
   server reads every row for a text.
@@ -851,7 +859,7 @@ The lines that say what a result, a code or a step of the path means, with an ex
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `queries.nameHelp`                   | Shows each name that holds this text, in any case. For example, ads finds ads.example.com and myads.example.net.                                                                 |
 | `queries.nameInvalid`                | Type part of a name with no space, 255 characters at most, such as ads. Write letters outside ASCII as the log shows them: in the xn-- form, or as escapes such as \195.         |
-| `queries.busy`                       | The server already runs two searches by part of a name. Try again in a moment.                                                                                                   |
+| `queries.busy`                       | The server is busy with other searches of the query log. Try again in a moment.                                                                                                  |
 | `queries.dropped`                    | The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.               |
 | `queries.dropped_one`                | The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.                         |
 | `queries.resultInfo.answered`        | Another server gave the answer: an upstream server that this server asks, or the name servers that it walks to from the root.                                                    |
@@ -989,13 +997,16 @@ The lines that say what a result, a code or a step of the path means, with an ex
       a 429 busy reads once more after its second. There is no probe of the parameter, because
       the server builds and embeds its console (ADR-071), so an older server exists only under
       `pnpm dev`. A probe would also read every row when the OpenAPI document does not load.
-- [ ] Give the busy answer of `GET /api/queries` its own words, after task 22 of server 11.04: since
+- [x] Give the busy answer of `GET /api/queries` its own words, after task 22 of server 11.04: since
       that task, every read with a filter other than a name or a client, every sort by duration with no
       `after`, and every older page (`before`) can answer 429 `/problems/busy` with `Retry-After: 1`.
       The page says that the server is busy with other searches, not that two searches by part of a
       name run. A page reads once more after its second, and the count of newer rows waits for its
       next poll. Tests: busy for a page with a filter that is not a name, for an older page and for
-      the count (review RL-A-002).
+      the count (review RL-A-002). As built: the reads already read once more after any busy page
+      and showed the words for any busy count, so only the words, the comments and the API types
+      changed. The words name no filter and no count of searches, because the user cannot tell
+      which other reads held the places.
 
 ## Testing
 
@@ -1054,7 +1065,11 @@ The lines that say what a result, a code or a step of the path means, with an ex
   refused cursor of a count gives `refused` and reads nothing more. A count of a part of a name
   moves `after` past the rows that miss and counts a match once. A new part reads its own newest
   page, and a late count of the old part stays out. The first busy reads once more after a second,
-  a second busy and a 429 of the guard give the problem, and `shownProblem` gives the busy words. `restartLog`, with the page of
+  a second busy and a 429 of the guard give the problem, and `shownProblem` gives the busy words.
+  The first busy of a page of a type reads it once more. An older page reads once more after a
+  busy, and a second busy gives the problem of that page, and `afterProblem` keeps the walk for
+  a busy. A busy count gives its problem,
+  keeps the count, and the next poll counts from the same `after`. `restartLog`, with the page of
   the refused cursor still enabled, reads the newest page again and never sends that cursor
   again, and the next "Older" sends the new `before`. `leaveNewest`
   keeps the newest page that the walk started from. A clear reads the newest page again, and a

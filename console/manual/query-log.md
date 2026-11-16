@@ -87,10 +87,7 @@ too, but one form does not find the other. For another text, the page says what 
 place of the rows, and reads nothing until you fix the text. If the server refuses the text, the
 page shows the words of the server in the same place.
 
-The server reads at most two searches by a part of a name at a time, for every tab and user
-together. If two run already, the page waits a second and asks again. If the server is still
-busy, the page says "The server already runs two searches by part of a name. Try again in a
-moment." Click "Try again".
+A search by a part of a name can make the page wait, as [Errors](#errors) says.
 
 A privacy setting of the server can stop it from keeping the names. A query that the server
 wrote while that setting was on has no name, so the field does not find it.
@@ -406,6 +403,16 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
   and "Back to newest" still work.
 - "The server is busy. Try again soon." The usual cause is a query log of the server that does
   not run. The line under it gives the words of the server.
+- "The server is busy with other searches of the query log. Try again in a moment." Some reads
+  pass over many rows, so the server runs only two of them at a time, for every tab and user
+  together. These are a page with a filter other than the device alone, a page sorted by
+  duration, every older page, and the count of new queries with a filter, a device or a time
+  range other than "Everything". If two run already, such a read waits up to a second on the
+  server for a place. If no place frees, the page waits a second and asks once more. If the
+  server is still busy, the page shows these words in the place of the rows, with "Try again".
+  Where the page keeps its last rows, the poll bar shows the words, and the next read tries
+  again. A count of new queries does not ask a second time. The poll bar shows the
+  words, and the page counts again at the next read.
 - "The server cannot read this request." The server refused the time range or the address. Choose
   the range again, or check the address.
 - "The console cannot reach the server." The network or the server is down. The page tries again
