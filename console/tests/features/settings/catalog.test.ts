@@ -1,13 +1,16 @@
 // The rules of "Add a public forwarder" (docs/07-parity/02-forwarders.md, "The button", "The
 // picker" and "The picker of a forward by name").
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import {
+  chosenTransport,
   draftInput,
   holdsEntries,
   nextList,
   offersPicker,
+  outcomeOfUse,
   pickChanges,
   pickerView,
   profileFacts,
@@ -18,7 +21,7 @@ import {
 } from "../../../features/settings/catalog.ts"
 import type { ForwarderProfile } from "../../../lib/api/forwarders.ts"
 import { type Field, FIELDS } from "../../../lib/drafts/fields.ts"
-import { english, readFixture } from "../../helpers.ts"
+import { english, readFixture, ROOT } from "../../helpers.ts"
 
 const QUAD9: ForwarderProfile = {
   id: "quad9-secure",
@@ -383,3 +386,56 @@ test("the view of the entry form of a forward follows pick, back, use and close"
   assert.equal(pickerView("picker", "pick"), "picker")
   assert.equal(pickerView("form", "back"), "form")
 })
+
+// chosenTransport and outcomeOfUse: the click on "Use this forwarder" (task 2a).
+
+test("the transport shown picked is the pick of the user where the service offers it, else the first", () => {
+  const choices = transportsOf(QUAD9)
+  assert.equal(chosenTransport(choices, null)?.transport, "tls")
+  assert.equal(chosenTransport(choices, "udp")?.transport, "udp")
+  assert.equal(chosenTransport(choices, "https")?.transport, "https")
+  // A transport of the service picked before: the next service starts at its own first.
+  assert.equal(chosenTransport(transportsOf(PLAIN), "tls")?.transport, "udp")
+  assert.equal(chosenTransport([], null), undefined)
+})
+
+test("Use this forwarder puts in the entries of the picked transport, not of the first", () => {
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, QUAD9, "udp", "replace"), {
+    kind: "use",
+    changes: [{ key: "forwarders", input: "9.9.9.9\n149.112.112.112" }],
+  })
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, QUAD9, "https", "replace"), {
+    kind: "use",
+    changes: [{ key: "forwarders", input: "https://dns.quad9.net/dns-query (9.9.9.9, 149.112.112.112)" }],
+  })
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "" }, QUAD9, null, "replace"), {
+    kind: "use",
+    changes: [{ key: "forwarders", input: "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)" }],
+  })
+  assert.deepEqual(outcomeOfUse("forward", { list: "192.0.2.1" }, FAMILY, null, "replace"), {
+    kind: "use",
+    changes: [{ key: "to", input: "tls://family.dns.example (192.0.2.1, 192.0.2.2)" }],
+  })
+})
+
+test("Use this forwarder with no service, or a service with no transport, says Pick a service", () => {
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, undefined, "udp", "replace"), { kind: "missing" })
+  const bare = newer(QUAD9, { entries: [] })
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, bare, null, "replace"), { kind: "missing" })
+  assert.equal(english("settings.catalog.pickService"), "Pick a service.")
+})
+
+// A hard rule of the picker, scanned in its source with no comments (06-typescript-style.md,
+// "Tests"): it has no form element, so Enter in "Find a service" sends nothing, and each link that
+// opens a new tab has rel="noopener noreferrer".
+test("the picker of the public forwarders has no form element, and each new tab has noopener", () => {
+  const source = stripComments(readFileSync(`${ROOT}/features/settings/forwarder-picker.tsx`, "utf8"))
+  assert.doesNotMatch(source, /<form\b/)
+  const tabs = source.match(/target="_blank"/g)?.length ?? 0
+  assert.ok(tabs > 0, "the picker has no link to a new tab")
+  assert.equal(source.match(/target="_blank"\s+rel="noopener noreferrer"/g)?.length, tabs)
+})
+
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
+}

@@ -3,8 +3,10 @@ import { RiInformationLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
 import { AccessField } from "@/features/settings/access-field"
+import { offersPicker } from "@/features/settings/catalog"
 import { ConflictChoice, conflictId } from "@/features/settings/conflict"
 import { settingId, settingRowId } from "@/features/settings/find"
+import { ForwarderButton } from "@/features/settings/forwarder-picker"
 import { TableField, tableInput } from "@/features/settings/table-field"
 import { Unit, ValueView } from "@/features/settings/value"
 import { ChoiceBox } from "@/components/forms/choice-box"
@@ -14,6 +16,7 @@ import { Input as TextInput } from "@/components/ui/input"
 import { Popover, PopoverDescription, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { useApi } from "@/contexts/api"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
@@ -71,6 +74,9 @@ export function Setting(props: SettingProps) {
   const help = t(`${names}.help`)
   const limits = limitsText(field, t)
   const editable = writer && !field.readOnly
+  const api = useApi()
+  // "Add a public forwarder" of Forwarders, where the server has the catalog (offersPicker).
+  const picker = api.kind === "ready" && offersPicker("forwarders", field, writer, api.spec)
   const describedBy = `${id}-help`
   const waits = conflict !== undefined && conflict.pick === null
   const mark = waits ? "border-l-ochre" : changed ? "border-l-primary" : "border-l-transparent"
@@ -118,7 +124,14 @@ export function Setting(props: SettingProps) {
               describedBy={describedBy}
               onInput={onInput}
             />
-            <UseDefault field={field} value={value} input={input} onInput={onInput} />
+            {picker ? (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <ForwarderButton shown={String(shownInput(field, input))} onPick={onInput} />
+                <UseDefault field={field} value={value} input={input} onInput={onInput} />
+              </div>
+            ) : (
+              <UseDefault field={field} value={value} input={input} onInput={onInput} />
+            )}
           </>
         ) : (
           // The value of a field for a viewer and of a read-only field.

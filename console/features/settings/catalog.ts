@@ -194,6 +194,33 @@ export function pickChanges(target: PickerTarget, inputs: PickerInputs, pick: Pi
   return setsForward(target, inputs.resolution) ? [list, { key: "resolution", input: "forward" }] : [list]
 }
 
+// The transport that "Transport" shows picked: the pick of the user where the service offers it,
+// or else the first in the order of the console, so the first pick is encrypted where the service
+// offers that. A service with no transport gives none.
+export function chosenTransport(
+  choices: readonly TransportChoice[],
+  transport: string | null,
+): TransportChoice | undefined {
+  return choices.find((choice) => choice.transport === transport) ?? choices[0]
+}
+
+// What a click on "Use this forwarder" does. "use" gives the inputs that change, and the drawer
+// closes. "missing" shows "Pick a service." and keeps the drawer open: no service that the search
+// shows is picked, or the picked one offers no transport.
+export type UseOutcome = { kind: "use"; changes: PickChange[] } | { kind: "missing" }
+
+export function outcomeOfUse(
+  target: PickerTarget,
+  inputs: PickerInputs,
+  profile: ForwarderProfile | undefined,
+  transport: string | null,
+  mode: ListMode,
+): UseOutcome {
+  const choice = profile === undefined ? undefined : chosenTransport(transportsOf(profile), transport)
+  if (choice === undefined) return { kind: "missing" }
+  return { kind: "use", changes: pickChanges(target, inputs, { entries: choice.entries, mode }) }
+}
+
 // The view of the entry form of a forward: the form, or the picker in its place (ADR-050). "Back"
 // and "Use this forwarder" go back to the form. A close by the user in the picker acts as "Back".
 // A close in the form gives "drawer": the drawer applies ADR-049, point 4.
