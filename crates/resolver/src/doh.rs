@@ -38,10 +38,10 @@ use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
 /// The media type of a DNS message over HTTP (RFC 8484 section 6).
-const MEDIA_TYPE: &str = "application/dns-message";
+pub(crate) const MEDIA_TYPE: &str = "application/dns-message";
 
 /// The largest body an answer can have: the largest DNS message.
-const MOST_BODY: usize = 65535;
+pub(crate) const MOST_BODY: usize = 65535;
 
 /// An answer, with the value of its `Age` header, or 0 where it has none.
 #[derive(Debug)]
@@ -199,9 +199,37 @@ impl Doh {
     }
 }
 
+/// The head of an answer over HTTP, of any version: the status is 2xx (RFC 8484 section 4.2.1),
+/// and the media type is `application/dns-message`, with or without a parameter. Answers the
+/// value of the `Age` header, or 0 where it has none or it does not read, and `Http` with the
+/// status for a head that breaks a rule. DoH on HTTP/2 and DoH on HTTP/3 share it, so their rules
+/// are one.
+pub(crate) fn head(
+    status: http::StatusCode,
+    headers: &http::HeaderMap,
+    target: SocketAddr,
+) -> Result<u32, UpstreamError> {
+    let typed = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE));
+    if !status.is_success() || !typed {
+        return Err(UpstreamError::Http {
+            address: target,
+            status: status.as_u16(),
+        });
+    }
+    Ok(headers
+        .get(AGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(0))
+}
+
 /// The authority of the URL: the name, in brackets where it is an IPv6 address, and the port
 /// where it is not 443.
-fn authority(name: &ServerName<'_>, port: u16) -> String {
+pub(crate) fn authority(name: &ServerName<'_>, port: u16) -> String {
     let host = match name {
         ServerName::IpAddress(rustls::pki_types::IpAddr::V6(_)) => format!("[{}]", name.to_str()),
         _ => name.to_str().into_owned(),
@@ -329,26 +357,7 @@ impl DohConnection {
             Ok(response) => response,
             Err(_) => return Err(Refusal::Lost { served }),
         };
-        let status = response.status();
-        let http = UpstreamError::Http {
-            address: target,
-            status: status.as_u16(),
-        };
-        let typed = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE));
-        if !status.is_success() || !typed {
-            return Err(Refusal::Failed(http));
-        }
-        let age = response
-            .headers()
-            .get(AGE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .unwrap_or(0);
+        let age = head(response.status(), response.headers(), target).map_err(Refusal::Failed)?;
         let bytes = match Limited::new(response.into_body(), MOST_BODY)
             .collect()
             .await
@@ -606,6 +615,47 @@ pub(crate) mod tests {
         let mut bytes = vec![0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
         bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
         bytes
+    }
+
+    /// The head of an answer, which DoH on HTTP/2 and on HTTP/3 share: any 2xx with the media
+    /// type, with or without a parameter, is taken, with its `Age`. Another status or type is
+    /// `Http` with the status. Break: take 200 alone, and the 204 is refused.
+    #[test]
+    fn the_head_of_an_answer_takes_any_2xx_of_the_media_type() {
+        let target: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let headers = |pairs: &[(http::header::HeaderName, &str)]| {
+            let mut map = http::HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(name.clone(), http::HeaderValue::from_str(value).unwrap());
+            }
+            map
+        };
+        let typed = headers(&[(CONTENT_TYPE, MEDIA_TYPE), (AGE, " 40 ")]);
+        for status in [200, 204, 299] {
+            let status = http::StatusCode::from_u16(status).unwrap();
+            assert_eq!(head(status, &typed, target).unwrap(), 40, "{status}");
+        }
+        let parameter = headers(&[(CONTENT_TYPE, "Application/DNS-Message; charset=x")]);
+        assert_eq!(head(http::StatusCode::OK, &parameter, target).unwrap(), 0);
+        let unread_age = headers(&[(CONTENT_TYPE, MEDIA_TYPE), (AGE, "soon")]);
+        assert_eq!(head(http::StatusCode::OK, &unread_age, target).unwrap(), 0);
+        for (status, map) in [
+            (http::StatusCode::NOT_FOUND, typed.clone()),
+            (http::StatusCode::MULTIPLE_CHOICES, typed.clone()),
+            (
+                http::StatusCode::OK,
+                headers(&[(CONTENT_TYPE, "text/plain")]),
+            ),
+            (http::StatusCode::OK, headers(&[])),
+        ] {
+            assert!(
+                matches!(
+                    head(status, &map, target),
+                    Err(UpstreamError::Http { status: got, .. }) if got == status.as_u16()
+                ),
+                "{status} {map:?}"
+            );
+        }
     }
 
     /// The query goes as a POST to the path, with the name as the authority, the media type in

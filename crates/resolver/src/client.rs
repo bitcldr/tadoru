@@ -193,10 +193,10 @@ pub struct Sends {
     /// Every query charged, an attempt that failed before its bytes left included.
     charged: AtomicU32,
     /// The queries taken, by transport. A query whose permit is still out counts here.
-    used: [AtomicU8; 5],
+    used: [AtomicU8; crate::allowance::TRANSPORTS],
     /// The queries whose bytes began to leave, by transport. A query whose permit is still out and
     /// not yet sent, such as a stream whose connection is still opening, is not here.
-    left: [AtomicU8; 5],
+    left: [AtomicU8; crate::allowance::TRANSPORTS],
     allowance: Allowance,
     budget: Option<Budget>,
     /// The step the first query of the exchange is counted under where the bound withholds it.
@@ -514,16 +514,22 @@ pub struct Encrypted {
     dot: Dot,
     doh: Doh,
     doq: Doq,
+    /// The QUIC endpoint of each address family, which every protocol over QUIC shares, with its
+    /// socket of the budget (`11-console-parity/05-resolver-and-forwarders.md`, "The endpoint and
+    /// the connection").
+    endpoints: crate::quic::Endpoints,
 }
 
 impl Encrypted {
     /// The transports on the TLS clients of `clients`. This starts the task that closes idle
     /// connections, so it needs a tokio runtime.
     pub fn new(clients: &TlsClients) -> Self {
+        let endpoints = crate::quic::Endpoints::default();
         Self {
             dot: Dot::new(std::sync::Arc::clone(clients.dot())),
             doh: Doh::new(std::sync::Arc::clone(clients.doh())),
-            doq: Doq::new(std::sync::Arc::clone(clients.quic())),
+            doq: Doq::new(std::sync::Arc::clone(clients.quic()), endpoints.clone()),
+            endpoints,
         }
     }
 
@@ -537,7 +543,10 @@ impl Encrypted {
         };
         self.dot.set_rules(rules.clone());
         self.doh.set_rules(rules.clone());
-        self.doq.set_rules(rules);
+        // The pool of each protocol over QUIC takes the rules under the one lock of the endpoints,
+        // so no endpoint is chosen with the rules of one revision and a pool of another.
+        self.endpoints
+            .set_rules(&rules, |rules| self.doq.take_rules(rules.clone()));
     }
 
     /// Whether this value and `other` share their connections, as the clients of two revisions
@@ -4366,15 +4375,17 @@ mod tests {
         assert_eq!(answer.answers[0].ttl.seconds(), 200);
     }
 
-    /// A query to a DoQ upstream goes out with ID 0 on a stream and gets its answer.
+    /// A query to a DoQ upstream goes out with ID 0 on a stream and gets its answer. Its
+    /// connection opens on the endpoint that `Encrypted` owns, which every protocol over QUIC
+    /// shares. Break: give `Doq` endpoints of its own in `Encrypted::new`.
     #[tokio::test]
     async fn a_doq_query_gets_its_answer() {
         use crate::doq::tests::{NAME, framed, serve_with, server};
 
         let mut server = server(None).await;
-        let client = UpstreamClient::new().with_encrypted(Encrypted::new(
-            &TlsClients::new(server.roots.clone()).unwrap(),
-        ));
+        let encrypted = Encrypted::new(&TlsClients::new(server.roots.clone()).unwrap());
+        assert_eq!(encrypted.endpoints.v4(), None);
+        let client = UpstreamClient::new().with_encrypted(encrypted.clone());
         let upstream = Upstream::quic(
             rustls::pki_types::ServerName::try_from(NAME).unwrap(),
             [server.socket],
@@ -4393,6 +4404,10 @@ mod tests {
         let (answer, seen) = tokio::join!(client.resolve(&request, &upstream), serving);
         assert_eq!(seen[..2], [0, 0], "the ID went out other than 0");
         assert_eq!(answer.unwrap().answers[0].rdata, RData::A(REAL.into()));
+        assert!(
+            encrypted.endpoints.v4().is_some(),
+            "the connection did not open on the endpoint of Encrypted"
+        );
     }
 
     /// The roots that trust both test servers.
