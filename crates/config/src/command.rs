@@ -498,6 +498,10 @@ mod ledger_prune;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
 mod lists;
+// The pass of the watcher that calls the rest comes with task 10d5 of
+// `11-console-parity/02-allow-and-block-lists.md`.
+#[allow(dead_code)]
+mod owed_lists;
 mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
@@ -737,6 +741,17 @@ pub struct ConfigManager {
     /// refuses the record of a change before it refuses that write, so it grows only on a ledger
     /// that fails between two writes (`10-web-console/04-revision-history.md`).
     unwritten_failures: Mutex<std::collections::BTreeSet<CommandId>>,
+    /// The lists of `pending-lists.toml` whose command this process judged where the write that
+    /// takes them out of the record failed, by path and digest (task 10d of
+    /// `11-console-parity/02-allow-and-block-lists.md`). A walk takes them as owed no more, so a
+    /// judged list is not judged again while the record still names it. The next write of the
+    /// record that holds clears the set.
+    spent_lists: Mutex<std::collections::BTreeSet<(PathBuf, [u8; 32])>>,
+    /// Whether readers can see a record of owed lists, or its delete, that no flush of the state
+    /// root has confirmed: a flush that failed after its rename, or a record that an earlier
+    /// process wrote. The next pass flushes before its first command, and only a flush that
+    /// succeeds clears it (review PL10-A-002). True at the open.
+    owed_unconfirmed: std::sync::atomic::AtomicBool,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -898,6 +913,8 @@ impl ConfigManager {
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
             unwritten_failures: Mutex::default(),
+            spent_lists: Mutex::default(),
+            owed_unconfirmed: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -1521,6 +1538,10 @@ impl ConfigManager {
         // of it, which that command decides (task 10c of
         // `11-console-parity/02-allow-and-block-lists.md`).
         let files = PassFiles::of(&commands);
+        // The lists that the pass owes, which `decide` wrote before this (task 10d). Each leaves
+        // the record once its command has an outcome, so a stop before that outcome leaves it
+        // owed, and a list that has one is not judged again.
+        let mut owed = self.owed_lists_of(&commands);
         let mut outcomes = Vec::new();
         for (at, command) in commands.into_iter().enumerate() {
             #[cfg(test)]
@@ -1528,7 +1549,13 @@ impl ConfigManager {
             let carried = Carried {
                 files: Some(&files),
                 at,
+                held: false,
             };
+            let lists = owed.as_ref().map(|_| {
+                let mut lists = Vec::new();
+                owed_lists::lists_of(&command.payload, &mut lists);
+                lists
+            });
             let id = command.id.clone();
             // A refusal names the row that holds it: a new attempt of the id has a name of its
             // own, and a refusal that the ledger answered names its newest attempt (DI-A04).
@@ -1556,6 +1583,11 @@ impl ConfigManager {
                     ),
                 },
             );
+            #[cfg(test)]
+            after_command(at);
+            if let (Some(owed), Some(lists)) = (owed.as_mut(), lists) {
+                self.settle_owed_lists(owed, lists);
+            }
         }
         Ok((outcomes, found))
     }
@@ -2237,6 +2269,17 @@ impl ConfigManager {
                 let finished_at = now + record_times::FINISHED_LATER.with(std::cell::Cell::get);
                 self.control
                     .set_state(&command.id, CommandState::Activated, None, finished_at)?;
+
+                // A command that is no part of a pass spends the lists that a pass owes, which the
+                // ledger says from its row. Where the record of them cannot be used, its projection
+                // leaves every file that can be such a list (task 10d).
+                let carried = match carried.files {
+                    None if self.owed_lists_held(generation.revision) => Carried {
+                        held: true,
+                        ..carried
+                    },
+                    _ => carried,
+                };
 
                 // The config root follows the generation. A failure here leaves
                 // the two out of step and does not fail the command: the
@@ -7494,6 +7537,24 @@ fn before_command(at: usize) {
     if let Some(mut step) = step {
         step(at);
         BEFORE_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A step of a test after the outcome of the command at each place of an `apply_all` on this
+    /// thread, before its lists leave the record of what the pass owes (task 10d).
+    pub(crate) static AFTER_COMMAND: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run the step of [`AFTER_COMMAND`] after the outcome of the command at place `at`.
+#[cfg(test)]
+fn after_command(at: usize) {
+    let step = AFTER_COMMAND.with(|step| step.borrow_mut().take());
+    if let Some(mut step) = step {
+        step(at);
+        AFTER_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
     }
 }
 
@@ -14873,19 +14934,31 @@ impl PassFiles {
 /// another command of the pass carries and that this command does not. That command decides it.
 /// Its own projection writes it where it applies, and a refusal keeps the text of the person, so a
 /// stop between two commands loses no file of the pass, and the next start takes each file that it
-/// still judges. A list of bytes whose source the pass took away is the case that it does not judge
-/// yet (task 10d). A command that is no part of a pass, of the API or the command line, carries
-/// [`Carried::NONE`].
+/// still judges. A list of bytes whose source the pass took away is judged too, from the record of
+/// what the pass owes (task 10d). A command that is no part of a pass, of the API or the command
+/// line, carries [`Carried::NONE`].
 #[derive(Debug, Clone, Copy)]
 struct Carried<'p> {
     files: Option<&'p PassFiles>,
     at: usize,
+    /// Whether the record of the lists that a pass owes cannot be used, is of another history or
+    /// cannot be read now, so the projection of a command that is no part of a pass leaves every
+    /// file that this server does not read as text, where it differs: one of them can be a list
+    /// that it owes (task 10d).
+    held: bool,
 }
 
 impl Carried<'_> {
-    const NONE: Carried<'static> = Carried { files: None, at: 0 };
+    const NONE: Carried<'static> = Carried {
+        files: None,
+        at: 0,
+        held: false,
+    };
 
     fn holds(&self, path: &Path) -> bool {
+        if self.held && !read_as_text(path) {
+            return true;
+        }
         self.files
             .and_then(|files| files.0.get(path))
             .is_some_and(|places| !places.contains(&self.at))
