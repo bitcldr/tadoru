@@ -12,7 +12,7 @@ use crate::release_check::Reason;
 /// The check of `feed` on `way`, in a task of its own, and the time of its start.
 fn spawned(feed: Feed, way: Way) -> (JoinHandle<Result<Vec<Release>, Failure>>, Instant) {
     let started = Instant::now();
-    let check = tokio::spawn(async move { feed.check(&way, wall).await });
+    let check = tokio::spawn(async move { feed.check(&way, wall, Gate::Open).await });
     (check, started)
 }
 

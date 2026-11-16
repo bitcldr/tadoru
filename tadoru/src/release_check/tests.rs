@@ -3,6 +3,7 @@
 
 pub(crate) mod fakes;
 mod network;
+mod task;
 mod timing;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -13,7 +14,7 @@ use outbound::Credential;
 use tadoru_core::{Proxy as ProxyAddress, ProxyKind, Release, RequestKind, Routes, Secret};
 
 use self::fakes::{Asked, Authority, FakeFeed, Lookups, Reply};
-use crate::release_check::{Failure, Feed, Way};
+use crate::release_check::{Failure, Feed, Gate, Way};
 
 /// The name of the fake feed, which the fake proxies map and the fixture can map.
 const NAME: &str = "feed.invalid";
@@ -66,5 +67,6 @@ async fn direct_check(
     let fake = FakeFeed::start(&authority, NAME, reply).await;
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let feed = feed_of(&authority, &fake, &lookups);
-    feed.check(&Way::new(Routes::direct(), None), wall).await
+    feed.check(&Way::new(Routes::direct(), None), wall, Gate::Open)
+        .await
 }

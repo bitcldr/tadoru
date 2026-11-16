@@ -109,8 +109,8 @@ of a test authority. No setting can do that.
 
 **The new dependencies of the binary.** `tokio-rustls` moves from the dev-dependencies of `tadoru`
 to its dependencies. It takes `default-features = false` and the feature `ring`, as the line of the
-workspace says (ADR-001). `rand`, which the workspace and `resolver` hold, becomes a dependency of
-the binary for the random parts of the schedule. Task 5 adds the edge from the binary to
+workspace says (ADR-001). The random parts of the schedule come from `Draw::random` of
+`tadoru-core`, which holds `rand`, so the binary takes no `rand` of its own (decision 665). Task 5 adds the edge from the binary to
 `outbound`, before task 15 of feature 08 (decision 582). `hyper`, `hyper-util`, `http-body-util`
 and `serde_json` are dependencies of the binary today.
 
@@ -231,10 +231,13 @@ inside the same task, in one `select!` with the request, and never spawned.
   does, and starts and stops its task through it. The commit of the start runs outside any
   `runtime.enter()` (`tadoru/src/main.rs`), so a bare `tokio::spawn` there has no runtime and
   panics.
-- **`apply` is synchronous, infallible and quick.** `ReleaseCheck::apply(enabled, prereleases)`
-  spawns or aborts through the handle, moves the epoch and writes the report, and returns. It does
-  no IO, no asynchronous wait and no join of a task, and it never fails. It can wait a moment for
-  the mutex of the report, which a task holds for a compare and a store alone (review UC-C-001).
+- **`apply` is synchronous, infallible and quick.** `ReleaseCheck::apply(check)` takes `None`
+  while the check is off, and the choice of `update_prereleases` while it is on, so an off check
+  has no choice (decision 666). It spawns or aborts through the handle, moves the epoch and writes
+  the report, and returns. It does no IO, no asynchronous wait and no join of a task, and it never
+  fails. It can wait for the mutex of the report while a holder ends its step. A holder of the
+  mutex does a compare, then a store or the first poll of one step, which makes only calls that do
+  not block (review UC-C-001).
   The commit is code that must not fail, under `Live::hold()`.
 - **Where it runs.** Inside `Reload::commit`, under the publishing lock of `Live`, before the
   pointer of the snapshot moves. So it runs in the order of the revisions, the start included. It
@@ -244,22 +247,38 @@ inside the same task, in one `select!` with the request, and never spawned.
 
 **The epoch and the report are one value.** A `Mutex<(epoch, Option<Report>)>` holds both, so a
 compare and a store are one step. `abort` takes effect only at the next yield of the task, so a task
-can reach its publish after `apply(false)`.
+can reach its publish after `apply(None)`.
 
 - `apply` moves the epoch and writes the report under the lock.
 - The task publishes under the lock, and only where the epoch that it carries is the epoch of now.
-  So a task that `apply(false)` stopped, and then `apply(true)` replaced, cannot publish its report,
-  even where it reached its publish after `apply(false)`.
-- The task holds the mutex for a compare and a store alone. It does no IO and no asynchronous wait
-  under it, and it never takes the publishing lock of `Live` while it holds it. `apply` runs under
-  the publishing lock, and waits a moment for the mutex at most. So the two locks never wait on
-  each other (review UC-C-001).
+  So a task that `apply(None)` stopped, and then `apply(Some)` replaced, cannot publish its report,
+  even where it reached its publish after `apply(None)`.
+- Once `apply(None)` returns, no new connection of the check starts, and no request is handed to
+  hyper (decision 666). Each step that sends something runs its first poll under the lock, and only
+  where the epoch is the epoch of now: the lookup, each connect, and the TLS handshake. The first
+  poll of a connect makes its non-blocking `connect` call. The hand-off of the request is a call of
+  `send_request` under the lock, which only puts the request in the queue of the connection. A
+  request whose bytes hyper is already writing can finish, and the epoch refuses its result.
+- Through a proxy, the gate covers the open of the socket to the proxy, and not the tunnel request
+  that `outbound` writes on it once it is open. So where that socket was already open, a tunnel
+  request can still go after `apply(None)` returns, and the epoch refuses its result (review
+  RC-A-001). Task 11 gates that write too.
+- Under the mutex, the task does a compare, then a store or the first poll of one step. That poll
+  makes only calls that do not block, and never waits for IO. It can take the internal locks of
+  tokio, of its timer, its reactor and its blocking pool, and TLS can work on messages of the peer
+  that already came, so a hold has no fixed bound of time (reviews RC-X-003 and RC-A-002). The task
+  never awaits under the mutex, takes no other lock of this server, and never takes the publishing
+  lock of `Live` while it holds it. `apply` runs under the publishing lock, and waits for the mutex
+  while a holder ends its step. So the two locks never wait on each other (review UC-C-001).
+- A drop of `ReleaseCheck` moves the epoch before it aborts the task, so the drop refuses a publish
+  as `apply(None)` does (review RC-P-002).
 
 **A short window.** `GET /api/info` reads the snapshot and then the report. Take the moment between
 the commit of a revision that turns the check off and the move of the pointer of the snapshot. A
 read then can find the old snapshot, with the check on, and no report. It then shows
 `state: "waiting"` for that moment. The next read is right. `GET /api/info` shows `update` only
-where `update_check` is on in the snapshot that it reads.
+where `update_check` is on in the snapshot that it reads. `UpdateSlot::update(enabled)` gives that
+answer from `update_check` of the snapshot of the reader (review RC-P-003).
 
 **The route.** Each page reads the `Routes` and the credential of now before it starts, as above. A
 revision that changes the proxy applies to the next page.
@@ -300,7 +319,7 @@ it, and the tests of it need no runtime.
   with checked arithmetic, and then lives on the monotonic clock. A value that does not read is
   ignored. A span below 0 is 0, and one past 24 hours is 24 hours. That clamp is the update check's,
   outside the shared reader, so `acme` keeps the waits that it reads today.
-- The random draw comes from `rand`.
+- The random draw comes from `rand`, through `Draw::random` of `tadoru-core`.
 - The result lives in memory alone. A restart starts again with no result.
 
 The random parts spread the checks of one node over time. They do not keep many nodes behind one
@@ -424,6 +443,27 @@ The module `tadoru/src/release_check.rs`, with the plan review UF-P-001 to UF-P-
 - `UpdateReason` has a ninth word, `version`, for a running version that does not read (decision
   666). The check then does not run.
 
+### What task 6b built
+
+`ReleaseCheck` in `tadoru/src/release_check/task.rs`, with no caller yet.
+
+- `ReleaseCheck::new(runtime, feed, way, running)` reads the running version once, at the start.
+  Where it does not read, `apply` with the check on starts no task, and the report is `failed` with
+  `version` at the wall time of that call, with a warning. A test holds the version of this build
+  to the grammar.
+- `apply` moves through three states: off, on with a task, and on with none, for a version that
+  does not read. On to on is a new choice and no request. Where the task has already ended when
+  `apply` looks, which only a panic does, it starts a new task under `restart`, and the report stays
+  (review RC-P-004). A task that panics after that look waits for the next revision.
+- The task waits, checks, publishes, and again. Each deadline is a `tokio::time::Instant`, and the
+  wall clock is read after the check for `checked_at`, and in the feed for a date of `Retry-After`.
+  A failure of the gate is `Reason::Stopped`, which no report shows: the task that meets it ends.
+- The log has an info line for a newer version, and names it again only after another one is named
+  (review RC-P-009). A warning comes for each kind of failure in a row, and a good check resets it.
+- The wall clock and the draws are enums with one variant for a test, as `Net` is, so no closure and
+  no trait carries them. A probe of the deadlines and a synchronous pause exist only in the tests of
+  the binary.
+
 ### The ADR this feature needs
 
 ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub about once a day for a
@@ -465,6 +505,10 @@ newer release, off by default, and never installs one". Its points:
    UF-P-001 to UF-P-008, and its four questions, as "What task 5 built" says.
 5. 591 (Zeus, on autopilot): the reader of a page gets a fuzz target in task 10. Task 5 holds it to
    property tests alone, because the binary has no fuzz workspace.
+6. 665 and 666 (Zeus, on autopilot): the plan pass of task 6, RC-P-001 to RC-P-009. The binary takes
+   no `rand`. The slot lives in `api`. Once the check is off, no step of it starts. A drop moves the
+   epoch first. An empty slot reads `waiting` while the check is on. A restart keeps the report. A
+   version is named once until another one is. Task 6 is two commits, 6a and 6b.
 
 ## Tasks
 
@@ -534,7 +578,7 @@ brackets.
       - the request carries the `User-Agent` and nothing of the node beyond it
       - the owner and the name of the feed constant match those of `env!("CARGO_PKG_REPOSITORY")`
         [about 400]
-- [ ] 6. `tadoru` and `api`: `ReleaseCheck` with its runtime handle, and the task that owns the
+- [x] 6. `tadoru` and `api`: `ReleaseCheck` with its runtime handle, and the task that owns the
       check and its connection. The epoch and the report under one lock, the deadlines as `Instant`,
       the kept set, and the types of the report in `api`. The binary takes no `rand` of its own:
       `Draw::random` of `tadoru-core` draws (decision 665). No commit calls it yet. Two commits
@@ -544,7 +588,7 @@ brackets.
             publish of an old epoch, a stop that drops the kept result, a new choice and a restart
             that keep it, the field for a snapshot with the check on and off, and the compare and
             the store under one hold of the lock (review RC-P-005) [about 300]
-      - [ ] 6b. `tadoru`: `ReleaseCheck` and its task, and the gate that each step of a check
+      - [x] 6b. `tadoru`: `ReleaseCheck` and its task, and the gate that each step of a check
             starts under. Tests, on a paused clock:
             - a cancel during the tunnel, TLS and the body: nothing runs on. A cancel during the
               lookup fixture: no result of it is read
@@ -583,7 +627,17 @@ brackets.
       - a revision that adds the proxy: the next check takes it
       - a revision that adds a proxy between page 1 and page 2: page 2 goes through it
       - each state of the table, with a viewer, an operator and an admin, and a 401 with no
-        credential [about 400]
+        credential
+      - a forced interleaving: the commit that turns the check off clears the slot, and a read
+        that loads the old snapshot before its pointer moves shows `waiting` (review RC-P-003)
+        [about 400]
+- [ ] 11. `outbound` and `tadoru`: the tunnel request of a proxy starts under the gate of the
+      check too, so that through a proxy no tunnel request starts once `apply(None)` returns (review
+      RC-A-001, decision 669). `outbound::connect` takes the gate as a hook that runs the first poll
+      of the tunnel write, the `CONNECT` of HTTP and the greeting of SOCKS5, under the lock of the
+      slot. Test: a pause after the socket to the proxy opens and before the tunnel request, for each
+      kind. A thread outside the runtime runs `apply(None)` to its end, and the proxy then reads no
+      tunnel request. Break: take the hook off, and the proxy reads one. [about 100]
 - [x] 8. Docs: the template of `docs/00-project/04-doc-style.md` names `bitcldr/tadoru` (ADR-357),
       and so do the issue and milestone links of the feature files. The template named it already,
       and the commit of ADR-357 moved the links. The "Tracking on GitHub" part of `AGENTS.md` is for
@@ -601,10 +655,11 @@ brackets.
 
 Notes for Zeus:
 
-- 10 tasks: 2 of docs, 1 of an ADR, 7 of code and tests. Task 10, the fuzz target, is of medium
+- 11 tasks: 2 of docs, 1 of an ADR, 8 of code and tests. Task 10, the fuzz target, is of medium
   risk. Of high risk: 2 (an ADR), 4 (a reader of
-  network input moved), 5, 6 and 7 (a request to a third party from a setting, its route, its
-  cancellation, and what each role reads). Of medium risk: 1 and 3. Of low risk: 8, a change of
+  network input moved), 5, 6, 7 and 11 (a request to a third party from a setting, its route, its
+  cancellation, and what each role reads). Task 11 comes after task 7, and needs a hook in
+  `outbound`, a crate of feature 08. Of medium risk: 1 and 3. Of low risk: 8, a change of
   links.
 - The maintainer named the public repository for task 2: `bitcldr/tadoru` (ADR-357, which
   supersedes the name of decision 351). The

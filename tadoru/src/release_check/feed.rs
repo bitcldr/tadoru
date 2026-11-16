@@ -6,13 +6,21 @@
 //! name the feed, and one request of HTTP/1.1. The connection of hyper runs in the same future as
 //! the request, and nothing is spawned, so a dropped check drops its socket, its tunnel, its TLS
 //! and its body at once (`09-update-check.md`, "The path of a request").
+//!
+//! Each step that sends something starts under the [`Gate`] of the task: the lookup, each
+//! connect, the TLS handshake, and the hand-off of the request to hyper. So once the check is
+//! turned off, none of them starts (decision 666). Through a proxy, the tunnel request on a socket
+//! to the proxy that was already open can still go, and the epoch refuses its result (review
+//! RC-A-001, task 11 of the feature).
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
+use api::info::{Epoch, Stale, UpdateSlot};
 use http_body_util::Empty;
 use hyper::body::Bytes;
 use hyper::header::{ACCEPT, HOST as HOST_HEADER, USER_AGENT};
@@ -83,6 +91,63 @@ impl Net {
     }
 }
 
+/// What lets each step of a check start that sends something: the epoch of the task that runs the
+/// check, under the lock of its slot.
+///
+/// A step starts under the lock, and only while the epoch is the epoch of now. So once
+/// `UpdateSlot::stop` returns, no new lookup, connection, handshake or request of the check
+/// starts. A request whose bytes hyper is already writing can finish, and the epoch refuses its
+/// result (decision 666). Through a proxy, the gate covers the open of the socket to the proxy and
+/// not the tunnel request after it: where that socket was already open, the tunnel request can
+/// still go, and the epoch refuses its result (review RC-A-001, task 11 of the feature).
+#[derive(Clone, Copy)]
+pub(crate) enum Gate<'a> {
+    /// Every step starts: a check that no task runs, in a test of the feed.
+    #[cfg(test)]
+    Open,
+    /// The steps start while `epoch` is the epoch of `slot`.
+    Task { slot: &'a UpdateSlot, epoch: Epoch },
+}
+
+impl Gate<'_> {
+    /// `step` under the gate, with the rule of `UpdateSlot::holding`: only calls that do not
+    /// block, and no lock of this server.
+    fn holding<R>(&self, step: impl FnOnce() -> R) -> Result<R, Failure> {
+        match self {
+            #[cfg(test)]
+            Self::Open => Ok(step()),
+            Self::Task { slot, epoch } => slot.holding(*epoch, step).map_err(|Stale| stopped()),
+        }
+    }
+
+    /// `step`, whose first poll runs under the gate, and the later polls with no lock. The first
+    /// poll of a lookup puts it on the blocking pool, that of a connect makes its non-blocking
+    /// `connect` call, and that of TLS writes its first message and works on any message of the peer
+    /// that already came. A poll can take the internal locks of tokio, of its timer, its reactor
+    /// and its blocking pool, so it has no fixed bound of time. It never waits for IO, and takes no
+    /// lock of this server (reviews RC-X-003 and RC-A-002).
+    async fn start<F: Future>(&self, step: F) -> Result<F::Output, Failure> {
+        let mut step = pin!(step);
+        let mut first = true;
+        std::future::poll_fn(|context| {
+            if std::mem::take(&mut first) {
+                match self.holding(|| step.as_mut().poll(context)) {
+                    Ok(polled) => polled.map(Ok),
+                    Err(failure) => Poll::Ready(Err(failure)),
+                }
+            } else {
+                step.as_mut().poll(context).map(Ok)
+            }
+        })
+        .await
+    }
+}
+
+/// The failure of a step that the gate refused. The task that meets it ends, so it shows nowhere.
+fn stopped() -> Failure {
+    Failure::new(Reason::Stopped, "the check was turned off before this step")
+}
+
 /// The feed of the releases: the one of the project, or the target of a test.
 pub(crate) struct Feed {
     /// The name that the route is selected on, that the proxy gets, and that TLS checks.
@@ -94,6 +159,9 @@ pub(crate) struct Feed {
     /// `tadoru/<version>`, the one thing of the node that the request tells.
     agent: String,
     net: Net,
+    /// A synchronous pause of a test, after TLS and before the hand-off of the request.
+    #[cfg(test)]
+    pause: Option<Arc<super::tests::fakes::Pause>>,
 }
 
 impl Feed {
@@ -132,18 +200,29 @@ impl Feed {
             tls: TlsConnector::from(Arc::new(config)),
             agent: format!("tadoru/{}", crate::RELEASE_VERSION),
             net,
+            #[cfg(test)]
+            pause: None,
         }
+    }
+
+    /// The feed, with `pause` before the hand-off of each request.
+    #[cfg(test)]
+    pub(crate) fn paused(mut self, pause: Arc<super::tests::fakes::Pause>) -> Self {
+        self.pause = Some(pause);
+        self
     }
 
     /// Ask the pages, and give each release whose tag passed the grammar, drafts included.
     ///
     /// Page 1, then the next, up to page 5, which stops at a page of fewer than 30 elements. The
     /// check has 2 minutes, and each page 30 seconds of them. `wall` is the wall clock, read once
-    /// for the wait that a failure of `limit` names.
+    /// for the wait that a failure of `limit` names. Each step that sends something starts under
+    /// `gate`.
     pub(crate) async fn check(
         &self,
         way: &Way,
         wall: impl Fn() -> SystemTime,
+        gate: Gate<'_>,
     ) -> Result<Vec<Release>, Failure> {
         let started = Instant::now();
         let end = Deadline {
@@ -163,7 +242,7 @@ impl Feed {
                 },
                 _ => end,
             };
-            let read = self.page(page, way, &wall, deadline).await?;
+            let read = self.page(page, way, &wall, deadline, gate).await?;
             releases.extend(read.releases);
             if read.elements < PER_PAGE {
                 break;
@@ -179,8 +258,9 @@ impl Feed {
         way: &Way,
         wall: &impl Fn() -> SystemTime,
         deadline: Deadline,
+        gate: Gate<'_>,
     ) -> Result<Page, Failure> {
-        let stream = self.connect(way, deadline).await?;
+        let stream = self.connect(way, deadline, gate).await?;
         let _ = stream.set_nodelay(true);
         let name = ServerName::try_from(self.name.clone()).map_err(|_| {
             Failure::new(
@@ -189,8 +269,8 @@ impl Feed {
             )
         })?;
         let stream = deadline
-            .within(self.tls.connect(name, stream))
-            .await?
+            .within(gate.start(self.tls.connect(name, stream)))
+            .await??
             .map_err(|error| Failure::new(Reason::Tls, tls_failure(&error)))?;
         let (mut sender, connection) = deadline
             .within(
@@ -204,12 +284,15 @@ impl Feed {
         let mut connection = pin!(connection);
         let mut open = true;
         let request = self.request(page)?;
+        #[cfg(test)]
+        if let Some(pause) = &self.pause {
+            pause.here(super::tests::fakes::Point::Request);
+        }
+        // `send_request` puts the request in the queue of the connection at the call, with no IO,
+        // so under the gate no request goes into it once the check is off.
+        let asked = gate.holding(|| sender.send_request(request))?;
         let answer = deadline
-            .within(drive(
-                connection.as_mut(),
-                &mut open,
-                sender.send_request(request),
-            ))
+            .within(drive(connection.as_mut(), &mut open, asked))
             .await?
             .map_err(|error| Failure::new(Reason::Status, unread_head(&error)))?;
         let (parts, incoming) = answer.into_parts();
@@ -238,7 +321,12 @@ impl Feed {
     }
 
     /// A stream to the feed, on the route of now.
-    async fn connect(&self, way: &Way, deadline: Deadline) -> Result<outbound::Stream, Failure> {
+    async fn connect(
+        &self,
+        way: &Way,
+        deadline: Deadline,
+        gate: Gate<'_>,
+    ) -> Result<outbound::Stream, Failure> {
         let Some(peer) = PeerName::parse(&self.name) else {
             return Err(Failure::new(
                 Reason::Connect,
@@ -256,7 +344,7 @@ impl Feed {
                 )
             })?;
         let Route::Proxy { user, .. } = &route else {
-            return self.direct(deadline).await;
+            return self.direct(deadline, gate).await;
         };
         // The password is read only for a proxy with a user, and only now, so the page takes the
         // password of now.
@@ -266,14 +354,14 @@ impl Feed {
         };
         let open = |at| self.net.open(at);
         deadline
-            .within(outbound::connect(
+            .within(gate.start(outbound::connect(
                 &destination,
                 &route,
                 credential.as_deref(),
                 open,
                 deadline.at,
-            ))
-            .await?
+            )))
+            .await??
             .map_err(|refusal| proxied(&refusal, deadline))
     }
 
@@ -281,11 +369,15 @@ impl Feed {
     /// until one accepts. Each address has [`ADDRESS_TIME`] of the time of the page, and the next
     /// address follows where it runs out. A private or loopback answer is tried too: TLS then
     /// refuses a peer that lacks the certificate of the name (review UF-P-008).
-    async fn direct(&self, deadline: Deadline) -> Result<outbound::Stream, Failure> {
+    async fn direct(
+        &self,
+        deadline: Deadline,
+        gate: Gate<'_>,
+    ) -> Result<outbound::Stream, Failure> {
         let shown = format!("{}:{}", self.name, self.port);
         let found = deadline
-            .within(self.net.lookup(&self.name, self.port))
-            .await?
+            .within(gate.start(self.net.lookup(&self.name, self.port)))
+            .await??
             .map_err(|error| {
                 Failure::new(
                     Reason::Connect,
@@ -300,14 +392,14 @@ impl Feed {
                 .map_or(deadline.at, |end| end.min(deadline.at));
             let open = |at| self.net.open(at);
             let connected = deadline
-                .within(outbound::connect(
+                .within(gate.start(outbound::connect(
                     &Destination::Address(at),
                     &Route::Direct,
                     None,
                     open,
                     share,
-                ))
-                .await?;
+                )))
+                .await??;
             match connected {
                 Ok(stream) => return Ok(stream),
                 Err(refusal) => match refusal.problem() {
