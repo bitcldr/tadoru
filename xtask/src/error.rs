@@ -2,6 +2,10 @@
 
 use std::path::PathBuf;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a later commit of task 8 calls it")
+)]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(
@@ -94,6 +98,49 @@ pub enum Error {
         "GITHUB_REPOSITORY is {value:?}, and it must be owner/name with letters, digits and hyphens in the owner"
     )]
     Repository { value: String },
+
+    #[error(
+        "CI run {run} is of the commit {head_sha}, and the release is of {sha}; only a CI run of the exact commit counts"
+    )]
+    CiOtherCommit {
+        run: u64,
+        head_sha: String,
+        sha: String,
+    },
+
+    #[error(
+        "CI run {run} has not ended; wait until it passes, then re-run the failed jobs of this release"
+    )]
+    CiRunning { run: u64 },
+
+    #[error(
+        "CI run {run} ended with {conclusion:?}, and only a run that passed releases; re-run all jobs of that run, then the failed jobs of this release"
+    )]
+    CiRunNotPassed { run: u64, conclusion: String },
+
+    #[error(
+        "CI run {run} has no job named `ci passed`; a re-run keeps the ci.yml of its commit, so push a new commit to main and release that"
+    )]
+    CiJobMissing { run: u64 },
+
+    #[error(
+        "CI run {run} has two jobs named `ci passed`, and the gate reads one; rename one of them in ci.yml"
+    )]
+    CiJobTwice { run: u64 },
+
+    #[error(
+        "the job `ci passed` of CI run {run} ended with {conclusion:?}; {advice}, then re-run the failed jobs of this release"
+    )]
+    CiJobNotPassed {
+        run: u64,
+        conclusion: String,
+        advice: &'static str,
+    },
+
+    #[error(
+        "the version {version} does not rank above the tag {tag}. Raise the version in Cargo.toml"
+    )]
+    Order { version: String, tag: String },
 
     #[error("cannot start {program}: {source}")]
     Start {

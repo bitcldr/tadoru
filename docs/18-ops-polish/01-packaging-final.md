@@ -1,5 +1,7 @@
 # Release publication
 
+Tracked in [#589](https://github.com/bitcldr/tadoru/issues/589).
+
 ## What
 
 A successful push to main, and a version tag, each ask for a release. A release is two Linux archives on

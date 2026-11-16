@@ -7,12 +7,13 @@ repository.workspace = true
 publish = false
 description = "The release tasks of the repository, run as `cargo xtask release <command>`, which ship in no archive and no image. From the event of a workflow run and from git, they decide which commit to release, and they read no token: git reaches GitHub through the credential helper of `gh`."
 
-# Rule: no server crate of the workspace. Only `tadoru-core` may come later, for the version
-# rules (`docs/00-project/01-architecture.md`).
+# Rule: no server crate of the workspace but `tadoru-core`, for the version rules
+# (`docs/00-project/01-architecture.md`).
 [dependencies]
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tadoru-core.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

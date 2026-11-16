@@ -3411,6 +3411,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "tadoru-core",
  "tempfile",
  "thiserror",
 ]
