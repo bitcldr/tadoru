@@ -5,7 +5,7 @@ import type { Applied } from "@/lib/api/settings"
 import type { Entry } from "@/lib/drafts/list-changes"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { deleteChange } from "@/features/blocklists/reads"
-import { nextPending, nextSend, type PendingSend } from "@/features/blocklists/upload"
+import { nextPending, nextSend, type PendingSend } from "@/lib/drafts/write"
 import { deleteKept } from "@/features/blocklists/view"
 
 export type Deletes = {

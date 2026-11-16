@@ -90,3 +90,51 @@ export function keySettles(answer: SentOutcome<unknown>): boolean {
 export function pendingFor<Request>(pending: PendingWrite<Request> | null, request: Request): boolean {
   return pending !== null && sameValue(pending.request, request)
 }
+
+// A write of its own route that waits for its outcome: its key, its request,
+// and the tag of the read that its first try sent in If-Match.
+export type PendingSend<Request> = PendingWrite<Request> & { etag: string }
+
+// The key and the tag of the next send of `request`, for an upload, for the
+// delete of an uploaded list (ADR-072) and for an import. A request that the
+// pending key covers is the resend of a write whose outcome is unknown, so it
+// keeps the key and the tag of its first try (ADR-069.3). A newer read can
+// hold a list that another session uploaded under the same name. With the
+// first tag, the server answers that resend with the first outcome, or with
+// 409 stale-revision where the first try did not land, so a resend never
+// writes over that list. Any other request takes a new key and the tag of the
+// last read (`readTag`).
+export function nextSend<Request>(
+  pending: PendingSend<Request> | null,
+  request: Request,
+  readTag: string,
+  random?: Random,
+): PendingSend<Request> {
+  if (pending !== null && pendingFor(pending, request)) return pending
+  return { key: writeKey(null, request, random), request, etag: readTag }
+}
+
+// The pending key of the page after the outcome of the send `sent`. An
+// unknown outcome keeps the send, so the resend gets the first answer. A
+// known outcome settles it, and clears it where it is still the pending key
+// (ADR-069.3).
+export function nextPending<Pending extends PendingWrite<unknown>>(
+  pending: Pending | null,
+  sent: Pending,
+  outcome: SentOutcome<unknown>,
+): Pending | null {
+  if (!keySettles(outcome)) return sent
+  return pending?.key === sent.key ? null : pending
+}
+
+// The outcome of an upload, of a delete of an uploaded list and of an
+// import, as the page takes it. A 500 of the route can name a command whose write did not
+// end, so its outcome is not known (decision 510, ADR-072). The problem
+// names the command in its detail alone, which the console does not read
+// (ADR-040.6), so every 500 counts as unknown, and the key stays. The other
+// 500 of the route recorded nothing, so the resend with the same key is a
+// new try.
+export function writeOutcome<T>(outcome: SentOutcome<T>): SentOutcome<T> {
+  if (outcome.kind === "failed" && outcome.problem.status === 500) return { kind: "unknown", problem: outcome.problem }
+  return outcome
+}

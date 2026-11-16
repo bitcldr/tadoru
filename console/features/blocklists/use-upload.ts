@@ -8,13 +8,8 @@ import { historyHref } from "@/lib/drafts/form"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { info, saved } from "@/lib/feedback/toast"
 import { uploadChange } from "@/features/blocklists/reads"
-import {
-  nextPending,
-  nextSend,
-  type PendingUpload,
-  type UploadRequest,
-  uploadPhrase,
-} from "@/features/blocklists/upload"
+import { nextPending, nextSend } from "@/lib/drafts/write"
+import { type PendingUpload, type UploadRequest, uploadPhrase } from "@/features/blocklists/upload"
 
 export type Uploads = {
   // The upload whose outcome is unknown: its key, its request and its tag.

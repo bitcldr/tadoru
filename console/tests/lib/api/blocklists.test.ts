@@ -12,7 +12,8 @@ import {
   uploadList,
 } from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { nextSend, uploadOutcome, uploadProblem } from "../../../features/blocklists/upload.ts"
+import { uploadProblem } from "../../../features/blocklists/upload.ts"
+import { nextSend, writeOutcome } from "../../../lib/drafts/write.ts"
 import { deleteAnswer, downloadProblem } from "../../../features/blocklists/view.ts"
 import { sendKeyed } from "../../../lib/drafts/save.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -401,7 +402,7 @@ test("deleteList sends DELETE to the path with the id encoded, If-Match, the key
 // One delete as the page sends it: the resends of sendKeyed, the rule of a 500, then deleteAnswer.
 async function deleteWith(answer: () => Response) {
   const stub = stubFetch(answer)
-  const outcome = uploadOutcome(
+  const outcome = writeOutcome(
     await sendKeyed((guard) => deleteList("ours", guard, stub.send), '"rev-7"', "key-1", { wait: async () => {} }),
   )
   return { answer: deleteAnswer(outcome, "ours"), calls: stub.calls }

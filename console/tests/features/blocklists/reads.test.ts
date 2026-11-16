@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test"
 import { MutationObserver, QueryObserver } from "@tanstack/query-core"
 
 import { type Pass, passChange, type Run, runChange, uploadChange } from "../../../features/blocklists/reads.ts"
-import { nextPending, nextSend } from "../../../features/blocklists/upload.ts"
+import { nextPending, nextSend } from "../../../lib/drafts/write.ts"
 import type { RunOutcome } from "../../../features/blocklists/refresh-run.ts"
 import { type SourceReport, sourcesQuery } from "../../../lib/api/blocklists.ts"
 import { keys } from "../../../lib/api/keys.ts"

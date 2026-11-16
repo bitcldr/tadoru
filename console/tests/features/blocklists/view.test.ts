@@ -32,7 +32,7 @@ import {
   totalsOf,
   unreadParts,
 } from "../../../features/blocklists/view.ts"
-import { nextSend } from "../../../features/blocklists/upload.ts"
+import { nextSend } from "../../../lib/drafts/write.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
 import { laterWord, readFixture, ROOT, withZone } from "../../helpers.ts"
