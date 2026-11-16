@@ -773,3 +773,86 @@ fn a_plan_of_another_run_is_refused() {
     let (passed, text) = run(&[("GITHUB_RUN_NUMBER", "+42")]);
     assert!(!passed && text.contains("no leading 0"), "{text}");
 }
+
+#[test]
+fn a_plan_whose_version_or_tag_alone_is_off_is_refused() {
+    let (repos, _, path) = planned();
+    let version = "\"version\": \"1.0.0-dev.42\"";
+    edit(&path, version, "\"version\": \"1.0.0-dev.43\"");
+    let (passed, text) = checkout(&path, &repos.work);
+    let expected =
+        "names the version 1.0.0-dev.43, and its Cargo version, kind and run give 1.0.0-dev.42";
+    assert!(!passed && text.contains(expected), "{text}");
+    edit(&path, "\"version\": \"1.0.0-dev.43\"", version);
+    assert!(checkout(&path, &repos.work).0, "the control passes");
+    edit(&path, "\"tag\": \"v1.0.0-dev.42\"", "\"tag\": \"v9.9.9\"");
+    let (passed, text) = checkout(&path, &repos.work);
+    let expected = "names the tag v9.9.9, and its version gives v1.0.0-dev.42";
+    assert!(!passed && text.contains(expected), "{text}");
+}
+
+#[test]
+fn a_tag_plan_whose_version_is_off_is_refused() {
+    let (repos, sha) = at_main();
+    git(&repos.work, &["tag", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    assert!(tag_run(&repos.work, &sha, false).0, "the plan job passes");
+    let path = repos.dir.path().join("out/plan.json");
+    let env = [
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/tags/v1.0.0"),
+    ];
+    let run = || checkout_in(&env, &path, &repos.work);
+    assert!(run().0, "the control passes");
+    let (passed, text) = checkout(&path, &repos.work);
+    assert!(
+        !passed && text.contains("came from the event workflow_dispatch"),
+        "{text}"
+    );
+    let other = [
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/tags/v2.0.0"),
+    ];
+    let (passed, text) = checkout_in(&other, &path, &repos.work);
+    assert!(!passed && text.contains("of refs/tags/v2.0.0"), "{text}");
+    edit(&path, "\"version\": \"1.0.0\"", "\"version\": \"1.0.1\"");
+    edit(&path, "\"tag\": \"v1.0.0\"", "\"tag\": \"v1.0.1\"");
+    let (passed, text) = run();
+    let expected = "names the version 1.0.1, and its Cargo version, kind and run give 1.0.0";
+    assert!(!passed && text.contains(expected), "{text}");
+    edit(&path, "1.0.1", "1.0.0-dev.5");
+    edit(
+        &path,
+        "\"cargo_version\": \"1.0.0\"",
+        "\"cargo_version\": \"1.0.0-dev.5\"",
+    );
+    let (passed, text) = run();
+    assert!(
+        !passed && text.contains("Cargo version 1.0.0-dev.5 ends in dev.N"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_plan_of_another_event_or_image_is_refused() {
+    let (repos, _, path) = planned();
+    let run = |env: &[(&str, &str)]| checkout_in(env, &path, &repos.work);
+    assert!(
+        run(&[("GITHUB_EVENT_NAME", "workflow_run")]).0,
+        "a CI run is a build of main"
+    );
+    let push = [
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/tags/v1.0.0-dev.42"),
+    ];
+    let (passed, text) = run(&push);
+    assert!(
+        !passed && text.contains("came from the event push"),
+        "{text}"
+    );
+    let (passed, text) = run(&[("GITHUB_REPOSITORY", "other/tadoru")]);
+    assert!(
+        !passed && text.contains("gives ghcr.io/other/tadoru"),
+        "{text}"
+    );
+}
