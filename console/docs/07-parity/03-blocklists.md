@@ -546,7 +546,8 @@ they send (ADR-069.2, decision 381). The review has the order and the words of `
   It takes the change line, the facts, the button of the write, the state of the send and the focus
   after a close. Each feature gives only its own line and facts: `uploadReview(request, before)` of
   `features/blocklists/upload.ts`, `deleteReview(entry, groups)` of `features/blocklists/view.ts`,
-  and `importReview(into, file, text, lists)` of `features/rules/import.ts`. Each gives phrases.
+  and `importReview(into, file, text, state, lang, t)` of `features/rules/import.ts`. Each gives
+  phrases.
 - The title is "Review your changes" (`settings.reviewTitle`). The body comes in this order, as in
   `ListsReview`:
   1. A refusal of the server that names no field, through `RefusalLines`, in `crimson`, with
@@ -798,9 +799,11 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
   blocked-names.txt into Blocked names". Its facts are "File", with the name and the size, and two
   counts that the page can tell without the reader of the server:
   - "Lines to read": the lines that the server reads, by the rules of the import of the server.
-    `linesToRead(text, into)` trims the ASCII spaces of each line, a final `\r` too. It skips a
-    blank line and a line that starts with `#`. For a file of names, it also skips a line that
-    starts with `!` or `[`, as the reader of names does. An example is `[Adblock Plus 2.0]`.
+    `linesToRead(text, into)` trims the white space of each line, a final `\r` too: the ASCII
+    white space for a file of names, and the white space of Unicode for a file of patterns, as each
+    reader does. It skips a blank line and a line that starts with `#`. For a file of names, it also
+    skips a line that starts with `!` or `[`, as the reader of names does. An example is
+    `[Adblock Plus 2.0]`.
   - "Now in the list": the entries of the list in the running revision.
   - A line under them says "The server reads each line. Its answer says how many entries it added.".
     The page does not guess the count of new entries, because only the server reads a hosts line, a
@@ -827,17 +830,20 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
   - `422 invalid-import` with a number `line`: under "File", the label "Line" and the number, then
     the words of the server. The console puts no line number into a sentence, because the words of
     the server can hold it too.
-  - `422 invalid-import` with no `line`, and `422 too-many-entries`: under "File", the words of the
-    server.
+  - `422 invalid-import` with no `line`, `422 too-many-entries`, `422 invalid-configuration` and
+    `413`: under "File", the words of the server, as for the upload. The file and the setting that
+    the problem names show as for each refusal, such as `blocking.toml` for a `;reply=IP` rule.
   - `409 stale-revision`: the page reads the file again. The review stays open with "Another change
     of blocking.toml came first. Import again to add the file over it.", and "Now in the list" takes
     the new read.
   - The unknown outcome: under the review, "The server did not say whether the import landed. Read
     the lists again before you import again.". The key stays.
   - Any other problem: under the review, the words of the server.
-- `importReview(into, file, text, lists)` of `import.ts` gives the line and the facts of the review,
-  and `linesToRead(text)` the first count. `importPhrase(answer, into)` gives the toast, and
-  `importProblem(problem)` the place of each refusal.
+- `importReview(into, file, text, state, lang, t)` of `import.ts` gives the line, the facts and the
+  line under them, and `linesToRead(text, into)` the first count. `importHelp(into)` gives the help,
+  `importFileError(file)` the error of the file, `importPhrase(answer, into)` the toast, and
+  `importProblem(problem)` the place of each refusal. `STALE_LINE` and `UNKNOWN_LINE` are the two
+  lines under the review.
 - "Export" is a menu with "Export blocked names" and "Export allowed names". Each reads
   `exportEntries(list)` and saves the text as `blocked-names.txt` or `allowed-names.txt`, through
   the download of task 2. The server exports no patterns, so the menu has no item for them.
@@ -867,7 +873,8 @@ list while this page holds a change.
 - `lib/api/blocklists.ts`: `uploadList`, `readListFile` and `deleteList`, beside `readBlocklists`.
   `uploadList` gives `Result<Uploaded>`: `{ kind: "done"; answer: ListUploaded }` for a `200`, and
   `{ kind: "running" }` for a `202`, as `PassAnswer` does.
-- `lib/api/rules.ts`: `importEntries` and `exportEntries`.
+- `lib/api/rules.ts`: `importEntries` and `exportEntries`, and the types `ImportInto` and
+  `ListImported` (task 10a).
 - `lib/api/blocking.ts`: no new function. `BlockingState` gains its fields with the generated type.
 - `lib/drafts/write.ts`: `writeView`, `writeKey`, `keySettles` and `pendingFor`, the rules that the
   upload, the delete and the import share (ADR-048.3).
@@ -1406,7 +1413,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     row of the switch of `blocking.toml`.
   - Tests: `settingOffShown` of `enabled: false`, `true` and absent. The words tests of Search lists
     and of this file.
-- [ ] 10a. The pure rules of the import of the Rules page (11.02 task 26). About 250 lines.
+- [x] 10a. The pure rules of the import of the Rules page (11.02 task 26). About 250 lines.
   - `importWaits`, `importReview`, `linesToRead(text, into)`, `importPhrase` and `importProblem`,
     with their words. No entry point shows yet.
   - Tests of `tests/features/rules/import.test.ts`:
@@ -1417,6 +1424,13 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
       patterns and not for names.
     - The place of a refusal with and without `line`. The toasts with and without `address`, and the
       toast of a replay with no counts. `added: 0` gives `rules.import.unchanged`.
+  - As built: lane C67 generated `lib/api/gen/` and the fixture from a scratch server of main
+    `61dee82fe`, whose server code is that of `52585ea83`. So the SDK has `importEntries` and
+    `exportEntries`.
+    `lib/api/rules.ts` names `ImportInto` and `ListImported` for the feature. `importProblem` also
+    puts a `422 invalid-configuration` and a `413` under "File", as the upload does for a refusal of
+    its file. The file field uses the words of the upload, with `rules.import.fileTooLarge` for the
+    bound. The help of patterns has no code marks, because the screen shows no Markdown.
 - [ ] 10b. The import and the export of the Rules page (11.02 task 26). About 400 lines.
   - "Import from a file" and "Export", which show from this task on. The form, its review through
     `WriteReview`, `importEntries`, `exportEntries`, the menu of the export, and the toasts.
