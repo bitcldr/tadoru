@@ -811,7 +811,9 @@ fn what_lose_books_of_each_kind_of_member() {
             done: Some(ended(
                 1,
                 used(1, 0),
-                Err(UpstreamError::TimedOut { address: target }),
+                Err(UpstreamError::TimedOut {
+                    address: tadoru_core::Destination::Address(target),
+                }),
                 false,
             )),
             asked: true,
@@ -839,7 +841,9 @@ fn what_lose_books_of_each_kind_of_member() {
             done: Some(ended(
                 2,
                 used(1, 1),
-                Err(UpstreamError::TimedOut { address: target }),
+                Err(UpstreamError::TimedOut {
+                    address: tadoru_core::Destination::Address(target),
+                }),
                 true,
             )),
             asked: true,
@@ -854,7 +858,7 @@ fn what_lose_books_of_each_kind_of_member() {
                 2,
                 used(1, 0),
                 Err(UpstreamError::Socket {
-                    address: target,
+                    address: tadoru_core::Destination::Address(target),
                     source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
                 }),
                 true,
@@ -871,7 +875,7 @@ fn what_lose_books_of_each_kind_of_member() {
                 1,
                 used(1, 0),
                 Err(UpstreamError::CaseMismatch {
-                    address: target,
+                    address: tadoru_core::Destination::Address(target),
                     stream: false,
                 }),
                 true,
@@ -1005,7 +1009,9 @@ fn a_timeout_that_the_deadline_cut_is_no_silence() {
         Exchange {
             queries: 1 + u32::from(streams),
             used: sends.used(),
-            reply: Err(UpstreamError::TimedOut { address: target }),
+            reply: Err(UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(target),
+            }),
             replied: streams > 0,
             lost_large: false,
         }

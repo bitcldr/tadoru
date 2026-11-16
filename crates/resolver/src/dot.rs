@@ -210,7 +210,7 @@ impl Streams {
             Ok(length) if usize::from(length) >= Header::LEN => length,
             Ok(_) => {
                 return Err(UpstreamError::Unparsable {
-                    address: target,
+                    address: tadoru_core::Destination::Address(target),
                     source: ProtoError::UnexpectedEnd {
                         offset: 0,
                         needed: Header::LEN,
@@ -220,7 +220,7 @@ impl Streams {
             }
             Err(_) => {
                 return Err(UpstreamError::Unparsable {
-                    address: target,
+                    address: tadoru_core::Destination::Address(target),
                     source: ProtoError::MessageTooLong { len: query.len() },
                 });
             }
@@ -232,7 +232,7 @@ impl Streams {
         let mut first = sends
             .take(protocol, step)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 replied: false,
                 ceiling,
             })?;
@@ -261,7 +261,9 @@ impl Streams {
                 {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Busy) => {
-                        return Err(UpstreamError::Busy { address: target });
+                        return Err(UpstreamError::Busy {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                     // A connection that drains while a query still waits on it refuses this one, and
                     // the pool forgets it. Its socket stays held until that last query leaves, so the
@@ -273,7 +275,9 @@ impl Streams {
                             moved = true;
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                     // This ask closed a drained connection that nothing waits on. Its socket goes
                     // back once the stream drops, outside the lock of the connection, before the
@@ -287,7 +291,9 @@ impl Streams {
                             moved = true;
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(key, pooled.generation);
@@ -301,14 +307,18 @@ impl Streams {
                             }
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                 }
             }
         };
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+            .unwrap_or(Err(UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(target),
+            }));
         first.done();
         if let Some(again) = again {
             again.done();

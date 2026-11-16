@@ -2702,7 +2702,7 @@ impl Iteration {
                     queries: exchange.queries,
                     used: exchange.used,
                     reply: Err(UpstreamError::SubnetMismatch {
-                        address: self.socket(address),
+                        address: tadoru_core::Destination::Address(self.socket(address)),
                     }),
                     replied: exchange.replied,
                     lost_large: exchange.lost_large,
@@ -6694,7 +6694,7 @@ mod tests {
             lost_large: false,
             used: crate::allowance::Used::default(),
             reply: Err(UpstreamError::Bounded {
-                address,
+                address: tadoru_core::Destination::Address(address),
                 replied,
                 ceiling: Ceiling::Address,
             }),
@@ -6704,7 +6704,7 @@ mod tests {
         assert!(matches!(
             told(
                 &UpstreamError::Bounded {
-                    address,
+                    address: tadoru_core::Destination::Address(address),
                     replied: true,
                     ceiling: Ceiling::Address,
                 },
@@ -6715,7 +6715,7 @@ mod tests {
         assert!(matches!(
             told(
                 &UpstreamError::Bounded {
-                    address,
+                    address: tadoru_core::Destination::Address(address),
                     replied: false,
                     ceiling: Ceiling::Address,
                 },

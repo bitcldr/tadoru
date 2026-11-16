@@ -123,10 +123,17 @@ impl PoolError {
     /// The error of a query to `address` that got no connection from the pool.
     pub(crate) fn upstream(self, address: SocketAddr) -> UpstreamError {
         match self {
-            Self::Down(reason) => UpstreamError::Down { address, reason },
+            Self::Down(reason) => UpstreamError::Down {
+                address: tadoru_core::Destination::Address(address),
+                reason,
+            },
             Self::Failed(reason) => UpstreamError::unshared(reason),
-            Self::ConnectionLost => UpstreamError::ConnectionLost { address },
-            Self::Timeout => UpstreamError::TimedOut { address },
+            Self::ConnectionLost => UpstreamError::ConnectionLost {
+                address: tadoru_core::Destination::Address(address),
+            },
+            Self::Timeout => UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(address),
+            },
         }
     }
 }
@@ -142,8 +149,10 @@ pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> Ups
             _ => None,
         });
     match certificate {
-        Some(source) => UpstreamError::certificate(address, source),
-        None => UpstreamError::handshake(address, error),
+        Some(source) => {
+            UpstreamError::certificate(tadoru_core::Destination::Address(address), source)
+        }
+        None => UpstreamError::handshake(tadoru_core::Destination::Address(address), error),
     }
 }
 
@@ -488,7 +497,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
             }
             Err(_elapsed) => {
                 let error = UpstreamError::TimedOut {
-                    address: key.socket,
+                    address: tadoru_core::Destination::Address(key.socket),
                 };
                 Err(down(&mut slots, key, current, now, error))
             }
@@ -879,7 +888,9 @@ mod tests {
                 in_secs(2),
                 failing(
                     || UpstreamError::Referral {
-                        address: "192.0.2.2:853".parse().unwrap(),
+                        address: tadoru_core::Destination::Address(
+                            "192.0.2.2:853".parse().unwrap(),
+                        ),
                     },
                     &count,
                 ),
@@ -1045,7 +1056,7 @@ mod tests {
         let asked = key();
         let certificate = || {
             UpstreamError::certificate(
-                "192.0.2.1:853".parse().unwrap(),
+                tadoru_core::Destination::Address("192.0.2.1:853".parse().unwrap()),
                 rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName),
             )
         };
@@ -1222,7 +1233,7 @@ mod tests {
     fn an_upstream_error_shows_no_text_of_the_peer() {
         let address: SocketAddr = "192.0.2.1:853".parse().unwrap();
         let certificate = UpstreamError::certificate(
-            address,
+            tadoru_core::Destination::Address(address),
             rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForNameContext {
                 expected: ServerName::try_from("dns.example.test").unwrap(),
                 presented: vec![String::from("hunter2.example")],
@@ -1237,14 +1248,17 @@ mod tests {
             reason: bytes::Bytes::from_static(b"hunter2 in the reason"),
         });
         assert!(closed.to_string().contains("hunter2"), "{closed}");
-        let handshake = UpstreamError::handshake(address, std::io::Error::other(closed));
+        let handshake = UpstreamError::handshake(
+            tadoru_core::Destination::Address(address),
+            std::io::Error::other(closed),
+        );
         assert_eq!(
             handshake.to_string(),
             "the TLS handshake with 192.0.2.1:853 failed: the peer closed the connection \
              (application code 2)"
         );
         let alert = UpstreamError::handshake(
-            address,
+            tadoru_core::Destination::Address(address),
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure),
@@ -1257,7 +1271,7 @@ mod tests {
             "{alert}"
         );
         let alpn = UpstreamError::handshake(
-            address,
+            tadoru_core::Destination::Address(address),
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 rustls::Error::NoApplicationProtocol,
@@ -1270,11 +1284,12 @@ mod tests {
             // The failure as the pool hands it to a waiter while it keeps it for the slot that is
             // down, which copies it (`PoolError::upstream`).
             let kept = Arc::new(match error {
-                UpstreamError::Certificate { source, .. } => {
-                    UpstreamError::certificate(address, source.0.clone())
-                }
+                UpstreamError::Certificate { source, .. } => UpstreamError::certificate(
+                    tadoru_core::Destination::Address(address),
+                    source.0.clone(),
+                ),
                 _ => UpstreamError::handshake(
-                    address,
+                    tadoru_core::Destination::Address(address),
                     std::io::Error::other(quinn::ConnectionError::ApplicationClosed(
                         quinn::ApplicationClose {
                             error_code: quinn::VarInt::from_u32(2),
@@ -1297,7 +1312,7 @@ mod tests {
         }
         // A QUIC close by an alert of this client names the kind of the refusal.
         let expired = UpstreamError::certificate_alert(
-            address,
+            tadoru_core::Destination::Address(address),
             45,
             rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
         );

@@ -357,9 +357,11 @@ impl Sends {
     ) -> Result<SendPermit<'_>, UpstreamError> {
         self.take(protocol, BoundStep::Resend)
             .map_err(|ceiling| match ceiling {
-                Ceiling::Address => UpstreamError::ConnectionLost { address: target },
+                Ceiling::Address => UpstreamError::ConnectionLost {
+                    address: tadoru_core::Destination::Address(target),
+                },
                 Ceiling::Resolution => UpstreamError::Bounded {
-                    address: target,
+                    address: tadoru_core::Destination::Address(target),
                     replied: false,
                     ceiling,
                 },
@@ -1088,7 +1090,7 @@ impl UpstreamClient {
             && is_referral(reply, &request.question)
         {
             outcome.reply = Err(UpstreamError::Referral {
-                address: address.socket(),
+                address: tadoru_core::Destination::Address(address.socket()),
             });
         }
 
@@ -1107,7 +1109,7 @@ impl UpstreamClient {
             && let Some(fault) = crate::AliasWalk::of(&reply.answers, &request.question).fault()
         {
             outcome.reply = Err(UpstreamError::Unwalkable {
-                address: address.socket(),
+                address: tadoru_core::Destination::Address(address.socket()),
                 fault,
             });
         }
@@ -1446,7 +1448,7 @@ impl UpstreamClient {
         let mut spent = Exchange::new(
             0,
             Err(UpstreamError::CaseMismatch {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 stream: proven,
             }),
         );
@@ -1523,7 +1525,7 @@ impl UpstreamClient {
         step: BoundStep,
     ) -> Attempted {
         let bounded = |replied, ceiling| UpstreamError::Bounded {
-            address: address.socket(),
+            address: tadoru_core::Destination::Address(address.socket()),
             replied,
             ceiling,
         };
@@ -1795,7 +1797,7 @@ impl UpstreamClient {
         query
             .write(&mut wire)
             .map_err(|source| UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source,
             })?;
         // The bytes leave here, so the query stays counted from now on, whatever the send does.
@@ -1815,7 +1817,7 @@ impl UpstreamClient {
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         loop {
             tokio::select! {
-                () = &mut sleep => return Err(UpstreamError::TimedOut { address: target }),
+                () = &mut sleep => return Err(UpstreamError::TimedOut { address: tadoru_core::Destination::Address(target) }),
                 read = socket.recv(&mut buffer) => {
                     let len = read.map_err(|source| socket_error(target, source))?;
                     match read_reply(&mut buffer[..len], id, &request.question, &outbound, randomise) {
@@ -1823,7 +1825,7 @@ impl UpstreamClient {
                         // Every attribute but the case, which ends this attempt rather than the
                         // wait for another datagram: the server is what has to change.
                         Read::CaseMismatch => {
-                            return Err(UpstreamError::CaseMismatch { address: target, stream: false });
+                            return Err(UpstreamError::CaseMismatch { address: tadoru_core::Destination::Address(target), stream: false });
                         }
                         // Not a message, or not a reply to ours. Keep waiting for one.
                         Read::NotOurs | Read::Unparsable(_) => {
@@ -1872,11 +1874,11 @@ impl UpstreamClient {
         query
             .write(&mut body)
             .map_err(|source| UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source,
             })?;
         let length = u16::try_from(body.len()).map_err(|_| UpstreamError::Unparsable {
-            address: target,
+            address: tadoru_core::Destination::Address(target),
             source: dns_proto::ProtoError::MessageTooLong { len: body.len() },
         })?;
 
@@ -1910,7 +1912,11 @@ impl UpstreamClient {
         };
 
         let bytes = match tokio::time::timeout_at(deadline, exchange).await {
-            Err(_) => return Err(UpstreamError::TimedOut { address: target }),
+            Err(_) => {
+                return Err(UpstreamError::TimedOut {
+                    address: tadoru_core::Destination::Address(target),
+                });
+            }
             Ok(Err(source)) => return Err(socket_error(target, source)),
             Ok(Ok(bytes)) => bytes,
         };
@@ -1940,7 +1946,7 @@ impl UpstreamClient {
             .to_query(0, sending)
             .write(&mut body)
             .map_err(|source| UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source,
             })?;
         let answer = self
@@ -2095,19 +2101,19 @@ fn stream_reply(
         Read::Reply(reply) => reply,
         Read::CaseMismatch => {
             return Err(UpstreamError::CaseMismatch {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 stream: true,
             });
         }
         Read::Unparsable(source) => {
             return Err(UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source,
             });
         }
         Read::NotOurs => {
             return Err(UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source: dns_proto::ProtoError::TrailingBytes { offset: 0, len },
             });
         }
@@ -2120,7 +2126,9 @@ fn stream_reply(
     // the attempt sends the question to somebody else, which is better than
     // handing a client part of an answer with no sign that part is missing.
     if reply.flags.truncated() {
-        return Err(UpstreamError::TruncatedOverStream { address: target });
+        return Err(UpstreamError::TruncatedOverStream {
+            address: tadoru_core::Destination::Address(target),
+        });
     }
 
     Ok(reply)
@@ -2197,7 +2205,9 @@ pub(crate) async fn bind_exact(
             .iter()
             .copied()
             .find(|source| source.is_ipv4() == target.is_ipv4())
-            .ok_or(UpstreamError::NoSource { address: target })?,
+            .ok_or(UpstreamError::NoSource {
+                address: tadoru_core::Destination::Address(target),
+            })?,
     };
     let Some(ports) = local.ports else {
         return UdpSocket::bind(SocketAddr::new(source, 0))
@@ -2340,7 +2350,7 @@ fn padded_query(query: &Message<'_>, target: SocketAddr) -> Result<Vec<u8>, Upst
     query
         .write_within_padded(&mut body, MAX_MESSAGE_LEN, Padding::query())
         .map_err(|source| UpstreamError::Unparsable {
-            address: target,
+            address: tadoru_core::Destination::Address(target),
             source,
         })?;
     Ok(body)
@@ -2405,7 +2415,9 @@ fn refused_by(
     target: SocketAddr,
 ) -> Result<Message<'static>, UpstreamError> {
     match sending.edns && sending.dnssec && refuses_edns(&outcome) {
-        true => Err(UpstreamError::EdnsRefused { address: target }),
+        true => Err(UpstreamError::EdnsRefused {
+            address: tadoru_core::Destination::Address(target),
+        }),
         false => outcome,
     }
 }
@@ -2440,7 +2452,10 @@ fn is_reply(reply: &Result<Message<'static>, UpstreamError>) -> bool {
 }
 
 pub(crate) fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
-    UpstreamError::Socket { address, source }
+    UpstreamError::Socket {
+        address: tadoru_core::Destination::Address(address),
+        source,
+    }
 }
 
 #[cfg(test)]

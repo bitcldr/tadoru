@@ -110,7 +110,7 @@ impl Doh {
         };
         if query.len() > MOST_BODY {
             return Err(UpstreamError::Unparsable {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         }
@@ -124,7 +124,7 @@ impl Doh {
         let mut first = sends
             .take(UpstreamProtocol::Https, BoundStep::Initial)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: target,
+                address: tadoru_core::Destination::Address(target),
                 replied: false,
                 ceiling,
             })?;
@@ -169,7 +169,9 @@ impl Doh {
                             moved = true;
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
@@ -183,14 +185,18 @@ impl Doh {
                             }
                             continue;
                         }
-                        return Err(UpstreamError::ConnectionLost { address: target });
+                        return Err(UpstreamError::ConnectionLost {
+                            address: tadoru_core::Destination::Address(target),
+                        });
                     }
                 }
             }
         };
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+            .unwrap_or(Err(UpstreamError::TimedOut {
+                address: tadoru_core::Destination::Address(target),
+            }));
         first.done();
         if let Some(again) = again {
             again.done();
@@ -216,7 +222,7 @@ pub(crate) fn head(
         .is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE));
     if !status.is_success() || !typed {
         return Err(UpstreamError::Http {
-            address: target,
+            address: tadoru_core::Destination::Address(target),
             status: status.as_u16(),
         });
     }
@@ -270,7 +276,7 @@ async fn open(
     if session.alpn_protocol() != Some(b"h2") {
         // A category of its own, which the error of a library cannot give (review LS3-003).
         return Err(UpstreamError::Handshake {
-            address: target,
+            address: tadoru_core::Destination::Address(target),
             category: String::from("the server did not choose HTTP/2 (h2) in the TLS handshake"),
             source: crate::error::Withheld(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -290,7 +296,12 @@ async fn open(
         TokioIo::new(Budgeted::new(stream, permit)),
     )
     .await
-    .map_err(|error| UpstreamError::handshake(target, std::io::Error::other(error)))?;
+    .map_err(|error| {
+        UpstreamError::handshake(
+            tadoru_core::Destination::Address(target),
+            std::io::Error::other(error),
+        )
+    })?;
     // The driver ends once every handle of the connection dropped, with a GOAWAY, or once the
     // server closed it.
     tokio::spawn(driver);
@@ -365,7 +376,7 @@ impl DohConnection {
             Ok(collected) => collected.to_bytes(),
             Err(error) if error.is::<http_body_util::LengthLimitError>() => {
                 return Err(Refusal::Failed(UpstreamError::Unparsable {
-                    address: target,
+                    address: tadoru_core::Destination::Address(target),
                     source: ProtoError::MessageTooLong { len: MOST_BODY + 1 },
                 }));
             }
