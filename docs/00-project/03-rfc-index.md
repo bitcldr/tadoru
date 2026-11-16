@@ -52,6 +52,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [5782](https://datatracker.ietf.org/doc/html/rfc5782)                                              | DNS Blacklists and Whitelists (DNSBL)                  | 18         | planned |
 | [5891](https://datatracker.ietf.org/doc/html/rfc5891)                                              | IDNA: Internationalized Domain Names Protocol          | 18         | planned |
 | [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                              | AXFR Zone Transfer Protocol                            | 12         | partial |
+| [5958](https://datatracker.ietf.org/doc/html/rfc5958)                                              | Asymmetric Key Packages (EncryptedPrivateKeyInfo)      | 11         | partial |
 | [5966](https://datatracker.ietf.org/doc/html/rfc5966)                                              | DNS Transport over TCP (obsoleted by 7766)             | 01         | planned |
 | [6052](https://datatracker.ietf.org/doc/html/rfc6052)                                              | IPv6 Addressing of IPv4/IPv6 Translators               | 04, 11     | partial |
 | [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                              | DNS64                                                  | 17         | planned |
@@ -73,6 +74,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 12         | planned |
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | done    |
 | [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
+| [8018](https://datatracker.ietf.org/doc/html/rfc8018)                                              | PKCS #5: Password-Based Cryptography (PBES2, PBKDF2)   | 11         | partial |
 | [8659](https://datatracker.ietf.org/doc/html/rfc8659)                                              | DNS Certification Authority Authorization (CAA)        | 09         | done    |
 | [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                              | URI record                                             | 09         | done    |
 | [7583](https://datatracker.ietf.org/doc/html/rfc7583)                                              | DNSSEC Key Rollover Timing                             | 13         | planned |

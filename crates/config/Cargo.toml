@@ -69,6 +69,13 @@ sha1.workspace = true
 der.workspace = true
 spki.workspace = true
 zeroize.workspace = true
+# The decryption of the safes and the keys of a PKCS #12 file: PBKDF2, AES and Triple DES and
+# RC2 in CBC.
+pbkdf2.workspace = true
+aes.workspace = true
+cbc.workspace = true
+des.workspace = true
+rc2.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of

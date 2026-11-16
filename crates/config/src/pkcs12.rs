@@ -2,11 +2,12 @@
 //!
 //! The format logic is ours, over the parts of RustCrypto (ADR-001, ADR-343). `der` decodes, the
 //! types of `pkcs12`, `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check
-//! the MAC. This file holds the rules of `11-console-parity/07-web-service.md` that come before the
-//! decryption: the PFX in DER (rule 1), its MAC (rules 2 and 3), the count and type of the safes
-//! (rule 4), the scheme of each encrypted safe (rules 5 and 7) and the bags of each plain safe
-//! (rules 4b and 6). The reader does no IO, and it judges no certificate:
-//! `tadoru/src/certificates.rs` does that.
+//! the MAC. `pbkdf2` with `aes` and `cbc`, and the KDF of `pkcs12` with `cbc`, `des` and `rc2`,
+//! decrypt. This file holds the rules of `11-console-parity/07-web-service.md` from the PFX to the
+//! bags: the PFX in DER (rule 1), its MAC (rules 2 and 3), the safes (rule 4), the schemes and the
+//! budget (rules 5 and 7), the bags (rules 4b and 6), and no key under RC2 (rule 8). It decrypts
+//! each safe and each key, and hands an owned list of bags to the rules 9 to 11 of task 13. The
+//! reader does no IO, and it judges no certificate: `tadoru/src/certificates.rs` does that.
 //!
 //! **The order.** A preflight reads the values of the MAC, the count and type of each safe, the
 //! scheme, salt and iterations of each encrypted safe, and the bags of each plain safe with the
@@ -21,18 +22,24 @@
 //! to two blocks, and HMAC takes two hashes for each iteration. Nor does it count the length of the
 //! password, which the secret of a node bounds (`NodeSecret::LARGEST`, 1,024 bytes).
 //!
-//! **The copies of a key.** The reader decodes the file in place. A safe in the clear can hold a
-//! key, and its bytes stay in the buffer of the caller. The reader owns two buffers of secret
-//! bytes: the password as a KDF takes it, and the key of the MAC. It wipes both when they drop. The
-//! state of HMAC, which a key derives, and the hashes inside the KDF of `pkcs12` are not wiped.
+//! **The copies of a key.** The reader decodes the file in place, so a clear key bag stays in the
+//! buffer of the caller (which task 15 makes of its full size and wipes). Every key that the reader
+//! hands out sits in its own buffer that is wiped: a clear key bag copied whole, or a shrouded key
+//! decrypted. The reader also wipes the password as a KDF takes it, each derived key and IV, each
+//! decrypted safe, and, through the feature `zeroize` of the ciphers, each key schedule and the
+//! state of CBC. These are not wiped: the output of the PRF inside `pbkdf2`, which holds the whole
+//! key where a count is 1, the state of HMAC and of the KDF of `pkcs12`, and the temporaries of the
+//! ciphers on the stack.
 
 use std::num::NonZeroU32;
 
 use ::pkcs12::digest_info::DigestInfo;
 use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use ::pkcs12::pfx::Version;
+use cbc::cipher::block_padding::Pkcs7;
+use cbc::cipher::{BlockCipher, BlockDecryptMut, InnerIvInit, KeyInit, KeyIvInit};
 use der::asn1::{AnyRef, ContextSpecific, ObjectIdentifier, OctetStringRef};
-use der::{Decode, Header, Reader, SliceReader, Tag, TagMode, TagNumber};
+use der::{Decode, Header, Reader, SliceReader, Tag, TagMode, TagNumber, Tagged};
 use hmac::{Hmac, Mac};
 use pkcs5::pbes2::EncryptionScheme;
 use spki::AlgorithmIdentifierRef;
@@ -201,9 +208,24 @@ pub enum Unopened {
          openssl pkcs12 -legacy -in FILE -nodes | openssl pkcs12 -export -out NEW"
     )]
     KeyUnderRc2,
+    #[error(
+        "the MAC matches the password, but the encrypted content could not be decrypted. A safe \
+         or a key can be under a second password, or damaged"
+    )]
+    Undecrypted,
 }
 
 impl Unopened {
+    /// The same refusal, with the place where it comes from in its reason.
+    fn within(self, place: &str) -> Self {
+        match self {
+            Self::Unreadable { reason } => Self::Unreadable {
+                reason: format!("{place}: {reason}"),
+            },
+            other => other,
+        }
+    }
+
     /// The refusal of an error of `der`. Every decode of the reader goes through it, so a length
     /// that is not stated is `Ber` wherever it is.
     fn of_der(error: der::Error) -> Self {
@@ -216,30 +238,63 @@ impl Unopened {
     }
 }
 
-/// What passed the rules of this file and the MAC. The next part of the reader decrypts its safes,
-/// with the scheme that the preflight checked and charged, and the budget that is left.
-pub struct Opened<'a> {
-    safes: Vec<Safe<'a>>,
+/// What a file holds, in file order, each key decrypted. Task 13 judges the list: one key, the
+/// chain, and the kinds of bag (rules 9 to 11). It owns every byte, and wipes each key when it drops.
+pub struct Opened {
+    bags: Vec<Found>,
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "task 12 derives with the form of the MAC")
+        expect(dead_code, reason = "a test reads the form that the MAC took")
     )]
     form: Form,
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 12 charges what is left"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a test reads the budget that is left")
+    )]
     budget: Budget,
 }
 
-/// A safe can hold a key in the clear, so its bytes never reach a log through `Debug`.
-impl std::fmt::Debug for Opened<'_> {
+/// A key never reaches a log through `Debug`: the list names the kind of each bag alone.
+impl std::fmt::Debug for Opened {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kinds: Vec<&str> = self
+            .bags
+            .iter()
+            .map(|found| match found.content {
+                Content::Key(_) => "key",
+                Content::Certificate(_) => "certificate",
+                Content::OtherCertificate { .. } => "other certificate",
+                Content::Other { .. } => "other",
+            })
+            .collect();
         f.debug_struct("Opened")
-            .field("safes", &self.safes.len())
+            .field("bags", &kinds)
             .finish_non_exhaustive()
     }
 }
 
+/// One bag of the file, with the DER of its attributes, which task 13 reads.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 13 judges the bags"))]
+struct Found {
+    content: Content,
+    attributes: Option<Vec<u8>>,
+}
+
+/// What a bag holds, owned.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 13 judges the bags"))]
+enum Content {
+    /// The DER of a PKCS #8 `PrivateKeyInfo`: a key bag, or a shrouded key that the reader
+    /// decrypted. Wiped when it drops.
+    Key(Zeroizing<Vec<u8>>),
+    /// The DER of an X.509 certificate.
+    Certificate(Vec<u8>),
+    /// A certificate of another kind, whose value is not kept.
+    OtherCertificate { kind: ObjectIdentifier },
+    /// A bag of another type, whose value is not kept.
+    Other { kind: ObjectIdentifier },
+}
+
 /// One safe of the authenticated safe, in the buffer of the caller.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
 enum Safe<'a> {
     /// A safe of type data: its bags, checked, which can hold a key in the clear.
     Plain(Vec<Bag<'a>>),
@@ -248,14 +303,12 @@ enum Safe<'a> {
 }
 
 /// An encrypted safe: its checked scheme and its ciphertext.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
 struct Sealed<'a> {
     scheme: Scheme<'a>,
     ciphertext: &'a [u8],
 }
 
 /// One bag of a safe, in place and checked: its content and the DER of its attributes.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 12b opens the bags"))]
 struct Bag<'a> {
     item: Item<'a>,
     /// The SET of its attributes, which task 13 reads.
@@ -263,7 +316,6 @@ struct Bag<'a> {
 }
 
 /// What a bag holds.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 12b opens the bags"))]
 enum Item<'a> {
     /// A `keyBag`: the DER of a PKCS #8 `PrivateKeyInfo`, in the clear.
     Key(&'a [u8]),
@@ -278,7 +330,6 @@ enum Item<'a> {
 }
 
 /// A scheme of rule 5, with the values that rule 7 checked and the budget charged.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
 enum Scheme<'a> {
     /// PBES2: one call of PBKDF2, then AES-CBC with the IV of the file.
     Pbes2 {
@@ -350,23 +401,190 @@ impl Digest {
 }
 
 /// Opens a PKCS #12 file with its password: the empty text where no password is set.
-pub fn open<'a>(file: &'a [u8], password: &tadoru_core::Secret) -> Result<Opened<'a>, Unopened> {
+pub fn open(file: &[u8], password: &tadoru_core::Secret) -> Result<Opened, Unopened> {
     open_within(file, password, Bounds::OF_BUILD)
 }
 
-fn open_within<'a>(
-    file: &'a [u8],
+fn open_within(
+    file: &[u8],
     password: &tadoru_core::Secret,
     bounds: Bounds,
-) -> Result<Opened<'a>, Unopened> {
+) -> Result<Opened, Unopened> {
     let mut budget = Budget::new(bounds);
     let preflight = preflight(file, &mut budget)?;
     let form = check_mac(&preflight, password.expose(), &mut budget)?;
-    Ok(Opened {
-        safes: preflight.safes,
+    let password = Password {
+        text: password.expose(),
         form,
-        budget,
-    })
+    };
+    // Each safe in file order. A decrypted safe lives in a buffer that is wiped at the end of its
+    // turn: its bags are checked, its keys charged and then decrypted, while it lives.
+    let mut bags = Vec::new();
+    for safe in &preflight.safes {
+        match safe {
+            Safe::Plain(checked) => open_bags(checked, &password, &mut bags)?,
+            Safe::Encrypted(sealed) => {
+                let contents = decrypt(sealed, &password)?;
+                let under_rc2 = matches!(
+                    sealed.scheme,
+                    Scheme::Pbes1 {
+                        cipher: Pbes1Cipher::Rc2_40,
+                        ..
+                    }
+                );
+                // The plaintext is walked as DER before any of it is read, and every refusal from
+                // the bags of a decrypted safe names the safe.
+                read_tree(&contents)
+                    .map_err(Unopened::of_der)
+                    .and_then(|()| read_bags(&contents))
+                    .and_then(|raw| check_bags(raw, under_rc2, &mut budget))
+                    .and_then(|checked| open_bags(&checked, &password, &mut bags))
+                    .map_err(|refusal| refusal.within("a decrypted safe"))?;
+            }
+        }
+    }
+    Ok(Opened { bags, form, budget })
+}
+
+/// The password, with the form of the empty one that the MAC took.
+struct Password<'p> {
+    text: &'p str,
+    form: Form,
+}
+
+/// The bags of one safe, owned: each clear key copied into a buffer that is wiped, and each
+/// shrouded key decrypted into one.
+fn open_bags(
+    bags: &[Bag<'_>],
+    password: &Password<'_>,
+    out: &mut Vec<Found>,
+) -> Result<(), Unopened> {
+    for bag in bags {
+        let content = match &bag.item {
+            Item::Key(key) if is_one_sequence(key) => Content::Key(Zeroizing::new(key.to_vec())),
+            Item::Key(_) => {
+                return Err(Unopened::Unreadable {
+                    reason: "a key bag that holds no SEQUENCE".to_owned(),
+                });
+            }
+            Item::Shrouded(sealed) => Content::Key(decrypt_key(sealed, password)?),
+            Item::Certificate(der) => Content::Certificate(der.to_vec()),
+            Item::OtherCertificate { kind } => Content::OtherCertificate { kind: *kind },
+            Item::Other { kind } => Content::Other { kind: *kind },
+        };
+        out.push(Found {
+            content,
+            attributes: bag.attributes.map(<[u8]>::to_vec),
+        });
+    }
+    Ok(())
+}
+
+/// A shrouded key, decrypted. Its plaintext is one DER SEQUENCE, a PKCS #8 `PrivateKeyInfo`, DER
+/// down to its leaves, or it did not decrypt: a padding that holds under a wrong key can leave
+/// bytes that are not a key.
+fn decrypt_key(
+    sealed: &Sealed<'_>,
+    password: &Password<'_>,
+) -> Result<Zeroizing<Vec<u8>>, Unopened> {
+    let key = decrypt(sealed, password)?;
+    // Walked as DER down to its leaves before its frame is read.
+    if read_tree(&key).is_ok() && is_one_sequence(&key) {
+        Ok(key)
+    } else {
+        Err(Unopened::Undecrypted)
+    }
+}
+
+/// Whether the bytes are exactly one DER SEQUENCE, as a PKCS #8 `PrivateKeyInfo` is. Its fields are
+/// for the judge of task 15.
+fn is_one_sequence(bytes: &[u8]) -> bool {
+    AnyRef::from_der(bytes).is_ok_and(|any| any.tag() == Tag::Sequence)
+}
+
+/// The plaintext of a safe or a key, with the scheme that the preflight checked and charged. It
+/// lands in a buffer that is wiped, of the exact size of the ciphertext, decrypted in place.
+fn decrypt(sealed: &Sealed<'_>, password: &Password<'_>) -> Result<Zeroizing<Vec<u8>>, Unopened> {
+    let mut buffer = Zeroizing::new(sealed.ciphertext.to_vec());
+    let length = match &sealed.scheme {
+        Scheme::Pbes2 {
+            prf,
+            cipher,
+            salt,
+            rounds,
+            iv,
+        } => {
+            // PBKDF2 takes the password as its UTF-8 bytes (RFC 8018), with no terminator.
+            let mut key = Zeroizing::new([0u8; 32]);
+            let key = &mut key[..usize::from(cipher.key_length())];
+            pbkdf2(*prf, password.text.as_bytes(), salt, *rounds, key);
+            match cipher {
+                Aes::Aes128 => cbc_decrypt::<aes::Aes128>(key, iv.as_slice(), &mut buffer),
+                Aes::Aes256 => cbc_decrypt::<aes::Aes256>(key, iv.as_slice(), &mut buffer),
+            }
+        }
+        Scheme::Pbes1 {
+            cipher,
+            salt,
+            rounds,
+        } => {
+            let bytes = password_bytes(password.text, password.form);
+            let length = match cipher {
+                Pbes1Cipher::TripleDes => 24,
+                Pbes1Cipher::Rc2_40 => 5,
+            };
+            let key = derive(Purpose::Key, Digest::Sha1, &bytes, salt, *rounds, length);
+            let iv = derive(Purpose::Iv, Digest::Sha1, &bytes, salt, *rounds, 8);
+            match cipher {
+                Pbes1Cipher::TripleDes => cbc_decrypt::<des::TdesEde3>(&key, &iv, &mut buffer),
+                // `Rc2::new_with_eff_key_len` panics on a key or an effective length outside its
+                // range, so it only ever gets the five derived bytes and 40 bits.
+                Pbes1Cipher::Rc2_40 => cbc::Decryptor::inner_iv_slice_init(
+                    rc2::Rc2::new_with_eff_key_len(&key, 40),
+                    &iv,
+                )
+                .map_err(|_| Unopened::Undecrypted)
+                .and_then(|decryptor| padded(decryptor, &mut buffer)),
+            }
+        }
+    }?;
+    buffer.truncate(length);
+    Ok(buffer)
+}
+
+fn cbc_decrypt<C>(key: &[u8], iv: &[u8], buffer: &mut [u8]) -> Result<usize, Unopened>
+where
+    C: BlockDecryptMut + BlockCipher + KeyInit,
+{
+    let decryptor =
+        cbc::Decryptor::<C>::new_from_slices(key, iv).map_err(|_| Unopened::Undecrypted)?;
+    padded(decryptor, buffer)
+}
+
+/// CBC in place, and the length that its PKCS #7 padding leaves. Padding that does not read is
+/// `Undecrypted`: the MAC passed, so it comes after the integrity check and leaks no oracle.
+fn padded<C>(decryptor: cbc::Decryptor<C>, buffer: &mut [u8]) -> Result<usize, Unopened>
+where
+    C: BlockDecryptMut + BlockCipher,
+{
+    decryptor
+        .decrypt_padded_mut::<Pkcs7>(buffer)
+        .map(<[u8]>::len)
+        .map_err(|_| Unopened::Undecrypted)
+}
+
+/// PBKDF2 for the key of a safe or of a shrouded key. Each call goes through here, so a test counts
+/// them. The output of the PRF inside `pbkdf2` is not wiped, and with one iteration it holds the
+/// whole key (PK12-P-008).
+fn pbkdf2(prf: Prf, password: &[u8], salt: &[u8], rounds: Rounds, key: &mut [u8]) {
+    #[cfg(test)]
+    tests::trace::record("pbkdf2", key.len(), rounds.0.get());
+    match prf {
+        Prf::HmacSha1 => ::pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, salt, rounds.0.get(), key),
+        Prf::HmacSha256 => {
+            ::pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password, salt, rounds.0.get(), key)
+        }
+    }
 }
 
 /// What the preflight read and charged, untrusted until the MAC passes.
@@ -921,7 +1139,14 @@ fn check_mac(
 
 fn mac_passes(preflight: &Preflight<'_>, password: &[u8], rounds: Rounds) -> bool {
     let length = preflight.digest.length();
-    let key = derive(preflight.digest, password, &preflight.salt, rounds, length);
+    let key = derive(
+        Purpose::Mac,
+        preflight.digest,
+        password,
+        &preflight.salt,
+        rounds,
+        length,
+    );
     match preflight.digest {
         Digest::Sha1 => verify::<Hmac<sha1::Sha1>>(&key, preflight),
         Digest::Sha256 => verify::<Hmac<sha2::Sha256>>(&key, preflight),
@@ -937,23 +1162,38 @@ fn verify<M: Mac + hmac::digest::KeyInit>(key: &[u8], preflight: &Preflight<'_>)
     mac.verify_slice(&preflight.mac).is_ok()
 }
 
-/// The KDF of PKCS #12, for the key of the MAC. Each call goes through here, so a test counts them.
+/// What a call of a KDF derives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The key of the MAC, with the KDF of PKCS #12.
+    Mac,
+    /// The key of PBES1, with the KDF of PKCS #12.
+    Key,
+    /// The IV of PBES1, with the KDF of PKCS #12.
+    Iv,
+}
+
+/// The KDF of PKCS #12. Each call goes through here, so a test counts them.
 fn derive(
+    purpose: Purpose,
     digest: Digest,
     password: &[u8],
     salt: &[u8],
     rounds: Rounds,
     length: usize,
 ) -> Zeroizing<Vec<u8>> {
+    let (id, name) = match purpose {
+        Purpose::Mac => (Pkcs12KeyType::Mac, "mac"),
+        Purpose::Key => (Pkcs12KeyType::EncryptionKey, "key"),
+        Purpose::Iv => (Pkcs12KeyType::Iv, "iv"),
+    };
     #[cfg(test)]
-    tests::trace::record(rounds.0.get());
+    tests::trace::record(name, length, rounds.0.get());
+    #[cfg(not(test))]
+    let _ = name;
     Zeroizing::new(match digest {
-        Digest::Sha1 => {
-            derive_key::<sha1::Sha1>(password, salt, Pkcs12KeyType::Mac, rounds.as_i32(), length)
-        }
-        Digest::Sha256 => {
-            derive_key::<sha2::Sha256>(password, salt, Pkcs12KeyType::Mac, rounds.as_i32(), length)
-        }
+        Digest::Sha1 => derive_key::<sha1::Sha1>(password, salt, id, rounds.as_i32(), length),
+        Digest::Sha256 => derive_key::<sha2::Sha256>(password, salt, id, rounds.as_i32(), length),
     })
 }
 

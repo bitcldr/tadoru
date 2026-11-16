@@ -363,38 +363,42 @@ that asks while one runs waits for it, with at most one waiting.
   source is refused with "the secret of this file is unreadable", and the health says why.
 
 **The reader (decision 329).** A reader of our own, in `config/src/pkcs12.rs`, over the parts of
-RustCrypto (ADR-001). It parses the file with the types of `pkcs12`. It checks the MAC with `hmac`
-and the KDF of `pkcs12`, which takes the password as bytes. It decrypts PBES2 with `pkcs5`, and the
-schemes of PBES1 with the KDF of `pkcs12` and `cbc`, `des` and `rc2`. It reads the names of a
+RustCrypto (ADR-001). As built, it parses the file in place with the reader of `der`. It takes the
+version, the digest of the MAC and the KDF from `pkcs12`. It checks the MAC with `hmac` and the KDF
+of `pkcs12`, which takes the password as bytes. It decrypts PBES2 with `pbkdf2`, `aes` and `cbc`,
+and reads its IV with the types of `pkcs5`. It decrypts the schemes of PBES1 with the KDF of
+`pkcs12` and `cbc`, `des` and `rc2`. It reads the names of a
 certificate with the types of `x509-cert`, which `pkcs12` uses, and parses no DER by hand. In a fuzz
 build (`cfg(fuzzing)`) the bounds of rule 7 are 16 iterations and a budget of 64, so a target runs
 fast.
 
 **The crates and their versions.** `cargo tree` on a scratch copy of the workspace, with the
-dependencies below in `config`, adds 22 packages:
+dependencies below in `config`, adds 20 packages (as built, task 12b):
 
 | Crate         | Version | Features                              | What the reader takes from it                         |
 | ------------- | ------- | ------------------------------------- | ----------------------------------------------------- |
 | `pkcs12`      | 0.1.0   | `kdf`                                 | The types of a PFX, its MAC and its bags, and the KDF |
-| `pkcs5`       | 0.7.1   | `pbes2`, `alloc`, `sha1-insecure`     | PBES2 with PBKDF2. `sha1-insecure` gives HMAC-SHA-1 of rule 5. `3des` stays off (decision 646) |
+| `pkcs5`       | 0.7.1   | none                                  | The type of the AES IV of PBES2. No feature: the reader runs PBKDF2 and AES itself, and `3des` slices an IV unchecked (decisions 646 and 649) |
 | `hmac`        | 0.12.1  | none                                  | The MAC                                               |
 | `sha1`        | 0.10.7  | none                                  | SHA-1 of the MAC and of the KDF                       |
-| `aes`, `cbc`  | 0.8.4, 0.1.2 | none                             | AES-CBC of PBES2                                      |
-| `des`, `rc2`  | 0.8.1, 0.8.1 | none                             | Triple DES and RC2 of PBES1                           |
+| `aes`, `cbc`  | 0.8.4, 0.1.2 | `zeroize`                        | AES-CBC of PBES2. `zeroize` wipes the key schedule and the state of CBC |
+| `des`, `rc2`  | 0.8.1, 0.8.1 | `zeroize`                        | Triple DES and RC2 of PBES1, wiped the same way       |
+| `pbkdf2`      | 0.12.2  | default (`hmac`)                      | PBKDF2 of PBES2, run by the reader so that the key it derives is wiped (decision 649) |
 | `der`         | 0.7.10  | `alloc`, `oid`                        | `Decode` and the types of DER that the reader names   |
 | `x509-cert`   | 0.2.5   | default                               | The subject and the issuer of a certificate           |
 | `cms`         | 0.2.3   | default                               | The type of an encrypted safe                         |
 | `spki`        | 0.7.3   | default                               | The identifier of an algorithm                        |
 
 The reader names the types of the last four itself, and `pkcs12` does not export them, so `config`
-takes them as direct dependencies. `sha2` 0.10.9 is in the workspace already. Through `pkcs12` and
-`pkcs5`, they bring in the rest of the 22:
+takes them as direct dependencies. `sha2` 0.10.9 is in the workspace already. Through `pkcs12`,
+`pkcs5` and the ciphers, they bring in the rest of the 20:
 
 - `const-oid` 0.9.6
 - `der_derive` 0.7.3, `pem-rfc7468` 0.7.0 and `flagset` 0.4.7
-- `pbkdf2` 0.12.2, `cipher` 0.4.4, `inout` 0.1.4 and `block-padding` 0.3.3 The feature `pbes2` of
-  `pkcs5` also builds `scrypt` 0.11.0 and `salsa20` 0.10.2, which the reader never calls, because
-  rule 5 refuses scrypt before it decrypts. Each is MIT or Apache-2.0.
+- `cipher` 0.4.4, `inout` 0.1.4 and `block-padding` 0.3.3
+
+Each is MIT or Apache-2.0. With no feature of `pkcs5`, `scrypt` and `salsa20` stay out of the
+build.
 
 **Why not the pre-release.** `pkcs12` 0.2.0-pre.0 is the next line. It pulls in release candidates
 of `der`, `digest`, `spki` and `x509-cert`, and `cms` 0.3.0-pre.1. Both lines add a generation of
@@ -466,16 +470,50 @@ ciphers.
   that runs past its parent does not read. It runs over the file, then over each OCTET STRING that
   carries DER: the authenticated safe, each plain safe, and each X.509 certificate. In task 12b it
   also runs over each decrypted safe and each decrypted key. A read that takes a header and skips
-  its content, such as the value of a bag, only skips bytes that a walk read before (PK12-C-001,
-  PK12-K-001, PK12-K2-001).
+  its content, as the read of the value of a bag does, then skips only bytes that a walk read. The
+  findings were PK12-C-001, PK12-K-001 and PK12-K2-001.
 - **The SafeBag of `pkcs12` is not used.** Its decode copies the value of a bag into a plain `Vec`,
   which can hold a clear key. It also does not encode back what it decodes, because it wraps its
   value in a second `[0]`.
 - **A certificate bag** is read as an OCTET STRING only where its kind is X.509. A bag of another
   kind, such as SDSI, keeps its kind alone, for the refusal of task 13 (rule 11).
+- **One safe at a time, after the MAC.** Each encrypted safe is decrypted into a buffer that is
+  wiped. While that buffer lives, its bags are checked (rules 4b, 6 and 8). Then the scheme of
+  each of its keys is checked and charged, and then its keys are decrypted. The buffer is wiped before
+  the next safe. So the keys of one safe are all charged before any of them is derived, and a
+  safe whose key passes the budget derives none.
+- **The result is owned.** `Opened` holds the bags of the file in file order. A key, clear or
+  decrypted, sits in its own buffer that is wiped. A certificate of X.509 holds its DER, and any
+  other bag holds its kind alone.
+- **PBES2 runs PBKDF2 itself**, with `pbkdf2`, into a key buffer that is wiped. The derived key of
+  pkcs5 has no wiping drop. Then `cbc` with `aes` decrypts, and pkcs5 reads only the IV that the
+  reader checked. So `pkcs5` takes no feature, and `scrypt` and `salsa20` leave the build. PBES1 derives its key and its IV with the KDF of `pkcs12` and SHA-1, in the
+  form of the password that the MAC took. Then `cbc` decrypts with Triple DES or RC2. The key of RC2
+  is always the five derived bytes with 40 effective bits, because `Rc2::new_with_eff_key_len`
+  panics outside its range.
+- **Not wiped:**
+  - the output of the PRF inside `pbkdf2`, which holds the whole key where a count is 1
+    (PK12-P-008)
+  - the state of HMAC and of the KDF of `pkcs12`
+  - the temporaries of the ciphers on the stack
+- **`Undecrypted`** is a padding that fails after the MAC passed. Its text begins "the MAC matches
+  the password, but the encrypted content" and says that the content did not decrypt. It names no cause, because a second
+  password, a damaged file and a writer that sealed bad data each give it (PK12-P-009). A second
+  password can also give a padding that holds and DER that does not. A plaintext that does not
+  read says "a decrypted safe" in its reason.
 
+- **A shrouded key** decrypts to one DER SEQUENCE, a PKCS #8 `PrivateKeyInfo`, or it is
+  `Undecrypted`. Its plaintext is walked as DER first, so a key with a malformed child is
+  `Undecrypted` too. A clear key bag that holds no SEQUENCE does not read. The fields of the key are
+  for the judge of task 15, so a damaged ciphertext under a MAC that passes can still give a key
+  that frames as one SEQUENCE and is wrong. The judge refuses it. A refusal from the bags of a decrypted safe says "a decrypted safe" in its reason.
 - **RFC 7292 is partial.** Task 11 brings the PFX, its MAC in the mode of password integrity, and
-  the authenticated safe. Tasks 12 and 13 bring the decryption and the bags. The reader refuses
+  the authenticated safe. Task 12 brings the decryption and the bags, and task 13 the judgment of
+  the bags.
+- **RFC 8018 and RFC 5958 are partial.** Of RFC 8018, the reader takes PBES2 with PBKDF2,
+  HMAC-SHA-1 or HMAC-SHA-256, and AES-128-CBC or AES-256-CBC. It refuses PBES1 of RFC 8018 and
+  every other scheme. Of RFC 5958, it reads `EncryptedPrivateKeyInfo` and hands on the
+  `PrivateKeyInfo` inside it. The reader refuses
   some things that the RFC allows: BER, the modes of public-key integrity and privacy, a MAC of
   PBMAC1 (RFC 9579), and every scheme outside rule 5.
 
@@ -1184,7 +1222,7 @@ brackets.
         name goes in `ci.yml`, `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,
         `crates/config/tests/regressions.rs`, and the lists of `AGENTS.md`. A bounded run of 60
         seconds. After 11.02 task 26, which adds `list_import` to the same files.
-- [ ] 12. `config`: the second part. The bags of every safe, the decryption of the safes and of
+- [x] 12. `config`: the second part. The bags of every safe, the decryption of the safes and of
       the keys with the schemes that the preflight checked, and rules 4b, 6 and 8. Decisions 649
       and the plan pass PK12-P-001 to PK12-P-009.
   - [x] 12a. `config`: the bags of each plain safe in the preflight, before the MAC. It refuses a
@@ -1197,7 +1235,7 @@ brackets.
         - a key under RC2-40 and RC2-128, a key that passes the budget, a safe inside a safe, 17
           bags, and a key with a scheme, an IV, a count or a key length outside its rules: refused
         - 16 keys in a safe each pay their KDF
-  - [ ] 12b. `config`: the decryption of the safes and of the keys, rule 8, the bags of a decrypted
+  - [x] 12b. `config`: the decryption of the safes and of the keys, rule 8, the bags of a decrypted
         safe, and the owned result, with each key in a buffer that is wiped. PBKDF2 of its own with
         `pbkdf2`, and the crates `aes`, `cbc`, `des` and `rc2` with their feature `zeroize`.
         Tests against `key.der` and `cert.der`, with the trace of each call. Tests of the budget
