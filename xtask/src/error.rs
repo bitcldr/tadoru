@@ -57,6 +57,22 @@ pub enum Error {
     )]
     EventRef { event_ref: String, git_ref: String },
 
+    #[error("the commit {sha} is not on main of origin; only a commit of main releases")]
+    NotOnMain { sha: String },
+
+    #[error("the checkout is at {head}, and the run releases {sha}; check out that commit")]
+    HeadNotSource { head: String, sha: String },
+
+    #[error(
+        "the checkout is shallow, so git cannot tell whether the commit is on main; check out with fetch-depth: 0"
+    )]
+    Shallow,
+
+    #[error(
+        "cannot fetch from origin: {stderr}; on GitHub, the step needs GH_TOKEN with contents: read, which git reaches through gh"
+    )]
+    Fetch { stderr: String },
+
     #[error("a dispatch releases only from main, and this one ran on {git_ref:?}")]
     DispatchNotMain { git_ref: String },
 
@@ -64,4 +80,17 @@ pub enum Error {
         "GITHUB_REPOSITORY is {value:?}, and it must be owner/name with letters, digits and hyphens in the owner"
     )]
     Repository { value: String },
+
+    #[error("cannot start {program}: {source}")]
+    Start {
+        program: String,
+        source: std::io::Error,
+    },
+
+    #[error("{command} failed with {status}: {stderr}")]
+    Command {
+        command: String,
+        status: String,
+        stderr: String,
+    },
 }

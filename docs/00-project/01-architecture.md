@@ -44,7 +44,8 @@ Dependency rules that prevent cycles (from external review):
   workflow, run as `cargo xtask release <command>` (`18-ops-polish/01-packaging-final.md`). It is in
   no archive and no image, and `publish = false` keeps it off any registry. No crate depends on it.
   Of the workspace, it may depend on `tadoru-core` alone, for the rules of a release version, and on
-  no other server crate. It reads no token.
+  no other server crate. It reaches the network only through `git`, which `xtask/src/run.rs`
+  starts, and `git` reaches GitHub through the credential helper of `gh`. It reads no token.
 - Cache keys and results live in `core`, so `resolver` depends on `cache` and never the
   reverse.
 - `resolver` holds the client side of the encrypted transports, and `server` the listener side.

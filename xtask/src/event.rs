@@ -1,5 +1,6 @@
 //! Which commit a run releases, read from the event that started it: gate rules G1 to G4 and G6 of
-//! `docs/18-ops-polish/01-packaging-final.md`, the parts that need no git. A refusal fails the run before any build.
+//! `docs/18-ops-polish/01-packaging-final.md`, the parts that need no git. `checkout.rs` holds the
+//! rest. A refusal fails the run before any build.
 
 use serde::Deserialize;
 
@@ -102,7 +103,8 @@ struct PushEvent {
     deleted: bool,
 }
 
-/// Reads the source of a release from the environment and the JSON of the event file.
+/// Reads the source of a release from the environment and the JSON of the event file. Then
+/// `checkout::confirm` must still check it with git.
 pub fn source(env: &Env, event_json: &str) -> Result<Source, Error> {
     let image = image(&env.repository)?;
     let (sha, trigger) = match env.event_name.as_str() {
