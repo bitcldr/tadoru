@@ -1418,6 +1418,73 @@ pub fn would_remove_directories(
     Ok(going)
 }
 
+/// The record of the lists that a pass of the watcher owes and its name before its rename, in the
+/// order a restore deletes them (task 10d).
+const PENDING_LISTS_NAMES: [&str; 2] = [PENDING_LISTS, PENDING_LISTS_NEW];
+
+/// The record of the lists that a pass of the watcher owes and its new copy that stand under
+/// `state_root`, for saying that a restore deletes them. A link at a name is listed as the link.
+pub fn would_remove_pending_lists(state_root: &Path) -> Vec<PathBuf> {
+    PENDING_LISTS_NAMES
+        .iter()
+        .map(|name| state_root.join(name))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect()
+}
+
+/// The names of that record under the pinned state root `root` that stand as no file and no link,
+/// such as a directory, which the delete cannot remove: read before the mark, so the restore
+/// refuses while nothing is replaced.
+///
+/// # Errors
+///
+/// Where a name does not read for another cause than that it is not there.
+pub fn pending_lists_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
+    use rustix::fs::FileType;
+    let mut found = Vec::new();
+    for name in PENDING_LISTS_NAMES {
+        let path = root.path().join(name);
+        match rustix::fs::statat(root.handle(), name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile | FileType::Symlink => {}
+                _ => found.push(path),
+            },
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => {
+                return Err(failed_at("reading the record of owed lists", &path, error));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Delete the record of the lists that a pass of the watcher owes, then its new copy, through the
+/// pinned state root, and flush the state root, under the mark of the restore and before any file
+/// is replaced (task 10d, review PL10-P-003). The record belongs to the configuration root that the
+/// restore replaces, so a list that it owed is owed no more, and the same bytes saved after the
+/// restore are no list that a pass owes. A name that is not there is passed over, so a run after a
+/// crash deletes what the run before left, and flushes what it did not flush.
+///
+/// # Errors
+///
+/// Where a name stands and cannot be deleted, such as a directory under it, or the flush fails.
+pub fn remove_pending_lists(root: &PinnedRoot) -> Result<(), StoreError> {
+    for name in PENDING_LISTS_NAMES {
+        match rustix::fs::unlinkat(root.handle(), name, rustix::fs::AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => {
+                return Err(failed_at(
+                    "deleting the record of owed lists",
+                    &root.path().join(name),
+                    error,
+                ));
+            }
+        }
+    }
+    rustix::fs::fsync(root.handle())
+        .map_err(|error| failed_at("deleting the record of owed lists", root.path(), error))
+}
+
 /// The names of the store of the times of records and of its side files, in the order a restore
 /// deletes them (ADR-307 point 8): the store first, then its `-wal`, its `-shm` and its
 /// `-journal`. The store is in WAL mode, so a `-journal` is what a switch of the journal mode that
@@ -2185,6 +2252,17 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         return Err(refused(
             "is a copy of an overwritten edit or the record of the projection of the node, which \
              no archive holds and a restore leaves as it is",
+        ));
+    }
+
+    // The record of the lists of bytes that a pass of the watcher owes, its name before its rename
+    // and each copy set aside, below them too: this node's, no backup writes them, and a restore
+    // deletes the record. A planted entry would make a file that no source names enter as a list
+    // (task 10d, review PL10-P-003). Compared case-blind, as the locks are.
+    if first.starts_with(PENDING_LISTS) {
+        return Err(refused(
+            "is the record of the lists that a pass of the watcher of the node owes, which no \
+             archive holds and a restore deletes",
         ));
     }
 
@@ -4323,6 +4401,89 @@ mod tests {
         placed(&staged, &what.state_root).unwrap();
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# my save\n");
         assert_eq!(std::fs::read_to_string(&record).unwrap(), recorded);
+    }
+
+    /// An archive that names the record of the lists that a pass of the watcher owes, its new copy
+    /// or a copy set aside, in any case, is refused, and a backup writes none of them. The control:
+    /// the archive as written stages (task 10d, review PL10-P-003). Break: drop the refusal of the
+    /// name, and a crafted archive stages.
+    #[test]
+    fn an_archive_that_names_the_record_of_owed_lists_is_refused() {
+        let (dir, what) = a_server();
+        std::fs::write(what.state_root.join(PENDING_LISTS), "version = 1\n").unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| !entry.path.to_string_lossy().contains("pending-lists"))
+        );
+        for name in [
+            "pending-lists.toml",
+            "Pending-Lists.TOML",
+            "pending-lists.toml.new",
+            "pending-lists.toml.set-aside-20261115T000000Z",
+        ] {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = manifest.entries[0].clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            rewrite_with(&archive, &crafted, &manifest);
+            let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
+            assert!(
+                error
+                    .to_string()
+                    .contains("lists that a pass of the watcher"),
+                "{name}: {error}"
+            );
+        }
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    }
+
+    /// The delete of the record of owed lists takes the record and its new copy, a link as the link,
+    /// and leaves a copy set aside. A second run finds nothing and succeeds, as a run after a crash
+    /// does. A directory at the name is a blocker, and stops the delete. Breaks: delete the record
+    /// alone, or refuse a name that is not there.
+    #[test]
+    fn the_record_of_owed_lists_goes_with_its_new_copy() {
+        let (dir, what) = a_server();
+        let root = &what.state_root;
+        let record = root.join(PENDING_LISTS);
+        let new = root.join(PENDING_LISTS_NEW);
+        let aside = root.join(format!("{PENDING_LISTS}.set-aside-20261115T000000Z"));
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&target, "not the state root's\n").unwrap();
+        std::os::unix::fs::symlink(&target, &record).unwrap();
+        std::fs::write(&new, "new\n").unwrap();
+        std::fs::write(&aside, "kept\n").unwrap();
+        let pinned = PinnedRoot::open(root).unwrap();
+        assert!(pending_lists_blockers(&pinned).unwrap().is_empty());
+        assert_eq!(
+            would_remove_pending_lists(root),
+            [record.clone(), new.clone()]
+        );
+        remove_pending_lists(&pinned).unwrap();
+        assert!(std::fs::symlink_metadata(&record).is_err());
+        assert!(std::fs::symlink_metadata(&new).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "not the state root's\n"
+        );
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "kept\n");
+        remove_pending_lists(&pinned).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(
+            pending_lists_blockers(&pinned).unwrap(),
+            std::slice::from_ref(&record)
+        );
+        let error = remove_pending_lists(&pinned).unwrap_err().to_string();
+        assert!(
+            error.starts_with("deleting the record of owed lists: "),
+            "{error}"
+        );
     }
 
     /// An archive that names the store of the times of records, a side file of it, or a name that a

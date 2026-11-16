@@ -85,6 +85,14 @@ pub enum ConfigCommand {
         /// The revision whose content to run again.
         revision: u64,
     },
+    /// Set aside a record of owed lists that does not read, so the watcher applies edits again.
+    ///
+    /// A record of the lists that a pass of the watcher owes, `pending-lists.toml` in the state
+    /// root, that is damaged, too large, or of another history holds every edit of a file, so
+    /// nothing writes over a list that it owed. This moves it aside under a name with the time,
+    /// and changes nothing else. A list that it owed is then a file that no path source names, kept
+    /// as a copy where a change writes over it. Run it with the server stopped.
+    RecoverPending,
 }
 
 // The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. The doc comments below
@@ -3469,6 +3477,18 @@ fn restore_reporting(
         }
         reported(report, &format!("with --yes, {refusal}"))?;
     }
+    // The same for the record of the lists that a pass of the watcher owes (task 10d).
+    let pending_blockers = state::backup::pending_lists_blockers(&pinned)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    if let Some(refusal) = pending_refusal(&pending_blockers) {
+        if yes {
+            return Err(refusal);
+        }
+        for line in times_blocker_lines(&pending_blockers) {
+            reported(report, &line)?;
+        }
+        reported(report, &format!("with --yes, {refusal}"))?;
+    }
     reported(
         report,
         &format!(
@@ -3593,6 +3613,10 @@ fn restore_reporting(
     // was here would stand beside the records of the archive as a time that no change gave. At
     // each run, so a run after a crash deletes what the run before left.
     state::backup::remove_record_times(&pinned).map_err(|error| error.to_string())?;
+    // The record of the lists that a pass of the watcher owes is of the config root that this
+    // replaces, so it goes too, under the mark and at each run (task 10d, review PL10-P-003).
+    restore_step("before the owed lists")?;
+    state::backup::remove_pending_lists(&pinned).map_err(|error| error.to_string())?;
     restore_step("before the files")?;
 
     let written =
@@ -3901,6 +3925,7 @@ fn deletion_lines(
 ) -> Result<Vec<String>, String> {
     // The times of records, which no archive carries (ADR-307 point 8).
     let mut removing = state::backup::would_remove_record_times(state_root);
+    removing.extend(state::backup::would_remove_pending_lists(state_root));
     removing.extend(
         state::backup::would_remove(staged, state_root)
             .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?,
@@ -3930,6 +3955,18 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
         "the restore cannot delete {}, because it is no file. A restore deletes the times of \
          records and their side files, and removes no directory at their names. Remove it by \
          hand, then run the same archive again",
+        first.display()
+    ))
+}
+
+/// The refusal of a restore where `blockers` stand at the names of the record of the lists that a
+/// pass of the watcher owes, naming the first, or `None` where nothing does (task 10d).
+fn pending_refusal(blockers: &[PathBuf]) -> Option<String> {
+    let first = blockers.first()?;
+    Some(format!(
+        "the restore cannot delete {}, because it is no file. A restore deletes the record of the \
+         lists that a pass of the watcher owes, and removes no directory at its name. Set it \
+         aside with `tadoru config recover-pending`, then run the same archive again",
         first.display()
     ))
 }
@@ -4527,6 +4564,32 @@ fn outcome_of(command: ConfigCommand, roots: &Roots) -> Outcome {
             Ok(None) => rollback(roots, revision).into(),
             Err(problem) => Outcome::Failed(problem),
         },
+        ConfigCommand::RecoverPending => recover_pending(roots).into(),
+    }
+}
+
+/// `tadoru config recover-pending`: with the state root to itself, move a record of owed lists
+/// aside (task 10d of `11-console-parity/02-allow-and-block-lists.md`). A record that reads is set
+/// aside too: a person asked, and the lists it owed stay in the config root.
+fn recover_pending(roots: &Roots) -> Result<(), String> {
+    print!("{}", recovered_pending(roots, unix_time())?);
+    Ok(())
+}
+
+/// What [`recover_pending`] prints, at the time `now`.
+fn recovered_pending(roots: &Roots, now: i64) -> Result<String, String> {
+    let _claim = claim(roots, RESTORE_WAY_OUT)?;
+    match config::watcher::pending::set_aside(&roots.state.path, now) {
+        Ok(Some(aside)) => Ok(format!(
+            "set the record of owed lists aside as {}\na list that it named enters once a path \
+             source names it, and a change that writes over it keeps its bytes in \
+             overwritten/. Start the server\n",
+            aside.display()
+        )),
+        Ok(None) => Ok(String::from(
+            "there is no record of owed lists, so nothing was set aside\n",
+        )),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -10067,6 +10130,9 @@ mod tests {
     mod restore_ledger;
     /// The notes of records and the zone clock over a backup and a restore (11.01 task 25).
     mod restore_notes;
+    /// The record of the lists that a pass owes, which a restore deletes, and its way out (task
+    /// 10d of `11-console-parity/02-allow-and-block-lists.md`).
+    mod restore_pending;
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod restore_query_log;
