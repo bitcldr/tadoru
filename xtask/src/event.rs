@@ -24,8 +24,23 @@ pub struct Env {
 }
 
 /// A commit name: 40 lower-case hexadecimal digits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Sha(String);
+
+impl TryFrom<String> for Sha {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Error> {
+        Self::read("sha", &value)
+    }
+}
+
+impl From<Sha> for String {
+    fn from(sha: Sha) -> Self {
+        sha.0
+    }
+}
 
 impl Sha {
     pub fn read(field: &'static str, value: &str) -> Result<Self, Error> {

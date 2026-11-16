@@ -1,0 +1,249 @@
+//! `plan.json`: what the plan job decided, handed to the later jobs of the same run (W1 and W2 of
+//! `docs/18-ops-polish/01-packaging-final.md`). The build job compares it with its checkout. The
+//! publish job, which has no checkout, compares it with the copy in the payload and with the
+//! helper that runs, which must be the helper that wrote it.
+
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::Error;
+use crate::event::Sha;
+
+/// What started the release, as the plan records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Main,
+    Tag,
+}
+
+/// The identity of one release, as the plan job decided it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// The source commit.
+    pub sha: Sha,
+    pub kind: Kind,
+    /// The tag of the release, `v` and the version. A tag run releases its own tag (V3).
+    pub tag: String,
+    /// The release version, which the binary and the image tag carry.
+    pub version: String,
+    /// The version of Cargo.toml at the source commit.
+    pub cargo_version: String,
+    pub image: String,
+    /// The tag where the notes start, none for the whole history (V6).
+    pub notes_from: Option<String>,
+    /// `GITHUB_RUN_ID`, which a re-run keeps.
+    pub run_id: u64,
+    /// `GITHUB_RUN_NUMBER`, the N of a dev version (V1).
+    pub run_number: u64,
+    /// The SHA-256 of the helper binary that wrote the plan, in lower-case hexadecimal.
+    pub helper_sha256: String,
+}
+
+impl Plan {
+    /// Writes the plan to `path`, which must lie outside the checkout whose top level is `top`:
+    /// generated files stay in the temporary directory of the runner (W1). It decides before it
+    /// creates any directory, never follows a link at `path`, and writes a new file that it then
+    /// renames onto `path`. The check guards against a mistaken path, not against a hostile
+    /// process on the runner: one that can swap a directory between the check and the write can
+    /// already write to the checkout itself.
+    pub fn write(&self, path: &Path, top: &Path) -> Result<(), Error> {
+        let refused = || Error::PlanInSource {
+            path: path.to_owned(),
+        };
+        if resolve(path)?.starts_with(top) {
+            return Err(refused());
+        }
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(Error::PlanSymlink {
+                path: path.to_owned(),
+            });
+        }
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(refused());
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        std::fs::create_dir_all(parent).map_err(|error| file_error(parent, error))?;
+        let mut text = serde_json::to_string_pretty(self).map_err(|source| Error::PlanJson {
+            path: path.to_owned(),
+            source,
+        })?;
+        text.push('\n');
+        let mut temporary = name.to_owned();
+        temporary.push(format!(".{}.new", std::process::id()));
+        let temporary = parent.join(temporary);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .and_then(|()| std::fs::rename(&temporary, path));
+        written.map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            file_error(path, error)
+        })
+    }
+}
+
+/// The path of the binary that runs, and its SHA-256 in lower-case hexadecimal.
+pub fn helper() -> Result<(PathBuf, String), Error> {
+    let path = std::env::current_exe().map_err(|error| file_error(Path::new("helper"), error))?;
+    let bytes = std::fs::read(&path).map_err(|error| file_error(&path, error))?;
+    Ok((path, format!("{:x}", Sha256::digest(bytes))))
+}
+
+/// A run number or run ID of GitHub, written as GitHub writes it: digits, no sign, no leading 0.
+pub fn number(name: &'static str, value: &str) -> Result<u64, Error> {
+    match value.parse::<u64>() {
+        Ok(number) if number.to_string() == value => Ok(number),
+        _ => Err(Error::BadNumber {
+            name,
+            value: value.to_owned(),
+        }),
+    }
+}
+
+/// Where `path` lands: its longest existing ancestor with every link and `..` resolved, then the
+/// rest, which may hold names alone.
+fn resolve(path: &Path) -> Result<PathBuf, Error> {
+    let absolute = std::path::absolute(path).map_err(|error| file_error(path, error))?;
+    for ancestor in absolute.ancestors() {
+        let Ok(found) = std::fs::canonicalize(ancestor) else {
+            continue;
+        };
+        let rest = absolute.strip_prefix(ancestor).unwrap_or(Path::new(""));
+        if rest
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(Error::PlanPath {
+                path: path.to_owned(),
+            });
+        }
+        return Ok(found.join(rest));
+    }
+    Err(Error::PlanPath {
+        path: path.to_owned(),
+    })
+}
+
+fn file_error(path: &Path, source: std::io::Error) -> Error {
+    Error::PlanFile {
+        path: PathBuf::from(path),
+        source,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn planned() -> Plan {
+        Plan {
+            sha: Sha::read("sha", &"0".repeat(40)).expect("sha"),
+            kind: Kind::Main,
+            tag: "v1.0.0-dev.1".to_owned(),
+            version: "1.0.0-dev.1".to_owned(),
+            cargo_version: "1.0.0".to_owned(),
+            image: "ghcr.io/o/tadoru".to_owned(),
+            notes_from: None,
+            run_id: 1,
+            run_number: 1,
+            helper_sha256: "0".repeat(64),
+        }
+    }
+
+    /// A temporary directory with a checkout `source` that holds `Cargo.toml`, and its top level.
+    fn checkout() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(source.join("sub")).expect("source");
+        std::fs::write(source.join("Cargo.toml"), "manifest").expect("manifest");
+        let top = std::fs::canonicalize(&source).expect("top");
+        (dir, top)
+    }
+
+    #[test]
+    fn a_plan_inside_the_checkout_is_refused_before_any_directory_is_made() {
+        let (dir, top) = checkout();
+        let source = dir.path().join("source");
+        for inside in [
+            source.join("a/b/plan.json"),
+            source.join("sub/../plan.json"),
+            dir.path().join("source/../source/sub/plan.json"),
+        ] {
+            let found = planned().write(&inside, &top);
+            assert!(
+                matches!(found, Err(Error::PlanInSource { .. })),
+                "{inside:?}"
+            );
+        }
+        assert!(!source.join("a").exists(), "a directory was made");
+        let missing = dir.path().join("none/../plan.json");
+        assert!(matches!(
+            planned().write(&missing, &top),
+            Err(Error::PlanPath { .. })
+        ));
+    }
+
+    #[test]
+    fn a_link_at_the_plan_path_or_above_it_is_refused() {
+        let (dir, top) = checkout();
+        let source = dir.path().join("source");
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(source.join("Cargo.toml"), &link).expect("link");
+        let found = planned().write(&link, &top);
+        assert!(matches!(found, Err(Error::PlanInSource { .. })));
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, "outside").expect("outside");
+        let out_link = dir.path().join("out-link.json");
+        std::os::unix::fs::symlink(&outside, &out_link).expect("link");
+        let found = planned().write(&out_link, &top);
+        assert!(matches!(found, Err(Error::PlanSymlink { .. })));
+        let parent = dir.path().join("parent");
+        std::os::unix::fs::symlink(&source, &parent).expect("link");
+        let found = planned().write(&parent.join("plan.json"), &top);
+        assert!(matches!(found, Err(Error::PlanInSource { .. })));
+        let manifest = std::fs::read(source.join("Cargo.toml")).expect("manifest");
+        assert_eq!(manifest, b"manifest");
+        assert_eq!(std::fs::read(&outside).expect("outside"), b"outside");
+    }
+
+    #[test]
+    fn a_plan_outside_the_checkout_is_written_and_read_back() {
+        let (dir, top) = checkout();
+        let outside = dir.path().join("out/plan.json");
+        planned().write(&outside, &top).expect("outside");
+        // A second write replaces the first.
+        planned().write(&outside, &top).expect("again");
+        let text = std::fs::read(&outside).expect("read");
+        assert_eq!(
+            serde_json::from_slice::<Plan>(&text).expect("json"),
+            planned()
+        );
+        let names = std::fs::read_dir(dir.path().join("out"))
+            .expect("out")
+            .count();
+        assert_eq!(names, 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn a_run_number_is_written_as_github_writes_it() {
+        assert!(matches!(number("N", "42"), Ok(42)));
+        for bad in ["+42", "042", " 42", "42 ", "", "-1", "4.2"] {
+            assert!(
+                matches!(number("N", bad), Err(Error::BadNumber { value, .. }) if value == bad),
+                "{bad:?}"
+            );
+        }
+    }
+}

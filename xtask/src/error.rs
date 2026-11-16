@@ -176,6 +176,36 @@ pub enum Error {
     #[error("cannot read the version of the package tadoru from cargo metadata: {detail}")]
     CargoMetadata { detail: String },
 
+    #[error(
+        "the variable {name} is {value:?}, and it must be a whole number as GitHub writes it: digits alone, with no leading 0"
+    )]
+    BadNumber { name: &'static str, value: String },
+
+    #[error("cannot read or write the plan file {path}: {source}")]
+    PlanFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("{path} is not the JSON of a plan: {source}")]
+    PlanJson {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+
+    #[error(
+        "the plan file {path} lies inside the checkout; write it to the temporary directory of the runner"
+    )]
+    PlanInSource { path: PathBuf },
+
+    #[error(
+        "the plan file {path} has `..` or `.` after a directory that does not exist; name the path without them"
+    )]
+    PlanPath { path: PathBuf },
+
+    #[error("the plan file {path} is a symbolic link; write the plan to a new file")]
+    PlanSymlink { path: PathBuf },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
