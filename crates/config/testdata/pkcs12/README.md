@@ -49,6 +49,21 @@ Task 12 added these, which `./make.sh task12` writes again alone:
 | `bare-pbes1.p12` | `write.c`, PKCS12_create of OpenSSL 3.6.5 with a NULL password | empty | PBES1 with the bare form of the empty password. OpenSSL opens it with `-passin pass:` |
 | `two-passwords.p12` | `write.c`: the safes under `secret`, the MAC under `other` | `other` for the MAC | A MAC that passes and a safe that does not decrypt. `write.c` makes the file again until the first encrypted safe fails its padding under `other`, so the reader refuses it as `Undecrypted` |
 
+Task 11c added these, the seeds of the fuzz target `pkcs12_read`, which `./make.sh task11c` writes
+again alone. Each has 8 iterations in every KDF and in its MAC, so it opens within the bounds of a
+fuzz build. `src/pkcs12/tests/seeds.rs` copies them, with `openssl3-iter-8.p12`, into
+`fuzz/seeds/pkcs12_read/`, and makes the rest of the seeds of them:
+
+| File | Written by | Password | For |
+| --- | --- | --- | --- |
+| `openssl3-legacy-iter-8.p12` | 3.6.5, `-legacy -iter 8` | `secret` | RC2-40 on the certificates, Triple DES on the key, a MAC of SHA-1 |
+| `openssl3-keybag-iter-8.p12` | 3.6.5, `-keypbe NONE -iter 8` | `secret` | A clear key bag |
+| `openssl3-nocertpbe-iter-8.p12` | 3.6.5, `-certpbe NONE -iter 8` | `secret` | Every safe in the clear |
+| `openssl3-clear-iter-8.p12` | 3.6.5, `-keypbe NONE -certpbe NONE -iter 8` | `secret` | Nothing encrypted, so the MAC alone tells the two passwords of the target apart |
+| `openssl3-empty-iter-8.p12` | 3.6.5, `-passout pass: -iter 8` | empty | The empty password. The encoder makes its bare form of it |
+| `openssl3-other-iter-8.p12` | 3.6.5, `-passout pass:another-password -iter 8` | `another-password` | The third password of the target, which this file alone takes |
+| `openssl3-sha1-iter-8.p12` | 3.6.5, AES-128-CBC for both, `-macalg sha1 -iter 8` | `secret` | AES-128 under a MAC of SHA-1 |
+
 To write them again:
 
 ```bash
@@ -56,4 +71,5 @@ OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/pa
   ./make.sh
 TADORU_WRITE_PKCS12_FILES=1 cargo test -p config --lib pkcs12::tests::files
 OPENSSL_1_1=... OPENSSL_3=... OPENSSL_1_0=... ./make.sh check-bare
+TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds
 ```

@@ -405,14 +405,47 @@ pub fn open(file: &[u8], password: &tadoru_core::Secret) -> Result<Opened, Unope
     open_within(file, password, Bounds::OF_BUILD)
 }
 
+/// How far one open of a file went: whether its preflight passed, and whether its MAC passed. The
+/// oracle of the fuzz target `pkcs12_read` tells a refusal before the MAC from one at it or after
+/// it by this, not by the refusal (decision 668). The server does not read it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reached {
+    /// The preflight passed, so the MAC ran.
+    pub preflight: bool,
+    /// The MAC passed, so the safes and the keys were decrypted.
+    pub mac: bool,
+}
+
+/// `open`, with how far it went in `reached`. For the oracle of a fuzz target.
+#[doc(hidden)]
+pub fn open_noting(
+    file: &[u8],
+    password: &tadoru_core::Secret,
+    reached: &mut Reached,
+) -> Result<Opened, Unopened> {
+    open_noting_within(file, password, Bounds::OF_BUILD, reached)
+}
+
 fn open_within(
     file: &[u8],
     password: &tadoru_core::Secret,
     bounds: Bounds,
 ) -> Result<Opened, Unopened> {
+    open_noting_within(file, password, bounds, &mut Reached::default())
+}
+
+fn open_noting_within(
+    file: &[u8],
+    password: &tadoru_core::Secret,
+    bounds: Bounds,
+    reached: &mut Reached,
+) -> Result<Opened, Unopened> {
     let mut budget = Budget::new(bounds);
     let preflight = preflight(file, &mut budget)?;
+    reached.preflight = true;
     let form = check_mac(&preflight, password.expose(), &mut budget)?;
+    reached.mac = true;
     let password = Password {
         text: password.expose(),
         form,

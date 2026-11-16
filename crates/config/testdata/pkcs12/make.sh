@@ -5,7 +5,8 @@
 #   OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/1.0.2 \
 #     OPENSSL_3_PREFIX=/path/to/openssl-3/prefix CC=cc ./make.sh
 #
-# `./make.sh task12` writes only the files that task 12 added, which a whole run writes too.
+# `./make.sh task12` writes only the files that task 12 added, and `./make.sh task11c` those of
+# task 11c. A whole run writes them too.
 # OPENSSL_3_PREFIX holds the headers and the library that write.c links against.
 #
 # The salts are random, so a new run writes other bytes, and every test still passes. After a run,
@@ -13,6 +14,10 @@
 #
 #   TADORU_WRITE_PKCS12_FILES=1 cargo test -p config --lib pkcs12::tests::files
 #   ./make.sh check-bare
+#
+# The seeds of the fuzz target pkcs12_read are made of these files, so write them again too:
+#
+#   TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -93,6 +98,32 @@ if [ "${1:-}" = task12 ]; then
   exit 0
 fi
 
+# The files of task 11c: the seeds of the fuzz target pkcs12_read, with 8 iterations each, so they
+# open within the bounds of a fuzz build. `src/pkcs12/tests/seeds.rs` copies them into the seeds.
+task11c() {
+  export3 -out openssl3-legacy-iter-8.p12 -passout pass:secret -legacy -iter 8
+  export3 -out openssl3-keybag-iter-8.p12 -passout pass:secret -keypbe NONE -iter 8
+  export3 -out openssl3-nocertpbe-iter-8.p12 -passout pass:secret -certpbe NONE -iter 8
+  export3 -out openssl3-clear-iter-8.p12 -passout pass:secret -keypbe NONE -certpbe NONE -iter 8
+  export3 -out openssl3-empty-iter-8.p12 -passout pass: -iter 8
+  export3 -out openssl3-other-iter-8.p12 -passout pass:another-password -iter 8
+  export3 -out openssl3-sha1-iter-8.p12 -passout pass:secret -keypbe AES-128-CBC \
+    -certpbe AES-128-CBC -macalg sha1 -iter 8
+  for file in openssl3-keybag-iter-8.p12 openssl3-nocertpbe-iter-8.p12 openssl3-clear-iter-8.p12 \
+    openssl3-sha1-iter-8.p12; do
+    verified "$OPENSSL_3" "$file" secret
+  done
+  verified "$OPENSSL_3" openssl3-legacy-iter-8.p12 secret -legacy
+  verified "$OPENSSL_3" openssl3-empty-iter-8.p12 ''
+  verified "$OPENSSL_3" openssl3-other-iter-8.p12 another-password
+  chmod 0644 ./*.p12
+}
+
+if [ "${1:-}" = task11c ]; then
+  task11c
+  exit 0
+fi
+
 # OpenSSL 1.1.1: RC2-40 on the certificates, Triple DES on the key, a MAC of SHA-1.
 export11 -out openssl11.p12 -passout pass:secret
 export11 -out openssl11-empty.p12 -passout pass:
@@ -140,5 +171,6 @@ header=$(head -c 2 openssl3.p12 | od -An -tx1 | tr -d ' ')
 verified "$OPENSSL_3" openssl3-ber.p12 secret
 
 task12
+task11c
 chmod 0644 ./*.p12
 echo "written; now write bare-empty.p12 again and run ./make.sh check-bare"

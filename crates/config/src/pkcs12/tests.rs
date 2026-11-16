@@ -18,6 +18,7 @@ use super::{
 mod bags;
 mod decrypt;
 mod files;
+mod seeds;
 
 /// Records each call of a KDF, as the reader makes it: its kind, the length it derives, and its
 /// iterations. The kinds are "mac", "key" and "iv" of the KDF of PKCS #12, and "pbkdf2".
