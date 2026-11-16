@@ -726,7 +726,8 @@ it, and the answer to that is a rule on the router.
 ### How much one client can ask
 
 A client on the list can send `rate_queries_per_minute` queries in a minute, 1000 by default, and
-that many times `rate_window_minutes` in its window. The subnet around it can send eight times as
+that many times `rate_window_minutes` in its window. Queries over plain UDP spend the same count,
+and follow this bar only where `rate_udp_queries_per_minute`, below, is not set. The subnet around it can send eight times as
 many. `rate_prefix` sets the lengths of that subnet, IPv4 then IPv6: `"24/56"` by default, a /24
 for IPv4 and a /56 for IPv6. Past either limit, the server drops that client's queries
 until its window ends. Over UDP the client gets no answer at all. Over TCP it gets REFUSED, and the
@@ -784,9 +785,33 @@ network as one. A change of `rate_prefix` applies at once:
 The limits of a zone transfer and the TLS sessions keep a /24 and a /56 whatever `rate_prefix`
 says.
 
+`rate_udp_queries_per_minute` holds plain UDP to a bar of its own on the same count. A UDP
+source can be forged, and the answer to a forged source goes to the victim, so you can hold UDP
+lower. A client that proved its address in a TCP or QUIC handshake keeps `rate_queries_per_minute`.
+A query over plain UDP passes while the count of its window is under this bar. A query over TCP, DoT, DoH,
+DoQ or DoH over HTTP/3 passes while the same count is under `rate_queries_per_minute`. So a query
+over TCP spends what UDP can send too: with a UDP bar of 1000, a client that sent 900 queries over
+TCP has 100 left over UDP. The subnet gets eight times each bar. Without the setting, UDP takes the
+value of `rate_queries_per_minute`, and the count is the one of before. Zero turns a bar off for
+its transports:
+
+| Bar of `rate_queries_per_minute` | Bar of `rate_udp_queries_per_minute` | What the server does                                           |
+| -------------------------------- | ------------------------------------ | -------------------------------------------------------------- |
+| on                               | on                                   | Counts every query, and holds each transport to its bar        |
+| on                               | 0                                    | Counts every query, and drops none over UDP                    |
+| 0                                | on                                   | Counts every query, and refuses none over the other transports |
+| 0                                | 0, or not set                        | Counts nothing                                                 |
+
+Where the table of counts is full, the entry of a client at or over half of the lower bar that is on
+is not dropped before its window ends, whatever transport the new clients use. A refusal under either bar
+has `limit="queries"` in the log line and in `dns_rate_limited_total`.
+
 `rate_bypass` in `node.toml` names the clients no limit applies to, such as a monitoring box
 that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
-`allow_recursion` refuses. Zero in `rate_queries_per_minute` turns the limit off for everybody.
+`allow_recursion` refuses. Zero in `rate_queries_per_minute` turns its bar off for everybody: a
+query over TCP, DoT, DoH, DoQ or DoH over HTTP/3 is then never refused, and it is still counted
+where the bar of UDP is on. Where `rate_udp_queries_per_minute` is not set, zero turns UDP off too,
+and nothing is counted.
 
 ### Telling a server where a client is
 
@@ -872,7 +897,8 @@ it is about one machine.
 | `lame_interval_minutes`       | `30`               | 30 to 1440 min                           | How long a name server that answered for a zone it does not hold is left alone                                                  |
 | `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone. It acts where the walk asks one server at its first exchange: where `recursion_parallel` is 1, and for background work, such as a prefetch. Off leaves the groups of `recursion_parallel` on |
 | `recursion_parallel`          | `1`                | 1 to 3                                   | How many addresses of the name servers of a zone the walk asks at once at its first exchange with the zone, for a question that a client waits for. The first reply of use wins. With 2 or 3 it asks up to that many: fewer where fewer addresses are known or the walk is short of queries, and one alone on a turn of exploration or where the query carries part of a client's address. The name servers get up to that many times the queries of a first exchange, and a walk spends its 64 queries sooner. A group counts nothing in `dns_hedged_queries_total`. Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge` is on. `hedge = false` leaves the groups on |
-| `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute. Zero turns the limit off                                                       |
+| `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute over every transport but plain UDP, and over UDP too where `rate_udp_queries_per_minute` is not set. Zero turns this bar off |
+| `rate_udp_queries_per_minute` | The value of `rate_queries_per_minute` | 0 to 1000000         | A second bar on the same count, for a query over plain UDP. A query over TCP spends what UDP can send too. Zero turns this bar off |
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |

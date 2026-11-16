@@ -4333,7 +4333,12 @@ impl DnsService {
         }
         let over = self
             .rates
-            .charge_query(client, &policy.settings.rates, Instant::now())
+            .charge_query(
+                client,
+                ctx.transport,
+                &policy.settings.rates,
+                Instant::now(),
+            )
             .err()?;
         note_limited(over);
         Some(limited_response(query, ctx, out))
@@ -38087,6 +38092,91 @@ mod tests {
             assert_eq!(reply.id, 0x1234, "the query's identifier");
             assert!(reply.flags.recursion_desired(), "RD as the query had it");
             assert!(reply.questions.is_empty());
+        }
+
+        /// A UDP bar of 1 and a bar of 3 on one count: the second query over UDP is dropped, the
+        /// next two over TCP are answered, and the third over TCP is refused and closes. So
+        /// `handle` hands the transport of the query to the table (`06-transport-settings.md`,
+        /// decision 313). Break: `limited` passes `Transport::Tcp` in place of `ctx.transport`.
+        #[tokio::test]
+        async fn each_transport_meets_its_own_bar_on_one_count() {
+            let service = DnsService::new().built_with(Settings {
+                rates: tadoru_core::RateLimits::new(3, Vec::new()).with_udp_queries(1),
+                ..zoned_settings()
+            });
+            assert_eq!(
+                ask(&service, &nas(), Transport::Udp).await.0,
+                Response::Answered
+            );
+            let (response, out) = ask(&service, &nas(), Transport::Udp).await;
+            assert_eq!(response, Response::Drop);
+            assert!(out.is_empty());
+            for _ in 0..2 {
+                assert_eq!(
+                    ask(&service, &nas(), Transport::Tcp).await.0,
+                    Response::Answered
+                );
+            }
+            let (response, out) = ask(&service, &nas(), Transport::Tcp).await;
+            assert_eq!(response, Response::AnsweredThenClose);
+            assert_eq!(out, refused_header(&nas()));
+        }
+
+        /// With the bar of UDP absent, which gives it the other bar, a client that spends its one
+        /// count over UDP and TCP sees what it saw before the setting: a drop over UDP, the bare
+        /// REFUSED over TCP, one warning line for the window with `limit="queries"`,
+        /// `scope="address"`, its address and `length=32`, and one step of
+        /// `dns_rate_limited_total` with the same labels per refusal (review UR-P-004). Breaks: a
+        /// label or a warning bit of its own for the bar of UDP.
+        #[test]
+        fn with_the_bar_of_udp_absent_a_refusal_reads_as_before() {
+            let tally = browsing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let service = limited(2);
+                    assert_eq!(
+                        ask(&service, &nas(), Transport::Udp).await.0,
+                        Response::Answered
+                    );
+                    assert_eq!(
+                        ask(&service, &nas(), Transport::Tcp).await.0,
+                        Response::Answered
+                    );
+                    for transport in [Transport::Udp, Transport::Tcp, Transport::Udp] {
+                        let (response, out) = ask(&service, &nas(), transport).await;
+                        match transport {
+                            Transport::Udp => {
+                                assert_eq!(response, Response::Drop);
+                                assert!(out.is_empty());
+                            }
+                            _ => {
+                                assert_eq!(response, Response::AnsweredThenClose);
+                                assert_eq!(out, refused_header(&nas()));
+                            }
+                        }
+                    }
+                });
+            });
+            drop(guard);
+            let log = kept.text();
+            let line = "a client reached a rate limit";
+            assert_eq!(log.matches(line).count(), 1, "{log}");
+            for field in [
+                "key=192.0.2.1",
+                "length=32",
+                "scope=\"address\"",
+                "limit=\"queries\"",
+            ] {
+                assert!(log.contains(field), "{field} in {log}");
+            }
+            let labels = [("limit", "queries"), ("scope", "address")];
+            assert_eq!(tally.labelled(telemetry::RATE_LIMITED, &labels), 3);
+            assert_eq!(tally.total(telemetry::RATE_LIMITED), 3);
         }
 
         /// `limited`, with every client allowed to recurse over the encrypted transports too, so

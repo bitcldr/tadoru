@@ -574,7 +574,8 @@ fn unset_text(key: &str) -> &'static str {
 /// no spelling in the file. `None` for `zones.ns_ttl` too, where the file sets none: an NS set then
 /// takes the `default_ttl` of its zone, which is no one value. `forwarder_timeout_ms` and
 /// `forwarder_retries` where the file sets none give the value that a forwarder takes:
-/// `upstream_timeout_ms` and `max_retries`.
+/// `upstream_timeout_ms` and `max_retries`. `rate_udp_queries_per_minute` where the file sets
+/// none gives the bar that UDP takes, `rate_queries_per_minute`.
 pub fn setting_value_of(
     name: &str,
     text: &str,
@@ -646,6 +647,12 @@ pub fn setting_value_of(
             ["forwarder_retries"] if !held(Some(&table), "forwarder_retries") => {
                 let retries = i64::try_from(server.forwarder_retries()).unwrap_or(i64::MAX);
                 return Ok(Some(toml::Value::Integer(retries)));
+            }
+            ["rate_udp_queries_per_minute"]
+                if !held(Some(&table), "rate_udp_queries_per_minute") =>
+            {
+                let rate = i64::from(server.rate_udp_queries_per_minute());
+                return Ok(Some(toml::Value::Integer(rate)));
             }
             ["zones", "ns_ttl"]
                 if !held(table.get("zones").and_then(toml::Value::as_table), "ns_ttl") =>

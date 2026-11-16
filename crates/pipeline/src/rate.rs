@@ -4,7 +4,9 @@
 //! by its own address and once by the prefix around it, whose lengths the policy sets, a `/24`
 //! for IPv4 and a `/56` for IPv6 by default. Both have to pass. See
 //! `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts `rate_window_minutes`
-//! (`docs/11-console-parity/06-transport-settings.md`, "The window" and "The prefix").
+//! (`docs/11-console-parity/06-transport-settings.md`, "The window" and "The prefix"). Queries
+//! have one count with two bars, one for plain UDP and one for the other transports ("UDP and the
+//! other transports").
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -15,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use dns_proto::{Name, Question, RecordType};
-use tadoru_core::RateLimits;
+use tadoru_core::{RateLimits, Transport};
 
 /// How many minutes one window of a key lasts, from 1 to 60 (`rate_window_minutes`). Each limit of
 /// a minute counts that many times over the window, so a client can spend the whole of it at once.
@@ -248,11 +250,33 @@ pub struct Over {
     pub first: bool,
 }
 
+/// Which bar of the one count of queries a query is held to (decision 313).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bar {
+    /// `rate_udp_queries_per_minute`, for plain DNS over UDP, whose source can be forged.
+    Udp,
+    /// `rate_queries_per_minute`, for every other transport. DoQ and DoH over HTTP/3 run on UDP,
+    /// but their QUIC handshake proves the address, so they are here.
+    Other,
+}
+
+impl Bar {
+    /// The bar of a query that came over `transport`. The match names every transport, so a new
+    /// one does not compile until somebody picks its bar.
+    fn of(transport: Transport) -> Self {
+        match transport {
+            Transport::Udp => Self::Udp,
+            Transport::Tcp | Transport::Tls | Transport::Https | Transport::Quic => Self::Other,
+        }
+    }
+}
+
 /// What a charge counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cost {
-    /// A query, whatever answers it.
-    Query,
+    /// A query, whatever answers it, held to the bar of its transport. Every query adds to one
+    /// count, whatever its bar.
+    Query(Bar),
     /// A resolution: one in the window, and one running until its permit drops.
     Resolution,
     /// A connection: one accepted in the window, and one open until its permit drops.
@@ -264,7 +288,10 @@ enum Cost {
 /// that call reads one length.
 #[derive(Debug, Clone, Copy)]
 struct Budget {
+    /// The bar of queries over the transports but plain UDP.
     queries: Option<u32>,
+    /// The bar of the same count over plain UDP.
+    udp_queries: Option<u32>,
     resolutions: Option<u32>,
     in_flight: Option<u32>,
     open: Option<u32>,
@@ -278,6 +305,7 @@ impl Budget {
     fn of(limits: &RateLimits, window: Window) -> Self {
         Self {
             queries: window.times(limits.queries_per_minute()),
+            udp_queries: window.times(limits.udp_queries_per_minute()),
             resolutions: window.times(limits.resolutions_per_minute()),
             in_flight: limits.resolutions_in_flight().map(u32::from),
             open: limits.connections_open().map(u32::from),
@@ -294,11 +322,20 @@ impl Budget {
         };
         Self {
             queries: scale(self.queries),
+            udp_queries: scale(self.udp_queries),
             resolutions: scale(self.resolutions),
             in_flight: scale(self.in_flight),
             open: scale(self.open),
             accepted: scale(self.accepted),
             window: self.window,
+        }
+    }
+
+    /// The limit of queries of `bar`.
+    fn bar(self, bar: Bar) -> Option<u32> {
+        match bar {
+            Bar::Udp => self.udp_queries,
+            Bar::Other => self.queries,
         }
     }
 }
@@ -377,7 +414,7 @@ impl Spend {
             return Err((limit, first));
         }
         match cost {
-            Cost::Query => self.queries = self.queries.saturating_add(1),
+            Cost::Query(_) => self.queries = self.queries.saturating_add(1),
             Cost::Resolution => {
                 self.resolutions = self.resolutions.saturating_add(1);
                 self.in_flight = self.in_flight.saturating_add(1);
@@ -394,7 +431,9 @@ impl Spend {
     fn refusing(&self, cost: Cost, budget: Budget) -> Option<Limit> {
         let over = |count: u32, limit: Option<u32>| limit.is_some_and(|limit| count >= limit);
         match cost {
-            Cost::Query => over(self.queries, budget.queries).then_some(Limit::Queries),
+            // One count, tested against the bar of the query alone. A bar that is off refuses
+            // nothing, and the query is still counted against the other bar.
+            Cost::Query(bar) => over(self.queries, budget.bar(bar)).then_some(Limit::Queries),
             Cost::Resolution if over(self.resolutions, budget.resolutions) => {
                 Some(Limit::Resolutions)
             }
@@ -427,7 +466,7 @@ impl Spend {
     /// One resolution or one connection of this key ended.
     fn release(&mut self, cost: Cost) {
         match cost {
-            Cost::Query => {}
+            Cost::Query(_) => {}
             Cost::Resolution => self.in_flight = self.in_flight.saturating_sub(1),
             Cost::Connection => self.open = self.open.saturating_sub(1),
         }
@@ -440,7 +479,7 @@ impl Spend {
     fn refund(&mut self, cost: Cost, period: u32) {
         if self.period == period {
             match cost {
-                Cost::Query => {}
+                Cost::Query(_) => {}
                 Cost::Resolution => self.resolutions = self.resolutions.saturating_sub(1),
                 Cost::Connection => self.connections = self.connections.saturating_sub(1),
             }
@@ -469,6 +508,9 @@ impl Spend {
     /// who invents a million keys cannot evict the entry of the client being limited. One just
     /// under a limit is held too, so an attacker cannot force its own entry out and start a fresh
     /// window. One with a resolution running is held, or its guard gives back a slot nobody took.
+    /// The count of queries is read against both of its bars, so the smallest bar that is on
+    /// decides, whatever the transport of the charge that looks for room: a flood over TCP cannot
+    /// evict an entry that the bar of UDP holds (decision 313).
     fn evictable(&self, budget: Budget, now: Instant) -> bool {
         // Twice the count against the limit, so an odd limit rounds half up rather than down.
         // With a limit of three, one query pinned an entry. Found by review.
@@ -478,6 +520,7 @@ impl Spend {
         !self.is_live()
             && (now.saturating_duration_since(self.since) >= budget.window.length()
                 || (under(self.queries, budget.queries)
+                    && under(self.queries, budget.udp_queries)
                     && under(self.resolutions, budget.resolutions)
                     && under(self.connections, budget.accepted)))
     }
@@ -873,25 +916,32 @@ impl RateTable {
         std::ptr::from_ref(self).addr()
     }
 
-    /// Charge one query from `client`, or say which key refused it.
+    /// Charge one query from `client` that came over `transport`, or say which key refused it.
     ///
     /// The address is tested and charged first, and only a query it let through is charged to
     /// the prefix. Charging both at once let one address spend the prefix budget and deny every
     /// neighbour, which is what two keys exist to prevent.
     ///
-    /// A client `limits` exempts is never counted, and a limit of zero is off.
+    /// Every query adds to one count, and is tested against the bar of its transport: the bar of
+    /// UDP for plain UDP, and the other bar for the rest (decision 313). A bar of zero is off for
+    /// its transports, and its queries are still counted where the other bar is on. Only where
+    /// both bars are off is nothing counted. A client `limits` exempts is never counted.
     pub fn charge_query(
         &self,
         client: IpAddr,
+        transport: Transport,
         limits: &RateLimits,
         now: Instant,
     ) -> Result<(), Over> {
-        if limits.queries_per_minute().is_none() || limits.bypasses(client) {
+        let off =
+            limits.queries_per_minute().is_none() && limits.udp_queries_per_minute().is_none();
+        if off || limits.bypasses(client) {
             return Ok(());
         }
         let shape = self.read();
         let budget = Budget::of(limits, shape.window);
-        self.charge_both(client, Cost::Query, budget, shape.grouping, now)
+        let cost = Cost::Query(Bar::of(transport));
+        self.charge_both(client, cost, budget, shape.grouping, now)
             .map(|_| ())
     }
 
@@ -1051,7 +1101,7 @@ impl RateTable {
         let shape = self.read();
         let budget = Budget::of(limits, shape.window);
         let off = match cost {
-            Cost::Query => true,
+            Cost::Query(_) => true,
             Cost::Resolution => budget.resolutions.is_none() && budget.in_flight.is_none(),
             Cost::Connection => budget.open.is_none(),
         };
@@ -1755,6 +1805,7 @@ mod tests {
     fn queries(limit: u32) -> Budget {
         Budget {
             queries: Some(limit),
+            udp_queries: Some(limit),
             resolutions: None,
             in_flight: None,
             open: None,
@@ -1778,7 +1829,11 @@ mod tests {
 
     fn charge_times(table: &RateTable, client: &str, limit: u32, times: u32, now: Instant) -> u32 {
         (0..times)
-            .filter(|_| table.charge_query(ip(client), &limits(limit), now).is_ok())
+            .filter(|_| {
+                table
+                    .charge_query(ip(client), Transport::Udp, &limits(limit), now)
+                    .is_ok()
+            })
             .count() as u32
     }
 
@@ -1795,12 +1850,12 @@ mod tests {
         let now = Instant::now();
         charge_times(&table, "192.0.2.1", 10, 10, now);
         let over = table
-            .charge_query(ip("192.0.2.1"), &limits(10), now)
+            .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(10), now)
             .unwrap_err();
         assert_eq!(over.scope, Scope::Address);
         assert!(over.first, "the first refusal of the window is logged");
         let again = table
-            .charge_query(ip("192.0.2.1"), &limits(10), now)
+            .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(10), now)
             .unwrap_err();
         assert!(!again.first, "and only the first");
     }
@@ -1816,7 +1871,7 @@ mod tests {
         }
         assert_eq!(answered, 80, "eight times one address, across the prefix");
         let over = table
-            .charge_query(ip("192.0.2.30"), &limits(10), now)
+            .charge_query(ip("192.0.2.30"), Transport::Udp, &limits(10), now)
             .unwrap_err();
         assert_eq!(over.scope, Scope::Prefix);
         assert_eq!(over.key, ip("192.0.2.0"));
@@ -1854,12 +1909,12 @@ mod tests {
         charge_times(&table, "192.0.2.1", 10, 10, now);
         assert!(
             table
-                .charge_query(ip("192.0.2.1"), &limits(10), now)
+                .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(10), now)
                 .is_err()
         );
         assert!(
             table
-                .charge_query(ip("192.0.2.1"), &limits(10), now + MINUTE)
+                .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(10), now + MINUTE)
                 .is_ok()
         );
     }
@@ -1875,12 +1930,12 @@ mod tests {
         let reset = now + MINUTE;
         assert!(
             table
-                .charge_query(ip("192.0.2.1"), &limits(10), reset)
+                .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(10), reset)
                 .is_ok()
         );
         assert!(
             table
-                .charge_query(ip("198.51.100.1"), &limits(10), reset)
+                .charge_query(ip("198.51.100.1"), Transport::Udp, &limits(10), reset)
                 .is_err()
         );
     }
@@ -1891,7 +1946,11 @@ mod tests {
         let now = Instant::now();
         let exempt = RateLimits::new(10, vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()]);
         for _ in 0..100 {
-            assert!(table.charge_query(ip("192.0.2.1"), &exempt, now).is_ok());
+            assert!(
+                table
+                    .charge_query(ip("192.0.2.1"), Transport::Udp, &exempt, now)
+                    .is_ok()
+            );
         }
         assert!(table.is_empty(), "nothing was counted");
     }
@@ -1912,7 +1971,7 @@ mod tests {
         let now = Instant::now();
         for index in 0..200_000u32 {
             let client = IpAddr::V4(Ipv4Addr::from(index.wrapping_mul(2_654_435_761)));
-            let _ = table.charge_query(client, &limits(1000), now);
+            let _ = table.charge_query(client, Transport::Udp, &limits(1000), now);
         }
         assert!(table.len() <= MOST_KEYS);
     }
@@ -1927,23 +1986,23 @@ mod tests {
         charge_times(&table, "203.0.113.2", 10, 9, now);
         for index in 0..300_000u32 {
             let client = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 | index));
-            let _ = table.charge_query(client, &limits(10), now);
+            let _ = table.charge_query(client, Transport::Udp, &limits(10), now);
         }
         assert!(
             table
-                .charge_query(ip("203.0.113.1"), &limits(10), now)
+                .charge_query(ip("203.0.113.1"), Transport::Udp, &limits(10), now)
                 .is_err(),
             "still over"
         );
         assert!(
             table
-                .charge_query(ip("203.0.113.2"), &limits(10), now)
+                .charge_query(ip("203.0.113.2"), Transport::Udp, &limits(10), now)
                 .is_ok(),
             "its tenth query"
         );
         assert!(
             table
-                .charge_query(ip("203.0.113.2"), &limits(10), now)
+                .charge_query(ip("203.0.113.2"), Transport::Udp, &limits(10), now)
                 .is_err(),
             "still counted"
         );
@@ -2054,7 +2113,9 @@ mod tests {
         assert_eq!(over.limit, Limit::Resolutions);
         assert!(over.first);
         assert!(
-            table.charge_query(ip("192.0.2.1"), &limits, now).is_ok(),
+            table
+                .charge_query(ip("192.0.2.1"), Transport::Udp, &limits, now)
+                .is_ok(),
             "queries are counted apart"
         );
     }
@@ -2066,6 +2127,7 @@ mod tests {
         let now = Instant::now();
         let budget = Budget {
             queries: None,
+            udp_queries: None,
             resolutions: Some(100),
             in_flight: Some(10),
             open: None,
@@ -2265,9 +2327,9 @@ mod tests {
         let now = Instant::now();
         let three = queries(3);
         let mut spend = Spend::fresh(now, 0);
-        spend.charge(Cost::Query, three, now).unwrap();
+        spend.charge(Cost::Query(Bar::Other), three, now).unwrap();
         assert!(spend.evictable(three, now), "one of three is under half");
-        spend.charge(Cost::Query, three, now).unwrap();
+        spend.charge(Cost::Query(Bar::Other), three, now).unwrap();
         assert!(!spend.evictable(three, now), "two of three is not");
     }
 
@@ -2277,10 +2339,16 @@ mod tests {
         let made = Instant::now();
         let mut shared = Spend::fresh(made, usize::MAX);
         let first = made + Duration::from_secs(59);
-        shared.charge(Cost::Query, queries(1), first).unwrap();
+        shared
+            .charge(Cost::Query(Bar::Other), queries(1), first)
+            .unwrap();
         assert!(
             shared
-                .charge(Cost::Query, queries(1), first + Duration::from_secs(2))
+                .charge(
+                    Cost::Query(Bar::Other),
+                    queries(1),
+                    first + Duration::from_secs(2)
+                )
                 .is_err(),
             "the window runs from the first use"
         );
@@ -2350,7 +2418,7 @@ mod tests {
         let now = Instant::now();
         assert_eq!(charge_times(&table, "192.0.2.1", 1000, 6000, now), 5000);
         let over = table
-            .charge_query(ip("192.0.2.1"), &limits(1000), now)
+            .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(1000), now)
             .unwrap_err();
         assert_eq!((over.limit, over.scope), (Limit::Queries, Scope::Address));
         let almost = now + 5 * MINUTE - Duration::from_secs(1);
@@ -2399,7 +2467,11 @@ mod tests {
         // A shorter window again, and a charge past its end that rolls the entry.
         table.set_window(Window::ONE_MINUTE);
         let later = now + MINUTE;
-        assert!(table.charge_query(client, &limits(10), later).is_ok());
+        assert!(
+            table
+                .charge_query(client, Transport::Udp, &limits(10), later)
+                .is_ok()
+        );
         let rolled = entry(&table, address);
         assert_eq!((rolled.queries, rolled.resolutions), (1, 0), "it rolled");
         assert_eq!((rolled.in_flight, rolled.open), (2, 2));
@@ -2499,7 +2571,11 @@ mod tests {
         set_hook(&table, held_across);
         let now = Instant::now();
         let client = ip("192.0.2.1");
-        assert!(table.charge_query(client, &limits(10), now).is_ok());
+        assert!(
+            table
+                .charge_query(client, Transport::Udp, &limits(10), now)
+                .is_ok()
+        );
         let resolution = table
             .start_resolution(client, &resolving(10, 10), now)
             .unwrap();
@@ -2576,7 +2652,11 @@ mod tests {
         let _held = pinned(&table, &both, t0);
         let shared = |client: &str, times: u32, now: Instant| {
             (0..times)
-                .filter(|_| table.charge_query(ip(client), &both, now).is_ok())
+                .filter(|_| {
+                    table
+                        .charge_query(ip(client), Transport::Udp, &both, now)
+                        .is_ok()
+                })
                 .count()
         };
         assert_eq!(
@@ -2659,12 +2739,22 @@ mod tests {
             table
         };
         let table = full();
-        let _ = table.charge_query(ip("203.0.113.9"), &limits(2), t0 + 59 * MINUTE);
+        let _ = table.charge_query(
+            ip("203.0.113.9"),
+            Transport::Udp,
+            &limits(2),
+            t0 + 59 * MINUTE,
+        );
         assert!(
             !tracked(&table, "203.0.113.9"),
             "every entry is pinned for its hour"
         );
-        let _ = table.charge_query(ip("203.0.113.10"), &limits(2), t0 + 60 * MINUTE);
+        let _ = table.charge_query(
+            ip("203.0.113.10"),
+            Transport::Udp,
+            &limits(2),
+            t0 + 60 * MINUTE,
+        );
         assert!(
             tracked(&table, "203.0.113.10"),
             "an hour on, an entry made room"
@@ -2672,7 +2762,12 @@ mod tests {
 
         let table = full();
         table.set_window(Window::ONE_MINUTE);
-        let _ = table.charge_query(ip("203.0.113.9"), &limits(2), t0 + 2 * MINUTE);
+        let _ = table.charge_query(
+            ip("203.0.113.9"),
+            Transport::Udp,
+            &limits(2),
+            t0 + 2 * MINUTE,
+        );
         assert!(
             tracked(&table, "203.0.113.9"),
             "past a window of one minute"
@@ -2743,7 +2838,12 @@ mod tests {
         let now = Instant::now();
         let client = ip("192.0.2.1");
         let answered = (0..5001)
-            .filter(|_| service.rates.charge_query(client, &limits, now).is_ok())
+            .filter(|_| {
+                service
+                    .rates
+                    .charge_query(client, Transport::Udp, &limits, now)
+                    .is_ok()
+            })
             .count();
         assert_eq!(answered, 5000);
 
@@ -2759,9 +2859,17 @@ mod tests {
             five(),
             "the origin keeps its window"
         );
-        assert!(built.rates.charge_query(client, &limits, now).is_ok());
         assert!(
-            service.rates.charge_query(client, &limits, now).is_err(),
+            built
+                .rates
+                .charge_query(client, Transport::Udp, &limits, now)
+                .is_ok()
+        );
+        assert!(
+            service
+                .rates
+                .charge_query(client, Transport::Udp, &limits, now)
+                .is_err(),
             "and its counts"
         );
     }
@@ -2846,7 +2954,9 @@ mod tests {
                     _ => {
                         let burst = 1 + draws.below(2 * u64::from(limit) * u64::from(minutes) + 2);
                         for call in 0..burst {
-                            let passed = table.charge_query(client, &limits(limit), now).is_ok();
+                            let passed = table
+                                .charge_query(client, Transport::Udp, &limits(limit), now)
+                                .is_ok();
                             let expected = model.query(now, minutes, limit);
                             assert_eq!(passed, expected, "seed {seed}, step {step}, call {call}");
                         }
@@ -3015,14 +3125,14 @@ mod tests {
                 .sum();
             assert_eq!(answered, 80, "{first}");
             let over = table
-                .charge_query(ip(&hosts[8]), &limits(10), now)
+                .charge_query(ip(&hosts[8]), Transport::Udp, &limits(10), now)
                 .unwrap_err();
             assert_eq!(
                 (over.scope, over.key, over.length),
                 (Scope::Prefix, ip(first), length)
             );
             let over = table
-                .charge_query(ip(&hosts[0]), &limits(10), now)
+                .charge_query(ip(&hosts[0]), Transport::Udp, &limits(10), now)
                 .unwrap_err();
             let whole = if length == 24 { 32 } else { 128 };
             assert_eq!(
@@ -3084,7 +3194,7 @@ mod tests {
                 .filter(|_| {
                     table
                         .lock(key)
-                        .charge(key, Cost::Query, queries(10), Full::Skip, now)
+                        .charge(key, Cost::Query(Bar::Other), queries(10), Full::Skip, now)
                         .is_ok()
                 })
                 .count()
@@ -3280,48 +3390,71 @@ mod tests {
     /// whose `/24` then holds 50 of its 80 and is pinned, one address of each of `10.3.0.0/24` and
     /// `10.2.0.0/24`, asked in that order, and a resolution of 192.0.2.1. With room for one prefix
     /// after the live one, the pinned one stays. With room for two, the latest used stays too.
-    /// Break: an order by the time of use alone.
+    /// The same with a UDP bar of 10 and a bar of 1000, over UDP: the `/24` at 50 is past half of
+    /// the 80 of UDP and far under half of the 8000 of the others, so the bar of UDP alone pins it
+    /// (review UR-P-002). Breaks: an order by the time of use alone; a sort whose budget leaves
+    /// out the bar of UDP.
     #[test]
     fn a_full_regroup_keeps_the_pinned_prefixes_first() {
         let t0 = Instant::now();
-        for (most, kept) in [
-            (10, ["10.1.0.1"].as_slice()),
-            (11, &["10.1.0.1", "10.2.0.1"]),
+        for limits in [
+            RateLimits::new(10, Vec::new()),
+            RateLimits::new(1000, Vec::new()).with_udp_queries(10),
         ] {
-            let table = Arc::new(RateTable::holding(most, 1));
-            let limits = RateLimits::new(10, Vec::new()).with_resolutions(100, 100);
-            // An empty table regroups with nothing to build, which sets its grouping.
-            table.regroup(grouped(8, 56), &limits, t0).unwrap();
-            for host in 1..=5 {
-                assert_eq!(
-                    charge_times(&table, &format!("10.1.0.{host}"), 10, 10, t0),
-                    10
+            let limits = limits.with_resolutions(100, 100);
+            for (most, kept) in [
+                (10, ["10.1.0.1"].as_slice()),
+                (11, &["10.1.0.1", "10.2.0.1"]),
+            ] {
+                let case = format!("{limits:?} with room for {most}");
+                let table = Arc::new(RateTable::holding(most, 1));
+                // An empty table regroups with nothing to build, which sets its grouping.
+                table.regroup(grouped(8, 56), &limits, t0).unwrap();
+                let udp = Transport::Udp;
+                for host in 1..=5 {
+                    let client = format!("10.1.0.{host}");
+                    assert_eq!(
+                        ask_over(&table, &client, udp, &limits, 11, t0),
+                        10,
+                        "{case}"
+                    );
+                }
+                ask_over(
+                    &table,
+                    "10.3.0.1",
+                    udp,
+                    &limits,
+                    1,
+                    t0 + Duration::from_secs(1),
                 );
-            }
-            charge_times(&table, "10.3.0.1", 10, 1, t0 + Duration::from_secs(1));
-            charge_times(&table, "10.2.0.1", 10, 1, t0 + Duration::from_secs(2));
-            let running = table
-                .start_resolution(ip("192.0.2.1"), &limits, t0 + Duration::from_secs(3))
-                .unwrap();
-            assert_eq!(table.len(), 10);
-            let at = t0 + Duration::from_secs(4);
-            let regrouped = table.regroup(Grouping::DEFAULT, &limits, at).unwrap();
-            assert_eq!(regrouped.kept, 1 + kept.len(), "room for {most}");
-            assert_eq!(regrouped.dropped, 3 - kept.len());
-            for client in ["10.1.0.1", "10.2.0.1", "10.3.0.1"] {
-                let key = prefix_key(client, Grouping::DEFAULT);
-                let held = table.lock(key).spends.contains_key(&key);
-                assert_eq!(
-                    held,
-                    kept.contains(&client),
-                    "{client} with room for {most}"
+                ask_over(
+                    &table,
+                    "10.2.0.1",
+                    udp,
+                    &limits,
+                    1,
+                    t0 + Duration::from_secs(2),
                 );
+                let running = table
+                    .start_resolution(ip("192.0.2.1"), &limits, t0 + Duration::from_secs(3))
+                    .unwrap();
+                assert_eq!(table.len(), 10, "{case}");
+                let at = t0 + Duration::from_secs(4);
+                let regrouped = table.regroup(Grouping::DEFAULT, &limits, at).unwrap();
+                assert_eq!(regrouped.kept, 1 + kept.len(), "{case}");
+                assert_eq!(regrouped.dropped, 3 - kept.len(), "{case}");
+                for client in ["10.1.0.1", "10.2.0.1", "10.3.0.1"] {
+                    let key = prefix_key(client, Grouping::DEFAULT);
+                    let held = table.lock(key).spends.contains_key(&key);
+                    assert_eq!(held, kept.contains(&client), "{client}, {case}");
+                }
+                assert_eq!(
+                    spent(&table, prefix_key("10.1.0.1", Grouping::DEFAULT)),
+                    (50, 0, 0),
+                    "{case}"
+                );
+                drop(running);
             }
-            assert_eq!(
-                spent(&table, prefix_key("10.1.0.1", Grouping::DEFAULT)),
-                (50, 0, 0)
-            );
-            drop(running);
         }
     }
 
@@ -3375,7 +3508,12 @@ mod tests {
             .regroup(grouped(32, 128), &limits(10), t0 + Duration::from_secs(30))
             .unwrap();
         let over = table
-            .charge_query(ip("192.0.2.1"), &limits(10), t0 + Duration::from_secs(61))
+            .charge_query(
+                ip("192.0.2.1"),
+                Transport::Udp,
+                &limits(10),
+                t0 + Duration::from_secs(61),
+            )
             .unwrap_err();
         assert_eq!(
             (over.scope, over.key, over.length),
@@ -3383,7 +3521,12 @@ mod tests {
         );
         assert!(
             table
-                .charge_query(ip("192.0.2.1"), &limits(10), t0 + Duration::from_secs(91))
+                .charge_query(
+                    ip("192.0.2.1"),
+                    Transport::Udp,
+                    &limits(10),
+                    t0 + Duration::from_secs(91)
+                )
                 .is_ok()
         );
     }
@@ -3565,7 +3708,7 @@ mod tests {
             }
         });
         let panicked = panic_of(|| {
-            let _ = table.charge_query(ip("198.51.100.1"), &limits(10), now);
+            let _ = table.charge_query(ip("198.51.100.1"), Transport::Udp, &limits(10), now);
         });
         *lock_held(&table.hook) = None;
         assert!(
@@ -3732,10 +3875,10 @@ mod tests {
             charge_times(&table, &format!("192.0.2.{host}"), 10, 10, now);
         }
         let prefix = table
-            .charge_query(ip("192.0.2.9"), &limits(10), now)
+            .charge_query(ip("192.0.2.9"), Transport::Udp, &limits(10), now)
             .unwrap_err();
         let address = table
-            .charge_query(ip("192.0.2.1"), &limits(10), now)
+            .charge_query(ip("192.0.2.1"), Transport::Udp, &limits(10), now)
             .unwrap_err();
         assert!(
             prefix.first && address.first,
@@ -4349,7 +4492,11 @@ mod tests {
             }
         }
         let known = ip("192.0.2.10");
-        assert!(table.charge_query(known, &limits, t0).is_ok());
+        assert!(
+            table
+                .charge_query(known, Transport::Udp, &limits, t0)
+                .is_ok()
+        );
         let kept = mark(&entry(&table, Key::Address(known)));
         let checked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         {
@@ -4537,7 +4684,11 @@ mod tests {
 
         let table = Arc::new(RateTable::default());
         let queried = RateLimits::new(100, Vec::new()).with_resolutions(1, 100);
-        assert!(table.charge_query(client, &queried, t0).is_ok());
+        assert!(
+            table
+                .charge_query(client, Transport::Udp, &queried, t0)
+                .is_ok()
+        );
         assert!(table.start_prefetch(client, &queried, t0).is_none());
         assert_eq!(spent(&table, Key::Address(client)), (1, 0, 0));
 
@@ -4689,5 +4840,461 @@ mod tests {
             spent(&table, prefix_key("192.0.2.1", Grouping::DEFAULT)).1,
             40
         );
+    }
+
+    // One count with two bars (`06-transport-settings.md`, "UDP and the other transports",
+    // decision 313).
+
+    /// `other` queries a minute over every transport but plain UDP, and `udp` over plain UDP, on
+    /// one count, with no other limit.
+    fn bars(other: u32, udp: u32) -> RateLimits {
+        RateLimits::new(other, Vec::new())
+            .with_udp_queries(udp)
+            .with_resolutions(0, 0)
+            .with_connections(0)
+    }
+
+    /// How many of `times` queries of `client` over `transport` the table lets through.
+    fn ask_over(
+        table: &RateTable,
+        client: &str,
+        transport: Transport,
+        limits: &RateLimits,
+        times: u32,
+        now: Instant,
+    ) -> u32 {
+        (0..times)
+            .filter(|_| {
+                table
+                    .charge_query(ip(client), transport, limits, now)
+                    .is_ok()
+            })
+            .count() as u32
+    }
+
+    /// A UDP bar of 100 and a bar of 1000: the 101st query over UDP is refused by the limit of
+    /// queries of the address, and a query over TCP passes and spends the same count. Break:
+    /// `refusing` reads `budget.queries` for both bars.
+    #[test]
+    fn a_lower_udp_bar_refuses_udp_and_lets_tcp_pass() {
+        let table = RateTable::default();
+        let now = Instant::now();
+        let limits = bars(1000, 100);
+        let client = "192.0.2.1";
+        assert_eq!(
+            ask_over(&table, client, Transport::Udp, &limits, 100, now),
+            100
+        );
+        let over = table
+            .charge_query(ip(client), Transport::Udp, &limits, now)
+            .unwrap_err();
+        assert_eq!((over.limit, over.scope), (Limit::Queries, Scope::Address));
+        assert!(
+            table
+                .charge_query(ip(client), Transport::Tcp, &limits, now)
+                .is_ok()
+        );
+        assert_eq!(spent(&table, Key::Address(ip(client))).0, 101);
+    }
+
+    /// 900 queries over TCP leave exactly 100 over UDP at a UDP bar of 1000, and TCP still has
+    /// room under its own bar. Break: count a query over UDP apart from the others.
+    #[test]
+    fn tcp_spends_the_count_of_udp() {
+        let table = RateTable::default();
+        let now = Instant::now();
+        let limits = bars(5000, 1000);
+        let client = "192.0.2.1";
+        assert_eq!(
+            ask_over(&table, client, Transport::Tcp, &limits, 900, now),
+            900
+        );
+        assert_eq!(
+            ask_over(&table, client, Transport::Udp, &limits, 200, now),
+            100
+        );
+        assert!(
+            table
+                .charge_query(ip(client), Transport::Tcp, &limits, now)
+                .is_ok()
+        );
+    }
+
+    /// Each row of the table of zero. Both on: each transport is held to its bar. A UDP bar of 0:
+    /// no query over UDP is refused, and each is counted against the other bar. A bar of 0 for the
+    /// others: the same the other way. Both off: nothing is counted. Breaks: return at once where
+    /// `queries_per_minute` alone is off (row 3 counts nothing); read a bar of 0 as a limit of 0
+    /// (rows 2 and 3 refuse at once).
+    #[test]
+    fn each_row_of_the_table_of_zero() {
+        let now = Instant::now();
+        let client = "192.0.2.1";
+        let (udp, tcp) = (Transport::Udp, Transport::Tcp);
+
+        let table = RateTable::default();
+        assert_eq!(ask_over(&table, client, udp, &bars(3, 2), 5, now), 2);
+        assert_eq!(ask_over(&table, client, tcp, &bars(3, 2), 5, now), 1);
+
+        let table = RateTable::default();
+        assert_eq!(ask_over(&table, client, udp, &bars(3, 0), 5, now), 5);
+        assert_eq!(ask_over(&table, client, tcp, &bars(3, 0), 1, now), 0);
+        assert_eq!(spent(&table, Key::Address(ip(client))).0, 5);
+
+        let table = RateTable::default();
+        assert_eq!(ask_over(&table, client, tcp, &bars(0, 3), 5, now), 5);
+        assert_eq!(ask_over(&table, client, udp, &bars(0, 3), 1, now), 0);
+        assert_eq!(spent(&table, Key::Address(ip(client))).0, 5);
+
+        let table = RateTable::default();
+        for transport in [udp, tcp] {
+            assert_eq!(
+                ask_over(&table, client, transport, &bars(0, 0), 5000, now),
+                5000
+            );
+        }
+        assert!(table.is_empty());
+    }
+
+    /// DoQ and DoH, over HTTP/3 or not, and DoT take the bar of the other transports: at a UDP
+    /// bar of 1, each passes where a query over UDP is refused. Break: `Bar::of` gives `Quic` the
+    /// bar of UDP.
+    #[test]
+    fn doq_and_the_other_transports_take_the_other_bar() {
+        let table = RateTable::default();
+        let now = Instant::now();
+        let limits = bars(5, 1);
+        let client = "192.0.2.1";
+        assert_eq!(ask_over(&table, client, Transport::Udp, &limits, 2, now), 1);
+        for transport in [
+            Transport::Quic,
+            Transport::Https,
+            Transport::Tls,
+            Transport::Tcp,
+        ] {
+            assert!(
+                table
+                    .charge_query(ip(client), transport, &limits, now)
+                    .is_ok(),
+                "{transport:?}"
+            );
+        }
+        assert_eq!(
+            ask_over(&table, client, Transport::Quic, &limits, 1, now),
+            0
+        );
+    }
+
+    /// An entry is pinned from half of the smallest bar that is on, rounded up, and evictable just
+    /// below it, for an address and for a prefix at eight times: with an odd UDP bar and a high
+    /// other bar, with the other bar off, and with the bar of UDP off. Break: take the
+    /// multiplication by two out of the test of the bar of UDP in `evictable`.
+    #[test]
+    fn the_udp_bar_pins_an_entry_from_half_of_it() {
+        let now = Instant::now();
+        let address = Key::Address(ip("192.0.2.1"));
+        let prefix = prefix_key("192.0.2.1", Grouping::DEFAULT);
+        // The bars, and per key the count just below half and the count at half.
+        for (other, udp, cases) in [
+            (Some(1000), Some(9), [(address, 4, 5), (prefix, 35, 36)]),
+            (Some(1000), Some(10), [(address, 4, 5), (prefix, 39, 40)]),
+            (None, Some(9), [(address, 4, 5), (prefix, 35, 36)]),
+            (Some(9), None, [(address, 4, 5), (prefix, 35, 36)]),
+        ] {
+            let budget = Budget {
+                queries: other,
+                udp_queries: udp,
+                ..queries(1)
+            };
+            for (key, below, at) in cases {
+                let own = budget.scaled(key);
+                let counted = |queries| Spend {
+                    queries,
+                    ..Spend::fresh(now, 0)
+                };
+                assert!(
+                    counted(below).evictable(own, now),
+                    "{other:?}/{udp:?} {key:?} at {below}"
+                );
+                assert!(
+                    !counted(at).evictable(own, now),
+                    "{other:?}/{udp:?} {key:?} at {at}"
+                );
+            }
+        }
+    }
+
+    /// The same in a table that a flood of new keys over the transport of the other bar fills: the
+    /// address at half of an odd UDP bar and the prefix at half of eight times it keep their
+    /// entries and their counts, and the address and the prefix just below go. Also with the other
+    /// bar off, and with the bar of UDP off and the flood over UDP. Break: take the multiplication
+    /// by two out of the test of the bar of UDP in `evictable`.
+    #[test]
+    fn a_flood_over_the_other_transport_evicts_no_entry_that_a_bar_pins() {
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_secs(1);
+        for (limits, asked, flood) in [
+            (bars(1000, 9), Transport::Udp, Transport::Tcp),
+            (bars(0, 9), Transport::Udp, Transport::Tcp),
+            (bars(9, 0), Transport::Tcp, Transport::Udp),
+        ] {
+            let table = RateTable::holding(64, 1);
+            assert_eq!(ask_over(&table, "198.51.100.1", asked, &limits, 5, t0), 5);
+            assert_eq!(ask_over(&table, "198.51.101.1", asked, &limits, 4, t0), 4);
+            for host in 1..=4 {
+                let pinned = format!("203.0.113.{host}");
+                assert_eq!(ask_over(&table, &pinned, asked, &limits, 9, t0), 9);
+                let below = format!("203.0.114.{host}");
+                let times = if host == 4 { 8 } else { 9 };
+                assert_eq!(ask_over(&table, &below, asked, &limits, times, t0), times);
+            }
+            for index in 0..3000u32 {
+                let client = IpAddr::V4(Ipv4Addr::from(0x0a00_0001 | (index << 8)));
+                let _ = table.charge_query(client, flood, &limits, later);
+            }
+            let case = format!("{limits:?} over {flood:?}");
+            let held = |key: Key| table.lock(key).spends.get(&key).map(|spend| spend.queries);
+            assert_eq!(held(Key::Address(ip("198.51.100.1"))), Some(5), "{case}");
+            assert_eq!(held(Key::Address(ip("198.51.101.1"))), None, "{case}");
+            assert_eq!(
+                held(prefix_key("203.0.113.1", Grouping::DEFAULT)),
+                Some(36),
+                "{case}"
+            );
+            assert_eq!(
+                held(prefix_key("203.0.114.1", Grouping::DEFAULT)),
+                None,
+                "{case}"
+            );
+        }
+    }
+
+    /// A prefetch reads no bar of queries: a client at its UDP bar of 1, with room for
+    /// resolutions, is admitted, and its count of queries stays. In a full shard whose entries the
+    /// bar of UDP alone pins, a prefetch of a new client lands in the shared bucket, and the
+    /// pinned entries keep their counts. Breaks: a half check of the queries in
+    /// `Spend::under_half` (the first part); `evictable` without the bar of UDP (the second).
+    #[test]
+    fn a_prefetch_reads_no_bar_of_queries() {
+        let now = Instant::now();
+        let limits = bars(1000, 1).with_resolutions(100, 100);
+        let client = "192.0.2.1";
+        let table = Arc::new(RateTable::default());
+        assert_eq!(ask_over(&table, client, Transport::Udp, &limits, 2, now), 1);
+        // Room for a resolution, so the prefetch is admitted.
+        let permit = table.start_prefetch(ip(client), &limits, now).unwrap();
+        assert_eq!(spent(&table, Key::Address(ip(client))), (1, 1, 0));
+        drop(permit);
+
+        let table = Arc::new(RateTable::holding(10, 1));
+        // Each address at 1 of its UDP bar of 1, and each prefix at 4 of 8: all pinned by the bar
+        // of UDP alone, as the other bar is 1000.
+        for prefix in ["192.0.2", "198.51.100"] {
+            for host in 1..=4 {
+                let address = format!("{prefix}.{host}");
+                assert_eq!(
+                    ask_over(&table, &address, Transport::Udp, &limits, 1, now),
+                    1
+                );
+            }
+        }
+        assert_eq!(table.len(), 10);
+        // The shared bucket is under half, so the prefetch is admitted there.
+        let permit = table
+            .start_prefetch(ip("203.0.113.9"), &limits, now)
+            .unwrap();
+        assert_eq!(
+            permit.held.as_ref().map(|held| held.charged),
+            Some(Charged {
+                address: Landed::Shared,
+                prefix: Landed::Skipped,
+            })
+        );
+        assert_eq!(table.len(), 10);
+        for prefix in ["192.0.2", "198.51.100"] {
+            let first = format!("{prefix}.1");
+            assert_eq!(spent(&table, prefix_key(&first, Grouping::DEFAULT)).0, 4);
+            for host in 1..=4 {
+                let address = Key::Address(ip(&format!("{prefix}.{host}")));
+                assert_eq!(spent(&table, address).0, 1);
+            }
+        }
+        drop(permit);
+    }
+
+    /// The shared bucket of a full shard carries both bars of one address on its one count: with a
+    /// UDP bar of 1 and a bar of 5, a new client over UDP passes once, new clients over TCP pass
+    /// until the count reaches 5, and then a new client is refused over either transport. The
+    /// shard is full of entries that the bar of UDP alone pins, and keeps them (review UR-A-002).
+    /// Break: the shared bucket held to the other bar for a query over UDP too.
+    #[test]
+    fn the_shared_bucket_holds_both_bars_of_one_address() {
+        let now = Instant::now();
+        let limits = bars(5, 1);
+        let table = RateTable::holding(10, 1);
+        // Each address at 1 of its UDP bar of 1, and each prefix at 4 of 8: pinned by the bar of
+        // UDP alone, as the other bar is 5, and 40 for a prefix.
+        for prefix in ["192.0.2", "198.51.100"] {
+            for host in 1..=4 {
+                let address = format!("{prefix}.{host}");
+                assert_eq!(
+                    ask_over(&table, &address, Transport::Udp, &limits, 1, now),
+                    1
+                );
+            }
+        }
+        assert_eq!(table.len(), 10);
+        let shared = |table: &RateTable| lock(&table.shards[0]).shared.queries;
+        assert_eq!(
+            ask_over(&table, "203.0.113.9", Transport::Udp, &limits, 1, now),
+            1
+        );
+        let over = table
+            .charge_query(ip("203.0.113.9"), Transport::Udp, &limits, now)
+            .unwrap_err();
+        assert_eq!(
+            (over.limit, over.scope, over.key),
+            (Limit::Queries, Scope::Address, ip("203.0.113.9"))
+        );
+        assert_eq!(shared(&table), 1);
+        assert_eq!(
+            ask_over(&table, "100.64.0.9", Transport::Tcp, &limits, 10, now),
+            4
+        );
+        assert_eq!(shared(&table), 5);
+        for transport in [Transport::Udp, Transport::Tcp] {
+            assert_eq!(
+                ask_over(&table, "100.64.0.10", transport, &limits, 1, now),
+                0
+            );
+        }
+        assert_eq!(table.len(), 10);
+        for prefix in ["192.0.2", "198.51.100"] {
+            let first = format!("{prefix}.1");
+            assert_eq!(spent(&table, prefix_key(&first, Grouping::DEFAULT)).0, 4);
+        }
+    }
+
+    /// With two equal bars, which is the setting absent, a refusal says what it said with one bar:
+    /// the limit of queries, the scope, the key and its length. The first refusal of a key's window
+    /// is marked once, whatever transport meets it, and the next window marks its first again. The
+    /// same for a prefix. Break: a warning bit of its own for the bar of UDP.
+    #[test]
+    fn equal_bars_refuse_as_one_bar_did() {
+        let table = RateTable::default();
+        let now = Instant::now();
+        let limits = RateLimits::new(2, Vec::new());
+        let client = ip("192.0.2.1");
+        let refusal = |transport, at| {
+            table
+                .charge_query(client, transport, &limits, at)
+                .unwrap_err()
+        };
+        let over = |first| Over {
+            limit: Limit::Queries,
+            scope: Scope::Address,
+            key: client,
+            length: 32,
+            first,
+        };
+        assert!(
+            table
+                .charge_query(client, Transport::Udp, &limits, now)
+                .is_ok()
+        );
+        assert!(
+            table
+                .charge_query(client, Transport::Tcp, &limits, now)
+                .is_ok()
+        );
+        assert_eq!(refusal(Transport::Udp, now), over(true));
+        assert_eq!(refusal(Transport::Tcp, now), over(false));
+        assert_eq!(refusal(Transport::Udp, now), over(false));
+        let next = now + MINUTE;
+        assert_eq!(
+            ask_over(&table, "192.0.2.1", Transport::Tcp, &limits, 2, next),
+            2
+        );
+        assert_eq!(refusal(Transport::Tcp, next), over(true));
+        assert_eq!(refusal(Transport::Udp, next), over(false));
+
+        // Eight addresses of one /24 spend its 16, and a ninth is refused by the prefix.
+        for host in 2..=9 {
+            assert_eq!(
+                ask_over(
+                    &table,
+                    &format!("198.51.100.{host}"),
+                    Transport::Udp,
+                    &limits,
+                    2,
+                    now
+                ),
+                2
+            );
+        }
+        let neighbour = ip("198.51.100.10");
+        let prefix = |transport, first| {
+            let over = table
+                .charge_query(neighbour, transport, &limits, now)
+                .unwrap_err();
+            assert_eq!(
+                over,
+                Over {
+                    limit: Limit::Queries,
+                    scope: Scope::Prefix,
+                    key: ip("198.51.100.0"),
+                    length: 24,
+                    first,
+                }
+            );
+        };
+        prefix(Transport::Udp, true);
+        prefix(Transport::Tcp, false);
+    }
+
+    /// For random bars, equal or not and either of them 0, and random transports, each decision
+    /// of the table is that of a model of one count with two bars, and the table keeps the count
+    /// of the model. Breaks: `>` for `>=` in `refusing`; a count kept per bar.
+    #[test]
+    fn one_count_with_two_bars_decides_as_the_model() {
+        let client = ip("192.0.2.1");
+        let transports = [
+            Transport::Udp,
+            Transport::Tcp,
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+        ];
+        for seed in 0..300u64 {
+            let mut draws = Draws(seed);
+            let other = draws.below(6) as u32;
+            let udp = match draws.below(3) {
+                0 => other,
+                _ => draws.below(6) as u32,
+            };
+            let limits = bars(other, udp);
+            let table = RateTable::default();
+            let now = Instant::now();
+            let mut count = 0u32;
+            for step in 0..40 {
+                let transport = transports[draws.below(5) as usize];
+                let bar = match transport {
+                    Transport::Udp => udp,
+                    _ => other,
+                };
+                let counted = other > 0 || udp > 0;
+                let passes = !counted || bar == 0 || count < bar;
+                if counted && passes {
+                    count += 1;
+                }
+                let passed = table.charge_query(client, transport, &limits, now).is_ok();
+                assert_eq!(passed, passes, "seed {seed}, step {step}, {transport:?}");
+                let kept = table
+                    .lock(Key::Address(client))
+                    .spends
+                    .get(&Key::Address(client))
+                    .map_or(0, |spend| spend.queries);
+                assert_eq!(kept, count, "seed {seed}, step {step}");
+            }
+        }
     }
 }

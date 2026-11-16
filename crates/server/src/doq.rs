@@ -626,6 +626,36 @@ mod tests {
         );
     }
 
+    /// DoQ takes the bar of the other transports, not the bar of UDP, though it runs on UDP: its
+    /// QUIC handshake proves the address (`11-console-parity/06-transport-settings.md`, decision
+    /// 313). At a UDP bar of 1 and a bar of 2, a DoQ client is answered twice, and refused at the
+    /// third. Break: give `Transport::Quic` the bar of UDP in `pipeline::rate`.
+    #[tokio::test]
+    async fn doq_takes_the_bar_of_the_other_transports() {
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                zones: testing::zones(),
+                rates: tadoru_core::RateLimits::new(2, Vec::new())
+                    .with_udp_queries(1)
+                    .with_resolutions(0, 0)
+                    .with_connections(0),
+                ..pipeline::Settings::default()
+            },
+        );
+        let (address, root) = serving(service);
+        let connection = connect(address, root).await;
+        for _ in 0..2 {
+            let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+            let parsed = dns_proto::Message::parse(unframe(&answer).unwrap()).unwrap();
+            assert_ne!(parsed.rcode(), dns_proto::Rcode::REFUSED);
+        }
+        let refused = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        let parsed = dns_proto::Message::parse(unframe(&refused).unwrap()).unwrap();
+        assert_eq!(parsed.rcode(), dns_proto::Rcode::REFUSED);
+    }
+
     /// The frame check: the length field must say the octets after it, and the ID must be 0.
     #[test]
     fn the_frame_is_checked() {

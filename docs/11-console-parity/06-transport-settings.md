@@ -993,6 +993,33 @@ an entry at the UDP bar stays pinned, and a flood over TCP cannot evict it to gi
 UDP allowance. The rule holds for address keys, prefix keys at eight times, and the shared bucket,
 which carries the bars of one address.
 
+**As built (task 17).** The plan had a Codex pass (reviews UR-P-001 to UR-P-004, all of them gaps of
+its tests).
+
+- `tadoru_core::RateLimits` holds the bar of UDP beside the other bar. `RateLimits::new` gives both
+  one value, so a caller that sets no bar of UDP counts as before, and `with_udp_queries` sets it
+  alone.
+- `config::Server` keeps `None` where the file names no `rate_udp_queries_per_minute`, as it does
+  for `forwarder_retries`. Its accessor then answers `rate_queries_per_minute`, so a later change of
+  that one reaches UDP, and the write-back keeps the key absent. The default `server.toml` names it
+  in prose alone, so the schema has no default. `tadoru config show` prints the bar in use.
+- `RateTable::charge_query` takes the transport of the query. A private `Bar` comes from it by a
+  match that names each transport, so a new transport does not compile until it has a bar. Plain
+  UDP takes the bar of UDP, and TCP, DoT, DoH, DoQ and DoH over HTTP/3 take the other one. The
+  transport is in `QueryContext` already, so no listener changed.
+- The count of queries of `Spend` stays one count. A query is tested against the bar of its
+  transport alone. A bar that is off refuses nothing, and the query is still counted where the
+  other bar is on. `Spend::evictable` tests the count against both bars, which is the smallest bar
+  that is on, for the eviction of a charge and for the order of a regroup. The half check of a
+  prefetch reads resolutions alone, as before.
+- A refusal under either bar is `Limit::Queries`, with one warning bit, so the line and
+  `dns_rate_limited_total` say `queries`, as they did with one bar (decision 652, Q1). `config`
+  takes a bar of UDP above the other bar, which one count makes harmless (Q2).
+- The help of `rate_queries_per_minute`, in the schema, the default `server.toml` and the manual,
+  names it the bar of every transport but plain UDP, which UDP follows only where its own setting is
+  absent, and says that zero turns off all counting only where the bar of UDP is off too (reviews
+  UR-A-001 and UR-C-001).
+
 ### Deny entries (decisions 309, 310 and 321)
 
 An entry of `allow_recursion`, `encrypted_allow_recursion`, `api_trust` or `http_trust` can start
@@ -1603,7 +1630,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
 - [x] 16b. `config`, `tadoru` and `api`: the setting `rate_prefix`, its pattern, its check and its
       default, `build_settings`, and `manual/configuration.md`. Tests: the refusal words and the
       grammar, the read-back, the schema, and the setting that reaches the policy [about 150]
-- [ ] 17. `config`, `core`, `pipeline` and `server`: `rate_udp_queries_per_minute`, one count with
+- [x] 17. `config`, `core`, `pipeline` and `server`: `rate_udp_queries_per_minute`, one count with
       two bars, the rule of zero and the rule of eviction. `manual/configuration.md`. Tests:
       - a UDP bar of 100 and a bar of 1000: the 101st query over UDP is refused, and a query over
         TCP passes
@@ -1611,7 +1638,11 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - each row of the table of zero
       - an entry at the UDP bar under a flood of new keys over TCP: it stays pinned
       - DoQ takes the bar of the other transports
-      - absent: the count of today [about 300]
+      - absent: the count of today, with the refusals, the line and the counter of before
+      - from the Codex pass: pinned from half of an odd UDP bar and evictable just below, for an
+        address and a prefix, with either bar off; a regroup keeps first a prefix that the UDP bar
+        alone pins; a prefetch reads no bar of queries (UR-P-001 to UR-P-004); and from the review,
+        the shared bucket holds both bars of one address (UR-A-002) [about 300]
 - [ ] 18. `server` and `tadoru`: a warning where the device of a served listener is gone, or was
       made again under its name. A socket keeps the index of the interface of its bind, and a
       device made again has another index, so the listener takes no query until a restart. The

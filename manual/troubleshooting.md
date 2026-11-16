@@ -4024,6 +4024,9 @@ ends. Its lookups time out, and it sees no refusal to read. Over TCP it gets REF
 connection closes. The limit is `rate_queries_per_minute` in `server.toml`, 1000 queries a
 minute per address by default, times `rate_window_minutes`, which is one minute by default. The
 subnet of `rate_prefix` around the address, a /24 or a /56 by default, gets eight times that.
+Where `rate_udp_queries_per_minute` is set, a query over UDP is held to that bar instead, on the
+same count, so the client's queries over TCP spend it too. The line and the counter then say
+`queries` as well.
 
 The log names the client once a window for each limit, not once per query.
 
