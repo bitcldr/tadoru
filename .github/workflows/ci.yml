@@ -41,8 +41,10 @@ jobs:
       RUSTFLAGS: -D warnings
       # Less debug info, because the disk of a hosted runner is small. It
       # changes no behavior. Both runners set it, because the cache key hashes
-      # it, and a pull request can then restore the cache of `main`.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # it, and a pull request can then restore the cache of `main`. Not
+      # `line-tables-only`: it drops the path of a function, and the panic test
+      # of tadoru/tests/log_stuck.rs reads `tadoru::start` in a backtrace.
+      CARGO_PROFILE_DEV_DEBUG: limited
     steps:
       - uses: actions/checkout@v5
         with:
