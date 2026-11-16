@@ -1653,7 +1653,7 @@ top. The estimate of each is in brackets.
       - [x] 17a. `resolver`: the QUIC endpoint moves to `Encrypted`, which gives it to DoQ, the head
             of a DoH answer is one function (`doh::head`), and `UpstreamProtocol::ALL` sizes every
             count of transports. No change of behavior
-      - [ ] 17b. `resolver`: the adapter of `h3` over quinn in place of `h3-quinn`, with its bounds
+      - [x] 17b. `resolver`: the adapter of `h3` over quinn in place of `h3-quinn`, with its bounds
             of octets and its drops, and the client configuration of HTTP/3 (decision 660, the ADR
             that supersedes point 7 of ADR-341)
       - [ ] 17c. `resolver`: the client of HTTP/3, `UpstreamProtocol::Http3` and the dispatch

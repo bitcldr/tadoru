@@ -21,6 +21,9 @@ pub mod edns_marks;
 pub mod error;
 mod evidence;
 pub mod health;
+// The client of HTTP/3 of 11.05 task 17c is its first caller, and removes the allow.
+#[allow(dead_code)]
+mod http3_quic;
 pub mod inflight;
 pub mod iterate;
 pub mod keys;
