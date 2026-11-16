@@ -28,6 +28,45 @@ path = "../../core"
 [dependencies.blocklist]
 path = "../../blocklist"
 
+# The sealer of `pkcs12_inside`, which writes a PKCS #12 file around its input with a MAC that it
+# computes, and encrypts a safe: the same releases and features as the reader in `config`.
+[dependencies.pkcs12]
+version = "0.1.0"
+default-features = false
+features = ["kdf"]
+
+[dependencies.der]
+version = "0.7.10"
+features = ["alloc", "oid"]
+
+[dependencies.hmac]
+version = "0.12.1"
+
+[dependencies.sha1]
+version = "0.10.7"
+
+[dependencies.sha2]
+version = "0.10"
+
+[dependencies.pbkdf2]
+version = "0.12.2"
+
+[dependencies.aes]
+version = "0.8.4"
+features = ["zeroize"]
+
+[dependencies.cbc]
+version = "0.1.2"
+features = ["zeroize"]
+
+[dependencies.des]
+version = "0.8.1"
+features = ["zeroize"]
+
+[dependencies.rc2]
+version = "0.8.1"
+features = ["zeroize"]
+
 [[bin]]
 name = "setting_write"
 path = "fuzz_targets/setting_write.rs"
@@ -59,6 +98,13 @@ bench = false
 [[bin]]
 name = "pkcs12_read"
 path = "fuzz_targets/pkcs12_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkcs12_inside"
+path = "fuzz_targets/pkcs12_inside.rs"
 test = false
 doc = false
 bench = false

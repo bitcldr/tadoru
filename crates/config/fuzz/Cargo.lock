@@ -283,9 +283,19 @@ dependencies = [
 name = "config-fuzz"
 version = "0.0.0"
 dependencies = [
+ "aes",
  "blocklist",
+ "cbc",
  "config",
+ "der",
+ "des",
+ "hmac",
  "libfuzzer-sys",
+ "pbkdf2",
+ "pkcs12",
+ "rc2",
+ "sha1",
+ "sha2",
  "tadoru-core",
  "toml",
  "toml_edit",

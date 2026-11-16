@@ -52,7 +52,10 @@ Task 12 added these, which `./make.sh task12` writes again alone:
 Task 11c added these, the seeds of the fuzz target `pkcs12_read`, which `./make.sh task11c` writes
 again alone. Each has 8 iterations in every KDF and in its MAC, so it opens within the bounds of a
 fuzz build. `src/pkcs12/tests/seeds.rs` copies them, with `openssl3-iter-8.p12`, into
-`fuzz/seeds/pkcs12_read/`, and makes the rest of the seeds of them:
+`fuzz/seeds/pkcs12_read/`, and makes the rest of the seeds of them. It also takes the authenticated
+safe of each of them, of `openssl3-iter-8.p12`, and of `openssl3-chain-iter-8.p12` of task 13, for
+the `openssl3-*` seeds of the fuzz target `pkcs12_inside` (task 14), whose sealer gives each a MAC
+of its own:
 
 | File | Written by | Password | For |
 | --- | --- | --- | --- |

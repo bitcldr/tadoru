@@ -572,6 +572,29 @@ ciphers.
   about 28 KiB held twice in a file of 57 KiB behind a valid MAC, opens in about 6 ms in a debug
   build.
 
+**As built, task 14.**
+
+- **The fuzz target `pkcs12_inside`** starts after a valid MAC. The first byte of an input names a
+  seal: the password (`secret`, the empty text in either form, or `another-password`), the digest
+  of the MAC, and the way. The sealer of the tests (`tests/support/pkcs12_seal.rs`) writes the PFX
+  around the rest and computes its MAC. In the first way the rest is the authenticated safe as it
+  stands. In the other three, the rest is the bags of one safe, which the sealer encrypts under
+  PBES2 with AES-256-CBC, under Triple DES or under RC2-40, so a change reaches the bags of a
+  decrypted safe. Each KDF of the sealer takes one iteration. The sealer names no item of `config`,
+  so the target, `tests/regressions.rs` and the seeds of the unit tests share it.
+- **Its oracle** holds every rule of `pkcs12_read` on the file of the sealer. It adds four rules.
+  The MAC takes the password of the seal wherever the preflight passes, and only the bare form can
+  be refused there, as `OverBudget`. A file whose one safe is under RC2 never opens (rule 8). Where
+  the sealer encrypted the safe, the input holds each certificate of the chain as the whole content
+  of an OCTET STRING. And what comes after the MAC does not hang on its digest: where both files are
+  within 64 KiB, the same rest under the other digest gives the same chain, places, notes and key,
+  or the same refusal.
+- **The seeds** come from the encoder of the tests: the authenticated safe of each file of OpenSSL
+  with `-iter 8` and of the file of large names, and bags for rules 4b, 6, 8, 9, 10 and 11, in the clear or in a sealed safe. Each
+  password, digest and way leads one seed at least. The files that the sealer makes of the seeds
+  that reach the bags are seeds of `pkcs12_read` too, named `bags-*`. Each seed is held, in a fuzz
+  build and in a server, to whether it opens or to its refusal after the MAC.
+
 ### The secrets of a node (decision 326)
 
 The password of a PKCS #12 file is the first secret of a node. The proxy of feature 08 adds the
@@ -1307,7 +1330,7 @@ brackets.
       - one certificate that signs itself, a chain with its root, and a chain with no root: each
         orders
       - a test for each rule of the reader, which fails without that rule [about 300]
-- [ ] 14. `config`, `.github/workflows` and docs: the fuzz target `pkcs12_inside`, which starts
+- [x] 14. `config`, `.github/workflows` and docs: the fuzz target `pkcs12_inside`, which starts
       after a valid MAC and reaches the bags, and the seeds of `pkcs12_read` that reach the bags.
       Their seeds come from the encoder of the tests, with the MAC computed again:
       `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`. Its name goes in `ci.yml`,

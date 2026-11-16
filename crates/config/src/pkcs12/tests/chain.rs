@@ -103,7 +103,7 @@ fn issued_with(subject: &[u8], issuer: &[u8], serial: &[u8]) -> Vec<u8> {
 }
 
 /// A certificate of `subject`, issued by `issuer`, each a common name, with a serial of its own.
-fn issued(subject: &str, issuer: &str, serial: u8) -> Vec<u8> {
+pub(super) fn issued(subject: &str, issuer: &str, serial: u8) -> Vec<u8> {
     issued_with(&cn(subject), &cn(issuer), &[serial])
 }
 

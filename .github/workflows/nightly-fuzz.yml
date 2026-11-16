@@ -80,6 +80,7 @@ jobs:
           - { crate: config, target: clients_read }
           - { crate: config, target: list_import }
           - { crate: config, target: pkcs12_read }
+          - { crate: config, target: pkcs12_inside }
           - { crate: api, target: settings_body }
           - { crate: api, target: dns_client_reply }
           - { crate: api, target: secret_body }
