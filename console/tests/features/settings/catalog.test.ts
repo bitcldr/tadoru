@@ -35,7 +35,7 @@ const QUAD9: ForwarderProfile = {
   dnssec: "yes",
   ecs: "no",
   entries: [
-    { transport: "udp", entries: ["9.9.9.9", "149.112.112.112"] },
+    { transport: "udp", entries: ["9.9.9.9:53", "149.112.112.112:53", "[2620:fe::fe]:53"] },
     { transport: "https", entries: ["https://dns.quad9.net/dns-query (9.9.9.9, 149.112.112.112)"] },
     { transport: "tls", entries: ["tls://dns.quad9.net (9.9.9.9, 149.112.112.112)"] },
   ],
@@ -59,7 +59,7 @@ const PLAIN: ForwarderProfile = {
   operator: "Another Ltd.",
   service: "1.1.1.1",
   filters: [],
-  entries: [{ transport: "udp", entries: ["1.1.1.1", "1.0.0.1"] }],
+  entries: [{ transport: "udp", entries: ["1.1.1.1:53", "1.0.0.1:53"] }],
   in_use: [],
 }
 const CATALOG = [QUAD9, FAMILY, PLAIN]
@@ -160,7 +160,7 @@ test("the transports come in the order of the console, each with its words and i
       transport: "udp",
       label: { key: "settings.catalog.transports.udp.label", values: {} },
       about: { key: "settings.catalog.transports.udp.about", values: {} },
-      entries: ["9.9.9.9", "149.112.112.112"],
+      entries: ["9.9.9.9:53", "149.112.112.112:53", "[2620:fe::fe]:53"],
       inUse: false,
     },
   ])
@@ -185,7 +185,7 @@ test("a transport that the console does not know comes last, as the server write
   const odd = newer(QUAD9, {
     entries: [
       { transport: "socks", entries: ["socks://a"] },
-      { transport: "udp", entries: ["9.9.9.9"] },
+      { transport: "udp", entries: ["9.9.9.9:53"] },
       { transport: "doh3", entries: ["doh3://b"] },
     ],
     in_use: ["socks"],
@@ -286,30 +286,62 @@ test("safeLink keeps an https page alone", () => {
 // nextList and holdsEntries
 
 test("a replace gives the entries of the transport, one on each line, whatever the input holds", () => {
-  const entries = ["9.9.9.9", "149.112.112.112"]
-  assert.equal(nextList("replace", "", entries), "9.9.9.9\n149.112.112.112")
-  assert.equal(nextList("replace", "1.1.1.1\n1.0.0.1", entries), "9.9.9.9\n149.112.112.112")
+  const entries = ["9.9.9.9:53", "149.112.112.112:53"]
+  assert.equal(nextList("replace", "", entries), "9.9.9.9:53\n149.112.112.112:53")
+  assert.equal(nextList("replace", "1.1.1.1:53\n1.0.0.1:53", entries), "9.9.9.9:53\n149.112.112.112:53")
 })
 
 test("an add keeps the old lines, and adds only the entries that the input does not hold", () => {
-  assert.equal(nextList("add", "1.1.1.1", ["9.9.9.9", "149.112.112.112"]), "1.1.1.1\n9.9.9.9\n149.112.112.112")
-  assert.equal(nextList("add", "9.9.9.9\n1.1.1.1", ["9.9.9.9", "149.112.112.112"]), "9.9.9.9\n1.1.1.1\n149.112.112.112")
-  assert.equal(nextList("add", "", ["9.9.9.9"]), "9.9.9.9")
+  const entries = ["9.9.9.9:53", "149.112.112.112:53"]
+  assert.equal(nextList("add", "1.1.1.1:53", entries), "1.1.1.1:53\n9.9.9.9:53\n149.112.112.112:53")
+  assert.equal(nextList("add", "9.9.9.9:53\n1.1.1.1:53", entries), "9.9.9.9:53\n1.1.1.1:53\n149.112.112.112:53")
+  assert.equal(nextList("add", "", ["9.9.9.9:53"]), "9.9.9.9:53")
 })
 
-// Today the catalog writes a plain entry with no port, and the field shows a saved one with its
-// port, so an add of a plain service in use adds its addresses again (FA-A-001). The row "The
-// catalog writes plain entries as the server shows them" of server-requests.md waits for the
-// server. When it lands, the add holds the two lists as one, and this test changes with it.
-test("an add of a plain service in use adds its addresses again, while the catalog writes no port", () => {
+// The catalog writes each plain entry as the field shows a saved one, with its port, such as
+// 9.9.9.9:53 and [2620:fe::fe]:53 (server 11.05 task 25). So an add of a service that the list
+// holds already adds nothing, and an add of a service that the list holds in part adds the rest.
+test("an add of a service already in the list, written as the server shows it, adds nothing", () => {
+  const shown = "9.9.9.9:53\n149.112.112.112:53\n[2620:fe::fe]:53"
+  assert.deepEqual(outcomeOfUse("forwarders", { list: shown }, QUAD9, "udp", "add"), {
+    kind: "use",
+    changes: [{ key: "forwarders", input: shown }],
+  })
+  assert.deepEqual(outcomeOfUse("forward", { list: "1.1.1.1:53\n1.0.0.1:53" }, PLAIN, "udp", "add"), {
+    kind: "use",
+    changes: [{ key: "to", input: "1.1.1.1:53\n1.0.0.1:53" }],
+  })
   assert.equal(
-    nextList("add", "9.9.9.9:53\n149.112.112.112:53", ["9.9.9.9", "149.112.112.112"]),
-    "9.9.9.9:53\n149.112.112.112:53\n9.9.9.9\n149.112.112.112",
+    nextList("add", "[2620:fe::fe]:53\n1.1.1.1:53", QUAD9.entries[0]?.entries ?? []),
+    "[2620:fe::fe]:53\n1.1.1.1:53\n9.9.9.9:53\n149.112.112.112:53",
   )
 })
 
+// The add compares the text of each line, and does not read the forms of an entry (the server
+// owns them). So two texts for one server are two entries: a bare line that the user typed, and
+// an encrypted entry with its addresses in another order, which the server can mark "In use".
+test("an add keeps a second line for one server written as another text", () => {
+  assert.equal(nextList("add", "9.9.9.9", ["9.9.9.9:53"]), "9.9.9.9\n9.9.9.9:53")
+  const held = "tls://one.one.one.one (1.0.0.1, 1.1.1.1)"
+  const listed = "tls://one.one.one.one (1.1.1.1, 1.0.0.1)"
+  assert.equal(nextList("add", held, [listed]), `${held}\n${listed}`)
+})
+
+// The example of the route in the document holds the console to the form of the server: each
+// plain entry has its port, and an IPv6 address has its brackets.
+test("each plain entry of the example of the catalog route has its port, as the server shows it", () => {
+  type Operation = { responses?: Record<string, { content?: Record<string, { example?: unknown }> }> }
+  const read = readFixture().paths?.["/api/forwarders/catalog"]?.get as Operation | undefined
+  const example = read?.responses?.["200"]?.content?.["application/json"]?.example as ForwarderProfile[] | undefined
+  const plain = (example ?? []).flatMap((profile) =>
+    profile.entries.filter((list) => list.transport === "udp").flatMap((list) => list.entries),
+  )
+  assert.ok(plain.length > 0, "the example has no plain entry")
+  for (const entry of plain) assert.match(entry, /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\]):\d+$/, entry)
+})
+
 test("an add drops the blank lines of the input, and a line with spaces at its ends is the same entry", () => {
-  assert.equal(nextList("add", "\n  1.1.1.1  \n\n   \n", ["1.1.1.1", "9.9.9.9"]), "1.1.1.1\n9.9.9.9")
+  assert.equal(nextList("add", "\n  1.1.1.1:53  \n\n   \n", ["1.1.1.1:53", "9.9.9.9:53"]), "1.1.1.1:53\n9.9.9.9:53")
 })
 
 test("the field holds entries where a line of its shown input is not blank", () => {
@@ -324,11 +356,11 @@ test("after Use the default, the add starts from the default, and holds entries 
   const withDefault = { ...FORWARDERS, initial: ["192.0.2.53"] }
   assert.equal(draftInput(withDefault, draft), "192.0.2.53")
   assert.equal(holdsEntries(draftInput(withDefault, draft)), true)
-  assert.equal(nextList("add", draftInput(withDefault, draft), ["9.9.9.9"]), "192.0.2.53\n9.9.9.9")
+  assert.equal(nextList("add", draftInput(withDefault, draft), ["9.9.9.9:53"]), "192.0.2.53\n9.9.9.9:53")
   const emptyDefault = { ...FORWARDERS, initial: [] }
   assert.equal(draftInput(emptyDefault, draft), "")
   assert.equal(holdsEntries(draftInput(emptyDefault, draft)), false)
-  assert.equal(nextList("add", draftInput(emptyDefault, draft), ["9.9.9.9"]), "9.9.9.9")
+  assert.equal(nextList("add", draftInput(emptyDefault, draft), ["9.9.9.9:53"]), "9.9.9.9:53")
 })
 
 test("draftInput gives the edit of the draft, or the input of the value that the form read", () => {
@@ -396,17 +428,17 @@ test("resolutionInput gives Resolution mode as the draft shows it, and the form 
   )
   // The pick of a draft at recurse sets the mode to forward.
   const resolution = resolutionInput(fields, { base: { resolution: "recurse" }, edits: {} })
-  assert.deepEqual(pickChanges("forwarders", { list: "9.9.9.9", resolution }, { ...PICK, mode: "add" }), [
-    { key: "forwarders", input: "9.9.9.9\ntls://dns.quad9.net (9.9.9.9)" },
+  assert.deepEqual(pickChanges("forwarders", { list: "9.9.9.9:53", resolution }, { ...PICK, mode: "add" }), [
+    { key: "forwarders", input: "9.9.9.9:53\ntls://dns.quad9.net (9.9.9.9)" },
     { key: "resolution", input: "forward" },
   ])
 })
 
 test("Use this forwarder with Add keeps the lines, and at recurse it sets the mode too", () => {
-  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1", resolution: "recurse" }, QUAD9, "udp", "add"), {
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1:53", resolution: "recurse" }, QUAD9, "udp", "add"), {
     kind: "use",
     changes: [
-      { key: "forwarders", input: "1.1.1.1\n9.9.9.9\n149.112.112.112" },
+      { key: "forwarders", input: "1.1.1.1:53\n9.9.9.9:53\n149.112.112.112:53\n[2620:fe::fe]:53" },
       { key: "resolution", input: "forward" },
     ],
   })
@@ -480,7 +512,7 @@ test("the transport shown picked is the pick of the user where the service offer
 test("Use this forwarder puts in the entries of the picked transport, not of the first", () => {
   assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, QUAD9, "udp", "replace"), {
     kind: "use",
-    changes: [{ key: "forwarders", input: "9.9.9.9\n149.112.112.112" }],
+    changes: [{ key: "forwarders", input: "9.9.9.9:53\n149.112.112.112:53\n[2620:fe::fe]:53" }],
   })
   assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, QUAD9, "https", "replace"), {
     kind: "use",

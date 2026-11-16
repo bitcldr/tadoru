@@ -382,10 +382,13 @@ right of the page, or at the bottom on a phone.
    in "Forwarders" or in a forward by name.
 4. Where "Forwarders" holds entries, pick under "What to do with the forwarders there now".
    "Replace the forwarders" is picked first. "Add to the forwarders" keeps the lines there and adds
-   each entry that the field does not hold yet. The field shows a saved plain entry with its port,
-   such as 9.9.9.9:53, and the list of services writes it with no port, such as 9.9.9.9. So an add
-   of a plain service that is in use adds its addresses again. Use "Replace the forwarders" for
-   such a service, or remove the second lines before you save.
+   each entry that the field does not hold yet. The add compares the text of each line. The list
+   of services writes a plain entry with its port, such as 9.9.9.9:53, as the field shows a saved
+   one. So an add of a service whose entries the field shows already adds nothing. Two texts for
+   one server are two entries for the add. One is a line that you typed with no port, such as
+   9.9.9.9. Another is an encrypted entry with its addresses in another order, such as
+   tls://one.one.one.one (1.0.0.1, 1.1.1.1). Then the field holds two lines for that server.
+   Remove one of the two lines before you save.
 5. Click "Use this forwarder". The entries under "These entries go into Forwarders:" go into
    "Forwarders", and the panel closes.
 6. Click "Review and save" to send the change. Nothing changes on the server before that.
@@ -753,11 +756,10 @@ place of the fields of the forward, and the panel keeps its title. A line at the
 says that the entries go into "Servers", and that the forward goes into the list with "Done". Pick
 a service and a transport.
 If "Servers" holds entries, pick under "What to do with the servers there now". As in
-"Forwarders", an add of a plain service whose addresses "Servers" holds already adds them again,
-because the field shows them with their port. Click "Use this forwarder": the entries go into
-"Servers", and the fields of the forward show again. The forward goes into the list after "Done"
-alone. A forward by name works in both resolution modes, so the list does not change "Resolution
-mode".
+"Forwarders", an add keeps the lines there and adds each entry that "Servers" does not hold yet.
+Click "Use this forwarder": the entries go into "Servers", and the fields of the forward show
+again. The forward goes into the list after "Done" alone. A forward by name works in both
+resolution modes, so the list does not change "Resolution mode".
 
 "Back" shows the fields of the forward again, as you left them. While the list shows, Escape, a
 click outside the panel, the close button and a swipe do the same, and the panel stays open. The

@@ -100,11 +100,11 @@ landing of this file:
   `usable` (decision 360)". The maintainer chooses the server phase that takes it.
 
 Task 2b added a seventh row: "The catalog writes plain entries as the server shows them (11.05)".
-The catalog writes a plain entry with no port, such as `9.9.9.9`, and the field shows a saved one
-with its port, `9.9.9.9:53`. So until that row lands, "Add to the forwarders" adds the addresses of
-a plain service in use again, and the manual says so. Task 3b says the same of "Servers" of a
-forward, in "Lists of entries". The task that removes the row drops both sentences of the manual
-and the test of `nextList` that records it.
+The catalog wrote a plain entry with no port, such as `9.9.9.9`, and the field shows a saved one
+with its port, `9.9.9.9:53`. So "Add to the forwarders" added the addresses of a plain service in
+use again. Server 11.05 task 25 (decision 654) now writes each plain entry with its port, such as
+`9.9.9.9:53` and `[2620:fe::fe]:53`. Task 6 removed the row, the two sentences of the manual that
+said so, and the test of `nextList` that recorded it.
 
 The task that uses each server change removes its row.
 
@@ -113,8 +113,8 @@ The task that uses each server change removes its row.
 ```
 +----------------------------------------------------------------------------+
 | Resolution                                                                 |
-| Forwarders (i)                 | 9.9.9.9                                   |
-| The resolvers that get each    | 149.112.112.112                           |
+| Forwarders (i)                 | 9.9.9.9:53                                |
+| The resolvers that get each    | 149.112.112.112:53                        |
 | question in the forward mode,  |                                           |
 | one on each line.              | [+ Add a public forwarder] Use the default |
 +----------------------------------------------------------------------------+
@@ -234,7 +234,14 @@ the part of the picked service scroll together.
   gives each input that changes:
   - "Replace" gives the entries of the transport, one on each line.
   - "Add" starts from `shownInput` of the field. It keeps its lines that are not blank, and adds
-    each entry that is not one of them as written. `nextList` holds this rule.
+    each entry that is not one of them as written. `nextList` holds this rule, a compare of the
+    text of each line. A plain entry of the catalog has its port, as the field shows a saved one,
+    so an add of a service whose entries the field shows already adds nothing. Two texts for one
+    server are two entries for the add, and the add keeps both: a line that the user typed with no
+    port, such as `9.9.9.9`, and an encrypted entry with its addresses in another order, such as
+    `tls://one.one.one.one (1.0.0.1, 1.1.1.1)`. "In use" of the server can mark such a service,
+    and the add still gives a second line. The console does not read the forms of an entry,
+    because the server owns that rule.
   - Where the line of `recurse` shows, the same click puts `forward` in the input of "Resolution
     mode". `form.tsx` gives the setting "Forwarders" the input of "Resolution mode" in the draft.
     `Setting` passes it to `pickChanges`, and calls `onInput` for each change.
@@ -470,6 +477,7 @@ before task 3b, as their server tasks land.
 | 3b   | 11.05 task 20, and C3 of 10.03                       | Yes                    |
 | 4    | 11.05 tasks 14, 16 and 17                            | No                     |
 | 5    | 11.08 tasks 15 and 16, and the mark of the sixth row | No                     |
+| 6    | 11.05 task 25                                        | Yes                    |
 
 Feature 1 of this phase (`01-new-settings.md`) also changes `features/settings/field.tsx` and
 `features/settings/table-field.tsx`, for its rows with "Allow" or "Deny". Its tasks on those two
@@ -520,6 +528,13 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
       120 lines. Tests of `shownProfiles`: a profile that the mark excludes, one that it keeps, an
       answer with no mark, and an unknown value of `needs`. The row of the
       help in `words.test.ts`.
+- [x] 6. The plain entries of the catalog as the server shows them: a follow-up of tasks 2b and
+      3b. Run `pnpm api:fetch` and `pnpm api:types` against a server with 11.05 task 25. Drop the
+      sentences of the manual that an add of a plain service in use adds its addresses again.
+      Remove the row "The catalog writes plain entries as the server shows them (11.05)" from
+      `server-requests.md`. No code changes. Tests: the plain entries of `catalog.test.ts` in the
+      form of the server, an add of a service in the list that adds nothing, and the example of the
+      route in the fixture.
 
 ## Testing
 
@@ -542,7 +557,11 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
     address.
   - `nextList`: a replace of an empty input and of a full one, an add that keeps the old lines, an
     add of an entry that the input holds already, and blank lines in the input. An input of `null`
-    after "Use the default": the add starts from the default, and "holds entries" follows it.
+    after "Use the default": the add starts from the default, and "holds entries" follows it. An
+    add of a service in the list, as the server shows it, adds nothing, and an add of one in the
+    list in part adds the rest. A bare line and an encrypted entry with its addresses in another
+    order give a second line. Each plain entry of the example of the route in
+    `tests/fixtures/openapi.json` has its port.
   - `pickChanges`: with "Resolution mode" at `forward`, at `recurse`, and changed in the draft but
     not saved. The picker of a forward never sets "Resolution mode".
   - `pickerView`: `pick` from the form, `back` and `use` from the picker, `close` in the view
