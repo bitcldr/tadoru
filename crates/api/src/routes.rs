@@ -2651,6 +2651,7 @@ async fn create_account(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     // Optional, so the caller is authenticated before the body is read. A stranger
     // told that their content type is wrong has learned that the endpoint exists and
     // that nothing checked who they are first.
@@ -2703,7 +2704,9 @@ async fn create_account(
         let name = name.clone();
         let display = asked.display.clone();
         let by = actor(&caller);
+        let held = Held::of(charge);
         tokio::task::spawn_blocking(move || {
+            let _held = held.begin();
             auth.create_account(&name, role, display.as_deref(), None, &by, now)
         })
         .await
@@ -2755,6 +2758,7 @@ async fn patch_account(
     Path(id): Path<String>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
@@ -2807,7 +2811,9 @@ async fn patch_account(
     let changed = {
         let id = account.id.clone();
         let by = actor(&caller);
+        let held = Held::of(charge);
         tokio::task::spawn_blocking(move || {
+            let _held = held.begin();
             let changed = auth.change_account(&id, &change, &by, now);
             if matches!(changed, Ok(state::Changed::Applied(_))) {
                 settle_setup_token(&root, &auth);
@@ -3062,6 +3068,48 @@ async fn found(state: &ApiState, id: &str) -> Result<state::Account, Problem> {
             "no account has the identifier {id}"
         ))),
         Err(error) => Err(Problem::store("The account could not be read", &error)),
+    }
+}
+
+/// What the blocking task of a write of the accounts or the tokens holds until it ends: the charge
+/// of the body that its fields are copied from (task 26e of
+/// `11-console-parity/02-allow-and-block-lists.md`). The handler awaits the task with no deadline
+/// of its own, but the timeout of the request, or a client that goes away, drops the handler while
+/// the task runs on. So the bytes stay counted until the task ends.
+struct Held {
+    _charge: Option<Arc<Charge>>,
+    #[cfg(test)]
+    stall: Option<crate::zone_records::Stall>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A stall of the next task of a write of the accounts or the tokens on this thread, so a test
+    /// holds the task past the answer of its handler.
+    pub(crate) static HELD_STALL: std::cell::Cell<Option<crate::zone_records::Stall>> =
+        const { std::cell::Cell::new(None) };
+}
+
+impl Held {
+    /// The charge that the guard put in the request, and in a test the stall that the test set on
+    /// this thread.
+    fn of(charge: Option<axum::Extension<Arc<Charge>>>) -> Self {
+        Self {
+            _charge: charge.map(|axum::Extension(charge)| charge),
+            #[cfg(test)]
+            stall: HELD_STALL.with(std::cell::Cell::take),
+        }
+    }
+
+    /// The first step of the task, which keeps what this returns until it ends. In a test, it says
+    /// that the task started and waits until the test lets it go.
+    fn begin(self) -> Self {
+        #[cfg(test)]
+        if let Some(stall) = &self.stall {
+            let _ = stall.started.send(());
+            let _ = stall.release.recv();
+        }
+        self
     }
 }
 
@@ -3658,6 +3706,7 @@ pub struct Identity {
 async fn setup(
     State(state): State<ApiState>,
     crate::guard::Client(address): crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     crate::problem::Body(asked): crate::problem::Body<Setup>,
 ) -> axum::response::Response {
     let now = now_seconds();
@@ -3701,7 +3750,13 @@ async fn setup(
     let checked = {
         let id = token.id.clone();
         let secret = token.secret.clone();
+        // The read holds the token of the body and can run past `accounts-busy`, so it keeps the
+        // charge of the body too (review SC-A-001).
+        let kept = charge
+            .as_ref()
+            .map(|axum::Extension(charge)| Arc::clone(charge));
         auth::read(&state, move |store| {
+            let _kept = &kept;
             Ok(store.token(&id)?.is_some_and(|row| {
                 row.kind == state::TokenKind::Setup
                     && row.usable_at(now)
@@ -3745,8 +3800,10 @@ async fn setup(
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };
+    let held = Held::of(charge);
     let redeemed = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let _held = held.begin();
         // The check above is repeated here, inside the step that spends the token,
         // because another request can have spent it in between.
         let Some(row) = auth.token(&token.id)? else {
@@ -6264,6 +6321,7 @@ async fn set_password(
     Path(id): Path<String>,
     client: crate::guard::Client,
     headers: HeaderMap,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
@@ -6330,8 +6388,10 @@ async fn set_password(
     } else {
         None
     };
+    let held = Held::of(charge);
     let changed = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let _held = held.begin();
         // Changing your own password needs the one being replaced, always. Otherwise
         // a borrowed session, or a token somebody left in a script, is enough to lock
         // its owner out of their own account.
@@ -6510,6 +6570,7 @@ async fn create_token(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
@@ -6564,7 +6625,12 @@ async fn create_token(
     let written = {
         let token = token.clone();
         let by = actor(&caller);
-        tokio::task::spawn_blocking(move || auth.put_token(&token, Some(&by), now_seconds())).await
+        let held = Held::of(charge);
+        tokio::task::spawn_blocking(move || {
+            let _held = held.begin();
+            auth.put_token(&token, Some(&by), now_seconds())
+        })
+        .await
     };
     match written {
         Ok(Ok(())) => {}

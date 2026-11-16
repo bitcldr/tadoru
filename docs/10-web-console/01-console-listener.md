@@ -592,12 +592,17 @@ What the budgets do not count, each with its bound:
   the requests: 256 connections, each with 32 streams of HTTP/2.
 - **A copy in the handler.** A handler that turns its body into text holds a second copy, as long
   as the body.
-- **A small write that outlives its answer.** The writes of a node secret, an account, a token
-  and a password, of 16 KiB at most each, give their bytes back when the handler answers, though
-  a task of the write can still hold a copy (task 26e of
-  `11-console-parity/02-allow-and-block-lists.md`). A change, a check or a refusal of the write
-  path keeps its body counted until its task ends, also after it answered `still-writing` or
-  `still-checking`, so a `busy` that follows a `still-writing` means that the write path is held.
+- **A login that outlives its answer.** A login checks its password in a task. That task runs on
+  when the client goes away or the request times out, but its bytes go back at the answer. The
+  permits of the hash bound those tasks to 4, with a body of 16 KiB at most each. A login and the
+  setup first read the store with the name or the token of the body. That read can run past
+  `accounts-busy`, and the 16 places of the reads bound it. The read of the setup keeps its charge,
+  and the read of a login does not (review SC-A-002). A change, a check or a refusal of the write
+  path keeps its body counted until its task ends. This holds also after the answer `still-writing`
+  or `still-checking`, so a `busy` after a `still-writing` means that the write path is held. The
+  write of a node secret keeps its body counted past `secret-uncertain`. The setup, in its read and
+  in its task, and the writes of an account, a password and a token keep it past the end of the
+  request (task 26e of `11-console-parity/02-allow-and-block-lists.md`).
 - **A read of the ledger that outlives its answer.** A read for a key that runs past the deadline
   answers `ledger-unread` and runs on, with no body text. The caps of a door and the threads of
   the blocking pool bound those reads.

@@ -1804,9 +1804,25 @@ AB-A-021).
       requests, a write held behind the lock past its deadline answers `503`, keeps its bytes in the
       protected budget, and gives them back when it ends. A test hook holds the reads and the repeat
       lookups of the two record routes inside their tasks, and the charge stays until it lets go.
-- [ ] 26e. `api`: the small bodies of node secrets and of the account, token and password writes
-      keep their charge in the task that holds them (review of 26d, decision 655). Tests: of the
-      shape of 26d. [about 80]
+- [x] 26e. `api`: the small bodies of node secrets and of the account, token and password writes
+      keep their charge in the task that holds them (review of 26d, decision 655). As built:
+      `PUT /api/node/secrets/{name}` puts the charge in `node_secrets::ChangeAsk::keep`. The task of
+      the binary drops it with the permit, once the change is answered and logged.
+      `POST /api/setup`, `POST /api/accounts`, `PATCH /api/accounts/{account}`,
+      `PUT /api/accounts/{account}/password` and `POST /api/tokens` keep it in their blocking task
+      through `routes::Held`, and the setup also in its read of the token (review SC-A-001). The
+      timeout of the request, or a client that goes away, drops those handlers while the task runs
+      on. The three `DELETE` routes and the clear of a secret pass none, because their payload is
+      made of the path. A login still gives its bytes back at the answer, in its read of the account
+      and in its check of the password, as `10-web-console/01-console-listener.md` says.
+      `guard::Budgets::protected_in_flight` reads the protected bytes in flight for the tests of the
+      binary. Tests: a write of a secret held by the task past the wait of its handler answers
+      `503 secret-uncertain` and keeps its bytes, and a clear keeps none. Each of the other five
+      writes, stalled in its task by a test hook, answers the `503` of the timeout and keeps its
+      bytes. Each gives them back when its task ends, within 30 seconds of the wall clock, because
+      two of them hash a password (review SC-A-004). The read of the setup token, held at its gate,
+      answers `accounts-busy` and keeps the bytes. A write held in the binary at its write keeps the
+      bytes past the `503`, and the budget is whole once it ends (review SC-A-003).
 - [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
       random key for each run and the retries of ADR-150 point 9. The offline path stays.
       `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry

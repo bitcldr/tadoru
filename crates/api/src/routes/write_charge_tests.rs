@@ -2,7 +2,9 @@
 //! past its answer (task 26d of `11-console-parity/02-allow-and-block-lists.md`, review IR-K-001,
 //! decision 650). Each test holds the lock of the applier with a change of its own, sends one
 //! request, lets the deadline pass, and reads the protected budget: the bytes stay taken after
-//! the `503`, and come back once the held change lets the task end.
+//! the `503`, and come back once the held change lets the task end. The writes of the accounts,
+//! the tokens and the setup stall their task with a test hook instead, and let the timeout of the
+//! request pass (task 26e).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -35,6 +37,22 @@ async fn until(what: &str, ready: impl Fn() -> bool) {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(ready(), "{what}: the state the test waits for never came");
+}
+
+/// How long a task let go by its stall may take to end. The writes of a password and the setup hash
+/// a password after the stall, which an unoptimized build of a test does many times slower than a
+/// release build, beside the other tests of the binary (review SC-A-004).
+const TO_END: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Run the runtime until `ready` holds, for at most [`TO_END`] of the wall clock: a wait on the end
+/// of real work, which the paused clock does not measure.
+async fn until_ended(what: &str, ready: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + TO_END;
+    while !ready() && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(ready(), "{what}: the task did not end within {TO_END:?}");
 }
 
 /// What a request of a case is.
@@ -414,4 +432,166 @@ async fn a_stalled_read_or_lookup_of_records_keeps_its_charge() {
     ] {
         a_stalled_task_keeps_its_charge(case, stage).await;
     }
+}
+
+/// The bytes of the open budget that the bodies in flight hold.
+fn charged_open(bodies: &crate::guard::Budgets) -> usize {
+    crate::guard::OPEN_BUDGET - bodies.left().0
+}
+
+/// `request` on `router`, with the next task of a write of the accounts or the tokens stalled
+/// inside the task: the timeout of the request answers `503` while the task runs on, the bytes of
+/// the body stay taken after that answer, and they come back once the stall lets the task end
+/// (task 26e). `charged` reads the budget of the route.
+async fn a_held_write_of_the_accounts_keeps_its_charge(
+    name: &str,
+    router: &Router,
+    request: Request<Body>,
+    charged: impl Fn() -> usize,
+) {
+    let (started, heard) = std::sync::mpsc::channel();
+    let (release, waits) = std::sync::mpsc::channel();
+    let stall = crate::zone_records::Stall {
+        started,
+        release: waits,
+    };
+    super::HELD_STALL.with(|cell| cell.set(Some(stall)));
+    let sent = {
+        let router = router.clone();
+        tokio::spawn(async move { crate::zones::tests::call(&router, request).await })
+    };
+    until(name, || heard.try_recv().is_ok()).await;
+    let before = charged();
+    assert!(before > 0, "{name}: the body is charged");
+
+    tokio::time::advance(crate::REQUEST_TIMEOUT).await;
+    until(name, || sent.is_finished()).await;
+    let (status, _, body) = sent.await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
+    assert_eq!(
+        charged(),
+        before,
+        "{name}: the task that holds the body keeps its charge past the answer"
+    );
+
+    release.send(()).unwrap();
+    until_ended(name, || charged() == 0).await;
+}
+
+/// An admin's request of `method` on `path` with the JSON `body`.
+fn admin(method: &str, path: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+        .header(JSON.0, JSON.1)
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// The writes of an account, a password and a token, whose tasks copy fields of the body. Break:
+/// pass no charge to the task of one of the four.
+#[tokio::test(start_paused = true)]
+async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
+    let (_dir, mut state, _manager, _token) = crate::testing::served_as(Role::Admin);
+    state.auth_reads = Arc::new(crate::auth::Reads::inline());
+    let keeper = state.auth.account_named("keeper").unwrap().unwrap().id;
+    let bodies = Arc::clone(&state.bodies);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let password = r#"{"password": "another long passphrase"}"#;
+    for (method, path, body) in [
+        (
+            "POST",
+            String::from("/api/accounts"),
+            r#"{"name": "held", "role": "viewer"}"#,
+        ),
+        (
+            "PATCH",
+            format!("/api/accounts/{keeper}"),
+            r#"{"display": "Held"}"#,
+        ),
+        ("PUT", format!("/api/accounts/{keeper}/password"), password),
+        ("POST", String::from("/api/tokens"), r#"{"label": "held"}"#),
+    ] {
+        let name = format!("{method} {path}");
+        let request = admin(method, &path, body);
+        a_held_write_of_the_accounts_keeps_its_charge(&name, &router, request, || charged(&bodies))
+            .await;
+    }
+}
+
+/// The setup of the first administrator, whose task copies its name and its password. The route is
+/// open, so it charges the open budget. Break: pass no charge to its task.
+#[tokio::test(start_paused = true)]
+async fn the_setup_keeps_its_charge_past_its_answer() {
+    let (_dir, mut state, _manager, token) = crate::testing::fresh();
+    state.auth_reads = Arc::new(crate::auth::Reads::inline());
+    let bodies = Arc::clone(&state.bodies);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let body = serde_json::json!({
+        "token": token.expose(),
+        "user": "first",
+        "password": "a long enough passphrase",
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/setup")
+        .header(JSON.0, JSON.1)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    a_held_write_of_the_accounts_keeps_its_charge("POST /api/setup", &router, request, || {
+        charged_open(&bodies)
+    })
+    .await;
+}
+
+/// The read of the setup token holds the token of the body, and it can run past the budget of the
+/// reads: the request answers `accounts-busy`, the read keeps the charge after that answer, and
+/// gives it back when it ends (review SC-A-001). Break: capture no charge in the read.
+#[tokio::test]
+async fn the_read_of_the_setup_token_keeps_its_charge_past_accounts_busy() {
+    let (_dir, mut state, _manager, token) = crate::testing::fresh();
+    let budget = std::time::Duration::from_millis(300);
+    state.auth_reads = Arc::new(crate::auth::Reads::new(crate::auth::Reads::AT_ONCE, budget));
+    let (arrived, go) = state
+        .auth_reads
+        .stop_at(state.auth_reads.started.load(SeqCst) + 1);
+    let bodies = Arc::clone(&state.bodies);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let body = serde_json::json!({
+        "token": token.expose(),
+        "user": "first",
+        "password": "a long enough passphrase",
+    })
+    .to_string();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/setup")
+        .header(JSON.0, JSON.1)
+        .body(Body::from(body.clone()))
+        .unwrap();
+    let sent = {
+        let router = router.clone();
+        tokio::spawn(async move { crate::zones::tests::call(&router, request).await })
+    };
+    let deadline = std::time::Duration::from_secs(10);
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(deadline))
+        .await
+        .unwrap()
+        .expect("the read of the token reached its gate");
+    let (status, _, answer) = tokio::time::timeout(deadline, sent)
+        .await
+        .expect("the setup answered")
+        .unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    let answered: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answered["type"], "/problems/accounts-busy", "{answer}");
+    assert_eq!(
+        charged_open(&bodies),
+        body.len(),
+        "the read that holds the token keeps the charge of the body past the answer"
+    );
+
+    go.send(()).unwrap();
+    until_ended("the read of the setup token", || charged_open(&bodies) == 0).await;
 }

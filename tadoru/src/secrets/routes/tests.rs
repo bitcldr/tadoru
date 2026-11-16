@@ -111,6 +111,8 @@ struct Rig {
     socket: PathBuf,
     actor: String,
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// The budgets of the bodies of the served state, which a held write keeps charged.
+    bodies: Arc<api::guard::Budgets>,
 }
 
 async fn rig(wait: Duration) -> Rig {
@@ -124,6 +126,7 @@ async fn rig(wait: Duration) -> Rig {
     );
     let api = tempfile::tempdir().unwrap();
     let (state, actor) = admin_state(api.path(), control.with_wait(wait));
+    let bodies = Arc::clone(&state.bodies);
     let runtime_dir = api.path().join("run");
     let socket = runtime_dir.join(api::SOCKET);
     let serving = tokio::spawn(async move { api::serve(&runtime_dir, state).await });
@@ -142,6 +145,7 @@ async fn rig(wait: Duration) -> Rig {
         socket,
         actor,
         serving,
+        bodies,
     }
 }
 
@@ -468,7 +472,9 @@ async fn a_list_answers_while_a_write_is_held() {
 /// A write held past the wait of its route: the route answers 503 `secret-uncertain`, a second
 /// change is 429 while the first runs, and once it is let go, the value is on the disk and in the
 /// list, its one line names the actor, and the permit is free. Then the same with the request of
-/// the client dropped (review SR-P-007). Break: drop the permit when the route gives up.
+/// the client dropped (review SR-P-007). The body stays charged while the write is held after the
+/// `503`, and the budget is whole once the write ends (task 26e, review SC-A-003). Break: drop the
+/// permit when the route gives up, or drop `keep` before the work of the secret task.
 #[test]
 fn a_write_past_the_wait_finishes_logs_and_frees_its_permit() {
     let mut actor = String::new();
@@ -494,6 +500,12 @@ fn a_write_past_the_wait_finishes_logs_and_frees_its_permit() {
             (503, String::from("/problems/secret-uncertain"))
         );
         assert!(body.contains("the wait passed"), "{body}");
+        let sent = serde_json::json!({ "value": "first" }).to_string();
+        assert_eq!(
+            rig.bodies.protected_in_flight(),
+            sent.len(),
+            "the held write keeps the charge of its body past the 503"
+        );
         assert_eq!(rig.put("second").await.0, 429);
         release.send(()).unwrap();
         // The permit is free once the change is answered and logged.
@@ -508,6 +520,13 @@ fn a_write_past_the_wait_finishes_logs_and_frees_its_permit() {
         .await
         .expect("the permit came free");
         assert_eq!(freed, 200);
+        let whole = tokio::time::timeout(DEADLINE, async {
+            while rig.bodies.protected_in_flight() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(whole.is_ok(), "the budget is whole once the write ended");
         Arc::into_inner(rig).unwrap().stop().await;
     });
     let lines = changes_of(&text, &actor);
@@ -673,6 +692,7 @@ fn the_stop_answers_what_waits_and_joins_a_held_change() {
                 actor: String::from("account-0042"),
                 reply,
                 permit: Arc::clone(&permits).try_acquire_owned().unwrap(),
+                keep: None,
             });
             (ask, answer)
         };

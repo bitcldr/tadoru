@@ -812,6 +812,12 @@ impl Default for Budgets {
 }
 
 impl Budgets {
+    /// The bytes of the protected budget that the bodies in flight hold now, with those that a task
+    /// still holds past its answer ([`Charge`]).
+    pub fn protected_in_flight(&self) -> usize {
+        PROTECTED_BUDGET.saturating_sub(self.protected.available_permits())
+    }
+
     /// The bytes left in the open budget and in the protected one, for a test.
     #[cfg(test)]
     pub(crate) fn left(&self) -> (usize, usize) {

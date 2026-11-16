@@ -69,6 +69,7 @@ fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
                 actor,
                 reply,
                 permit,
+                keep,
             } = match ask {
                 SecretAsk::List(reply) => {
                     let _ = reply.send(answering.listing.lock().unwrap().clone());
@@ -90,18 +91,20 @@ fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
                 reload: Reload::None,
                 durable: true,
             }))) {
+                // The charge of the body goes with the permit, as the task of the binary drops
+                // the ask whole once it answered it.
                 Step::Answer(answer) => {
-                    drop(permit);
+                    drop((permit, keep));
                     let _ = reply.send(answer);
                 }
                 Step::Hold(release) => {
                     tokio::spawn(async move {
                         let answer = release.await.unwrap_or(Err(ChangeFailed::Stopping));
-                        drop(permit);
+                        drop((permit, keep));
                         let _ = reply.send(answer);
                     });
                 }
-                Step::Drop => drop((permit, reply)),
+                Step::Drop => drop((permit, keep, reply)),
             }
         }
     });
@@ -893,6 +896,48 @@ async fn one_change_at_a_time_until_the_task_answers() {
     assert!(crate::testing::within(DEADLINE, || changing.available_permits() == 1).await);
     assert_eq!(call(&router, delete(proof)).await.0, StatusCode::OK);
     assert_eq!(script.seen().len(), 2);
+}
+
+/// A write that the task holds past the wait of its handler keeps the charge of its body after the
+/// `503 secret-uncertain`, and gives it back when the task answers and drops the ask (task 26e).
+/// A clear carries no charge. Break: send the write with no charge.
+#[tokio::test]
+async fn a_held_write_keeps_its_charge_past_its_answer() {
+    let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
+    let (state, script) = scripted(state, Duration::from_millis(300));
+    let bodies = Arc::clone(&state.bodies);
+    let charged = || crate::guard::PROTECTED_BUDGET - bodies.left().1;
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (release, held) = oneshot::channel();
+    script.then(Step::Hold(held));
+    let body = body_of("pass");
+    let (status, _, answer) = call(&router, put(proof, &body)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(kind(&answer), "/problems/secret-uncertain");
+    assert_eq!(script.seen().len(), 1);
+    assert_eq!(
+        charged(),
+        body.len(),
+        "the ask that the task holds keeps the bytes of its body"
+    );
+
+    release
+        .send(Ok(ChangeDone {
+            reload: Reload::None,
+            durable: true,
+        }))
+        .unwrap();
+    assert!(crate::testing::within(DEADLINE, || charged() == 0).await);
+
+    // A clear reads no body, so its ask keeps nothing past the wait.
+    let (release, held) = oneshot::channel();
+    script.then(Step::Hold(held));
+    let request = request("DELETE", PATH, proof, Some(b"anything"));
+    let (status, _, answer) = call(&router, request).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(charged(), 0, "a clear keeps no charge past its answer");
+    drop(release);
 }
 
 /// A body of a `DELETE` is read by the guard and dropped, and a body that never ends is 408 before

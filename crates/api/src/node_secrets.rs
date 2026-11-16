@@ -25,6 +25,7 @@ use serde::Serialize;
 use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Secret, SecretFault};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
+use crate::guard::Charge;
 use crate::problem::Problem;
 use crate::routes::{SecretHealthReason, SecretName, now_seconds};
 use crate::{ApiState, WRITE_TIMEOUT, auth};
@@ -108,6 +109,11 @@ pub struct ChangeAsk {
     pub reply: oneshot::Sender<ChangeAnswer>,
     /// Held until the change is answered and logged, and dropped then.
     pub permit: OwnedSemaphorePermit,
+    /// The charge of the body that the value of a write is read from, held with the value until
+    /// the change is answered and logged, and dropped with the permit. So a change that the task
+    /// still holds after the handler answered keeps the bytes of its body counted (task 26e of
+    /// `11-console-parity/02-allow-and-block-lists.md`). `None` for a clear, which reads no body.
+    pub keep: Option<Arc<Charge>>,
 }
 
 /// What a change does. The `Debug` of a [`Secret`] prints `<redacted>`.
@@ -347,6 +353,7 @@ pub(crate) async fn write_node_secret(
     headers: HeaderMap,
     client: crate::guard::Client,
     Path(name): Path<String>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     // Read after the credential is checked, so a stranger learns about their rights first.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
@@ -371,7 +378,9 @@ pub(crate) async fn write_node_secret(
     if let Err(bad) = secret.check(&value) {
         return bad_value(bad).into_response();
     }
-    change(&state, caller, secret, SecretChange::Write(value)).await
+    // The value is a copy of the body, so the ask keeps its charge (task 26e).
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    change(&state, caller, secret, SecretChange::Write(value), keep).await
 }
 
 /// Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a
@@ -405,7 +414,7 @@ pub(crate) async fn clear_node_secret(
     let Some(secret) = NodeSecret::from_name(&name) else {
         return no_such_secret().into_response();
     };
-    change(&state, caller, secret, SecretChange::Clear).await
+    change(&state, caller, secret, SecretChange::Clear, None).await
 }
 
 /// Who asks for a change: a credential of an admin, and the forgery token of a session. The guard
@@ -420,12 +429,14 @@ async fn changer(
     Ok(caller)
 }
 
-/// Send one change and answer with what it did.
+/// Send one change and answer with what it did. The ask carries `keep`, the charge of the body of
+/// a write, so the bytes stay counted while the task holds the value, also past the answer.
 async fn change(
     state: &ApiState,
     caller: auth::Caller,
     secret: NodeSecret,
     change: SecretChange,
+    keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     let Some(control) = state.node_secrets.clone() else {
         return nobody_answers().into_response();
@@ -440,6 +451,7 @@ async fn change(
         actor: caller.id,
         reply,
         permit,
+        keep,
     });
     match control.ask(ask, answer).await {
         Asked::Answered(answered) => answer_of(answered),
