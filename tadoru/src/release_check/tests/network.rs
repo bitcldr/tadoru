@@ -59,7 +59,7 @@ async fn a_page_arrives_through_each_kind_of_proxy() {
         let lookups = Lookups::new(&[]);
         let way = Way::new(through(kind, proxy.address(), user), password(SECRET));
         let found = feed_of(&authority, &fake, &lookups)
-            .check(&way, wall)
+            .check(&way, wall, Gate::Open)
             .await
             .unwrap();
         assert_eq!(versions(&found), ["1.2.0"]);
@@ -105,7 +105,7 @@ async fn a_direct_page_asks_the_fixture() {
     let fake = one_release(&authority).await;
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let found = feed_of(&authority, &fake, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap();
     assert_eq!(versions(&found), ["1.2.0"]);
@@ -121,7 +121,7 @@ async fn a_direct_check_that_cannot_connect_is_connect() {
     // A lookup that fails, and a name with no address: no socket.
     for lookups in [Lookups::new(&[]), Lookups::empty_for(NAME)] {
         let failure = feed_of(&authority, &fake, &lookups)
-            .check(&way, wall)
+            .check(&way, wall, Gate::Open)
             .await
             .unwrap_err();
         assert_eq!(failure.reason(), Reason::Connect, "{failure}");
@@ -137,7 +137,7 @@ async fn a_direct_check_that_cannot_connect_is_connect() {
     let refusing: IpAddr = "192.0.2.1".parse().unwrap();
     let lookups = Lookups::refusing(&[(NAME, refusing)], &[refusing]);
     let failure = feed_of(&authority, &fake, &lookups)
-        .check(&way, wall)
+        .check(&way, wall, Gate::Open)
         .await
         .unwrap_err();
     assert_eq!(failure.reason(), Reason::Connect, "{failure}");
@@ -157,7 +157,7 @@ async fn the_addresses_of_the_lookup_are_tried_in_their_order() {
     // The first answer refuses, and the second is loopback: a private answer is connected to.
     let lookups = Lookups::refusing(&[(NAME, refusing), (NAME, loopback())], &[refusing]);
     let found = feed_of(&authority, &fake, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap();
     assert_eq!(versions(&found), ["1.2.0"]);
@@ -188,7 +188,7 @@ async fn a_proxy_that_fails_is_proxy_and_nothing_goes_direct() {
         let lookups = Lookups::new(&[(NAME, loopback())]);
         let way = Way::new(through(kind, address, None), None);
         let failure = feed_of(&authority, &fake, &lookups)
-            .check(&way, wall)
+            .check(&way, wall, Gate::Open)
             .await
             .unwrap_err();
         assert_eq!(failure.reason(), Reason::Proxy, "{failure}");
@@ -225,7 +225,7 @@ async fn a_host_of_the_bypass_list_and_another_kind_go_direct() {
     for routes in [bypass, other_kinds] {
         let lookups = Lookups::new(&[(NAME, loopback())]);
         let found = feed_of(&authority, &fake, &lookups)
-            .check(&Way::new(routes, None), wall)
+            .check(&Way::new(routes, None), wall, Gate::Open)
             .await
             .unwrap();
         assert_eq!(versions(&found), ["1.2.0"]);
@@ -243,9 +243,9 @@ async fn a_change_of_the_route_reaches_the_next_check() {
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let feed = feed_of(&authority, &fake, &lookups);
     let way = Way::new(Routes::direct(), None);
-    feed.check(&way, wall).await.unwrap();
+    feed.check(&way, wall, Gate::Open).await.unwrap();
     way.set_routes(through(ProxyKind::Http, proxy.address(), None));
-    feed.check(&way, wall).await.unwrap();
+    feed.check(&way, wall, Gate::Open).await.unwrap();
     assert_eq!(
         lookups.asked(),
         [NAME],
@@ -253,7 +253,7 @@ async fn a_change_of_the_route_reaches_the_next_check() {
     );
     assert_eq!(lookups.opened(), [fake.address(), proxy.address()]);
     way.set_routes(Routes::direct());
-    feed.check(&way, wall).await.unwrap();
+    feed.check(&way, wall, Gate::Open).await.unwrap();
     assert_eq!(lookups.asked(), [NAME, NAME]);
     assert_eq!(proxy.sent().accepted, 1);
 }
@@ -281,7 +281,7 @@ async fn a_change_of_the_route_between_two_pages_reaches_page_2() {
     *change.lock().unwrap() = Some(through(ProxyKind::Socks5, proxy.address(), None));
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let found = feed_of(&authority, &fake, &lookups)
-        .check(&way, wall)
+        .check(&way, wall, Gate::Open)
         .await
         .unwrap();
     assert_eq!(versions(&found), ["1.2.0"]);
@@ -301,7 +301,7 @@ async fn a_user_with_no_password_sends_an_empty_basic_and_fails_socks5() {
     let lookups = Lookups::new(&[]);
     let way = Way::new(through(ProxyKind::Http, http.address(), Some(USER)), None);
     feed_of(&authority, &fake, &lookups)
-        .check(&way, wall)
+        .check(&way, wall, Gate::Open)
         .await
         .unwrap();
     assert!(
@@ -316,7 +316,7 @@ async fn a_user_with_no_password_sends_an_empty_basic_and_fails_socks5() {
         None,
     );
     let failure = feed_of(&authority, &fake, &lookups)
-        .check(&way, wall)
+        .check(&way, wall, Gate::Open)
         .await
         .unwrap_err();
     assert_eq!(failure.reason(), Reason::Proxy, "{failure}");
@@ -343,7 +343,7 @@ async fn an_unreadable_password_fails_both_kinds_before_any_socket() {
             Some(Credential::Unreadable),
         );
         let failure = feed_of(&authority, &fake, &lookups)
-            .check(&way, wall)
+            .check(&way, wall, Gate::Open)
             .await
             .unwrap_err();
         assert_eq!(failure.reason(), Reason::Proxy, "{failure}");
@@ -389,7 +389,9 @@ async fn two_pages(kind: ProxyKind, then: Option<Credential>) -> TwoPages {
     };
     way.set_routes(through(kind, proxy.address(), Some(USER)));
     let lookups = Lookups::new(&[(NAME, loopback())]);
-    let found = feed_of(&authority, &fake, &lookups).check(&way, wall).await;
+    let found = feed_of(&authority, &fake, &lookups)
+        .check(&way, wall, Gate::Open)
+        .await;
     TwoPages {
         found,
         proxy,
@@ -603,7 +605,7 @@ async fn a_body_is_held_to_4_mib() {
     .await;
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let failure = feed_of(&authority, &fake, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap_err();
     assert_eq!(failure.reason(), Reason::Body, "{failure}");
@@ -691,7 +693,7 @@ async fn the_pages_stop_short_and_never_pass_5() {
     let fake = FakeFeed::start(&authority, NAME, script).await;
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let found = feed_of(&authority, &fake, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap();
     assert_eq!(versions(&found), ["1.2.0"]);
@@ -701,7 +703,7 @@ async fn the_pages_stop_short_and_never_pass_5() {
     })
     .await;
     let found = feed_of(&authority, &full, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap();
     assert!(found.is_empty());
@@ -719,7 +721,7 @@ async fn the_request_tells_its_agent_and_nothing_more() {
         password(SECRET),
     );
     feed_of(&authority, &fake, &lookups)
-        .check(&way, wall)
+        .check(&way, wall, Gate::Open)
         .await
         .unwrap();
     let head = fake.asked()[0].head.clone();
@@ -776,7 +778,7 @@ async fn a_certificate_that_does_not_name_the_feed_is_tls() {
     .await;
     let lookups = Lookups::new(&[(NAME, loopback())]);
     let failure = feed_of(&authority, &other, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap_err();
     assert_eq!(failure.reason(), Reason::Tls, "{failure}");
@@ -789,7 +791,7 @@ async fn a_certificate_that_does_not_name_the_feed_is_tls() {
     let stranger = Authority::new();
     let fake = FakeFeed::start(&stranger, NAME, |_: &Asked| Reply::Bytes(json("[]"))).await;
     let failure = feed_of(&authority, &fake, &lookups)
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap_err();
     assert_eq!(failure.reason(), Reason::Tls, "{failure}");
@@ -809,7 +811,7 @@ async fn a_route_that_the_selector_refuses_is_proxy() {
         lookups.net(),
     );
     let failure = feed
-        .check(&Way::new(Routes::direct(), None), wall)
+        .check(&Way::new(Routes::direct(), None), wall, Gate::Open)
         .await
         .unwrap_err();
     assert_eq!(failure.reason(), Reason::Proxy, "{failure}");

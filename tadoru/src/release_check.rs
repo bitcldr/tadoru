@@ -4,27 +4,30 @@
 //! [`Feed::check`] asks up to five pages of the releases of `bitcldr/tadoru`, each on the route of
 //! the kind `updates` that it selects before the page, and gives the releases whose tag passed the
 //! grammar of `tadoru_core::release`, or one [`Failure`] with its [`Reason`]. It follows no
-//! redirect and sends no token. Nothing here keeps a state, spawns a task or writes a log line.
+//! redirect and sends no token.
 //!
-//! No task runs the check yet: task 6 of the feature adds the task that owns its schedule, and
-//! task 7 the settings that turn it on.
+//! [`ReleaseCheck`] owns the task that runs the check on its schedule, and the slot of `api` that
+//! holds the report with the epoch of the task. Nothing calls it yet: task 7 of the feature calls
+//! [`ReleaseCheck::apply`] from the commit of each revision, with the settings that turn it on.
 
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
         unused_imports,
-        reason = "task 6 of 09-update-check.md runs the check"
+        reason = "task 7 of 09-update-check.md calls ReleaseCheck::apply"
     )
 )]
 
 mod answer;
 mod body;
 mod feed;
+mod task;
 mod way;
 
 pub(crate) use answer::{Failure, Reason};
-pub(crate) use feed::{Feed, OWNER, REPOSITORY, link};
+pub(crate) use feed::{Feed, Gate, OWNER, REPOSITORY, link};
+pub(crate) use task::{Draws, Parts, ReleaseCheck, Source, Wall};
 pub(crate) use way::Way;
 
 #[cfg(test)]

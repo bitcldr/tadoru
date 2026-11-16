@@ -8,11 +8,15 @@
 //! which is longer than any bound of the check, so a check with no deadline fails a test with a
 //! wrong reason under a paused clock, and never hangs it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
+
+use tadoru_core::{Release, ReleaseFlags};
+use tokio::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -22,6 +26,7 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, RootCertStore};
 
 use crate::release_check::feed::Net;
+use crate::release_check::{Failure, Reason};
 
 /// The longest wait of a test for a fake, on the real clock.
 pub(crate) const BOUND: Duration = Duration::from_secs(10);
@@ -52,6 +57,19 @@ pub(crate) struct Lookups {
     stalled: tokio::sync::Notify,
     /// The count of sockets asked for, for a test that waits for one.
     count: tokio::sync::watch::Sender<usize>,
+    /// Where a lookup runs on the blocking pool and waits there for the test.
+    held: Option<Held>,
+}
+
+/// A lookup that runs on the blocking pool, as the one of the system does, and waits there until
+/// the test opens its gate. No cancel stops it there.
+struct Held {
+    started: Arc<tokio::sync::Notify>,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    /// The lookup ran to its end on the blocking pool.
+    finished: Arc<std::sync::atomic::AtomicBool>,
+    /// The check read the result of the lookup.
+    read: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Lookups {
@@ -65,6 +83,7 @@ impl Default for Lookups {
             opened: Mutex::default(),
             stalled: tokio::sync::Notify::new(),
             count: tokio::sync::watch::Sender::new(0),
+            held: None,
         }
     }
 }
@@ -99,6 +118,42 @@ impl Lookups {
             stalls: vec![String::from(host)],
             ..Self::default()
         })
+    }
+
+    /// A fixture where each lookup runs on the blocking pool and waits there for
+    /// [`Lookups::open_gate`].
+    pub(crate) fn held(table: &[(&str, IpAddr)]) -> Arc<Self> {
+        Arc::new(Self {
+            held: Some(Held {
+                started: Arc::new(tokio::sync::Notify::new()),
+                gate: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+                finished: Arc::default(),
+                read: std::sync::atomic::AtomicBool::new(false),
+            }),
+            ..Self::with(table)
+        })
+    }
+
+    /// Wait until a held lookup started on the blocking pool, within [`BOUND`].
+    pub(crate) async fn started(&self) {
+        let held = self.held.as_ref().expect("a held fixture");
+        tokio::time::timeout(BOUND, held.started.notified())
+            .await
+            .expect("the lookup did not start");
+    }
+
+    /// Let a held lookup end.
+    pub(crate) fn open_gate(&self) {
+        let held = self.held.as_ref().expect("a held fixture");
+        *held.gate.0.lock().unwrap() = true;
+        held.gate.1.notify_all();
+    }
+
+    /// Whether a held lookup ran to its end, and whether the check read its result.
+    pub(crate) fn ends(&self) -> (bool, bool) {
+        let held = self.held.as_ref().expect("a held fixture");
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        (held.finished.load(ordering), held.read.load(ordering))
     }
 
     /// A fixture where each host of `table` has its addresses, and each socket to an address of
@@ -136,10 +191,35 @@ impl Lookups {
     /// The addresses of `host`, or a failure where the table has none.
     pub(crate) async fn lookup(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         self.asked.lock().unwrap().push(String::from(host));
+        if let Some(held) = &self.held {
+            let found = self.addresses(host, port);
+            let (started, gate, finished) = (
+                Arc::clone(&held.started),
+                Arc::clone(&held.gate),
+                Arc::clone(&held.finished),
+            );
+            let job = tokio::task::spawn_blocking(move || {
+                started.notify_one();
+                let (open, wakeup) = &*gate;
+                let open = wakeup
+                    .wait_timeout_while(open.lock().unwrap(), BOUND, |open| !*open)
+                    .unwrap();
+                drop(open);
+                finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                found
+            });
+            let found = job.await.unwrap();
+            held.read.store(true, std::sync::atomic::Ordering::SeqCst);
+            return found;
+        }
         if self.stalls.iter().any(|stall| stall == host) {
             self.stalled.notify_one();
             std::future::pending::<()>().await;
         }
+        self.addresses(host, port)
+    }
+
+    fn addresses(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         self.table
             .get(host)
             .map(|found| found.iter().map(|at| SocketAddr::new(*at, port)).collect())
@@ -249,7 +329,7 @@ pub(crate) struct Asked {
     pub(crate) head: String,
 }
 
-type Script = dyn Fn(&Asked) -> Reply + Send + Sync;
+type Replies = dyn Fn(&Asked) -> Reply + Send + Sync;
 
 /// What the feed saw, which the test reads.
 #[derive(Default)]
@@ -271,6 +351,8 @@ pub(crate) struct FakeFeed {
     gate: Arc<Semaphore>,
     /// A permit for each connection that the peer closed while the feed waited.
     closed: Arc<Semaphore>,
+    /// A permit for each connection that the feed is done with.
+    ended: Arc<Semaphore>,
 }
 
 impl FakeFeed {
@@ -288,7 +370,7 @@ impl FakeFeed {
         Self::listen(None, Arc::new(|_: &Asked| Reply::Bytes(Vec::new()))).await
     }
 
-    async fn listen(config: Option<rustls::ServerConfig>, script: Arc<Script>) -> Self {
+    async fn listen(config: Option<rustls::ServerConfig>, script: Arc<Replies>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -305,13 +387,17 @@ impl FakeFeed {
             gate: Arc::clone(&gate),
             closed: Arc::clone(&closed),
         };
+        let ended = Arc::new(Semaphore::new(0));
+        let done = Arc::clone(&ended);
         let accepting = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 serving.seen.lock().unwrap().accepted += 1;
                 let serving = serving.clone();
                 let acceptor = acceptor.clone();
+                let done = Arc::clone(&done);
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(LIFE, serving.serve(acceptor, socket)).await;
+                    done.add_permits(1);
                 });
             }
         });
@@ -322,6 +408,7 @@ impl FakeFeed {
             arrived,
             gate,
             closed,
+            ended,
         }
     }
 
@@ -367,6 +454,11 @@ impl FakeFeed {
     pub(crate) async fn closed(&self) {
         take(&self.closed, "the close of the peer").await;
     }
+
+    /// Wait until the feed is done with a connection, whatever came on it.
+    pub(crate) async fn ended(&self) {
+        take(&self.ended, "the end of the connection").await;
+    }
 }
 
 impl Drop for FakeFeed {
@@ -377,7 +469,7 @@ impl Drop for FakeFeed {
 
 #[derive(Clone)]
 struct Serving {
-    script: Arc<Script>,
+    script: Arc<Replies>,
     seen: Arc<Mutex<Seen>>,
     arrived: Arc<Semaphore>,
     gate: Arc<Semaphore>,
@@ -502,6 +594,7 @@ pub(crate) struct Proxy {
     sent: Arc<Mutex<Sent>>,
     accepting: JoinHandle<()>,
     stalled: Arc<Semaphore>,
+    closed: Arc<Semaphore>,
 }
 
 #[derive(Clone)]
@@ -511,6 +604,8 @@ struct Tunnels {
     act: Act,
     sent: Arc<Mutex<Sent>>,
     stalled: Arc<Semaphore>,
+    /// A permit for each stalled connection that the peer closed.
+    closed: Arc<Semaphore>,
 }
 
 impl Proxy {
@@ -529,6 +624,7 @@ impl Proxy {
         let address = listener.local_addr().unwrap();
         let sent = Arc::new(Mutex::new(Sent::default()));
         let stalled = Arc::new(Semaphore::new(0));
+        let closed = Arc::new(Semaphore::new(0));
         let tunnels = Tunnels {
             kind,
             map: Arc::new(
@@ -539,6 +635,7 @@ impl Proxy {
             act,
             sent: Arc::clone(&sent),
             stalled: Arc::clone(&stalled),
+            closed: Arc::clone(&closed),
         };
         let accepting = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
@@ -554,6 +651,7 @@ impl Proxy {
             sent,
             accepting,
             stalled,
+            closed,
         }
     }
 
@@ -576,6 +674,11 @@ impl Proxy {
     pub(crate) async fn stalled(&self) {
         take(&self.stalled, "the stall of the proxy").await;
     }
+
+    /// Wait until the peer closed a stalled connection.
+    pub(crate) async fn closed(&self) {
+        take(&self.closed, "the close of the peer").await;
+    }
 }
 
 impl Drop for Proxy {
@@ -596,6 +699,7 @@ impl Tunnels {
         self.stalled.add_permits(1);
         let mut byte = [0u8; 1];
         while let Ok(1..) = socket.read(&mut byte).await {}
+        self.closed.add_permits(1);
     }
 
     async fn socks5(self, mut socket: TcpStream) -> io::Result<()> {
@@ -737,4 +841,162 @@ pub(crate) fn full_page() -> String {
     let tags: Vec<String> = (0..30).map(|at| format!("console-v{at}")).collect();
     let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
     releases(&tags)
+}
+
+/// One step of a [`Script`].
+pub(crate) enum Step {
+    /// The check reads these releases.
+    Found(Vec<Release>),
+    /// The check fails.
+    Fails(Failure),
+    /// The check panics.
+    Panics,
+}
+
+/// A good check of `tags`, each with neither flag.
+pub(crate) fn found(tags: &[&str]) -> Step {
+    flagged(&tags.iter().map(|tag| (*tag, false)).collect::<Vec<_>>())
+}
+
+/// A good check of each tag with its flag `prerelease`.
+pub(crate) fn flagged(tags: &[(&str, bool)]) -> Step {
+    Step::Found(
+        tags.iter()
+            .map(|(tag, prerelease)| {
+                let flags = ReleaseFlags {
+                    draft: false,
+                    prerelease: *prerelease,
+                };
+                Release::new(tag, flags).unwrap()
+            })
+            .collect(),
+    )
+}
+
+/// A check that fails with `reason`.
+pub(crate) fn fails(reason: Reason) -> Step {
+    Step::Fails(Failure::new(reason, "a failure of the script"))
+}
+
+/// The checks of a test, in order, with no IO. Past its last step, a check never ends.
+pub(crate) struct Script {
+    steps: Mutex<VecDeque<Step>>,
+    checks: AtomicUsize,
+}
+
+impl Script {
+    pub(crate) fn new(steps: Vec<Step>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            checks: AtomicUsize::new(0),
+        })
+    }
+
+    pub(crate) async fn check(&self) -> Result<Vec<Release>, Failure> {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        let step = self.steps.lock().unwrap().pop_front();
+        match step {
+            Some(Step::Found(releases)) => Ok(releases),
+            Some(Step::Fails(failure)) => Err(failure),
+            Some(Step::Panics) => panic!("the script panics, as a defect would"),
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The checks that started.
+    pub(crate) fn checks(&self) -> usize {
+        self.checks.load(Ordering::SeqCst)
+    }
+}
+
+/// Wait for `done` through `yield_now` alone, which arms no timer: a paused clock cannot move
+/// under it, and the bound of the loop ends a wait that never comes.
+pub(crate) async fn yielding(done: impl Fn() -> bool, what: &str) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{what} did not happen");
+}
+
+/// The deadlines that the task arms, each before it sleeps.
+#[derive(Default)]
+pub(crate) struct Probe {
+    armed: Mutex<Vec<Instant>>,
+}
+
+impl Probe {
+    pub(crate) fn armed(&self, at: Instant) {
+        self.armed.lock().unwrap().push(at);
+    }
+
+    /// Each deadline armed so far, in order.
+    pub(crate) fn deadlines(&self) -> Vec<Instant> {
+        self.armed.lock().unwrap().clone()
+    }
+
+    /// Wait until `count` deadlines were armed.
+    pub(crate) async fn wait(&self, count: usize) {
+        yielding(|| self.armed.lock().unwrap().len() >= count, "the deadline").await;
+    }
+}
+
+/// Where a [`Pause`] stops the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    /// In the feed, after TLS and before the hand-off of the request to hyper.
+    Request,
+    /// In the task, after the check and before the publish takes the lock.
+    Publish,
+}
+
+/// A synchronous pause of the task at its point, once. The thread of the runtime waits there, so
+/// an abort cannot cut the task: it runs on from the pause to its next `.await`. A thread of the
+/// test acts in the pause and then releases it. Each wait is bounded by [`BOUND`] of the real
+/// clock.
+pub(crate) struct Pause {
+    point: Point,
+    used: AtomicBool,
+    reached: (Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>),
+    release: (Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>),
+}
+
+impl Pause {
+    pub(crate) fn at(point: Point) -> Arc<Self> {
+        let (reached, seen) = mpsc::channel();
+        let (release, waits) = mpsc::channel();
+        Arc::new(Self {
+            point,
+            used: AtomicBool::new(false),
+            reached: (Mutex::new(reached), Mutex::new(seen)),
+            release: (Mutex::new(release), Mutex::new(waits)),
+        })
+    }
+
+    /// The task at `point`: the first time at the point of the pause, wait for the release.
+    pub(crate) fn here(&self, point: Point) {
+        if point != self.point || self.used.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = self.reached.0.lock().unwrap().send(());
+        let released = self.release.1.lock().unwrap().recv_timeout(BOUND);
+        assert!(released.is_ok(), "nobody released the pause");
+    }
+
+    /// Wait, on a thread of the test, until the task is in the pause.
+    pub(crate) fn reached(&self) {
+        self.reached
+            .1
+            .lock()
+            .unwrap()
+            .recv_timeout(BOUND)
+            .expect("the task did not reach the pause");
+    }
+
+    /// Let the task run on.
+    pub(crate) fn release(&self) {
+        let _ = self.release.0.lock().unwrap().send(());
+    }
 }

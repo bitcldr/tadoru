@@ -36,6 +36,9 @@ pub(crate) enum Reason {
     /// A 200 whose body is not JSON, is past 4 MiB, is not an array of at most 30 elements, or
     /// breaks or fails to read after the head.
     Body,
+    /// The epoch of the task moved before a step: the check was turned off or replaced. No report
+    /// shows it, because the task that meets it ends (`task.rs`).
+    Stopped,
 }
 
 impl Reason {
@@ -51,6 +54,7 @@ impl Reason {
             Self::Limit { .. } => "limit",
             Self::Status => "status",
             Self::Body => "body",
+            Self::Stopped => "stopped",
         }
     }
 }
