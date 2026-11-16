@@ -353,15 +353,15 @@ impl Sends {
     pub(crate) fn take_resend(
         &self,
         protocol: UpstreamProtocol,
-        target: SocketAddr,
+        target: &Destination,
     ) -> Result<SendPermit<'_>, UpstreamError> {
         self.take(protocol, BoundStep::Resend)
             .map_err(|ceiling| match ceiling {
                 Ceiling::Address => UpstreamError::ConnectionLost {
-                    address: tadoru_core::Destination::Address(target),
+                    address: target.clone(),
                 },
                 Ceiling::Resolution => UpstreamError::Bounded {
-                    address: tadoru_core::Destination::Address(target),
+                    address: target.clone(),
                     replied: false,
                     ceiling,
                 },
@@ -814,17 +814,14 @@ impl UpstreamClient {
         sending: Sending,
         request: &Request<'_>,
         protocol: UpstreamProtocol,
-        target: SocketAddr,
+        target: &Destination,
     ) -> Sending {
         let plain = sending.edns
             && !self.edns_required(request, protocol)
-            && self.edns_marks.as_ref().is_some_and(|marks| {
-                marks.refuses(
-                    &Destination::Address(target),
-                    protocol,
-                    std::time::Instant::now(),
-                )
-            });
+            && self
+                .edns_marks
+                .as_ref()
+                .is_some_and(|marks| marks.refuses(target, protocol, std::time::Instant::now()));
         match plain {
             true => Sending {
                 edns: false,
@@ -959,6 +956,14 @@ impl UpstreamClient {
     /// takes no new socket. A UDP upstream has none, and neither has a TCP address that opens a
     /// connection for each query: each of their queries binds a socket. A `tcp://` address needs
     /// no encrypted transport for its pool (review TF-P-002).
+    /// An open pooled connection for the first address of the `tcp://` upstream `upstream`, for a
+    /// test of a move to a connection that is open. The connection lives as long as the stream
+    /// that this answers.
+    #[cfg(test)]
+    pub(crate) async fn hold_open_tcp(&self, upstream: &Upstream) -> tokio::io::DuplexStream {
+        self.tcp.hold_open(&upstream.addresses()[0]).await
+    }
+
     pub(crate) fn is_connected(&self, upstream: &Upstream) -> bool {
         let Some(address) = upstream.addresses().first() else {
             return false;
@@ -1090,7 +1095,7 @@ impl UpstreamClient {
             && is_referral(reply, &request.question)
         {
             outcome.reply = Err(UpstreamError::Referral {
-                address: tadoru_core::Destination::Address(address.socket()),
+                address: address.peer().clone(),
             });
         }
 
@@ -1109,7 +1114,7 @@ impl UpstreamClient {
             && let Some(fault) = crate::AliasWalk::of(&reply.answers, &request.question).fault()
         {
             outcome.reply = Err(UpstreamError::Unwalkable {
-                address: tadoru_core::Destination::Address(address.socket()),
+                address: address.peer().clone(),
                 fault,
             });
         }
@@ -1202,7 +1207,7 @@ impl UpstreamClient {
         on_mismatch: OnMismatch,
         sends: &Sends,
     ) -> Exchange {
-        let target = address.socket();
+        let target = address.peer();
         // The sending of the exchange, before any mark. Each leg reads the mark of its own
         // transport from it in `attempt`, so a server that refused the OPT record over one
         // transport in the last five minutes is asked without one there at once, and only there
@@ -1216,9 +1221,10 @@ impl UpstreamClient {
         // An encrypted query carries the name in the case the caller wrote. The certificate
         // proved the peer, so the case adds nothing, and a mismatch would lead to plain TCP.
         let randomise = !protocol.is_encrypted()
-            && self.case.as_ref().is_some_and(|marks| {
-                marks.randomises(&Destination::Address(target), std::time::Instant::now())
-            });
+            && self
+                .case
+                .as_ref()
+                .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
         let Attempted {
             exchange: spent,
             carried,
@@ -1339,11 +1345,7 @@ impl UpstreamClient {
             // a mark needs. A plain query that failed too says the server dislikes the question.
             if let (Some(marks), Ok(reply)) = (&self.edns_marks, &retry.reply)
                 && !crate::is_failure_code(reply.rcode())
-                && marks.mark(
-                    &Destination::Address(target),
-                    refused_over,
-                    std::time::Instant::now(),
-                )
+                && marks.mark(target, refused_over, std::time::Instant::now())
             {
                 counter!(EDNS_MARKS, "protocol" => refused_over.label()).increment(1);
                 tracing::info!(
@@ -1406,7 +1408,13 @@ impl UpstreamClient {
     }
 
     /// Count a reply in another case, and mark its server where the reply came over a stream.
-    fn noticed(&self, marks: &CaseMarks, request: &Request<'_>, target: SocketAddr, stream: bool) {
+    fn noticed(
+        &self,
+        marks: &CaseMarks,
+        request: &Request<'_>,
+        target: &Destination,
+        stream: bool,
+    ) {
         counter!(CASE_MISMATCHES).increment(1);
         tracing::warn!(
             target: crate::RESOLUTION_TARGET,
@@ -1419,7 +1427,7 @@ impl UpstreamClient {
              middlebox that rewrites it"
         );
         if stream {
-            marks.mark(&Destination::Address(target), std::time::Instant::now());
+            marks.mark(target, std::time::Instant::now());
         }
     }
 
@@ -1441,14 +1449,13 @@ impl UpstreamClient {
         proven: bool,
         sends: &Sends,
     ) -> Exchange {
-        let target = address.socket();
+        let target = address.peer();
         // A server marked already is asked in the caller's case at once.
-        let mut proven =
-            proven || !marks.randomises(&Destination::Address(target), std::time::Instant::now());
+        let mut proven = proven || !marks.randomises(target, std::time::Instant::now());
         let mut spent = Exchange::new(
             0,
             Err(UpstreamError::CaseMismatch {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 stream: proven,
             }),
         );
@@ -1478,7 +1485,7 @@ impl UpstreamClient {
                     proven = true;
                 }
                 Ok(_) => {}
-                Err(_) => marks.strike(&Destination::Address(target), std::time::Instant::now()),
+                Err(_) => marks.strike(target, std::time::Instant::now()),
             }
             spent.reply = stream_try.reply;
         }
@@ -1525,13 +1532,20 @@ impl UpstreamClient {
         step: BoundStep,
     ) -> Attempted {
         let bounded = |replied, ceiling| UpstreamError::Bounded {
-            address: tadoru_core::Destination::Address(address.socket()),
+            address: address.peer().clone(),
             replied,
             ceiling,
         };
         let carrying = |exchange, leg: Sending| Attempted {
             exchange,
             carried: leg.edns,
+        };
+        // A peer that is a name fails here, before the allowance, the budget, a socket or a pool
+        // slot is taken, so it charges nothing and the next upstream is asked. No transport of
+        // this client reaches a name: only a SOCKS5 proxy does (`08-outbound-proxy.md`).
+        let at = match direct(address) {
+            Ok(at) => at,
+            Err(error) => return Attempted::unsent(error),
         };
         match protocol {
             UpstreamProtocol::Udp => {
@@ -1543,12 +1557,10 @@ impl UpstreamClient {
                 // of it that offered more was lost (RFC 6891 section 6.2.5), and 1232 at most to a
                 // server that lost one in the last minute (task 9f). The stream after a truncated
                 // reply keeps the size of the client, because a stream is not fragmented.
-                let target = address.socket();
+                let target = address.peer();
                 let marked = self.marked(sending, request, protocol, target);
                 let size = match &self.payload_marks {
-                    Some(marks)
-                        if marked.edns && marks.smaller(target, std::time::Instant::now()) =>
-                    {
+                    Some(marks) if marked.edns && marks.smaller(at, std::time::Instant::now()) => {
                         marked.payload_size.min(Offer::FALLBACK)
                     }
                     Some(_) | None => marked.payload_size,
@@ -1565,9 +1577,9 @@ impl UpstreamClient {
                 // fragments, so its server loses its mark: what arrived counts, not what its OPT
                 // record says (decision 436).
                 let reply = reply.map(|(answer, length)| {
-                    if PayloadMarks::proves_fragments(target, length)
+                    if PayloadMarks::proves_fragments(at, length)
                         && let Some(marks) = &self.payload_marks
-                        && marks.forget(target)
+                        && marks.forget(at)
                     {
                         tracing::debug!(
                             server = %target,
@@ -1607,7 +1619,7 @@ impl UpstreamClient {
                         if lost
                             && sends.uncut
                             && let Some(marks) = &self.payload_marks
-                            && marks.mark(target, std::time::Instant::now(), self.payload_size)
+                            && marks.mark(at, std::time::Instant::now(), self.payload_size)
                         {
                             counter!(PAYLOAD_MARKS).increment(1);
                             tracing::debug!(
@@ -1645,7 +1657,7 @@ impl UpstreamClient {
                         // The stream reads the mark of the stream from the sending of the
                         // exchange, not what the mark of the datagram made of it.
                         let stream =
-                            self.marked(sending, request, UpstreamProtocol::Tcp, address.socket());
+                            self.marked(sending, request, UpstreamProtocol::Tcp, address.peer());
                         let reply = self
                             .query_tcp(request, address, deadline, stream, randomise, &mut permit)
                             .await;
@@ -1659,7 +1671,7 @@ impl UpstreamClient {
             // upstream comes here too, and so does its retry without the OPT record.
             UpstreamProtocol::Tcp if address.reused() => {
                 let before = sends.count();
-                let stream = self.marked(sending, request, protocol, address.socket());
+                let stream = self.marked(sending, request, protocol, address.peer());
                 let reply = self
                     .query_tcp_pooled(request, address, deadline, stream, randomise, sends, step)
                     .await;
@@ -1671,7 +1683,7 @@ impl UpstreamClient {
                     Ok(permit) => permit,
                     Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
                 };
-                let stream = self.marked(sending, request, protocol, address.socket());
+                let stream = self.marked(sending, request, protocol, address.peer());
                 let reply = self
                     .query_tcp(request, address, deadline, stream, randomise, &mut permit)
                     .await;
@@ -1767,26 +1779,27 @@ impl UpstreamClient {
         randomise: bool,
         permit: &mut SendPermit<'_>,
     ) -> Result<(Message<'static>, usize), UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
+        let at = direct(address)?;
         #[cfg(test)]
         if self
             .refusals
             .as_ref()
-            .is_some_and(|refusals| refusals.refuses_datagram(target))
+            .is_some_and(|refusals| refusals.refuses_datagram(at))
         {
             return Err(UpstreamError::NoSocketsLeft {
                 limit: self.sockets.limit(),
             });
         }
         let _place = self.sockets.acquire()?;
-        let socket = bind_ephemeral(target, self.local()).await?;
+        let socket = bind_ephemeral(at, self.local()).await?;
 
         // Connecting a datagram socket makes the kernel drop anything that did
         // not come from this peer, before it reaches the matching below. That
         // is the reply source address check from RFC 5452 section 9.1, done by
         // the operating system.
         socket
-            .connect(target)
+            .connect(at)
             .await
             .map_err(|source| socket_error(target, source))?;
 
@@ -1797,7 +1810,7 @@ impl UpstreamClient {
         query
             .write(&mut wire)
             .map_err(|source| UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source,
             })?;
         // The bytes leave here, so the query stays counted from now on, whatever the send does.
@@ -1817,7 +1830,7 @@ impl UpstreamClient {
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         loop {
             tokio::select! {
-                () = &mut sleep => return Err(UpstreamError::TimedOut { address: tadoru_core::Destination::Address(target) }),
+                () = &mut sleep => return Err(UpstreamError::TimedOut { address: target.clone() }),
                 read = socket.recv(&mut buffer) => {
                     let len = read.map_err(|source| socket_error(target, source))?;
                     match read_reply(&mut buffer[..len], id, &request.question, &outbound, randomise) {
@@ -1825,7 +1838,7 @@ impl UpstreamClient {
                         // Every attribute but the case, which ends this attempt rather than the
                         // wait for another datagram: the server is what has to change.
                         Read::CaseMismatch => {
-                            return Err(UpstreamError::CaseMismatch { address: tadoru_core::Destination::Address(target), stream: false });
+                            return Err(UpstreamError::CaseMismatch { address: target.clone(), stream: false });
                         }
                         // Not a message, or not a reply to ours. Keep waiting for one.
                         Read::NotOurs | Read::Unparsable(_) => {
@@ -1855,7 +1868,8 @@ impl UpstreamClient {
         randomise: bool,
         permit: &mut SendPermit<'_>,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
+        let at = direct(address)?;
         #[cfg(test)]
         if self
             .refusals
@@ -1874,11 +1888,11 @@ impl UpstreamClient {
         query
             .write(&mut body)
             .map_err(|source| UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source,
             })?;
         let length = u16::try_from(body.len()).map_err(|_| UpstreamError::Unparsable {
-            address: tadoru_core::Destination::Address(target),
+            address: target.clone(),
             source: dns_proto::ProtoError::MessageTooLong { len: body.len() },
         })?;
 
@@ -1893,7 +1907,7 @@ impl UpstreamClient {
                     permit.forget();
                 }
             }
-            let mut stream = connect(target, self.local()).await?;
+            let mut stream = connect(at, self.local()).await?;
 
             // The prefix and the body in one write, so they land in one
             // segment (RFC 7766 section 8 recommends this).
@@ -1914,7 +1928,7 @@ impl UpstreamClient {
         let bytes = match tokio::time::timeout_at(deadline, exchange).await {
             Err(_) => {
                 return Err(UpstreamError::TimedOut {
-                    address: tadoru_core::Destination::Address(target),
+                    address: target.clone(),
                 });
             }
             Ok(Err(source)) => return Err(socket_error(target, source)),
@@ -1939,14 +1953,14 @@ impl UpstreamClient {
         sends: &Sends,
         step: BoundStep,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let mut body = Vec::new();
         with_name(request, &outbound)
             .to_query(0, sending)
             .write(&mut body)
             .map_err(|source| UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source,
             })?;
         let answer = self
@@ -1984,7 +1998,7 @@ impl UpstreamClient {
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = dot
@@ -2016,7 +2030,7 @@ impl UpstreamClient {
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doh
@@ -2044,7 +2058,7 @@ impl UpstreamClient {
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = http3
@@ -2071,7 +2085,7 @@ impl UpstreamClient {
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doq
@@ -2094,26 +2108,26 @@ fn stream_reply(
     request: &Request<'_>,
     outbound: &Name<'_>,
     randomise: bool,
-    target: SocketAddr,
+    target: &Destination,
 ) -> Result<Message<'static>, UpstreamError> {
     let len = bytes.len();
     let reply = match read_reply(&mut bytes, id, &request.question, outbound, randomise) {
         Read::Reply(reply) => reply,
         Read::CaseMismatch => {
             return Err(UpstreamError::CaseMismatch {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 stream: true,
             });
         }
         Read::Unparsable(source) => {
             return Err(UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source,
             });
         }
         Read::NotOurs => {
             return Err(UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source: dns_proto::ProtoError::TrailingBytes { offset: 0, len },
             });
         }
@@ -2127,7 +2141,7 @@ fn stream_reply(
     // handing a client part of an answer with no sign that part is missing.
     if reply.flags.truncated() {
         return Err(UpstreamError::TruncatedOverStream {
-            address: tadoru_core::Destination::Address(target),
+            address: target.clone(),
         });
     }
 
@@ -2153,14 +2167,15 @@ pub(crate) async fn bind_ephemeral(
     target: SocketAddr,
     local: Local<'_>,
 ) -> Result<UdpSocket, UpstreamError> {
+    let peer = Destination::Address(target);
     let source = pick_source(target, local.sources);
     let Some(ports) = local.ports else {
         return match UdpSocket::bind(SocketAddr::new(source, 0)).await {
             Ok(socket) => Ok(socket),
             Err(error) if fallen_back(source, &error) => UdpSocket::bind(unspecified(target, 0))
                 .await
-                .map_err(|source| socket_error(target, source)),
-            Err(error) => Err(socket_error(target, error)),
+                .map_err(|source| socket_error(&peer, source)),
+            Err(error) => Err(socket_error(&peer, error)),
         };
     };
     // A port already in use answers with an error, and then another is picked, up to eight times.
@@ -2180,10 +2195,10 @@ pub(crate) async fn bind_ephemeral(
                 tries += 1;
             }
             Err(error) if fallen_back(source, &error) => source = unspecified(target, 0).ip(),
-            Err(error) => return Err(socket_error(target, error)),
+            Err(error) => return Err(socket_error(&peer, error)),
         }
     }
-    Err(socket_error(target, last))
+    Err(socket_error(&peer, last))
 }
 
 /// A datagram socket for `target` by the source rule of a NOTIFY, a sibling of [`bind_ephemeral`]
@@ -2199,20 +2214,21 @@ pub(crate) async fn bind_exact(
     target: SocketAddr,
     local: Local<'_>,
 ) -> Result<UdpSocket, UpstreamError> {
+    let peer = Destination::Address(target);
     let source = match local.sources {
         [] => unspecified(target, 0).ip(),
         sources => sources
             .iter()
             .copied()
             .find(|source| source.is_ipv4() == target.is_ipv4())
-            .ok_or(UpstreamError::NoSource {
-                address: tadoru_core::Destination::Address(target),
+            .ok_or_else(|| UpstreamError::NoSource {
+                address: peer.clone(),
             })?,
     };
     let Some(ports) = local.ports else {
         return UdpSocket::bind(SocketAddr::new(source, 0))
             .await
-            .map_err(|error| socket_error(target, error));
+            .map_err(|error| socket_error(&peer, error));
     };
     // A port already in use is picked again, up to eight times, as in `bind_ephemeral`.
     let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
@@ -2223,10 +2239,10 @@ pub(crate) async fn bind_exact(
         match UdpSocket::bind(SocketAddr::new(source, port)).await {
             Ok(socket) => return Ok(socket),
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = error,
-            Err(error) => return Err(socket_error(target, error)),
+            Err(error) => return Err(socket_error(&peer, error)),
         }
     }
-    Err(socket_error(target, last))
+    Err(socket_error(&peer, last))
 }
 
 /// A stream to `target`, bound the way [`bind_ephemeral`] binds a datagram socket.
@@ -2345,12 +2361,12 @@ fn with_name<'r>(request: &Request<'_>, name: &Name<'r>) -> Request<'r> {
 /// section 4.1). A query on DoT, DoH or DoQ always carries an OPT record, because an encrypted
 /// exchange never falls back without one, so the padding option always has a record to go in
 /// (`08-encrypted-transports/05-padding.md`).
-fn padded_query(query: &Message<'_>, target: SocketAddr) -> Result<Vec<u8>, UpstreamError> {
+fn padded_query(query: &Message<'_>, target: &Destination) -> Result<Vec<u8>, UpstreamError> {
     let mut body = Vec::new();
     query
         .write_within_padded(&mut body, MAX_MESSAGE_LEN, Padding::query())
         .map_err(|source| UpstreamError::Unparsable {
-            address: tadoru_core::Destination::Address(target),
+            address: target.clone(),
             source,
         })?;
     Ok(body)
@@ -2412,11 +2428,11 @@ fn is_referral(reply: &Message<'_>, question: &Question<'_>) -> bool {
 fn refused_by(
     outcome: Result<Message<'static>, UpstreamError>,
     sending: Sending,
-    target: SocketAddr,
+    target: &Destination,
 ) -> Result<Message<'static>, UpstreamError> {
     match sending.edns && sending.dnssec && refuses_edns(&outcome) {
         true => Err(UpstreamError::EdnsRefused {
-            address: tadoru_core::Destination::Address(target),
+            address: target.clone(),
         }),
         false => outcome,
     }
@@ -2451,10 +2467,23 @@ fn is_reply(reply: &Result<Message<'static>, UpstreamError>) -> bool {
     )
 }
 
-pub(crate) fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
+pub(crate) fn socket_error(address: &Destination, source: std::io::Error) -> UpstreamError {
     UpstreamError::Socket {
-        address: tadoru_core::Destination::Address(address),
+        address: address.clone(),
         source,
+    }
+}
+
+/// The socket address to connect to directly, or [`UpstreamError::Unrouted`] for a peer that is
+/// a name, which only a SOCKS5 proxy reaches. The one place that reads a socket out of a peer for a
+/// connect, so no transport opens a socket to a name or looks one up
+/// (`11-console-parity/08-outbound-proxy.md`).
+pub(crate) fn direct(address: &UpstreamAddress) -> Result<SocketAddr, UpstreamError> {
+    match address.peer() {
+        Destination::Address(socket) => Ok(*socket),
+        Destination::Name { .. } => Err(UpstreamError::Unrouted {
+            address: address.peer().clone(),
+        }),
     }
 }
 
@@ -5073,6 +5102,158 @@ mod tests {
                 }
             }
             assert!(changed > 20, "{changed}");
+        }
+    }
+
+    /// A peer that is a name fails each protocol with `Unrouted` naming it, before anything is
+    /// taken: no query of the allowance, none of the budget of the resolution, no socket and no
+    /// pool slot. The socket budget holds no place at all, so a socket or a pool connect taken
+    /// before the check would fail with `no_sockets_left` instead. The budget of the resolution has
+    /// one query left, which a loopback upstream asked after it still takes. Breaks: take the
+    /// allowance before `direct` in `attempt` (the count is 1, the budget spent 1); check after the
+    /// socket budget (the label is `no_sockets_left`).
+    #[tokio::test]
+    async fn a_named_peer_fails_closed_before_anything_is_taken() {
+        let peer = crate::dot::tests::peer(crate::dot::tests::NAME).await;
+        let client = UpstreamClient::new()
+            .with_max_sockets(0)
+            .with_timeout(Duration::from_millis(300))
+            .with_encrypted(Encrypted::new(
+                &TlsClients::new(peer.roots.clone()).unwrap(),
+            ));
+        let budget = Budget::new(1);
+        let request = Request::new(question());
+        for (protocol, per_query) in [
+            (UpstreamProtocol::Udp, false),
+            (UpstreamProtocol::Tcp, false),
+            (UpstreamProtocol::Tcp, true),
+            (UpstreamProtocol::Tls, false),
+            (UpstreamProtocol::Https, false),
+            (UpstreamProtocol::Quic, false),
+            (UpstreamProtocol::Http3, false),
+        ] {
+            let mut upstream = Upstream::named(protocol, "dns.invalid", 853);
+            if per_query {
+                upstream = upstream.per_query();
+            }
+            let sends = Sends::within(Allowance::FULL).spending(&budget);
+            let exchange = client
+                .resolve_within(
+                    &request,
+                    &upstream,
+                    Instant::now() + client.timeout(),
+                    &sends,
+                )
+                .await;
+            let case = format!("{protocol:?}, per query {per_query}");
+            match &exchange.reply {
+                Err(UpstreamError::Unrouted { address }) => {
+                    assert_eq!(address.to_string(), "dns.invalid:853", "{case}");
+                }
+                other => panic!("{case}: {other:?}"),
+            }
+            assert_eq!(exchange.queries, 0, "{case}");
+            assert_eq!(exchange.used.total(), 0, "{case}");
+            assert_eq!(sends.count(), 0, "{case}");
+            assert_eq!(budget.spent(), 0, "{case}");
+        }
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| Some(good_answer(&query)));
+        let open = UpstreamClient::new().with_timeout(Duration::from_secs(2));
+        let sends = Sends::within(Allowance::FULL).spending(&budget);
+        let exchange = open
+            .resolve_within(
+                &request,
+                &Upstream::udp([upstream.address]),
+                Instant::now() + open.timeout(),
+                &sends,
+            )
+            .await;
+        assert!(exchange.reply.is_ok(), "{:?}", exchange.reply);
+        assert_eq!(budget.spent(), 1);
+    }
+
+    /// The checks of a reply and of a send name a peer that is a name as it is, so a named peer
+    /// that reaches a transport in a later task fails with its own name and not an address made
+    /// up for it: an unparsable reply, one that is not ours, a case mismatch and a truncation over
+    /// a stream, a refusal of EDNS, both bounds of a resend, and a query too long to pad. Break:
+    /// build the error of any of them from a socket address, and it no longer names
+    /// `dns.invalid:853`.
+    #[test]
+    fn the_checks_of_a_reply_name_a_named_peer() {
+        let peer = crate::upstream::named("dns.invalid", 853);
+        let request = Request::new(question());
+        let outbound = request.question.name.clone();
+        let plain = Sending {
+            payload_size: 1232,
+            edns: false,
+            dnssec: false,
+            recursion: Recursion::Desired,
+        };
+        let query = with_name(&request, &outbound).to_query(7, plain);
+        let mut wire = Vec::new();
+        answer_with(&query, REAL).write(&mut wire).unwrap();
+        let mut truncated = answer_with(&query, REAL);
+        truncated.flags = truncated.flags.with_truncated(true);
+        let mut cut = Vec::new();
+        truncated.write(&mut cut).unwrap();
+        let mut other = wire.clone();
+        other[0] ^= 0xff;
+        let names = |error: UpstreamError| {
+            let shown = error.to_string();
+            assert!(shown.contains("dns.invalid:853"), "{shown}");
+            error.label()
+        };
+        let read = |bytes: Vec<u8>| stream_reply(bytes, 7, &request, &outbound, false, &peer);
+        assert_eq!(names(read(vec![0; 3]).unwrap_err()), "unparsable");
+        assert_eq!(names(read(other).unwrap_err()), "unparsable");
+        assert_eq!(names(read(cut).unwrap_err()), "truncated_over_stream");
+        let mut upper = Vec::new();
+        let shouted = Name::from_text("EXAMPLE.com.").unwrap();
+        answer_with(&with_name(&request, &shouted).to_query(7, plain), REAL)
+            .write(&mut upper)
+            .unwrap();
+        let mismatch = stream_reply(upper, 7, &request, &outbound, true, &peer);
+        assert_eq!(names(mismatch.unwrap_err()), "case_mismatch");
+        let mut formerr = Message::response_to(&query, 1232).into_owned();
+        formerr.set_rcode(Rcode::FORMERR);
+        let validating = Sending {
+            edns: true,
+            dnssec: true,
+            ..plain
+        };
+        let refused = refused_by(Ok(formerr), validating, &peer);
+        assert_eq!(names(refused.unwrap_err()), "edns_refused");
+        let spent = Allowance::FULL.after(
+            Used::one(UpstreamProtocol::Tls)
+                .and(Used::one(UpstreamProtocol::Tls))
+                .and(Used::one(UpstreamProtocol::Tls)),
+        );
+        let address = Sends::within(spent);
+        let lost = address.take_resend(UpstreamProtocol::Tls, &peer);
+        assert_eq!(names(lost.err().unwrap()), "connection_lost");
+        let none = Budget::new(0);
+        let resolution = Sends::within(Allowance::FULL).spending(&none);
+        let bounded = resolution.take_resend(UpstreamProtocol::Tls, &peer);
+        assert_eq!(names(bounded.err().unwrap()), "bounded");
+        // A query whose questions alone pass the 65,535 octets of a message cannot be padded.
+        let mut huge = query.clone();
+        huge.questions = (0..1200)
+            .map(|n| Question {
+                name: Name::from_text(&format!("{n:0>63}.example.com.")).unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            })
+            .collect();
+        match padded_query(&huge, &peer) {
+            Err(error @ UpstreamError::Unparsable { .. }) => {
+                let UpstreamError::Unparsable { address, .. } = &error else {
+                    unreachable!("matched above");
+                };
+                assert_eq!(*address, peer);
+                assert_eq!(names(error), "unparsable");
+            }
+            other => panic!("{:?}", other.map(|body| body.len())),
         }
     }
 }

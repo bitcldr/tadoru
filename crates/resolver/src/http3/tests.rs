@@ -719,7 +719,7 @@ async fn a_goaway_that_the_watch_has_not_seen_closes_the_request() {
         .ask(
             "https://h3.example.test/dns-query",
             Bytes::from_static(b"late"),
-            address.socket(),
+            address.peer(),
             &mut permit,
         )
         .await;
@@ -763,7 +763,7 @@ async fn a_close_that_the_watch_has_not_seen_closes_the_request() {
         let mut asking = std::pin::pin!(pooled.ask(
             "https://h3.example.test/dns-query",
             Bytes::from_static(b"waiting"),
-            address.socket(),
+            address.peer(),
             &mut permit,
         ));
         assert!(
@@ -813,7 +813,7 @@ async fn a_goaway_that_only_h3_saw_wins_over_new_credit() {
         let mut asking = std::pin::pin!(pooled.ask(
             "https://h3.example.test/dns-query",
             Bytes::from_static(b"waiting"),
-            address.socket(),
+            address.peer(),
             &mut permit,
         ));
         assert!(

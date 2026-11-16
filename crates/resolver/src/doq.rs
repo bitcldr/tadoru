@@ -121,14 +121,16 @@ impl Doq {
         budget: &SocketBudget,
         sends: &Sends,
     ) -> Result<Vec<u8>, UpstreamError> {
-        let target = address.socket();
+        let target = address.peer();
         let Some(name) = address.server_name() else {
             // `Upstream::quic` takes a name, so no QUIC address lacks one.
             return Err(UpstreamError::no_transport(UpstreamProtocol::Quic));
         };
+        // QUIC never goes through a proxy, so a name fails here, before anything is taken.
+        let at = crate::client::direct(address)?;
         let Ok(length) = u16::try_from(query.len()) else {
             return Err(UpstreamError::Unparsable {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         };
@@ -143,7 +145,7 @@ impl Doq {
         let mut first = sends
             .take(UpstreamProtocol::Quic, BoundStep::Initial)
             .map_err(|ceiling| UpstreamError::Bounded {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
                 replied: false,
                 ceiling,
             })?;
@@ -160,7 +162,7 @@ impl Doq {
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
                     .get(&key, deadline, || {
-                        self.clone().open(target, name.clone(), budget.clone())
+                        self.clone().open(at, name.clone(), budget.clone())
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
@@ -174,7 +176,7 @@ impl Doq {
                     Err(Refusal::Broken(reason)) => {
                         self.pool.lost(&key, pooled.generation);
                         return Err(UpstreamError::Protocol {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                             protocol: "DNS over QUIC",
                             reason,
                         });
@@ -186,7 +188,7 @@ impl Doq {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                     Err(Refusal::Lost { served }) => {
@@ -202,7 +204,7 @@ impl Doq {
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost {
-                            address: tadoru_core::Destination::Address(target),
+                            address: target.clone(),
                         });
                     }
                 }
@@ -211,7 +213,7 @@ impl Doq {
         let asked = tokio::time::timeout_at(deadline, asking)
             .await
             .unwrap_or(Err(UpstreamError::TimedOut {
-                address: tadoru_core::Destination::Address(target),
+                address: target.clone(),
             }));
         first.done();
         if let Some(again) = again {
@@ -771,7 +773,7 @@ pub(crate) mod tests {
         let old = endpoint_address(&doq);
         let key = Key {
             protocol: UpstreamProtocol::Quic,
-            socket: address.socket(),
+            peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: None,
         };
@@ -1021,7 +1023,7 @@ pub(crate) mod tests {
         assert_eq!(answer.unwrap(), query(0));
         let key = Key {
             protocol: UpstreamProtocol::Quic,
-            socket: address.socket(),
+            peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: None,
         };

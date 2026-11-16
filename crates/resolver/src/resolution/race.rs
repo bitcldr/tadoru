@@ -396,7 +396,7 @@ impl<'a> Race<'a> {
         let next = self.schedule.peek();
         let clash = self.out.iter().any(|out| {
             let busy = out.attempt.busy();
-            busy.upstream == next.upstream || busy.target == next.target
+            busy.clashes(next.upstream, Some(&next.target))
         });
         let beside = !self.out.is_empty() || pair.started;
         let rests = beside
@@ -413,13 +413,13 @@ impl<'a> Race<'a> {
         let busy = attempt.busy();
         #[cfg(test)]
         self.log.push((
-            busy,
+            busy.clone(),
             self.out.iter().map(|out| out.attempt.busy()).collect(),
         ));
         debug_assert!(
             self.out.iter().all(|out| {
                 let out = out.attempt.busy();
-                out.upstream != busy.upstream && out.target != busy.target
+                !out.clashes(busy.upstream, Some(&busy.target))
             }),
             "a pair asks one upstream or one address twice"
         );
@@ -1685,7 +1685,9 @@ mod tests {
                 let (udp, tcp) = server.counts();
                 let heard = (udp - before.0, tcp - before.1);
                 assert_eq!(heard, sent, "{case}: what {} heard", server.address);
-                let left = race.schedule.allowance_of(server.address);
+                let left = race
+                    .schedule
+                    .allowance_of(&tadoru_core::Destination::Address(server.address));
                 let charged = (
                     usize::from(3 - left.left(crate::UpstreamProtocol::Udp)),
                     usize::from(3 - left.left(crate::UpstreamProtocol::Tcp)),
@@ -1938,7 +1940,9 @@ mod tests {
             assert_eq!(every_candidate(&mut race).await, Vec::<u8>::new());
             for server in [&a, &b] {
                 assert_eq!(server.counts(), (2, 0));
-                let left = race.schedule.allowance_of(server.address);
+                let left = race
+                    .schedule
+                    .allowance_of(&tadoru_core::Destination::Address(server.address));
                 assert_eq!(
                     left.left(crate::UpstreamProtocol::Udp),
                     1,
@@ -2043,7 +2047,8 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                race.schedule.mark_unwalkable(b.address);
+                race.schedule
+                    .mark_unwalkable(tadoru_core::Destination::Address(b.address));
                 let mut all = Vec::new();
                 loop {
                     let next = match dropping {
@@ -2097,7 +2102,8 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            race.schedule.mark_unwalkable(c.address);
+            race.schedule
+                .mark_unwalkable(tadoru_core::Destination::Address(c.address));
             let started = Instant::now();
             assert_eq!(every_candidate(&mut race).await, [4]);
             assert!(

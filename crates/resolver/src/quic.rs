@@ -25,6 +25,7 @@ use quinn::{
     TokioRuntime, UdpPoller, VarInt,
 };
 use rustls::pki_types::ServerName;
+use tadoru_core::Destination;
 
 use crate::UpstreamError;
 use crate::budget::{Permit, SocketBudget};
@@ -180,18 +181,19 @@ async fn bind(
 ) -> Result<Endpoint, UpstreamError> {
     // The socket of the endpoint holds this place in the budget.
     let permit = budget.acquire()?;
+    let peer = Destination::Address(target);
     let socket = bind_ephemeral(target, rules.local())
         .await?
         .into_std()
-        .map_err(|error| socket_error(target, error))?;
-    let socket = BudgetSocket::new(socket, permit).map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&peer, error))?;
+    let socket = BudgetSocket::new(socket, permit).map_err(|error| socket_error(&peer, error))?;
     Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),
         None,
         Arc::new(socket),
         Arc::new(TokioRuntime),
     )
-    .map_err(|error| socket_error(target, error))
+    .map_err(|error| socket_error(&peer, error))
 }
 
 impl Endpoints {
@@ -208,16 +210,14 @@ impl Endpoints {
         pool: &Pool<C>,
     ) -> Result<(Connection, SocketAddr), UpstreamError> {
         let endpoint = self.endpoint(target, budget, pool).await?;
+        let peer = Destination::Address(target);
         let local = endpoint
             .local_addr()
-            .map_err(|error| socket_error(target, error))?;
+            .map_err(|error| socket_error(&peer, error))?;
         let connecting = endpoint
             .connect_with(client.clone(), target, &name.to_str())
             .map_err(|error| {
-                UpstreamError::handshake(
-                    tadoru_core::Destination::Address(target),
-                    std::io::Error::other(error),
-                )
+                UpstreamError::handshake(peer.clone(), std::io::Error::other(error))
             })?;
         let connection = connecting
             .await
@@ -317,7 +317,7 @@ impl Endpoints {
         }
         if !fits(&made, &rules) {
             return Err(UpstreamError::ConnectionLost {
-                address: tadoru_core::Destination::Address(target),
+                address: Destination::Address(target),
             });
         }
         if let Some(old) = slot.take() {
@@ -360,6 +360,7 @@ impl Endpoints {
 /// The error of a failed QUIC handshake: `Certificate` where the TLS alert says this client
 /// refused the certificate, and `Handshake` for the rest.
 fn connect_error(address: SocketAddr, error: ConnectionError) -> UpstreamError {
+    let address = Destination::Address(address);
     if let ConnectionError::TransportError(transport) = &error {
         let code = u64::from(transport.code);
         let refused = code & !0xff == 0x100
@@ -367,21 +368,16 @@ fn connect_error(address: SocketAddr, error: ConnectionError) -> UpstreamError {
         if refused {
             let reason = rustls::OtherError(Arc::new(error.clone()));
             return UpstreamError::certificate_alert(
-                tadoru_core::Destination::Address(address),
+                address,
                 u8::try_from(code & 0xff).unwrap_or_default(),
                 rustls::Error::InvalidCertificate(rustls::CertificateError::Other(reason)),
             );
         }
     }
     if matches!(error, ConnectionError::TimedOut) {
-        return UpstreamError::TimedOut {
-            address: tadoru_core::Destination::Address(address),
-        };
+        return UpstreamError::TimedOut { address };
     }
-    UpstreamError::handshake(
-        tadoru_core::Destination::Address(address),
-        std::io::Error::other(error),
-    )
+    UpstreamError::handshake(address, std::io::Error::other(error))
 }
 
 #[cfg(test)]

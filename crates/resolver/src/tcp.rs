@@ -60,6 +60,31 @@ impl Tcp {
         }
     }
 
+    /// Put an open connection in the slot of `address`, for a test that needs one where no socket
+    /// can reach, such as at a name. Its far end is answered, and the connection stays open while
+    /// the far end lives.
+    #[cfg(test)]
+    pub(crate) async fn hold_open(&self, address: &UpstreamAddress) -> tokio::io::DuplexStream {
+        let key = Key::of(UpstreamProtocol::Tcp, address);
+        let (near, far) = tokio::io::duplex(1024);
+        let local = SocketAddr::from(([127, 0, 0, 1], 1));
+        self.streams
+            .pool
+            .get(
+                &key,
+                Instant::now() + Duration::from_secs(1),
+                move || async move {
+                    Ok((
+                        StreamConnection::start(near, None, UpstreamProtocol::Tcp),
+                        local,
+                    ))
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("the slot of {} opens", address.peer()));
+        far
+    }
+
     /// Whether `address` has an open connection, so a query to it takes no new socket.
     pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
         self.streams
@@ -85,7 +110,7 @@ impl Tcp {
         self.sweeping
             .call_once(|| self.streams.pool.sweep_every(SWEEP_EVERY));
         let key = Key::of(UpstreamProtocol::Tcp, address);
-        let target = address.socket();
+        let target = crate::client::direct(address)?;
         self.streams
             .ask(
                 &key,
@@ -124,10 +149,10 @@ async fn open(
     let rules = pool.rules();
     let stream = connect(target, rules.local())
         .await
-        .map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&key.peer, error))?;
     let local = stream
         .local_addr()
-        .map_err(|error| socket_error(target, error))?;
+        .map_err(|error| socket_error(&key.peer, error))?;
     // Each frame goes out in one write, so Nagle's wait for more bytes only delays it.
     let _ = stream.set_nodelay(true);
     Ok((

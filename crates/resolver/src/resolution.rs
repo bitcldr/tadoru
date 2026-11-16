@@ -499,7 +499,7 @@ impl Resolution {
         record(
             path,
             &outcome,
-            (Destination::Address(address.socket()), upstream.protocol()),
+            (address.peer().clone(), upstream.protocol()),
             &question.question,
             probe_started.elapsed(),
             Purpose::Probe,
@@ -526,7 +526,7 @@ impl Resolution {
         let health = claimed.keep();
         health.heard(
             probe.upstream,
-            &Destination::Address(address.socket()),
+            address.peer(),
             upstream.protocol().label(),
             heard,
             Instant::now(),

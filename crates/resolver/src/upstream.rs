@@ -16,6 +16,7 @@
 use std::net::SocketAddr;
 
 use rustls::pki_types::ServerName;
+use tadoru_core::Destination;
 
 /// How to speak to an upstream.
 ///
@@ -88,17 +89,23 @@ impl UpstreamProtocol {
 
 /// One address of an upstream.
 ///
-/// The socket address is always present, including for the encrypted
-/// protocols. `cloudflare-dns.com (1.1.1.1:853)` carries both because
-/// connecting to a resolver by hostname alone needs a resolver, which is the
-/// problem this server exists to solve.
+/// Its peer is the socket address of the entry, including for the encrypted protocols.
+/// `cloudflare-dns.com (1.1.1.1:853)` carries both because connecting to a resolver by hostname
+/// alone needs a resolver, which is the problem this server exists to solve. The one exception is
+/// an encrypted upstream that a SOCKS5 proxy reaches by its name (ADR-346): its peer is the name
+/// and port, and this machine never looks the name up (`11-console-parity/08-outbound-proxy.md`).
+///
+/// The peer is the identity of the address in every key and every output: the marks, the pool,
+/// the allowances of a resolution, the labels, the path and the errors. It is the socket address
+/// as the entry wrote it, never a canonical form, so an IPv4-mapped address keeps a key of its
+/// own. The route of a connection comes from the `tadoru_core::Target` of its entry instead.
 ///
 /// The fields are private, and the constructors of [`Upstream`] are the way to make one for an
 /// encrypted protocol. So a TLS, HTTPS or QUIC address always carries the name its certificate
 /// must hold, and an HTTPS one its path (ADR-011).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UpstreamAddress {
-    socket: SocketAddr,
+    peer: Destination,
     /// The name to expect on the certificate. `None` for UDP and TCP, which authenticate nothing.
     /// An IP address is a name here too: the certificate must list it, and no server name goes in
     /// the handshake.
@@ -116,7 +123,7 @@ impl UpstreamAddress {
     /// An address for a protocol that authenticates nothing.
     pub const fn plain(socket: SocketAddr) -> Self {
         Self {
-            socket,
+            peer: Destination::Address(socket),
             server_name: None,
             path: None,
             reused: false,
@@ -128,9 +135,19 @@ impl UpstreamAddress {
         self.reused
     }
 
-    /// Where to connect.
-    pub fn socket(&self) -> SocketAddr {
-        self.socket
+    /// Who it is, and where to connect: the socket address, or the name and port that only a
+    /// proxy reaches.
+    pub fn peer(&self) -> &Destination {
+        &self.peer
+    }
+
+    /// The socket address, for a test whose upstreams all have one.
+    #[cfg(test)]
+    pub(crate) fn socket(&self) -> SocketAddr {
+        match &self.peer {
+            Destination::Address(socket) => *socket,
+            Destination::Name { .. } => panic!("{} has no address", self.peer),
+        }
     }
 
     /// The name the certificate must hold, or `None` for a plain address.
@@ -288,13 +305,43 @@ impl Upstream {
             addresses: addresses
                 .into_iter()
                 .map(|socket| UpstreamAddress {
-                    socket,
+                    peer: Destination::Address(socket),
                     server_name: Some(name.clone()),
                     path: path.clone(),
                     reused: false,
                 })
                 .collect(),
         }
+    }
+
+    /// An upstream of `protocol` whose one address is the name `host` at `port`, as task 12 makes
+    /// from an entry that a SOCKS5 proxy reaches by its name, for a test of failing closed. A
+    /// plain protocol takes no name of a certificate, and HTTPS takes `/dns-query`.
+    #[cfg(test)]
+    pub(crate) fn named(protocol: UpstreamProtocol, host: &str, port: u16) -> Self {
+        let encrypted = protocol.is_encrypted();
+        let path = matches!(protocol, UpstreamProtocol::Https | UpstreamProtocol::Http3)
+            .then(|| tadoru_core::UrlPath::parse("/dns-query").unwrap_or_else(|| panic!("a path")));
+        Self {
+            protocol,
+            addresses: vec![UpstreamAddress {
+                peer: named(host, port),
+                server_name: encrypted.then(|| {
+                    ServerName::try_from(host.to_string()).unwrap_or_else(|_| panic!("{host}"))
+                }),
+                path,
+                reused: protocol == UpstreamProtocol::Tcp,
+            }],
+        }
+    }
+
+    /// The same upstream with a connection for each TCP query, for a test of that path.
+    #[cfg(test)]
+    pub(crate) fn per_query(mut self) -> Self {
+        for address in &mut self.addresses {
+            address.reused = false;
+        }
+        self
     }
 
     /// How to speak to it.
@@ -306,6 +353,14 @@ impl Upstream {
     /// least one address.
     pub fn addresses(&self) -> &[UpstreamAddress] {
         &self.addresses
+    }
+}
+
+/// The port of `peer`, an address or a name.
+pub(crate) fn port_of(peer: &Destination) -> u16 {
+    match peer {
+        Destination::Address(socket) => socket.port(),
+        Destination::Name { port, .. } => *port,
     }
 }
 
@@ -527,6 +582,109 @@ mod tests {
             format!("{longest}d"),
         ] {
             assert_eq!(tadoru_core::PeerName::parse(&text), None, "{text:?}");
+        }
+    }
+
+    /// The peer of each address is the socket address it was built with, byte for byte: its
+    /// `Display` is the text of today, and two peers are equal exactly where their sockets are.
+    /// Fixed cases cover IPv4, IPv6, an IPv4-mapped IPv6 address, a scope and a flow label, and
+    /// pairs that differ in one field alone. The peers go through `Upstream::udp`, `Upstream::tls`,
+    /// the key of a pool and the EDNS marks. Break: build the peer through `Destination::of` or a
+    /// `Target`, which write a mapped address as IPv4, and the mapped case equals the IPv4 one.
+    #[test]
+    fn a_peer_keeps_the_socket_address_it_was_built_with() {
+        use std::net::{Ipv6Addr, SocketAddrV6};
+        let scoped = SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 53, 0, 2));
+        let flowing = SocketAddr::V6(SocketAddrV6::new("2001:db8::1".parse().unwrap(), 53, 7, 0));
+        let cases: [(SocketAddr, &str); 6] = [
+            ("192.0.2.1:53".parse().unwrap(), "192.0.2.1:53"),
+            ("[2001:db8::1]:853".parse().unwrap(), "[2001:db8::1]:853"),
+            (
+                "[::ffff:192.0.2.1]:53".parse().unwrap(),
+                "[::ffff:192.0.2.1]:53",
+            ),
+            (scoped, "[fe80::1%2]:53"),
+            (flowing, "[2001:db8::1]:53"),
+            ("[2001:db8::1]:53".parse().unwrap(), "[2001:db8::1]:53"),
+        ];
+        let name = ServerName::try_from("dns.example").unwrap();
+        let marks = crate::EdnsMarks::default();
+        let now = std::time::Instant::now();
+        for (socket, text) in cases {
+            for upstream in [
+                Upstream::udp([socket]),
+                Upstream::tls(name.clone(), [socket]),
+            ] {
+                let peer = upstream.addresses()[0].peer();
+                assert_eq!(*peer, Destination::Address(socket), "{text}");
+                assert_eq!(peer.to_string(), text);
+            }
+        }
+        // Pairs that differ in one field are two peers, two keys of a pool and two marks.
+        let pairs: [(SocketAddr, SocketAddr); 5] = [
+            (cases[0].0, "192.0.2.2:53".parse().unwrap()),
+            (cases[0].0, "192.0.2.1:54".parse().unwrap()),
+            (cases[0].0, cases[2].0),
+            (cases[4].0, cases[5].0),
+            (
+                scoped,
+                SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 53, 0, 3)),
+            ),
+        ];
+        for (one, other) in pairs {
+            let (left, right) = (
+                Upstream::tls(name.clone(), [one]),
+                Upstream::tls(name.clone(), [other]),
+            );
+            let (left, right) = (&left.addresses()[0], &right.addresses()[0]);
+            assert_ne!(left.peer(), right.peer(), "{one} and {other}");
+            assert_ne!(
+                crate::connections::Key::of(UpstreamProtocol::Tls, left),
+                crate::connections::Key::of(UpstreamProtocol::Tls, right),
+                "{one} and {other}"
+            );
+            marks.mark(left.peer(), UpstreamProtocol::Tls, now);
+            assert!(
+                !marks.refuses(right.peer(), UpstreamProtocol::Tls, now),
+                "{one} and {other}"
+            );
+        }
+        // Random sockets: the text is that of the socket, and equality is that of the sockets.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut random = || -> SocketAddr {
+            let port = u16::try_from(next() % 4).unwrap() + 53;
+            match next() % 3 {
+                0 => SocketAddr::from((
+                    std::net::Ipv4Addr::from(u32::try_from(next() % 4).unwrap() + 0xc000_0201),
+                    port,
+                )),
+                1 => SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::from(0x2001_0db8_u128 << 96 | u128::from(next() % 4)),
+                    port,
+                    u32::try_from(next() % 2).unwrap(),
+                    u32::try_from(next() % 2).unwrap(),
+                )),
+                _ => SocketAddr::V6(SocketAddrV6::new(
+                    std::net::Ipv4Addr::from(u32::try_from(next() % 4).unwrap() + 0xc000_0201)
+                        .to_ipv6_mapped(),
+                    port,
+                    0,
+                    0,
+                )),
+            }
+        };
+        for _ in 0..10_000 {
+            let (one, other) = (random(), random());
+            let (left, right) = (Upstream::udp([one]), Upstream::udp([other]));
+            let (left, right) = (left.addresses()[0].peer(), right.addresses()[0].peer());
+            assert_eq!(left.to_string(), one.to_string());
+            assert_eq!(left == right, one == other, "{one} and {other}");
         }
     }
 }
