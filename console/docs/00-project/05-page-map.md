@@ -16,7 +16,7 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 | Monitor  | Cache        | `/cache/`              | Browse and flush                                                                                      |
 | Monitor  | Server log   | `/logs/`               | The recent lines of the log, by level and by time, for an operator or admin                           |
 | Filter   | Blocklists   | `/blocklists/`         | Sources: read, refresh, accept, add, add a known list, change, move, remove, upload, download, delete |
-| Filter   | Rules        | `/rules/`              | Names and patterns: read, add, change, remove                                                         |
+| Filter   | Rules        | `/rules/`              | Names and patterns: read, add, change, remove, import from a file, export the names                   |
 | Filter   | Devices      | `/devices/`            | Read devices, names and groups                                                                        |
 | Serve    | Zones        | `/zones/`              | Zones, their state and their records                                                                  |
 | Tools    | Search lists | `/tools/search-lists/` | Which list or rule blocks a name for a device                                                         |

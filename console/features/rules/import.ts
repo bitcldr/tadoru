@@ -6,10 +6,17 @@
 // file gives keys of common.json and no English, apart from the words of the
 // server.
 
+import type { MutationFunctionContext } from "@tanstack/query-core"
+
 import type { WriteFact } from "../../components/forms/write-review.tsx"
+import { hasRoute } from "../../lib/api/capabilities.ts"
+import { startChange } from "../../lib/api/keys.ts"
+import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import type { ImportInto, ListImported } from "../../lib/api/rules.ts"
+import { type ExportList, type ImportInto, importEntries, type ListImported } from "../../lib/api/rules.ts"
 import { draftOf, type ListsState } from "../../lib/drafts/lists-draft.ts"
+import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
+import { type PendingSend, writeOutcome } from "../../lib/drafts/write.ts"
 import type { ProblemPlace } from "../../lib/drafts/problems.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { type FileText, fileValues } from "../../lib/file-text.ts"
@@ -19,7 +26,25 @@ import type { Phrase } from "../../lib/phrase.ts"
 // blocking.toml.
 export const IMPORT_LIMIT = 4 * 1024 * 1024
 
-// The help under "Into": what a line of the file of that list holds.
+// "Import from a file" and "Export" show only where the OpenAPI document has
+// their route, so an older server offers neither (ADR-007). Only an operator
+// and an admin import, and every role exports.
+export function offersImport(spec: OpenApiDocument): boolean {
+  return hasRoute(spec, "post", "/api/blocking/import")
+}
+
+export function offersExport(spec: OpenApiDocument): boolean {
+  return hasRoute(spec, "get", "/api/blocking/export")
+}
+
+// The items of the menu "Export", with the name of the file of each. The
+// server exports no patterns, so the menu has no item for them.
+export const EXPORTS: readonly { list: ExportList; label: string; file: string }[] = [
+  { list: "block", label: "rules.export.block", file: "blocked-names.txt" },
+  { list: "allow", label: "rules.export.allow", file: "allowed-names.txt" },
+]
+
+// The help of "File": what a line of the file of that list holds.
 export function importHelp(into: ImportInto): Phrase {
   return phrase(into === "regex" ? "rules.import.helpPatterns" : "rules.import.helpNames")
 }
@@ -43,10 +68,14 @@ export function importFileError(file: FileText): Phrase | null {
 
 // Why the import waits, or null (ADR-069.4, decision 366): a change in the
 // draft of the page first, then its save. An import saves at once, so it
-// never sends while the page holds a change that it would leave behind.
-export function importWaits(draft: boolean, saving: boolean): Phrase | null {
+// never sends while the page holds a change that it would leave behind. Last,
+// the import needs the tag of a read of blocking.toml for If-Match: after a
+// save, the page reads the file again, and the import waits for that read
+// (`read` is false until it comes).
+export function importWaits(draft: boolean, saving: boolean, read: boolean): Phrase | null {
   if (draft) return phrase("rules.import.waits")
   if (saving) return phrase("blocklists.waitsSave")
+  if (!read) return phrase("blocklists.waitsRead")
   return null
 }
 
@@ -161,4 +190,41 @@ export function importPhrase(
 
 function phrase(key: string, values: Phrase["values"] = {}): Phrase {
   return { key, values }
+}
+
+// What the server names the command of an import by, and so the pending
+// identity of its key (ADR-069.3): the list and the text.
+export type ImportRequest = { into: ImportInto; text: string }
+
+// An import that waits for its outcome: its key, its request and the tag of
+// the read of blocking.toml that its first try sent (nextSend).
+export type PendingImport = PendingSend<ImportRequest>
+
+// One send of an import. A test gives its own wait between the resends.
+export type ImportSend = PendingImport & { wait?: (ms: number) => Promise<void> }
+
+// The import, with the resends and the key rule of the upload (ADR-069.3),
+// and like it with no signal of the page: a close of the drawer does not
+// stop it. A 500 can name a command whose write did not end, so its outcome
+// is not known (writeOutcome). An import makes a revision of blocking.toml,
+// so a saved import runs the actions of the file, and the page reads the
+// lists again. A 409 stale-revision marks the file stale too.
+export function importChange(send?: typeof fetch) {
+  return {
+    mutationFn: async ({ request, key, etag, wait }: ImportSend) =>
+      writeOutcome(
+        await sendKeyed((guard) => importEntries(request.into, request.text, guard, send), etag, key, { wait }),
+      ),
+    gcTime: 0,
+    onMutate: (_send: ImportSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<ListImported>,
+      _send: ImportSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (!apply) return
+      if (outcome.kind === "saved") void apply({ kind: "settings", file: "blocking" })
+      if (outcome.kind === "conflict") void apply({ kind: "settings-conflict", file: "blocking" })
+    },
+  }
 }

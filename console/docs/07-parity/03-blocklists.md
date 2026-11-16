@@ -808,10 +808,12 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
   - A line under them says "The server reads each line. Its answer says how many entries it added.".
     The page does not guess the count of new entries, because only the server reads a hosts line, a
     `*.` name or a pattern.
-- The import waits while the draft of the Rules page holds a change, and while its save runs, as the
-  upload waits on the Blocklists page (ADR-069.4, decision 366). One line names the cause:
-  `rules.import.waits` for the draft, and `blocklists.waitsSave` for the save.
-  `importWaits(draft, saving)` of `features/rules/import.ts` gives the key, or null.
+- The import waits while the draft of the Rules page holds a change, while its save runs, and after
+  the save until the page reads `blocking.toml` again, because the import needs the tag of that read
+  for `If-Match`. The upload waits the same way on the Blocklists page (ADR-069.4, decision 366).
+  One line names the cause: `rules.import.waits` for the draft, `blocklists.waitsSave` for the save,
+  and `blocklists.waitsRead` for the read. `importWaits(draft, saving, read)` of
+  `features/rules/import.ts` gives the key, or null.
 - The request: `importEntries(into, text, guard)` in `lib/api/rules.ts`, with the tag of the read
   where the route takes it, and a key. It goes through `sendGuarded`, with the key rule of
   ADR-069.3, as for the upload. The pending identity is `into` and the text.
@@ -827,9 +829,10 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
     for it all the same, and History lists it.
   - A replay with `repeat: true` has no counts. Its `saved` toast says "The file is imported, as
     revision 12.".
-  - `422 invalid-import` with a number `line`: under "File", the label "Line" and the number, then
-    the words of the server. The console puts no line number into a sentence, because the words of
-    the server can hold it too.
+  - `422 invalid-import` with a number `line`: under the line of the review, the words of the
+    server, then the label "Line" and the number, before the file and the setting that the problem
+    names (`places` of `WriteRefusal`). After "Back", the words of the server show under "File".
+    The console puts no line number into a sentence, because the words of the server hold it.
   - `422 invalid-import` with no `line`, `422 too-many-entries`, `422 invalid-configuration` and
     `413`: under "File", the words of the server, as for the upload. The file and the setting that
     the problem names show as for each refusal, such as `blocking.toml` for a `;reply=IP` rule.
@@ -1432,12 +1435,21 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     puts a `422 invalid-configuration` and a `413` under "File", as the upload does for a refusal of
     its file. The file field uses the words of the upload, with `rules.import.fileTooLarge` for the
     bound. The help of patterns has no code marks, because the screen shows no Markdown.
-- [ ] 10b. The import and the export of the Rules page (11.02 task 26). About 400 lines.
+- [x] 10b. The import and the export of the Rules page (11.02 task 26). About 400 lines.
   - "Import from a file" and "Export", which show from this task on. The form, its review through
     `WriteReview`, `importEntries`, `exportEntries`, the menu of the export, and the toasts.
   - Update `manual/rules.md` and the row of Rules in the page map. Remove the two rows of C10.
   - Tests of `tests/lib/api/rules.test.ts`: the queries `into` and `list`, the text body, the key,
     and each answer. A failed export.
+  - As built, in two commits (decision 623). The first moves `nextSend`, `nextPending` and
+    `PendingSend` from `features/blocklists/upload.ts` to `lib/drafts/write.ts`, and `uploadOutcome`
+    there as `writeOutcome`, because a feature cannot import another (ADR-048). The second adds the
+    import and the export. `importChange` of `features/rules/import.ts` sends through
+    `sendKeyed` with the key rule of the upload, and `use-import.ts` keeps the pending key on the
+    page. The drawer sends the decoded text of the file, so a byte order mark never goes to the
+    server. `offersImport`, `offersExport` and `EXPORTS` hold the routes and the two files of the
+    menu. The help of the chosen list is the help of "File". The tests of the page and of the
+    drawer read their source, because the tests run no browser.
 
 ## Testing
 

@@ -10,8 +10,10 @@ this page to see your own rules first. To open the page, click "Rules" in the si
 When you open the page, it reads `blocking.toml`. It does not read again by itself.
 
 An `operator` and an `admin` can add, change and remove a blocked name, an allowed name and a
-pattern. "Change the names" and "Change the patterns" below say how. A `viewer` reads the lists
-only.
+pattern. "Change the names" and "Change the patterns" below say how. They can also import a file of
+names or of patterns. A `viewer` reads the lists, and every role can export the names as a file.
+
+Import and export show only on a server that has their routes.
 
 ## The header line
 
@@ -166,6 +168,56 @@ A group that the pattern names stays in the list, checked, even where `clients.t
 holds it. The server refuses a save while a pattern names such a group. Check it off, or add the
 group on the Devices page first. If the page cannot read the groups, the panel says "The groups did not load.", with the
 words of the server. It then shows only the groups that the pattern names.
+
+## Import from a file
+
+An import adds the names or the patterns of a file to one list, as a new revision. It does not
+wait for "Save changes". Use it to bring in a list from another server, or an export of this page.
+
+1. Save or discard your changes first. While the page holds a change or saves it, the form says
+   "An import saves at once. Save or discard your changes first." or "This waits until the save
+   ends.", and "Review and save" is off. Just after a save, the form says "This waits until the page
+   reads blocking.toml again." for a moment, and "Import and save" is off until the read comes.
+2. Click "Import from a file" next to the title.
+3. In "Into", pick "Blocked names", "Allowed names" or "Patterns". It starts at the open tab.
+4. Click the button of "File" and choose a text file of 4 MiB at most:
+   - A file of names holds one name on each line, such as `ads.example.com`. A hosts line such as
+     `0.0.0.0 ads.example.com` and a line such as `*.example.com` work too.
+   - A file of patterns holds one pattern on each line, with `;querytype=`, `;reply=` and
+     `;invert` where the rule needs them.
+   - A blank line and a line that starts with `#` are skipped. A file of names also skips a line
+     that starts with `!` or `[`, such as `[Adblock Plus 2.0]`.
+5. Click "Review and save". The review says "Import blocked-names.txt into Blocked names", with the
+   file and its size, "Lines to read" and "Now in the list". The server reads each line, so its
+   answer says how many entries it added.
+6. Click "Import and save".
+
+One bad line refuses the whole file, and nothing is imported. The review then shows the words of the
+server in red, with "Line" and its number. A pattern with `;reply=IP` also names `blocking.toml`
+when that file names no `block_v4` or `block_v6`. Set one of them in `blocking.toml` first. Click "Back" to choose
+another file. The words show under "File" too.
+
+When the import lands, the panel closes, and the tab of the list opens. A message says, for example,
+"12 names added. Already in the list: 3.". For patterns with `;reply=IP`, it adds "The patterns that
+answer an address answer 192.0.2.1.". A file whose entries the list holds already gives "The list
+holds every entry of this file already. Nothing changed.".
+
+- If another change of `blocking.toml` came first, the review says "Another change of blocking.toml
+  came first. Import again to add the file over it.". "Now in the list" shows the new count. Click
+  "Import and save" again.
+- If the server did not answer, the review says "The server did not say whether the import landed.
+  Read the lists again before you import again.". Click "Read again". A second click on "Import and
+  save" sends the same import, so the server never adds the file twice.
+
+## Export the names
+
+Click "Export" next to the title, then "Export blocked names" or "Export allowed names". The browser
+saves `blocked-names.txt` or `allowed-names.txt`, with one name on each line and each note as `# `
+lines above its name. The server exports no patterns.
+
+The file holds the lists that the server runs, not your changes. While the page holds a change, the
+menu says "The file holds the saved lists, not your changes.". If the server refuses the export, a
+message says "The list did not download.", with the words of the server.
 
 ## When there is nothing to show
 

@@ -1,3 +1,4 @@
+import { RiArrowDownSLine } from "@remixicon/react"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -12,12 +13,27 @@ import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { PageTab } from "@/components/shell/page-tab"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
+import { useApi } from "@/contexts/api"
 import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { formatCount } from "@/lib/format"
+import { exportEntries } from "@/lib/api/rules"
+import { downloadText } from "@/lib/download"
+import { stopped } from "@/lib/feedback/toast"
+import { ImportDrawer } from "@/features/rules/import-drawer"
+import { EXPORTS, importWaits, offersExport, offersImport } from "@/features/rules/import"
+import { useImport } from "@/features/rules/use-import"
 import { entryText, filterRows, hiddenRefusal, type RuleList } from "@/features/rules/entries"
 import {
   listOfKey,
@@ -59,7 +75,18 @@ export function Rules() {
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(RULE_LISTS, "rule", BLOCKING_LISTS)
   const openTab = useOpenTab()
+  const active = useAddressTab(ruleTab)
   const { state } = edit
+  const api = useApi()
+  const importing = writer && api.kind === "ready" && offersImport(api.spec)
+  const exporting = api.kind === "ready" && offersExport(api.spec)
+  const imports = useImport(state.etag)
+  // The drawer of "Import from a file" keeps its first list while it slides
+  // out (nextShown).
+  const [importOpen, setImportOpen] = useState<RuleList | null>(null)
+  const [shownImport, setShownImport] = useState<Shown<RuleList>>(null)
+  const nextImport = nextShown(shownImport, importOpen)
+  if (nextImport !== shownImport) setShownImport(nextImport)
   // The dialog of a name: its list, and the key of its row or "new".
   const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<Place | null>(null)
@@ -176,14 +203,26 @@ export function Rules() {
 
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <h1 className="text-2xl font-semibold">{t("rules.title")}</h1>
-        {state.loaded ? (
-          <p className="text-muted-foreground flex flex-wrap gap-x-3 tabular-nums">
-            {totalsOf(state).map((total) => (
-              <span key={total.key}>{t(total.key, total.values)}</span>
-            ))}
-          </p>
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <h1 className="text-2xl font-semibold">{t("rules.title")}</h1>
+          {state.loaded ? (
+            <p className="text-muted-foreground flex flex-wrap gap-x-3 tabular-nums">
+              {totalsOf(state).map((total) => (
+                <span key={total.key}>{t(total.key, total.values)}</span>
+              ))}
+            </p>
+          ) : null}
+        </div>
+        {(exporting || importing) && state.loaded ? (
+          <div className="flex flex-wrap gap-2">
+            {exporting ? <ExportMenu edited={edit.count > 0} /> : null}
+            {importing ? (
+              <Button variant="outline" size="sm" onClick={() => setImportOpen(active)}>
+                {t("rules.import.open")}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </header>
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
@@ -250,6 +289,20 @@ export function Rules() {
           onDone={(entry) => done("name", entry)}
         />
       )}
+      {shownImport === null ? null : (
+        <ImportDrawer
+          open={importOpen !== null}
+          start={shownImport.item}
+          state={state}
+          link={{
+            ...imports,
+            waits: importWaits(edit.count > 0, edit.saving, state.etag !== undefined),
+            onReadAgain: edit.readAgain,
+          }}
+          onClose={() => setImportOpen(null)}
+          onImported={openTab}
+        />
+      )}
       <Ask
         open={removing !== null}
         onOpenChange={(open) => (open ? undefined : setRemoving(null))}
@@ -265,6 +318,41 @@ export function Rules() {
         }}
       />
     </div>
+  )
+}
+
+// "Export": a menu with an item for each list of names. Each saves the names
+// of the running revision as a file. While the draft holds a change, the menu
+// says that the file holds the saved lists.
+function ExportMenu({ edited }: { edited: boolean }) {
+  const { t } = useTranslation()
+  async function save(list: (typeof EXPORTS)[number]) {
+    const result = await exportEntries(list.list)
+    if (result.ok) downloadText(result.data, list.file)
+    else stopped(t("rules.export.failed"), result.problem, t)
+  }
+  const items = EXPORTS.map((item) => (
+    <DropdownMenuItem key={item.list} onClick={() => void save(item)}>
+      {t(item.label)}
+    </DropdownMenuItem>
+  ))
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
+        {t("rules.export.open")}
+        <RiArrowDownSLine aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto max-w-72">
+        {edited ? (
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>{t("rules.export.saved")}</DropdownMenuLabel>
+            {items}
+          </DropdownMenuGroup>
+        ) : (
+          items
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
