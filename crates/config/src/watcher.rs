@@ -27,6 +27,12 @@ use crate::command::{
 use crate::generation::{Digests, digest_of};
 use crate::projected::{Projection, Record};
 
+// No pass reads or writes the record yet: task 10d5 of
+// `11-console-parity/02-allow-and-block-lists.md`.
+#[allow(dead_code)]
+#[cfg(unix)]
+pub mod pending;
+
 /// How long a path must be quiet before it is read.
 ///
 /// An editor's several writes become one read. It does not make a truncating
