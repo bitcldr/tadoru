@@ -3392,7 +3392,7 @@ so and names the `setting`, and `GET /api/revisions` shows why. A retry with its
 words that the delete built itself, such as a list that another source reads, and otherwise says
 only that it was refused before.
 
-The blocking routes have sixteen of their own. The `type` in the document says which:
+The blocking routes have eighteen of their own. The `type` in the document says which:
 
 | `type`                 | Means                                                            | Do                                                                            |
 | ---------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -3412,6 +3412,8 @@ The blocking routes have sixteen of their own. The `type` in the document says w
 | `list-unusable`        | A gate refused the uploaded list: `gate` and its numbers say which | Fix the list, or the setting of the source that the gate reads             |
 | `list-shrinks`         | The uploaded list holds less of the list before than its source asks for | Read the numbers. The same upload with `?accept=<checksum>` lands it and runs the pass that takes it. Where the answer says `accepted: false`, `POST .../accept` with the checksum of `last_attempt.refused` takes it after the pass refuses it |
 | `accept-mismatch`      | `accept` names another checksum than the one of the uploaded list | Send the `checksum` that `list-shrinks` gave for this text                  |
+| `invalid-import`       | `POST /api/blocking/import` met a line it cannot take, or a file with no name or no rule. `line` names the line where one is at fault | Fix that line and send the whole file again. For `;reply=IP` with `file` `blocking.toml`, write `block_v4` or `block_v6` there first |
+| `too-many-entries`     | The import would pass the bound of the list: 10,000 names in one list, or 200 patterns | Import fewer, or take entries out first. A larger list of names is an upload of a list file |
 
 An upload of a list file, `PUT /api/blocking/sources/{id}/list`, answers `409 stale-revision` where
 another change landed while it checked the list, and nothing of it was written: read the sources
@@ -3428,6 +3430,14 @@ where another change landed between its read and its write, and nothing was dele
 sources again, and send it again. A group that names the source in `sources` refuses it with
 `422`, and the `setting` names the group: take the source out of the group first.
 [Blocking](blocking.md#reading-and-deleting-an-uploaded-list) says what a delete does.
+
+An import of entries, `POST /api/blocking/import`, answers `409 stale-revision` where another change
+landed between its read of `blocking.toml` and its write, or where `If-Match` names a revision that
+no longer runs. Nothing was imported: read again, and send it again. With an `Idempotency-Key`, a
+refusal of the file, of `blocking.toml` or of `If-Match` is recorded, so the same key again answers
+`409 already-refused`: send it again with a new key, or with none. A revision that moved between the
+read and the write is not recorded, so the same request with the same key can land. [Blocking](blocking.md#importing-your-own-entries-through-the-api) says
+what an import does.
 
 `202` from a refresh, a refresh of every list or an accept means the pass is taking longer than
 the request waits. Your request started it, and it carries on. `GET /api/blocking/sources` says

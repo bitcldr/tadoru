@@ -979,15 +979,20 @@ with no change of behavior, so the route and the offline command share it: `name
 `String` that holds the line. It holds the reason, and the line where one line is at fault. The
 command line prints it as today. `exported` takes `&Blocking` and the list, in place of the roots.
 So the route gives the entries of the running snapshot, and the command line those of the config
-root. The route builds the detail of its `422` with `Refused::said_of`.
-`with_names` and `with_rules` answer a typed `list_import::Untaken`, `TooMany { total, bound }` or
-`Unreadable(String)`, in place of a `String` (decision 590). The route builds the detail of its
-`422` for those with `said_of_names` or `said_of_rules`.
+root. The command line builds its message with `Refused::said_of`, and the route builds the detail
+of its `422` from the fields of `Refused`, `line <n> <reason>`, because a body has no file name.
+`with_names` and `with_rules` answer a typed `list_import::Untaken`, `TooMany { total, bound }`,
+`NoAddress { line }` or `Unreadable(String)`, in place of a `String` (decision 590). The route
+builds the detail of its `422` for those with `said_of_names` or `said_of_rules`. The route reads
+names with `distinct_names_in` and `with_distinct_names`, which keep each name once and stop at the
+name past the bound (review IR-A-002).
 
 **`POST /api/blocking/import?into=allow|block|regex`**
 
-- The body is the file, read as UTF-8 whatever its `Content-Type`, up to 4 MiB, the bound of
-  `blocking.toml` that it goes into. One byte more is `413`.
+- The body is the file, whatever its `Content-Type`, up to 4 MiB, the bound of `blocking.toml`
+  that it goes into. One byte more is `413`. The bytes go to the reader as they are, so a line that
+  is not UTF-8 is refused as its line, and no body is refused whole as not text. The guard keeps the
+  bytes of the body charged to its budget while a task of the import holds them (review IR-C-001).
 - The identity is the word of `into` and the SHA-256 of the body, so a keyed repeat gets its first
   answer before any state is read, as for the upload.
 - The work is the work of the offline import. It reads every line, and refuses the whole file at
@@ -1000,13 +1005,18 @@ root. The route builds the detail of its `422` with `Refused::said_of`.
   repeat holds `revision`, `command` and `repeat: true`, and no counts.
 - An import that adds nothing (reviews AB-A-018 and AB-C-003, Zeus decision 261):
   - Without a key, it submits nothing. The answer is `200` with the revision that runs,
-    `added: 0`, `already` and `unchanged: true`, and no `command`.
+    `added: 0`, `already` and `unchanged: true`, and no `command`. Before that answer, the
+    applier holds under its lock that the revision still runs and that `If-Match` names it, and
+    records nothing. A revision that moved is the `409` of the import (review IR-P-001).
   - With a key, it records its command, as a keyed upload of the same text does. It submits the
     `ReplaceFile` of the text that runs, which makes a revision of its own (ADR-150 point 2). The
     answer is the full answer, with `added: 0`. So a retry of the key gets that answer, also
-    after a removal of the entry or a restart. The key sent again with another body is
-    `key-reused`.
+    after a removal of the entry or a restart. The key sent again with another body, or with
+    another `into`, is another import, as for the upload (decision 638, review IR-P-002).
 - Refusals of one line: `422 invalid-import` with `line` and the reason of the offline command.
+  A `;reply=IP` rule where `blocking.toml` names no address is one too, with its `line` and `file`
+  `blocking.toml`, through `list_import::Untaken::NoAddress` (review IR-P-003). A file of more than
+  200 new rules is refused at the rule past 200, as a line.
 - Refusals of the whole file, with no `line`: `422 invalid-import` for a file with no name or no
   rule. `422 too-many-entries` past `MAX_ENTRIES` (10,000) for names, and past `MAX_PATTERNS` (200)
   for patterns. The `422` of the check of `blocking.toml`. `409` for a stale revision. `400` for a
@@ -1690,7 +1700,7 @@ AB-A-021).
       - a file that adds nothing with no key: `unchanged`, and no command
       - a file that adds nothing with a key: a command and a revision. A retry of the key after the
         entry is removed, and after a restart, gets the first answer and imports nothing. The key
-        with another body is `key-reused` (review AB-C-003)
+        with another body or another `into` is another import (decision 638, review AB-C-003)
       - a keyed retry after the change landed and after another change
       - the socket: root and the uid of the server prove an operator, and another uid does not
       - a token or a cookie on the socket wins over the kernel's word, and the actor is `uid:<n>`
@@ -1716,7 +1726,23 @@ AB-A-021).
       that keep the charge of the body, the read of `blocking.toml` of the base, the refusals
       `invalid-import` and `too-many-entries`, and one title of `invalid-import` for this route, the
       zone import and the merge of records (review IR-A-001).
-- [ ] 26b2. `api`: `POST /api/blocking/import`.
+- [x] 26b2. `api`: `POST /api/blocking/import`. As built: the plan, the steps, the answers and the refusals are in
+      `crates/api/src/list_import.rs`. The command is named by a batch of a `ReplaceFile` of
+      `blocking.toml` with the SHA-256 of the body and a `Set` named `import` with the word of
+      `into`, which no other route builds. The import reads `blocking.toml` from the generation of
+      the base, and the bytes go to `names_in` and `rules_in` as they are, so a line that is not
+      UTF-8 is refused as its line and no body is refused whole as `400`. The words of
+      `invalid-import` are built from the fields of `Refused`, `line <n> <reason>`, since
+      `said_of` names a file and a body has none. The steps of the upload are shared through
+      the parts of task 26a. A repeat that the
+      submit finds, after a try of the key landed while this one planned, omits the counts. The
+      title of `invalid-import` is one for this route, the zone import and the merge of records
+      (review IR-A-001). A refusal under a key records the words `import into <list> of
+      blocking.toml` (review IR-A-003). A moved base is the `409` that records nothing, so the same
+      keyed request lands when sent again (review IR-C-002). Tests: the list
+      of task 26, the late repeat and the callers of decision 638, the no-op held to its base
+      (IR-P-001), the credentials on the socket that prove nobody (IR-P-004), and the row of the
+      guard.
 - [ ] 26c. `api`: `GET /api/blocking/export`, C10 of `admin-portal-gaps.md`, and the tick of task
       26.
 - [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a

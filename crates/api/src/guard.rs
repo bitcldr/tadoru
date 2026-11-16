@@ -450,6 +450,14 @@ pub const ROUTES: &[Route] = &[
         false,
         crate::list_upload::route::UPLOAD_BODY,
     ),
+    // The socket: `tadoru blocklist import` sends it (ADR-337 point 8). The bound of `blocking.toml`.
+    change(
+        Method::POST,
+        crate::list_import::PATH,
+        Needs::Operator,
+        true,
+        LISTS_BODY,
+    ),
     // No socket: no command of the command line deletes a list (ADR-093 point 2).
     change(
         Method::DELETE,

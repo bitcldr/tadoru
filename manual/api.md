@@ -3461,6 +3461,62 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### POST /api/blocking/import
+
+Import a file of names into the allow or the block list of `blocking.toml`, or a file of
+patterns into its `[[regex]]` entries, as one revision.
+
+The file is read as `tadoru blocklist import` reads it: plain names, `*.name` lines and hosts
+lines for `allow` and `block`, and one pattern a line with `;querytype=`, `;reply=` and
+`;invert` for `regex`. A comment and a blank line are skipped. All or nothing: one line that
+the import cannot take refuses the whole file, and the refusal names the line. What the file
+holds is added to what the list holds, and a name or a rule that is there already is counted,
+not added. The import is checked against `blocking.toml` of the revision that runs, and written
+against that revision, so a change in between is a `409`. A file that adds nothing, sent with no
+key, changes nothing. With a key it makes a revision of its own with the same `blocking.toml`,
+so a retry of the key gets that answer. A key sent again with another file or another `into` is
+another import. The body is read whatever its `Content-Type` says.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `into` | [`ImportInto`](#schema-importinto) | yes | `allow` or `block` for a file of names, `regex` for a file of patterns. |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. An import written against a tag that does not run is refused with 409, before the file is read |
+| header | `idempotency-key` | string | no | Names this import, by the file and `into`, so sending it again answers with the first outcome rather than importing twice. The same key with another file or another `into` is another import |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `text/plain` | string | yes | The file, up to 4 MiB, the bound of `blocking.toml`: one name or one pattern a line. Any content type is taken, so `curl --data-binary @names.txt` works. A line that is not UTF-8 is refused as that line |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ListImported`](#schema-listimported) as `application/json` | Imported, with the revision it became and the counts. A keyed repeat gets `revision` and `command` of its first try and `repeat: true`, with no counts, whatever runs now. A file that adds nothing, sent with no key, answers `unchanged: true` with the revision that runs, and no command |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | No `into`, a word that is not `allow`, `block` or `regex`, another query key, an empty or unreadable `Idempotency-Key`, or an `If-Match` this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | An `If-Match` that does not name the revision that runs, or a revision that moved between the read of `blocking.toml` and the write (`stale-revision`): nothing was imported, so read again and send it again. Or the first try of the key was refused (`already-refused`), with its words: send it again with a new key, or with none. A request with a key keeps its first refusal, the 409 of an `If-Match` and each 422 included. A revision that moved is not kept, so the same request with the same key reads the new revision and can land |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 MiB (`body-too-large`). |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A line of the file that the import cannot take, or a file that holds no name or no rule (`invalid-import`), with `line` where one line is at fault. A pattern file of more than 200 different rules is refused at the 201st, as a line. A `;reply=IP` rule where `blocking.toml` names no `block_v4` or `block_v6` is `invalid-import` too, with its `line` and `file` `blocking.toml`. A list that would pass its bound, 10,000 names in one list or 200 patterns, with what it holds already (`too-many-entries`): a file of names is read up to the name past the bound, and refused there. Or `blocking.toml` with the import would not be valid (`invalid-configuration`), with `file` and `setting` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | `blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions` |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The import ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Too many changes wait (`too-many-changes`), with nothing submitted. The ledger did not answer for the key in time (`ledger-unread`): an earlier try may have landed, so send it again with the same key. The change did not settle in time (`still-writing`): its outcome is not known, and the answer names the command, so send it again with the same key, or look for it in `GET /api/revisions`. Or the server is stopping (`stopping`), and nothing changed. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: text/plain' \
+  --data-binary $'ads.example.com\n0.0.0.0 tracker.example.net\n' \
+  "http://localhost/api/blocking/import?into=block"
+```
+
+```json
+{
+  "added": 2,
+  "already": 1,
+  "command": "api:0be1c0a7de54b18e2b7ac641",
+  "revision": 9
+}
+```
+
 ### POST /api/blocking/refresh
 
 Read every source now, one after the other, whatever their intervals say.
@@ -5113,6 +5169,14 @@ Who somebody is, after they proved it.
 | `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator` or `viewer`. |
 | `user` | string | yes | The name that account logs in with. |
 
+<a id="schema-importinto"></a>
+
+### ImportInto
+
+Where the entries of an import go.
+
+One of `allow`, `block`, `regex`.
+
 <a id="schema-info"></a>
 
 ### Info
@@ -5202,6 +5266,29 @@ the list before the sort leaves them unknown, and they are then absent rather th
 | `lines` | integer | yes | Lines in the list, which is what `wc -l` says. |
 | `unread` | [`UnreadCounts`](#schema-unreadcounts) | yes | Which shapes the unsupported lines were. |
 | `unsupported` | integer | yes | Lines in a syntax this build does not read. |
+
+<a id="schema-listimported"></a>
+
+### ListImported
+
+The answer of an import.
+
+Three forms. A revision that this request made gives `revision`, `command`, `added`, `already`,
+and `address` where an added `;reply=IP` rule answers with the address of `blocking.toml`. A
+keyed repeat gives `revision` and `command` of the first try, with `repeat: true`, and no counts,
+because the ledger keeps the revision and the command alone. A file that adds nothing, sent with
+no key, gives the revision that runs, `added: 0`, `already` and `unchanged: true`, and no
+`command`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `added` | integer | no | How many names or rules of the file this added. Absent on a repeat. |
+| `address` | string | no | With `into=regex`, the address that the added `;reply=IP` rules answer with, as `blocking.toml` names it. Absent otherwise, and on a repeat. |
+| `already` | integer | no | How many names or rules of the file were there already, or twice in the file. Absent on a repeat. |
+| `command` | string | no | The command of the change, or of the first try on a repeat. A keyed file that adds nothing has one too, because it makes a revision of its own. Absent only where the request had no key and the file added nothing. |
+| `repeat` | boolean | no | True for the answer of a keyed repeat. Absent otherwise. |
+| `revision` | integer | yes | The revision that the import made, or the one that runs where nothing changed. |
+| `unchanged` | boolean | no | True where the request had no key and the revision that runs holds every name or rule of the file. Absent otherwise. |
 
 <a id="schema-listshrinks"></a>
 

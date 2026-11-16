@@ -198,7 +198,8 @@ not a migration.
 tadoru blocklist import allow ./allowlist.txt
 ```
 
-[The command line](cli.md) has the rules an import follows, and what an export writes.
+[The command line](cli.md) has the rules an import follows, and what an export writes. With the
+server running, [the API](#importing-your-own-entries-through-the-api) takes the same file.
 
 ## Blocking by shape instead of by name
 
@@ -279,6 +280,44 @@ the file later. A file holding no rule at all is refused too, and that message n
 
 A rule the file already holds is counted instead of added. So a second run of the same list
 changes nothing.
+
+## Importing your own entries through the API
+
+`POST /api/blocking/import` does what `tadoru blocklist import` does, while the server runs. The
+query `into` names where the file goes: `allow` or `block` for a file of names, and `regex` for a
+file of patterns. `$TOKEN` is a token of `operator` or `admin`. On the machine, the socket takes
+the request with no token from root and from the user that the server runs as.
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen)" \
+  --data-binary @allowlist.txt "$API/api/blocking/import?into=allow"
+```
+
+- The file is read as the command reads it, by the rules above. One line that the import cannot
+  take refuses the whole file. The answer is `422 invalid-import`, and `line` names the line. A
+  `;reply=IP` rule where `blocking.toml` names no address gets the same answer, with its `line`
+  and `file` `blocking.toml`.
+- The file can be 4 MiB, the bound of `blocking.toml`. One byte more gets `413`. One list holds
+  10,000 names at most, and `blocking.toml` holds 200 patterns at most. Past either bound, the
+  answer is `422 too-many-entries`. A file of more than 200 different patterns is refused at the
+  201st, as `invalid-import` with its line. A file of more than 10,000 different names is read up to
+  the name past the bound, and refused there as `too-many-entries`.
+- The answer `200` gives `revision`, `command`, `added` and `already`. For patterns with
+  `;reply=IP`, `address` names the address that they answer with.
+- The import reads `blocking.toml` of the revision that runs, and not the file in the config root.
+  A change that lands before the import is written gets `409`, and nothing is imported. Send
+  `If-Match` with the `ETag` of a read, so that the import is refused where the file changed since.
+- A file that adds nothing, sent with no key, changes nothing. The answer says `unchanged: true`
+  with the revision that runs. With a key, it makes a revision with the same `blocking.toml`, so
+  the same key again gets that answer.
+- The same `Idempotency-Key`, the same file and the same `into` get the first answer again, with
+  `repeat: true` and no counts, also after a restart. Another file or another `into` under the key
+  is another import.
+- With a key, these refusals are kept, so the same key again answers `409 already-refused`: a
+  line or a bound of the file (`422`), `blocking.toml` that cannot take it (`422`), and an
+  `If-Match` that names another revision (`409`). A revision that moved between the read and the
+  write is not kept: the same request again reads the new revision and can land. A refusal before
+  the import reads the file, such as `400`, `401`, `403` or `413`, is not kept either.
 
 ## A tracker behind an alias of the site
 
