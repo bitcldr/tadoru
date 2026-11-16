@@ -228,7 +228,7 @@ fn entry_of(profile: &ForwarderProfile, lists: &[Vec<Destination>]) -> Forwarder
     path = "/api/forwarders/catalog",
     tag = "configuration",
     responses(
-        (status = 200, body = Vec<ForwarderCatalogEntry>, description = "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use", example = json!([{"id": "cloudflare", "operator": "Cloudflare", "service": "1.1.1.1", "filters": [], "dnssec": "yes", "ecs": "no", "entries": [{"transport": "udp", "entries": ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]}, {"transport": "tls", "entries": ["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "https", "entries": ["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}], "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/", "homepage": "https://developers.cloudflare.com/1.1.1.1/", "as_of": "2026-11-15", "in_use": ["tls"]}])),
+        (status = 200, body = Vec<ForwarderCatalogEntry>, description = "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use", example = json!([{"id": "cloudflare", "operator": "Cloudflare", "service": "1.1.1.1", "filters": [], "dnssec": "yes", "ecs": "no", "entries": [{"transport": "udp", "entries": ["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]}, {"transport": "tls", "entries": ["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}, {"transport": "https", "entries": ["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]}], "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/", "homepage": "https://developers.cloudflare.com/1.1.1.1/", "as_of": "2026-11-15", "in_use": ["tls"]}])),
         (status = 401, body = crate::problem::Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
     ),
 )]
@@ -401,6 +401,39 @@ mod tests {
         );
         let (_, _, body) = get(&router, Some(&token)).await;
         assert_eq!(in_use(&body, "cloudflare"), ["tls"]);
+    }
+
+    /// A plain entry of the catalog is the form that the server shows for it, and a list that the
+    /// server shows (`9.9.9.9:53`) or that a file writes bare (`9.9.9.9`) is in use alike, so the
+    /// console does not add a service twice (decision 654). Break: write a catalog entry bare.
+    #[tokio::test]
+    async fn a_plain_entry_is_the_shown_form_and_in_use_either_way() {
+        let (_dir, state, manager, token) = crate::testing::served();
+        let profile = FORWARDERS
+            .iter()
+            .find(|p| p.id() == "quad9-secure")
+            .unwrap();
+        let plain = profile.entries()[0];
+        assert_eq!(plain.transport(), Transport::Udp);
+        for entry in plain.entries() {
+            let shown = Forwarder::parse(entry).unwrap().to_string();
+            assert_eq!(*entry, shown);
+        }
+        let bare: Vec<String> = plain
+            .entries()
+            .iter()
+            .map(|e| format!("{:?}", e.trim_end_matches(":53").trim_matches(['[', ']'])))
+            .collect();
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
+        for list in [
+            plain.entries().iter().map(|e| format!("{e:?}")).collect(),
+            bare,
+        ] {
+            let list: Vec<String> = list;
+            replace_server(&manager, &format!("forwarders = [{}]\n", list.join(", ")));
+            let (_, _, body) = get(&router, Some(&token)).await;
+            assert_eq!(in_use(&body, "quad9-secure"), ["udp"], "{list:?}");
+        }
     }
 
     /// The `to` of a `[[forward]]` puts a transport in use, and so does a list of two transports

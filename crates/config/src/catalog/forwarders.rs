@@ -212,7 +212,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::No,
         entries: &[
-            over(Udp, &["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]),
+            over(Udp, &["1.1.1.1:53", "1.0.0.1:53", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1001]:53"]),
             over(Tls, &["tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]),
             over(Https, &["https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"]),
         ],
@@ -236,7 +236,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Unknown,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["1.1.1.2", "1.0.0.2", "2606:4700:4700::1112", "2606:4700:4700::1002"]),
+            over(Udp, &["1.1.1.2:53", "1.0.0.2:53", "[2606:4700:4700::1112]:53", "[2606:4700:4700::1002]:53"]),
             over(Tls, &["tls://security.cloudflare-dns.com (1.1.1.2, 1.0.0.2, 2606:4700:4700::1112, 2606:4700:4700::1002)"]),
             over(Https, &["https://security.cloudflare-dns.com/dns-query (1.1.1.2, 1.0.0.2, 2606:4700:4700::1112, 2606:4700:4700::1002)"]),
         ],
@@ -260,7 +260,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Unknown,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"]),
+            over(Udp, &["1.1.1.3:53", "1.0.0.3:53", "[2606:4700:4700::1113]:53", "[2606:4700:4700::1003]:53"]),
             over(Tls, &["tls://family.cloudflare-dns.com (1.1.1.3, 1.0.0.3, 2606:4700:4700::1113, 2606:4700:4700::1003)"]),
             over(Https, &["https://family.cloudflare-dns.com/dns-query (1.1.1.3, 1.0.0.3, 2606:4700:4700::1113, 2606:4700:4700::1003)"]),
         ],
@@ -285,7 +285,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::Yes,
         entries: &[
-            over(Udp, &["8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"]),
+            over(Udp, &["8.8.8.8:53", "8.8.4.4:53", "[2001:4860:4860::8888]:53", "[2001:4860:4860::8844]:53"]),
             over(Tls, &["tls://dns.google (8.8.8.8, 8.8.4.4, 2001:4860:4860::8888, 2001:4860:4860::8844)"]),
             over(Https, &["https://dns.google/dns-query (8.8.8.8, 8.8.4.4, 2001:4860:4860::8888, 2001:4860:4860::8844)"]),
         ],
@@ -307,7 +307,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::No,
         entries: &[
-            over(Udp, &["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"]),
+            over(Udp, &["9.9.9.9:53", "149.112.112.112:53", "[2620:fe::fe]:53", "[2620:fe::9]:53"]),
             over(Tls, &["tls://dns.quad9.net (9.9.9.9, 149.112.112.112, 2620:fe::fe, 2620:fe::9)"]),
             over(Https, &["https://dns.quad9.net/dns-query (9.9.9.9, 149.112.112.112, 2620:fe::fe, 2620:fe::9)"]),
         ],
@@ -328,7 +328,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::Yes,
         entries: &[
-            over(Udp, &["9.9.9.11", "149.112.112.11", "2620:fe::11", "2620:fe::fe:11"]),
+            over(Udp, &["9.9.9.11:53", "149.112.112.11:53", "[2620:fe::11]:53", "[2620:fe::fe:11]:53"]),
             over(Tls, &["tls://dns11.quad9.net (9.9.9.11, 149.112.112.11, 2620:fe::11, 2620:fe::fe:11)"]),
             over(Https, &["https://dns11.quad9.net/dns-query (9.9.9.11, 149.112.112.11, 2620:fe::11, 2620:fe::fe:11)"]),
         ],
@@ -350,7 +350,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Unknown,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["9.9.9.10", "149.112.112.10", "2620:fe::10", "2620:fe::fe:10"]),
+            over(Udp, &["9.9.9.10:53", "149.112.112.10:53", "[2620:fe::10]:53", "[2620:fe::fe:10]:53"]),
             over(Tls, &["tls://dns10.quad9.net (9.9.9.10, 149.112.112.10, 2620:fe::10, 2620:fe::fe:10)"]),
             over(Https, &["https://dns10.quad9.net/dns-query (9.9.9.10, 149.112.112.10, 2620:fe::10, 2620:fe::fe:10)"]),
         ],
@@ -373,7 +373,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["86.54.11.1", "86.54.11.201", "2a13:1001::86:54:11:1", "2a13:1001::86:54:11:201"]),
+            over(Udp, &["86.54.11.1:53", "86.54.11.201:53", "[2a13:1001::86:54:11:1]:53", "[2a13:1001::86:54:11:201]:53"]),
             over(Tls, &["tls://protective.joindns4.eu (86.54.11.1, 86.54.11.201, 2a13:1001::86:54:11:1, 2a13:1001::86:54:11:201)"]),
             over(Https, &["https://protective.joindns4.eu/dns-query (86.54.11.1, 86.54.11.201, 2a13:1001::86:54:11:1, 2a13:1001::86:54:11:201)"]),
         ],
@@ -397,7 +397,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["86.54.11.12", "86.54.11.212", "2a13:1001::86:54:11:12", "2a13:1001::86:54:11:212"]),
+            over(Udp, &["86.54.11.12:53", "86.54.11.212:53", "[2a13:1001::86:54:11:12]:53", "[2a13:1001::86:54:11:212]:53"]),
             over(Tls, &["tls://child.joindns4.eu (86.54.11.12, 86.54.11.212, 2a13:1001::86:54:11:12, 2a13:1001::86:54:11:212)"]),
             over(Https, &["https://child.joindns4.eu/dns-query (86.54.11.12, 86.54.11.212, 2a13:1001::86:54:11:12, 2a13:1001::86:54:11:212)"]),
         ],
@@ -421,7 +421,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["86.54.11.13", "86.54.11.213", "2a13:1001::86:54:11:13", "2a13:1001::86:54:11:213"]),
+            over(Udp, &["86.54.11.13:53", "86.54.11.213:53", "[2a13:1001::86:54:11:13]:53", "[2a13:1001::86:54:11:213]:53"]),
             over(Tls, &["tls://noads.joindns4.eu (86.54.11.13, 86.54.11.213, 2a13:1001::86:54:11:13, 2a13:1001::86:54:11:213)"]),
             over(Https, &["https://noads.joindns4.eu/dns-query (86.54.11.13, 86.54.11.213, 2a13:1001::86:54:11:13, 2a13:1001::86:54:11:213)"]),
         ],
@@ -444,7 +444,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Yes,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["86.54.11.100", "86.54.11.200", "2a13:1001::86:54:11:100", "2a13:1001::86:54:11:200"]),
+            over(Udp, &["86.54.11.100:53", "86.54.11.200:53", "[2a13:1001::86:54:11:100]:53", "[2a13:1001::86:54:11:200]:53"]),
             over(Tls, &["tls://unfiltered.joindns4.eu (86.54.11.100, 86.54.11.200, 2a13:1001::86:54:11:100, 2a13:1001::86:54:11:200)"]),
             over(Https, &["https://unfiltered.joindns4.eu/dns-query (86.54.11.100, 86.54.11.200, 2a13:1001::86:54:11:100, 2a13:1001::86:54:11:200)"]),
         ],
@@ -465,7 +465,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Unknown,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["76.76.2.0", "76.76.10.0", "2606:1a40::0", "2606:1a40:1::0"]),
+            over(Udp, &["76.76.2.0:53", "76.76.10.0:53", "[2606:1a40::]:53", "[2606:1a40:1::]:53"]),
         ],
         privacy: "https://controld.com/privacy",
         homepage: "https://docs.controld.com/docs/free-dns",
@@ -484,7 +484,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Unknown,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["76.76.2.1", "76.76.10.1", "2606:1a40::1", "2606:1a40:1::1"]),
+            over(Udp, &["76.76.2.1:53", "76.76.10.1:53", "[2606:1a40::1]:53", "[2606:1a40:1::1]:53"]),
         ],
         privacy: "https://controld.com/privacy",
         homepage: "https://docs.controld.com/docs/free-dns",
@@ -504,7 +504,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
         dnssec: Stated::Unknown,
         ecs: Stated::Unknown,
         entries: &[
-            over(Udp, &["76.76.2.2", "76.76.10.2", "2606:1a40::2", "2606:1a40:1::2"]),
+            over(Udp, &["76.76.2.2:53", "76.76.10.2:53", "[2606:1a40::2]:53", "[2606:1a40:1::2]:53"]),
         ],
         privacy: "https://controld.com/privacy",
         homepage: "https://docs.controld.com/docs/free-dns",

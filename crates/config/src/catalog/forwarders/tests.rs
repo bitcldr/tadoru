@@ -303,6 +303,26 @@ fn the_table_holds_every_rule() {
     assert_eq!(faults(&[GOOD, OTHER], ""), []);
 }
 
+/// Each entry is written as the server shows it, with its port and its parentheses, so the console
+/// that adds a service already in use does not add it twice (decision 654). Break: write `9.9.9.9`
+/// for `9.9.9.9:53`.
+#[test]
+fn an_entry_is_written_as_the_server_shows_it() {
+    let mut plain = 0;
+    for profile in FORWARDERS {
+        for list in profile.entries() {
+            for entry in list.entries() {
+                let Ok(parsed) = Forwarder::parse(entry) else {
+                    panic!("{}: {entry} does not read", profile.id());
+                };
+                plain += usize::from(matches!(parsed, Forwarder::Plain(_)));
+                assert_eq!(*entry, parsed.to_string(), "{}", profile.id());
+            }
+        }
+    }
+    assert!(plain > 0);
+}
+
 #[test]
 fn each_list_of_the_table_is_the_forwarders_that_it_names() {
     for profile in FORWARDERS {
