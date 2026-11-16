@@ -856,3 +856,82 @@ fn a_plan_of_another_event_or_image_is_refused() {
         "{text}"
     );
 }
+
+/// A payload that holds a copy of the plan at `path`.
+fn payload(repos: &Repos, path: &Path) -> PathBuf {
+    let payload = repos.dir.path().join("payload");
+    std::fs::create_dir_all(&payload).unwrap();
+    std::fs::copy(path, payload.join("plan.json")).unwrap();
+    payload
+}
+
+#[test]
+fn a_payload_copy_one_byte_off_or_the_plan_itself_is_refused() {
+    let (repos, _, path) = planned();
+    let payload = payload(&repos, &path);
+    let copy = payload.join("plan.json");
+    let args = [path.as_path(), Path::new("--payload"), &payload];
+    assert!(
+        check_plan(Path::new(HELPER), &[], &args).0,
+        "the control passes"
+    );
+    // A space more before the end: the same JSON, other bytes.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.insert(bytes.len() - 1, b' ');
+    std::fs::write(&copy, &bytes).unwrap();
+    let (passed, text) = check_plan(Path::new(HELPER), &[], &args);
+    assert!(!passed && text.contains("differs from the plan"), "{text}");
+    std::fs::copy(&path, &copy).unwrap();
+    let itself = [copy.as_path(), Path::new("--payload"), &payload];
+    let (passed, text) = check_plan(Path::new(HELPER), &[], &itself);
+    assert!(
+        !passed && text.contains("is the plan file itself"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_changed_helper_is_refused() {
+    let (repos, _, path) = planned();
+    let payload = payload(&repos, &path);
+    let args = [path.as_path(), Path::new("--payload"), &payload];
+    // A copy of the helper elsewhere has the same bytes, and passes. Each binary is a new file,
+    // since macOS can kill a binary rewritten in place after it ran.
+    let mut bytes = std::fs::read(HELPER).unwrap();
+    let copy = |name: &str, bytes: &[u8]| {
+        let helper = repos.dir.path().join("bin").join(name);
+        std::fs::write(&helper, bytes).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&helper, mode).unwrap();
+        helper
+    };
+    assert!(
+        check_plan(&copy("same", &bytes), &[], &args).0,
+        "the control passes"
+    );
+    bytes.push(0);
+    let (passed, text) = check_plan(&copy("changed", &bytes), &[], &args);
+    assert!(
+        !passed && text.contains("the helper that runs has"),
+        "{text}"
+    );
+}
+
+#[test]
+fn check_plan_takes_exactly_one_of_checkout_and_payload() {
+    let (repos, _, path) = planned();
+    let (passed, text) = check_plan(Path::new(HELPER), &[], &[&path]);
+    assert!(
+        !passed && text.contains("--checkout") && text.contains("--payload"),
+        "{text}"
+    );
+    let both = [
+        path.as_path(),
+        Path::new("--checkout"),
+        &repos.work,
+        Path::new("--payload"),
+        &repos.work,
+    ];
+    let (passed, text) = check_plan(Path::new(HELPER), &[], &both);
+    assert!(!passed && text.contains("cannot be used with"), "{text}");
+}

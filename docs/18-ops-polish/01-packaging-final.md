@@ -86,11 +86,16 @@ of main replaces a waiting older one, and that one is skipped.
 
 - **W1.** The jobs pass `release-plan` (`plan.json`), `release-helper` and `release-payload` by artifact ID,
   kept 30 days. Generated files stay in the temporary directory of the runner. `build` and `publish` check
-  that the plan names their checkout, their payload and this run.
+  that the plan names their checkout, their payload and this run. `plan.json` holds the commit, the kind, the
+  tag, the version, the Cargo version, the image, `notes_from`, the run ID, the run number and the SHA-256 of
+  the helper. It holds no commit time: after `check-plan` proves that the checkout is that commit, `build`
+  reads the time from git. The payload holds a byte copy of the plan at `plan.json`.
 - **W2.** `publish` checks out nothing and compiles nothing. It runs the helper of `plan` after it checks the
   digest that `plan.json` records. Build scripts and procedural macros run only in read-only jobs. The runtime
   code of the helper's dependencies runs with the write token, and the digest detects a change in transfer,
-  not a bad build. ADR-358 records this as an accepted risk, so the helper keeps few dependencies.
+  not a bad build. ADR-358 records this as an accepted risk, so the helper keeps few dependencies. The workflow
+  checks the digest with `sha256sum` before it starts the helper. The helper also checks its own digest,
+  which catches a stale or wrong file but proves nothing about a hostile one, because its code already runs.
 - **W3.** `publish` has the job group `release-publish` with `queue: max` and `cancel-in-progress: false`.
   One publication runs at a time, and up to 100 wait and run later in order. A run past 100 is cancelled and
   needs "Re-run failed jobs".
@@ -245,7 +250,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
 - [x] 8. `xtask`: G5, G8, V5, V6. Tests: `ci passed` passed, failed, missing, of another commit. G8 at the same
       commit, at an ancestor, at a descendant. V5: a dev build after its stable tag, a tag after many dev
       builds, a beta after `dev.60`. V6 per channel and with no release. [about 380]
-- [ ] 9. `xtask`: `plan.json`, the helper digest, `check-plan`. Tests: another commit, run or version, a payload
+- [x] 9. `xtask`: `plan.json`, the helper digest, `check-plan`. Tests: another commit, run or version, a payload
       copy one byte off, a changed helper. [about 250]
 - [ ] 10. `xtask`: `release build`, `mise.release.toml`, `just release-build`. Tests: archive files, modes,
       owner, and the same bytes twice. One real build of both targets on runner01. [about 300]

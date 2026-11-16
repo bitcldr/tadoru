@@ -54,14 +54,20 @@ enum Release {
     /// Refuse a plan.json that is not of this run: GITHUB_RUN_ID, GITHUB_RUN_NUMBER,
     /// GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_REPOSITORY, or whose version does not follow from
     /// its Cargo version. The build job names its checkout, which must be the clean top level of
-    /// a work tree at the planned commit and Cargo version.
+    /// a work tree at the planned commit and Cargo version. The publish job names the payload,
+    /// whose plan.json must be the plan byte for byte, and the helper that runs must be the one
+    /// that wrote the plan.
+    #[command(group(clap::ArgGroup::new("against").required(true).args(["checkout", "payload"])))]
     CheckPlan {
         /// The plan.json of the plan job.
         #[arg(long)]
         plan: PathBuf,
         /// The checkout of the build job.
         #[arg(long)]
-        checkout: PathBuf,
+        checkout: Option<PathBuf>,
+        /// The downloaded payload of the publish job.
+        #[arg(long)]
+        payload: Option<PathBuf>,
     },
 }
 
@@ -69,7 +75,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let done = match cli.command {
         Command::Release(Release::Plan { out }) => plan(&out),
-        Command::Release(Release::CheckPlan { plan, checkout }) => check_plan(&plan, &checkout),
+        Command::Release(Release::CheckPlan {
+            plan,
+            checkout,
+            payload,
+        }) => check_plan(&plan, checkout.as_deref(), payload.as_deref()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -143,29 +153,36 @@ fn plan(out: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// W1: the plan is of this run, and of the checkout of the build job.
-fn check_plan(path: &Path, dir: &Path) -> Result<(), Error> {
-    let (planned, _) = Plan::read(path)?;
+/// W1 and W2: the plan is of this run, and of the checkout of the build job or of the payload and
+/// the helper of the publish job.
+fn check_plan(path: &Path, checkout: Option<&Path>, payload: Option<&Path>) -> Result<(), Error> {
+    let (planned, bytes) = Plan::read(path)?;
     planned.check_run(number("GITHUB_RUN_ID")?, number("GITHUB_RUN_NUMBER")?)?;
     planned.check_version()?;
     planned.check_event(&variable("GITHUB_EVENT_NAME")?, &variable("GITHUB_REF")?)?;
     planned.check_image(&event::image(&variable("GITHUB_REPOSITORY")?)?)?;
-    if !dir.is_dir() {
-        return Err(Error::NoCheckout {
-            path: dir.to_owned(),
-        });
+    if let Some(dir) = checkout {
+        if !dir.is_dir() {
+            return Err(Error::NoCheckout {
+                path: dir.to_owned(),
+            });
+        }
+        let top = checkout::top_level(dir)?;
+        if std::fs::canonicalize(dir).ok().as_ref() != Some(&top) {
+            return Err(Error::CheckoutNotTop {
+                path: dir.to_owned(),
+                top,
+            });
+        }
+        // G7: the commit first, before anything reads a file of the tree.
+        planned.check_head(&checkout::head(dir)?)?;
+        checkout::clean(dir)?;
+        planned.check_cargo(&checkout::declared_version(dir)?)?;
     }
-    let top = checkout::top_level(dir)?;
-    if std::fs::canonicalize(dir).ok().as_ref() != Some(&top) {
-        return Err(Error::CheckoutNotTop {
-            path: dir.to_owned(),
-            top,
-        });
+    if let Some(dir) = payload {
+        plan::check_copy(&bytes, path, &dir.join(plan::PAYLOAD_COPY))?;
+        planned.check_helper(&plan::helper()?.1)?;
     }
-    // G7: the commit first, before anything reads a file of the tree.
-    planned.check_head(&checkout::head(dir)?)?;
-    checkout::clean(dir)?;
-    planned.check_cargo(&checkout::declared_version(dir)?)?;
     Ok(())
 }
 
