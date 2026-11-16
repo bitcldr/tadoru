@@ -3,7 +3,10 @@
 # the OpenSSL that wrote it. README.md says what each file is for.
 #
 #   OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/1.0.2 \
-#     ./make.sh
+#     OPENSSL_3_PREFIX=/path/to/openssl-3/prefix CC=cc ./make.sh
+#
+# `./make.sh task12` writes only the files that task 12 added, which a whole run writes too.
+# OPENSSL_3_PREFIX holds the headers and the library that write.c links against.
 #
 # The salts are random, so a new run writes other bytes, and every test still passes. After a run,
 # write the file of the bare empty password again, and check it with the second step:
@@ -51,6 +54,45 @@ export11() { "$OPENSSL_1_1" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
 export3() { "$OPENSSL_3" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
 export10() { "$OPENSSL_1_0" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
 
+# The files of task 12: the decryption of the safes and of the keys.
+task12() {
+  : "${OPENSSL_3_PREFIX:?the prefix of an openssl of 3, with its headers}"
+  # The oracle: the key and the certificate as DER, which every file that opens must give back.
+  "$OPENSSL_3" pkcs8 -topk8 -nocrypt -outform DER -in key.pem -out key.der
+  "$OPENSSL_3" x509 -outform DER -in cert.pem -out cert.der
+  # PBES2 with HMAC-SHA-1 and its PRF left out (its DEFAULT), from OpenSSL 1.0.2.
+  export10 -out openssl10-aes256.p12 -passout pass:secret -keypbe AES-256-CBC -certpbe AES-256-CBC
+  export10 -out openssl10-aes128.p12 -passout pass:secret -keypbe AES-128-CBC -certpbe AES-128-CBC
+  verified "$OPENSSL_1_0" openssl10-aes256.p12 secret
+  verified "$OPENSSL_1_0" openssl10-aes128.p12 secret
+  # A clear keyBag, safes with no encryption, keys under RC2, AES-128, and a budget passed.
+  export3 -out openssl3-keybag.p12 -passout pass:secret -keypbe NONE
+  export3 -out openssl3-nocertpbe.p12 -passout pass:secret -certpbe NONE
+  export3 -out openssl3-key-rc2.p12 -passout pass:secret -legacy -keypbe PBE-SHA1-RC2-40
+  export3 -out openssl3-key-rc2-128.p12 -passout pass:secret -legacy -keypbe PBE-SHA1-RC2-128
+  export3 -out openssl3-aes128.p12 -passout pass:secret -keypbe AES-128-CBC -certpbe AES-128-CBC
+  export3 -out openssl3-legacy-iter-100000.p12 -passout pass:secret -legacy -iter 100000
+  for file in openssl3-keybag.p12 openssl3-nocertpbe.p12 openssl3-aes128.p12; do
+    verified "$OPENSSL_3" "$file" secret
+  done
+  for file in openssl3-key-rc2.p12 openssl3-key-rc2-128.p12 openssl3-legacy-iter-100000.p12; do
+    verified "$OPENSSL_3" "$file" secret -legacy
+  done
+  # The two files that only the library writes: a NULL password everywhere, and two passwords.
+  "${CC:-cc}" -Wall -Wextra -O1 -I"$OPENSSL_3_PREFIX/include" write.c -L"$OPENSSL_3_PREFIX/lib" \
+    -lcrypto -Wl,-rpath,"$OPENSSL_3_PREFIX/lib" -o "${TMPDIR:-/tmp}/pkcs12-write"
+  "${TMPDIR:-/tmp}/pkcs12-write"
+  rm -f "${TMPDIR:-/tmp}/pkcs12-write"
+  # OpenSSL tries a NULL password first for the empty one, and decrypts the safes with it.
+  verified "$OPENSSL_3" bare-pbes1.p12 ''
+  chmod 0644 ./*.p12 ./*.der
+}
+
+if [ "${1:-}" = task12 ]; then
+  task12
+  exit 0
+fi
+
 # OpenSSL 1.1.1: RC2-40 on the certificates, Triple DES on the key, a MAC of SHA-1.
 export11 -out openssl11.p12 -passout pass:secret
 export11 -out openssl11-empty.p12 -passout pass:
@@ -97,5 +139,6 @@ header=$(head -c 2 openssl3.p12 | od -An -tx1 | tr -d ' ')
 { printf '\x30\x80'; tail -c +5 openssl3.p12; printf '\x00\x00'; } >openssl3-ber.p12
 verified "$OPENSSL_3" openssl3-ber.p12 secret
 
+task12
 chmod 0644 ./*.p12
 echo "written; now write bare-empty.p12 again and run ./make.sh check-bare"

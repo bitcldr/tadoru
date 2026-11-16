@@ -4,15 +4,17 @@
 //! types of `pkcs12`, `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check
 //! the MAC. This file holds the rules of `11-console-parity/07-web-service.md` that come before the
 //! decryption: the PFX in DER (rule 1), its MAC (rules 2 and 3), the count and type of the safes
-//! (rule 4) and the scheme of each encrypted safe (rules 5 and 7). The reader does no IO, and it
-//! judges no certificate: `tadoru/src/certificates.rs` does that.
+//! (rule 4), the scheme of each encrypted safe (rules 5 and 7) and the bags of each plain safe
+//! (rules 4b and 6). The reader does no IO, and it judges no certificate:
+//! `tadoru/src/certificates.rs` does that.
 //!
-//! **The order.** A preflight reads the values of the MAC, the count and type of each safe, and the
-//! scheme, salt and iterations of each encrypted safe. It checks each one against its rule and
-//! against the budget of the KDFs, before any KDF runs. Then the MAC runs. A file that a rule of
-//! the preflight refuses costs no KDF. Nothing of the preflight is trusted before the MAC passes.
-//! Task 12 adds the scheme of each shrouded key in a plain safe to the preflight. The second half
-//! of rule 4, rule 6 and rules 8 to 11 read what only the MAC makes trusted, so they come after it.
+//! **The order.** A preflight reads the values of the MAC, the count and type of each safe, the
+//! scheme, salt and iterations of each encrypted safe, and the bags of each plain safe with the
+//! scheme of each shrouded key. It checks each one against its rule and against the budget of the
+//! KDFs, before any KDF runs. Then the MAC runs. A file that a rule of the preflight refuses costs
+//! no KDF. Nothing of the preflight is trusted before the MAC passes. The bags of an encrypted safe
+//! and rule 8 come after the MAC, once that safe is decrypted (task 12b). Rules 9 to 11 come with
+//! task 13.
 //!
 //! **The budget.** It counts the iterations of each call of a KDF, and a key and its IV are two
 //! calls. It does not count the blocks of output of a call. A key longer than one digest costs up
@@ -30,7 +32,7 @@ use ::pkcs12::digest_info::DigestInfo;
 use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use ::pkcs12::pfx::Version;
 use der::asn1::{AnyRef, ContextSpecific, ObjectIdentifier, OctetStringRef};
-use der::{Decode, Reader, SliceReader, TagMode, TagNumber};
+use der::{Decode, Header, Reader, SliceReader, Tag, TagMode, TagNumber};
 use hmac::{Hmac, Mac};
 use pkcs5::pbes2::EncryptionScheme;
 use spki::AlgorithmIdentifierRef;
@@ -46,6 +48,8 @@ pub const MAX_FILE: usize = 64 * 1024;
 pub const MAX_SALT: usize = 64;
 /// The most safes that the authenticated safe holds.
 pub const MAX_SAFES: usize = 4;
+/// The most bags that one safe holds (rule 6).
+pub const MAX_BAGS: usize = 16;
 
 const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
 const ENCRYPTED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.6");
@@ -59,6 +63,13 @@ const AES_128_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.1
 const AES_256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
 const PBE_SHA1_3DES: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.3");
 const PBE_SHA1_RC2_40: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.6");
+const KEY_BAG: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.10.1.1");
+const SHROUDED_KEY_BAG: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.10.1.2");
+const CERT_BAG: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.10.1.3");
+const SAFE_CONTENTS_BAG: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.10.1.6");
+const X509_CERTIFICATE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.22.1");
 
 /// The bounds of rule 7: the iterations of one KDF, and of all the KDFs of one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,12 +183,24 @@ pub enum Unopened {
     #[error("it holds a safe of type {oid}, and a safe is data or encrypted data")]
     SafeType { oid: ObjectIdentifier },
     #[error(
-        "a safe is encrypted with {oid}, and the server reads PBES2 with PBKDF2 and AES-CBC, \
-         pbeWithSHAAnd3-KeyTripleDES-CBC or pbeWithSHAAnd40BitRC2-CBC"
+        "a safe or a key is encrypted with {oid}, and the server reads PBES2 with PBKDF2 and \
+         AES-CBC, pbeWithSHAAnd3-KeyTripleDES-CBC, or for certificates alone \
+         pbeWithSHAAnd40BitRC2-CBC"
     )]
     Scheme { oid: ObjectIdentifier },
-    #[error("a safe asks PBKDF2 for a key of {length} bytes, and its cipher takes {takes}")]
+    #[error(
+        "a safe or a key asks PBKDF2 for a key of {length} bytes, and its cipher takes {takes}"
+    )]
     KeyLength { length: i128, takes: u16 },
+    #[error("it holds a safe inside a safe")]
+    NestedSafe,
+    #[error("a safe holds more than {MAX_BAGS} bags")]
+    TooManyBags,
+    #[error(
+        "its key is under RC2-40, which is weak. Write it again: \
+         openssl pkcs12 -legacy -in FILE -nodes | openssl pkcs12 -export -out NEW"
+    )]
+    KeyUnderRc2,
 }
 
 impl Unopened {
@@ -218,8 +241,8 @@ impl std::fmt::Debug for Opened<'_> {
 /// One safe of the authenticated safe, in the buffer of the caller.
 #[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
 enum Safe<'a> {
-    /// A safe of type data: the DER of its bags, which can hold a key in the clear.
-    Plain(&'a [u8]),
+    /// A safe of type data: its bags, checked, which can hold a key in the clear.
+    Plain(Vec<Bag<'a>>),
     /// A safe of type encryptedData, with the scheme that the preflight checked.
     Encrypted(Sealed<'a>),
 }
@@ -229,6 +252,29 @@ enum Safe<'a> {
 struct Sealed<'a> {
     scheme: Scheme<'a>,
     ciphertext: &'a [u8],
+}
+
+/// One bag of a safe, in place and checked: its content and the DER of its attributes.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 12b opens the bags"))]
+struct Bag<'a> {
+    item: Item<'a>,
+    /// The SET of its attributes, which task 13 reads.
+    attributes: Option<&'a [u8]>,
+}
+
+/// What a bag holds.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 12b opens the bags"))]
+enum Item<'a> {
+    /// A `keyBag`: the DER of a PKCS #8 `PrivateKeyInfo`, in the clear.
+    Key(&'a [u8]),
+    /// A `pkcs8ShroudedKeyBag`: its checked scheme, charged, and its ciphertext.
+    Shrouded(Sealed<'a>),
+    /// A `certBag` of an X.509 certificate: the DER of the certificate.
+    Certificate(&'a [u8]),
+    /// A `certBag` of another kind, such as SDSI. Its value is not kept.
+    OtherCertificate { kind: ObjectIdentifier },
+    /// A bag of another type, such as a CRL or a secret. Its value is not kept.
+    Other { kind: ObjectIdentifier },
 }
 
 /// A scheme of rule 5, with the values that rule 7 checked and the budget charged.
@@ -337,12 +383,15 @@ struct Preflight<'a> {
     safes: Vec<Safe<'a>>,
 }
 
-/// Rules 1 to 5 and 7, over every value in the clear, with each KDF charged and none run.
+/// Rules 1 to 7, over every value in the clear, with each KDF charged and none run.
 fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, Unopened> {
     if file.len() > MAX_FILE {
         return Err(Unopened::TooLarge { size: file.len() });
     }
-    // Rule 1: a PFX of version 3, in DER, with an authenticated safe of type data.
+    // Rule 1: the file is DER down to each leaf, before any part of it is read. A leaf that
+    // carries DER, an OCTET STRING of contents, is walked in its turn below.
+    read_tree(file).map_err(Unopened::of_der)?;
+    // A PFX of version 3, with an authenticated safe of type data.
     let (content_type, content, mac_data) = read_pfx(file).map_err(Unopened::of_der)?;
     if content_type != DATA {
         return Err(Unopened::NotData);
@@ -351,6 +400,7 @@ fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, U
         .decode_as::<OctetStringRef<'a>>()
         .map_err(Unopened::of_der)?
         .as_bytes();
+    read_tree(content).map_err(Unopened::of_der)?;
     // Rule 2.
     let mac_data = mac_data.ok_or(Unopened::NoMac)?;
     // Rule 3.
@@ -386,12 +436,15 @@ fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, U
     let mut safes = Vec::with_capacity(infos.len());
     for (content_type, content) in infos {
         let safe = match content_type {
-            DATA => Safe::Plain(
-                content
+            // Rules 4b, 6 and 7 for the bags in the clear, the shrouded keys included.
+            DATA => {
+                let contents = content
                     .decode_as::<OctetStringRef<'a>>()
                     .map_err(Unopened::of_der)?
-                    .as_bytes(),
-            ),
+                    .as_bytes();
+                read_tree(contents).map_err(Unopened::of_der)?;
+                Safe::Plain(check_bags(read_bags(contents)?, false, budget)?)
+            }
             ENCRYPTED_DATA => Safe::Encrypted(seal(content, budget)?),
             oid => return Err(Unopened::SafeType { oid }),
         };
@@ -508,13 +561,219 @@ fn seal<'a>(content: AnyRef<'a>, budget: &mut Budget) -> Result<Sealed<'a>, Unop
     if content_type != DATA {
         return Err(Unopened::SafeType { oid: content_type });
     }
-    let scheme = match algorithm.oid {
-        PBES2 => pbes2(algorithm, budget)?,
-        PBE_SHA1_3DES => pbes1(algorithm, Pbes1Cipher::TripleDes, budget)?,
-        PBE_SHA1_RC2_40 => pbes1(algorithm, Pbes1Cipher::Rc2_40, budget)?,
-        oid => return Err(Unopened::Scheme { oid }),
-    };
+    let scheme = scheme(algorithm, budget)?;
     Ok(Sealed { scheme, ciphertext })
+}
+
+/// The scheme of a safe or of a key, against rules 5 and 7, with its KDFs charged. This is the
+/// one way to a `Scheme`, so every identifier is checked before `pkcs5` reads a parameter.
+fn scheme<'a>(
+    algorithm: AlgorithmIdentifierRef<'a>,
+    budget: &mut Budget,
+) -> Result<Scheme<'a>, Unopened> {
+    match algorithm.oid {
+        PBES2 => pbes2(algorithm, budget),
+        PBE_SHA1_3DES => pbes1(algorithm, Pbes1Cipher::TripleDes, budget),
+        PBE_SHA1_RC2_40 => pbes1(algorithm, Pbes1Cipher::Rc2_40, budget),
+        oid => Err(Unopened::Scheme { oid }),
+    }
+}
+
+/// The bags of a safe, in place: `SafeContents` of RFC 7292, a sequence of `SafeBag`. A safe of
+/// more than 16 bags is refused, and its bags past the 17th are not read (rule 6).
+fn read_bags(contents: &[u8]) -> Result<Vec<RawBag<'_>>, Unopened> {
+    let read = |contents| -> der::Result<(Vec<RawBag<'_>>, bool)> {
+        let mut reader = SliceReader::new(contents)?;
+        let bags = reader.sequence(|list| {
+            let mut bags = Vec::new();
+            while !list.is_finished() {
+                if bags.len() == MAX_BAGS {
+                    // The rest is skipped whole, and the safe is refused.
+                    list.read_slice(list.remaining_len())?;
+                    return Ok((bags, true));
+                }
+                bags.push(read_bag(list)?);
+            }
+            Ok((bags, false))
+        })?;
+        reader.finish(bags)
+    };
+    match read(contents).map_err(Unopened::of_der)? {
+        (_, true) => Err(Unopened::TooManyBags),
+        (bags, false) => Ok(bags),
+    }
+}
+
+/// A `SafeBag`, in place: its type, the DER of its value, and the DER of its attributes.
+struct RawBag<'a> {
+    id: ObjectIdentifier,
+    value: &'a [u8],
+    attributes: Option<&'a [u8]>,
+}
+
+fn read_bag<'a, R: Reader<'a>>(reader: &mut R) -> der::Result<RawBag<'a>> {
+    reader.sequence(|bag| {
+        let id = ObjectIdentifier::decode(bag)?;
+        let value = explicit_value(bag)?;
+        let attributes = if bag.is_finished() {
+            None
+        } else {
+            let set = bag.tlv_bytes()?;
+            read_attributes(set)?;
+            Some(set)
+        };
+        Ok(RawBag {
+            id,
+            value,
+            attributes,
+        })
+    })
+}
+
+/// The attributes of a bag, read in place: a SET of `Attribute`, each a SEQUENCE of its type and
+/// its SET of values. Each value is walked down to its leaves (`read_tree`), so a length that is
+/// not stated is `Ber` at any depth. Task 13 decodes the values it reads.
+fn read_attributes(set: &[u8]) -> der::Result<()> {
+    let mut reader = SliceReader::new(set)?;
+    let header = Header::decode(&mut reader)?;
+    if header.tag != Tag::Set {
+        return Err(Tag::Set.value_error());
+    }
+    reader.read_nested(header.length, |attributes| {
+        while !attributes.is_finished() {
+            attributes.sequence(|attribute| {
+                ObjectIdentifier::decode(attribute)?;
+                let values = Header::decode(attribute)?;
+                if values.tag != Tag::Set {
+                    return Err(Tag::Set.value_error());
+                }
+                attribute.read_nested(values.length, |values| {
+                    while !values.is_finished() {
+                        read_tree(values.tlv_bytes()?)?;
+                    }
+                    Ok(())
+                })
+            })?;
+        }
+        Ok(())
+    })?;
+    reader.finish(())
+}
+
+/// The deepest nesting of TLVs that the walk reads, from the start of what it walks. A PFX and a
+/// safe nest about ten deep, and a friendlyName or a localKeyId is one level.
+const MAX_DEPTH: usize = 32;
+
+/// Every TLV of a value, down to its leaves, walked without recursion: the content of a
+/// constructed TLV is read as a list of TLVs, to a depth of 32. So a length that is not stated is
+/// `Ber`, and a child that runs past its parent does not read, wherever it is. The reader walks the
+/// file, then each OCTET STRING that carries DER: the authenticated safe, each safe, each
+/// certificate, and after the MAC each decrypted safe and key. So the reads that take a header and
+/// skip its content (`tlv_bytes`, `AnyRef`, `explicit_value`) only skip bytes that a walk read.
+fn read_tree(value: &[u8]) -> der::Result<()> {
+    let mut pending = vec![(value, 0)];
+    while let Some((bytes, depth)) = pending.pop() {
+        let mut reader = SliceReader::new(bytes)?;
+        while !reader.is_finished() {
+            let header = Header::decode(&mut reader)?;
+            let content = reader.read_slice(header.length)?;
+            if header.tag.is_constructed() {
+                if depth == MAX_DEPTH {
+                    return Err(header.tag.value_error());
+                }
+                pending.push((content, depth + 1));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The DER of the one value inside a `[0] EXPLICIT`, whatever its type.
+fn explicit_value<'a, R: Reader<'a>>(reader: &mut R) -> der::Result<&'a [u8]> {
+    let header = Header::decode(reader)?;
+    let wrapper = Tag::ContextSpecific {
+        constructed: true,
+        number: TagNumber::N0,
+    };
+    if header.tag != wrapper {
+        return Err(header.tag.value_error());
+    }
+    reader.read_nested(header.length, |inner| inner.tlv_bytes())
+}
+
+/// Rules 4b, 6, 8 and, for each shrouded key, 5 and 7. Every bag of the safe is checked for a safe
+/// inside it and for a key under RC2 before the scheme of any of its keys is charged.
+fn check_bags<'a>(
+    bags: Vec<RawBag<'a>>,
+    under_rc2: bool,
+    budget: &mut Budget,
+) -> Result<Vec<Bag<'a>>, Unopened> {
+    for bag in &bags {
+        if bag.id == SAFE_CONTENTS_BAG {
+            return Err(Unopened::NestedSafe);
+        }
+        if under_rc2 && (bag.id == KEY_BAG || bag.id == SHROUDED_KEY_BAG) {
+            return Err(Unopened::KeyUnderRc2);
+        }
+    }
+    bags.into_iter()
+        .map(|bag| {
+            let item = match bag.id {
+                KEY_BAG => Item::Key(bag.value),
+                SHROUDED_KEY_BAG => Item::Shrouded(shrouded(bag.value, budget)?),
+                CERT_BAG => certificate(bag.value)?,
+                kind => Item::Other { kind },
+            };
+            Ok(Bag {
+                item,
+                attributes: bag.attributes,
+            })
+        })
+        .collect()
+}
+
+/// An `EncryptedPrivateKeyInfo` of RFC 5958, in place, whose scheme passes rules 5, 6 and 7. RC2
+/// never guards a key (rule 6).
+fn shrouded<'a>(value: &'a [u8], budget: &mut Budget) -> Result<Sealed<'a>, Unopened> {
+    let (algorithm, ciphertext) = in_place(value, |info| {
+        Ok((
+            AlgorithmIdentifierRef::decode(info)?,
+            OctetStringRef::decode(info)?.as_bytes(),
+        ))
+    })?;
+    if algorithm.oid == PBE_SHA1_RC2_40 {
+        return Err(Unopened::KeyUnderRc2);
+    }
+    let scheme = scheme(algorithm, budget)?;
+    Ok(Sealed { scheme, ciphertext })
+}
+
+/// A `CertBag` of RFC 7292, in place. Its `certValue` is read as an OCTET STRING only for an X.509
+/// certificate, so a bag of another kind reaches task 13 as a kind to refuse.
+fn certificate(value: &[u8]) -> Result<Item<'_>, Unopened> {
+    let (kind, cert_value) = in_place(value, |bag| {
+        Ok((ObjectIdentifier::decode(bag)?, explicit_value(bag)?))
+    })?;
+    if kind != X509_CERTIFICATE {
+        return Ok(Item::OtherCertificate { kind });
+    }
+    let der = OctetStringRef::from_der(cert_value).map_err(Unopened::of_der)?;
+    // The certificate is DER inside an OCTET STRING, a leaf of the walk of its safe.
+    read_tree(der.as_bytes()).map_err(Unopened::of_der)?;
+    Ok(Item::Certificate(der.as_bytes()))
+}
+
+/// Reads one SEQUENCE that fills `value`, with `fields` over its fields.
+fn in_place<'a, T>(
+    value: &'a [u8],
+    fields: impl FnOnce(&mut der::NestedReader<'_, SliceReader<'a>>) -> der::Result<T>,
+) -> Result<T, Unopened> {
+    let read = || -> der::Result<T> {
+        let mut reader = SliceReader::new(value)?;
+        let result = reader.sequence(fields)?;
+        reader.finish(result)
+    };
+    read().map_err(Unopened::of_der)
 }
 
 /// PBES2 with PBKDF2, HMAC-SHA-1 or HMAC-SHA-256, and AES-128-CBC or AES-256-CBC. The reader reads
