@@ -11294,7 +11294,6 @@ OC-P-004). The rules of the credential follow decision 484. The landing fixes th
   - `outbound` depends on `tokio`, `base64` and `tadoru-core`, and no longer plans `hyper`,
     `hyper-util` or `http-body-util`.
   - RFC 9112 gains a row in the RFC index, `partial`, with the deviations of point 3.
-||||||| parent of 67a64ee85 (tmp: 8s1 v2 (lane F57, undone before hand-back))
 
 ## ADR-353: A log line holds no unchecked text from outside the server, and a URL shows its scheme and host alone
 
