@@ -302,6 +302,8 @@ pub const ROUTES: &[Route] = &[
     read("/api/blocking/state", Needs::Viewer, true),
     // No socket: no command of the command line searches (ADR-093 point 2).
     read("/api/blocking/search", Needs::Viewer, false),
+    // No socket: the offline `tadoru blocklist export` reads the config root (ADR-093 point 2).
+    read(crate::list_import::export::PATH, Needs::Viewer, false),
     read("/api/cache", Needs::Viewer, true),
     read("/api/zones", Needs::Viewer, true),
     read("/api/zones/{id}", Needs::Viewer, true),

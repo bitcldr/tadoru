@@ -1,6 +1,6 @@
 //! `POST /api/blocking/import`: the import of a file of names or patterns into the operator's own
 //! entries of `blocking.toml` (`11-console-parity/02-allow-and-block-lists.md`, "The import and
-//! the export of the entries (gap C10)").
+//! the export of the entries (gap C10)"). [`export`] holds `GET /api/blocking/export`.
 //!
 //! The import does the work of `tadoru blocklist import` with the code that the command line uses,
 //! `config::list_import`, against the `blocking.toml` of the revision that runs. It makes one
@@ -24,6 +24,8 @@ use crate::list_upload::write::{self, Request};
 use crate::problem::Problem;
 use crate::routes::now_seconds;
 use crate::{ApiState, auth};
+
+pub mod export;
 
 /// The path of the import, as its row in the guard names it.
 pub const PATH: &str = "/api/blocking/import";
