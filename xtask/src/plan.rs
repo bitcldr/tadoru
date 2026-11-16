@@ -91,6 +91,49 @@ impl Plan {
             file_error(path, error)
         })
     }
+
+    /// Reads a plan, and gives its bytes too, for the comparison with a copy.
+    pub fn read(path: &Path) -> Result<(Self, Vec<u8>), Error> {
+        let bytes = std::fs::read(path).map_err(|error| file_error(path, error))?;
+        let plan = serde_json::from_slice(&bytes).map_err(|source| Error::PlanJson {
+            path: path.to_owned(),
+            source,
+        })?;
+        Ok((plan, bytes))
+    }
+
+    /// The checkout is at the planned commit.
+    pub fn check_head(&self, head: &str) -> Result<(), Error> {
+        if head != self.sha.as_str() {
+            return Err(Error::PlanOtherCommit {
+                plan: self.sha.as_str().to_owned(),
+                head: head.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Cargo.toml of the checkout declares the planned Cargo version.
+    pub fn check_cargo(&self, declared: &str) -> Result<(), Error> {
+        if declared != self.cargo_version {
+            return Err(Error::PlanOtherCargo {
+                plan: self.cargo_version.clone(),
+                declared: declared.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The plan is of this run. A re-run keeps both numbers.
+    pub fn check_run(&self, run_id: u64, run_number: u64) -> Result<(), Error> {
+        if (run_id, run_number) != (self.run_id, self.run_number) {
+            return Err(Error::PlanOtherRun {
+                plan: format!("{} (number {})", self.run_id, self.run_number),
+                run: format!("{run_id} (number {run_number})"),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The path of the binary that runs, and its SHA-256 in lower-case hexadecimal.
@@ -225,11 +268,7 @@ mod tests {
         planned().write(&outside, &top).expect("outside");
         // A second write replaces the first.
         planned().write(&outside, &top).expect("again");
-        let text = std::fs::read(&outside).expect("read");
-        assert_eq!(
-            serde_json::from_slice::<Plan>(&text).expect("json"),
-            planned()
-        );
+        assert_eq!(Plan::read(&outside).expect("read").0, planned());
         let names = std::fs::read_dir(dir.path().join("out"))
             .expect("out")
             .count();
