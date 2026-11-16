@@ -1711,7 +1711,12 @@ AB-A-021).
       (review IR-A-002). Tests: the line of `NoAddress` and the stop at the bound in `config`, the
       oracle of `list_import` holds that line and that the two reads of names agree, and `confirm`
       against a base that moved and a stale `If-Match`.
-- [ ] 26b. `api`: `POST /api/blocking/import`.
+- [x] 26b1. `api`: the parts of the import that its handler calls, with no route yet: the name of
+      the command by `into` and the SHA-256 of the body, the digest and the plan on blocking threads
+      that keep the charge of the body, the read of `blocking.toml` of the base, the refusals
+      `invalid-import` and `too-many-entries`, and one title of `invalid-import` for this route, the
+      zone import and the merge of records (review IR-A-001).
+- [ ] 26b2. `api`: `POST /api/blocking/import`.
 - [ ] 26c. `api`: `GET /api/blocking/export`, C10 of `admin-portal-gaps.md`, and the tick of task
       26.
 - [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a

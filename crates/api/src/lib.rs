@@ -34,6 +34,7 @@ pub mod expiry;
 pub mod forwarder_catalog;
 pub mod guard;
 pub mod info;
+pub mod list_import;
 pub mod list_upload;
 pub mod logs;
 pub mod node_secrets;

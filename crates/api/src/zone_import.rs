@@ -488,8 +488,9 @@ fn replaced(
         .ok_or_else(|| crate::zones::no_zone(snapshot, id))
 }
 
-/// The title of `invalid-import`, which the merge of a file shares.
-pub(crate) const INVALID_IMPORT: &str = "That text is no zone this server can import";
+/// The title of `invalid-import`, which the merge of a file and the import of the entries of
+/// `blocking.toml` share, so one type has one title (review IR-A-001).
+pub(crate) const INVALID_IMPORT: &str = "That file is not one this import can take";
 
 /// The answer to a text that is no zone.
 fn unimportable(refused: &ImportRefused) -> Problem {
