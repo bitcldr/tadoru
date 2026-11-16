@@ -169,6 +169,17 @@ export function draftInput(
   return String(shownInput(field, edit !== undefined ? edit : inputOf(field, draft.base[field.key])))
 }
 
+// The shown input of "Resolution mode" in the draft, which form.tsx gives the setting Forwarders.
+// `fields` are the fields of the form with their rules, so "Use the default" there gives its
+// default. A form without the field gives none.
+export function resolutionInput(
+  fields: readonly Field[],
+  draft: { base: Readonly<Record<string, unknown>>; edits: Readonly<Record<string, Input>> },
+): string | undefined {
+  const field = fields.find((entry) => entry.file === "server" && entry.key === "resolution")
+  return field === undefined ? undefined : draftInput(field, draft)
+}
+
 // The line of recurse shows, and the pick sets "Resolution mode" to forward, where the picker of
 // Forwarders opens while the draft has the mode at recurse (decision 359). A forward by name
 // works in both modes.

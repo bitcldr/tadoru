@@ -520,7 +520,7 @@
       "forwarders": {
         "label": "Forwarders",
         "short": "The resolvers that get each question in the forward mode, one on each line.",
-        "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
+        "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. \"Add a public forwarder\" fills the list from the services that Tadoru knows. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
       },
       "forwarder_timeout_ms": {
         "label": "Wait for one forwarder",

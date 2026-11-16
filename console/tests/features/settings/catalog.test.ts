@@ -14,6 +14,7 @@ import {
   pickChanges,
   pickerView,
   profileFacts,
+  resolutionInput,
   safeLink,
   setsForward,
   shownProfiles,
@@ -293,6 +294,17 @@ test("an add keeps the old lines, and adds only the entries that the input does 
   assert.equal(nextList("add", "", ["9.9.9.9"]), "9.9.9.9")
 })
 
+// Today the catalog writes a plain entry with no port, and the field shows a saved one with its
+// port, so an add of a plain service in use adds its addresses again (FA-A-001). The row "The
+// catalog writes plain entries as the server shows them" of server-requests.md waits for the
+// server. When it lands, the add holds the two lists as one, and this test changes with it.
+test("an add of a plain service in use adds its addresses again, while the catalog writes no port", () => {
+  assert.equal(
+    nextList("add", "9.9.9.9:53\n149.112.112.112:53", ["9.9.9.9", "149.112.112.112"]),
+    "9.9.9.9:53\n149.112.112.112:53\n9.9.9.9\n149.112.112.112",
+  )
+})
+
 test("an add drops the blank lines of the input, and a line with spaces at its ends is the same entry", () => {
   assert.equal(nextList("add", "\n  1.1.1.1  \n\n   \n", ["1.1.1.1", "9.9.9.9"]), "1.1.1.1\n9.9.9.9")
 })
@@ -363,6 +375,38 @@ test("Resolution mode changed in the draft but not saved is what the pick reads"
   const reset = { base: { resolution: "forward" }, edits: { resolution: null } }
   const withDefault = { ...RESOLUTION, initial: "recurse" }
   assert.equal(setsForward("forwarders", draftInput(withDefault, reset)), true)
+})
+
+test("resolutionInput gives Resolution mode as the draft shows it, and the form without it gives none", () => {
+  const fields = [FORWARDERS, { ...RESOLUTION, initial: "forward" }]
+  assert.equal(resolutionInput(fields, { base: { resolution: "forward" }, edits: {} }), "forward")
+  assert.equal(
+    resolutionInput(fields, { base: { resolution: "forward" }, edits: { resolution: "recurse" } }),
+    "recurse",
+  )
+  // "Use the default" on Resolution mode gives the default of the field with its rules.
+  assert.equal(resolutionInput(fields, { base: { resolution: "recurse" }, edits: { resolution: null } }), "forward")
+  assert.equal(resolutionInput([FORWARDERS], { base: { resolution: "recurse" }, edits: {} }), undefined)
+  assert.equal(
+    resolutionInput([{ ...RESOLUTION, file: "node" }], { base: { resolution: "recurse" }, edits: {} }),
+    undefined,
+  )
+  // The pick of a draft at recurse sets the mode to forward.
+  const resolution = resolutionInput(fields, { base: { resolution: "recurse" }, edits: {} })
+  assert.deepEqual(pickChanges("forwarders", { list: "9.9.9.9", resolution }, { ...PICK, mode: "add" }), [
+    { key: "forwarders", input: "9.9.9.9\ntls://dns.quad9.net (9.9.9.9)" },
+    { key: "resolution", input: "forward" },
+  ])
+})
+
+test("Use this forwarder with Add keeps the lines, and at recurse it sets the mode too", () => {
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1", resolution: "recurse" }, QUAD9, "udp", "add"), {
+    kind: "use",
+    changes: [
+      { key: "forwarders", input: "1.1.1.1\n9.9.9.9\n149.112.112.112" },
+      { key: "resolution", input: "forward" },
+    ],
+  })
 })
 
 test("the picker of a forward changes Servers alone, and never sets Resolution mode", () => {

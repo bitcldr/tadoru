@@ -1,4 +1,4 @@
-import { RiAddLine, RiExternalLinkLine } from "@remixicon/react"
+import { RiAddLine, RiErrorWarningLine, RiExternalLinkLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -20,10 +20,13 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   chosenTransport,
+  holdsEntries,
+  type ListMode,
   outcomeOfUse,
   type PickChange,
   type PickerTarget,
   profileFacts,
+  setsForward,
   shownProfiles,
   type TransportChoice,
   transportsOf,
@@ -36,13 +39,16 @@ import { type Phrase, textOf } from "@/lib/phrase"
 type ForwarderButtonProps = {
   // The shown input of the field: the edit of the user, or the input of the value or the default.
   shown: string
+  // The shown input of "Resolution mode" in the draft (resolutionInput of catalog.ts).
+  resolution: string | undefined
   onPick: (key: string, input: string) => void
 }
 
 // "Add a public forwarder" under the input of Forwarders, before "Use the default". Its drawer
-// puts the entries of the picked transport in the input in place of its lines ("Replace"). The
-// field shows its mark of a change, and nothing goes to the server until "Review and save".
-export function ForwarderButton({ shown, onPick }: ForwarderButtonProps) {
+// puts the entries of the picked transport in the input, in place of its lines or after them, and
+// sets "Resolution mode" to forward where the draft has it at recurse. Each input shows its mark of
+// a change, and nothing goes to the server until "Review and save".
+export function ForwarderButton({ shown, resolution, onPick }: ForwarderButtonProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   return (
@@ -56,6 +62,7 @@ export function ForwarderButton({ shown, onPick }: ForwarderButtonProps) {
         target="forwarders"
         onClose={() => setOpen(false)}
         list={shown}
+        resolution={resolution}
         onUse={(changes) => {
           for (const change of changes) onPick(change.key, change.input)
           setOpen(false)
@@ -70,6 +77,8 @@ type ForwarderDrawerProps = {
   target: PickerTarget
   // The shown input of the field or the member that the pick fills.
   list: string
+  // The shown input of "Resolution mode" in the draft. The picker of a forward gives none.
+  resolution?: string
   onClose: () => void
   // "Use this forwarder": the inputs that the pick changes (outcomeOfUse).
   onUse: (changes: PickChange[]) => void
@@ -80,7 +89,7 @@ type ForwarderDrawerProps = {
 // no text of the user but the search, so each close closes at once. The
 // focus goes back to the button that opened it. The design is in
 // docs/07-parity/02-forwarders.md, under "The picker".
-export function ForwarderDrawer({ open, target, list, onClose, onUse }: ForwarderDrawerProps) {
+export function ForwarderDrawer({ open, target, list, resolution, onClose, onUse }: ForwarderDrawerProps) {
   const { t } = useTranslation()
   return (
     <FormDrawer
@@ -89,24 +98,26 @@ export function ForwarderDrawer({ open, target, list, onClose, onUse }: Forwarde
       description={t("settings.catalog.about")}
       onClose={onClose}
     >
-      <ForwarderPicker open={open} target={target} list={list} onUse={onUse} />
+      <ForwarderPicker open={open} target={target} list={list} resolution={resolution} onUse={onUse} />
     </FormDrawer>
   )
 }
 
-type ForwarderPickerProps = Pick<ForwarderDrawerProps, "open" | "target" | "list" | "onUse">
+type ForwarderPickerProps = Pick<ForwarderDrawerProps, "open" | "target" | "list" | "resolution" | "onUse">
 
 // The picker: "Find a service", the radio group "Services", the part of the
 // picked service, and the footer. It has no form element, so Enter in the
 // search sends nothing and picks nothing. The search stays above the part
 // that scrolls, as the title and the footer do. Each open starts with no
 // search and no pick.
-export function ForwarderPicker({ open, target, list, onUse }: ForwarderPickerProps) {
+export function ForwarderPicker({ open, target, list, resolution, onUse }: ForwarderPickerProps) {
   const { t } = useTranslation()
   const id = useId()
   const [search, setSearch] = useState("")
   const [picked, setPicked] = useState<string | null>(null)
   const [transport, setTransport] = useState<string | null>(null)
+  // "Replace" is picked first (decision 358).
+  const [mode, setMode] = useState<ListMode>("replace")
   const [missing, setMissing] = useState(false)
   // Each click on "Use this forwarder" with no pick. The line "Pick a service." comes into view
   // after each, also under a list taller than the body, and the focus stays on the button.
@@ -122,6 +133,7 @@ export function ForwarderPicker({ open, target, list, onUse }: ForwarderPickerPr
       setSearch("")
       setPicked(null)
       setTransport(null)
+      setMode("replace")
       setMissing(false)
     }
   }
@@ -232,7 +244,16 @@ export function ForwarderPicker({ open, target, list, onUse }: ForwarderPickerPr
       <FormDrawerBody>
         {body}
         {profile && choice ? (
-          <Picked profile={profile} target={target} choices={choices} choice={choice} onTransport={setTransport} />
+          <Picked
+            profile={profile}
+            target={target}
+            choices={choices}
+            choice={choice}
+            onTransport={setTransport}
+            mode={holdsEntries(list) ? mode : null}
+            onMode={setMode}
+            setsForward={setsForward(target, resolution)}
+          />
         ) : null}
       </FormDrawerBody>
       <FormDrawerFooter edited={false}>
@@ -242,7 +263,7 @@ export function ForwarderPicker({ open, target, list, onUse }: ForwarderPickerPr
             type="button"
             disabled={catalog === undefined}
             onClick={() => {
-              const outcome = outcomeOfUse(target, { list }, profile, transport, "replace")
+              const outcome = outcomeOfUse(target, { list, resolution }, profile, transport, mode)
               if (outcome.kind === "use") onUse(outcome.changes)
               else {
                 setMissing(true)
@@ -264,12 +285,17 @@ type PickedProps = {
   choices: readonly TransportChoice[]
   choice: TransportChoice
   onTransport: (transport: string) => void
+  // The pick of "What to do with the forwarders there now", or null where the field holds no entry.
+  mode: ListMode | null
+  onMode: (mode: ListMode) => void
+  // The draft has "Resolution mode" at recurse, so the pick also sets it to forward.
+  setsForward: boolean
 }
 
 // The part of the picked service, after the radio group "Services" and
 // outside it, so an arrow key in "Transport" never changes the service. It
 // gives a label for each value (03-design-system.md, "Words").
-function Picked({ profile, target, choices, choice, onTransport }: PickedProps) {
+function Picked({ profile, target, choices, choice, onTransport, mode, onMode, setsForward }: PickedProps) {
   const { t } = useTranslation()
   const id = useId()
   const facts = profileFacts(profile)
@@ -355,6 +381,42 @@ function Picked({ profile, target, choices, choice, onTransport }: PickedProps) 
           ))}
         </ul>
       </div>
+      {mode === null ? null : (
+        <FieldSet>
+          <FieldLegend id={`${id}-mode`} variant="label">
+            {t(`settings.catalog.mode.${target}`)}
+          </FieldLegend>
+          <RadioGroup
+            aria-labelledby={`${id}-mode`}
+            value={mode}
+            onValueChange={(value) => onMode(value === "add" ? "add" : "replace")}
+            className="gap-3"
+          >
+            {(["replace", "add"] as const).map((entry) => (
+              <Field key={entry} orientation="horizontal">
+                <RadioGroupItem
+                  value={entry}
+                  id={`${id}-${entry}`}
+                  aria-describedby={entry === "add" ? `${id}-add-help` : undefined}
+                  className="mt-0.5"
+                />
+                <FieldContent>
+                  <FieldLabel htmlFor={`${id}-${entry}`}>{t(`settings.catalog.${entry}.${target}`)}</FieldLabel>
+                  {entry === "add" ? (
+                    <FieldDescription id={`${id}-add-help`}>{t("settings.catalog.addHelp")}</FieldDescription>
+                  ) : null}
+                </FieldContent>
+              </Field>
+            ))}
+          </RadioGroup>
+        </FieldSet>
+      )}
+      {setsForward ? (
+        <p className="text-ochre flex gap-2 text-sm">
+          <RiErrorWarningLine aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          {t("settings.catalog.recurse")}
+        </p>
+      ) : null}
     </section>
   )
 }
