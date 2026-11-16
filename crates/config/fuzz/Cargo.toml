@@ -20,6 +20,10 @@ toml_edit = "0.23"
 [dependencies.config]
 path = ".."
 
+# The bound of the patterns, which the target holds the reader of `list_import` to.
+[dependencies.blocklist]
+path = "../../blocklist"
+
 [[bin]]
 name = "setting_write"
 path = "fuzz_targets/setting_write.rs"
@@ -37,6 +41,13 @@ bench = false
 [[bin]]
 name = "clients_read"
 path = "fuzz_targets/clients_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "list_import"
+path = "fuzz_targets/list_import.rs"
 test = false
 doc = false
 bench = false

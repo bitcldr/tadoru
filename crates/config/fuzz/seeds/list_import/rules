@@ -1,0 +1,5 @@
+block_v4 = "0.0.0.0"
+ÿ# rules
+^ads\.;querytype=A,AAAA;reply=IP
+
+^b\.;reply=nodata;invert
