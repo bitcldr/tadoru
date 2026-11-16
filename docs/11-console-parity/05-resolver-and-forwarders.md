@@ -1656,7 +1656,7 @@ top. The estimate of each is in brackets.
       - [x] 17b. `resolver`: the adapter of `h3` over quinn in place of `h3-quinn`, with its bounds
             of octets and its drops, and the client configuration of HTTP/3 (decision 660, the ADR
             that supersedes point 7 of ADR-341)
-      - [ ] 17c. `resolver`: the client of HTTP/3, `UpstreamProtocol::Http3` and the dispatch
+      - [x] 17c. `resolver`: the client of HTTP/3, `UpstreamProtocol::Http3` and the dispatch
       - [ ] 17d. `core`, `config`, `resolver`, `api`, `pipeline` and `tadoru`: forwarders take
             `h3://`, the types of the DNS client with no HTTP/3, the manual and the docs
 - [x] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and

@@ -83,8 +83,6 @@ impl TlsClients {
     }
 
     /// The same client in the form quinn takes.
-    // The client of HTTP/3 of 11.05 task 17c is its first caller, and removes the allow.
-    #[allow(dead_code)]
     pub(crate) fn quic_http3(&self) -> &Arc<QuicClientConfig> {
         &self.quic_http3
     }

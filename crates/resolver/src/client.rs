@@ -514,6 +514,7 @@ pub struct Encrypted {
     dot: Dot,
     doh: Doh,
     doq: Doq,
+    http3: crate::http3::Http3,
     /// The QUIC endpoint of each address family, which every protocol over QUIC shares, with its
     /// socket of the budget (`11-console-parity/05-resolver-and-forwarders.md`, "The endpoint and
     /// the connection").
@@ -529,6 +530,10 @@ impl Encrypted {
             dot: Dot::new(std::sync::Arc::clone(clients.dot())),
             doh: Doh::new(std::sync::Arc::clone(clients.doh())),
             doq: Doq::new(std::sync::Arc::clone(clients.quic()), endpoints.clone()),
+            http3: crate::http3::Http3::new(
+                std::sync::Arc::clone(clients.quic_http3()),
+                endpoints.clone(),
+            ),
             endpoints,
         }
     }
@@ -545,14 +550,31 @@ impl Encrypted {
         self.doh.set_rules(rules.clone());
         // The pool of each protocol over QUIC takes the rules under the one lock of the endpoints,
         // so no endpoint is chosen with the rules of one revision and a pool of another.
-        self.endpoints
-            .set_rules(&rules, |rules| self.doq.take_rules(rules.clone()));
+        self.endpoints.set_rules(&rules, |rules| {
+            self.doq.take_rules(rules.clone());
+            self.http3.take_rules(rules.clone());
+        });
     }
 
     /// Whether this value and `other` share their connections, as the clients of two revisions
     /// of one run do.
     pub fn shares_connections_with(&self, other: &Self) -> bool {
-        self.dot.same_as(&other.dot) && self.doh.same_as(&other.doh) && self.doq.same_as(&other.doq)
+        self.dot.same_as(&other.dot)
+            && self.doh.same_as(&other.doh)
+            && self.doq.same_as(&other.doq)
+            && self.http3.same_as(&other.http3)
+    }
+
+    /// The transport of DoQ, for a test that asks it alone.
+    #[cfg(test)]
+    pub(crate) fn doq_for_tests(&self) -> &Doq {
+        &self.doq
+    }
+
+    /// The transport of HTTP/3, for a test that asks it alone.
+    #[cfg(test)]
+    pub(crate) fn http3_for_tests(&self) -> &crate::http3::Http3 {
+        &self.http3
     }
 }
 
@@ -947,6 +969,9 @@ impl UpstreamClient {
             }
             UpstreamProtocol::Quic => {
                 encrypted.is_some_and(|encrypted| encrypted.doq.is_open(address))
+            }
+            UpstreamProtocol::Http3 => {
+                encrypted.is_some_and(|encrypted| encrypted.http3.is_open(address))
             }
         }
     }
@@ -1701,6 +1726,25 @@ impl UpstreamClient {
                 }
                 None => Attempted::unsent(UpstreamError::no_transport(protocol)),
             },
+            UpstreamProtocol::Http3 => match &self.encrypted {
+                Some(encrypted) => {
+                    let before = sends.count();
+                    let reply = self
+                        .query_http3(
+                            &encrypted.http3,
+                            request,
+                            address,
+                            deadline,
+                            sending,
+                            randomise,
+                            sends,
+                        )
+                        .await;
+                    sends.hear(&reply);
+                    carrying(Exchange::sent(reply, sends, before), sending)
+                }
+                None => Attempted::unsent(UpstreamError::no_transport(protocol)),
+            },
         }
     }
 
@@ -1962,6 +2006,34 @@ impl UpstreamClient {
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doh
+            .ask(address, &body, deadline, &self.sockets, sends)
+            .await?;
+        let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
+        aged(&mut reply, answer.age);
+        Ok(reply)
+    }
+}
+
+impl UpstreamClient {
+    /// Ask over DNS over HTTPS on HTTP/3, on a request stream of the pooled connection of
+    /// `address`. The query carries ID 0 (RFC 8484 section 4.1), and the answer loses the value of
+    /// its `Age` header from each lifetime, as over HTTP/2. `randomise` is false for every
+    /// encrypted query, which `exchange_counted` decides.
+    #[allow(clippy::too_many_arguments)]
+    async fn query_http3(
+        &self,
+        http3: &crate::http3::Http3,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        sending: Sending,
+        randomise: bool,
+        sends: &Sends,
+    ) -> Result<Message<'static>, UpstreamError> {
+        let target = address.socket();
+        let outbound = outbound_name(request, randomise);
+        let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
+        let answer = http3
             .ask(address, &body, deadline, &self.sockets, sends)
             .await?;
         let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
@@ -4055,16 +4127,15 @@ mod tests {
             UpstreamProtocol::Tls,
             UpstreamProtocol::Https,
             UpstreamProtocol::Quic,
+            UpstreamProtocol::Http3,
         ] {
             let name = rustls::pki_types::ServerName::try_from("one.one.one.one").unwrap();
             let address: std::net::SocketAddr = "1.1.1.1:853".parse().unwrap();
+            let path = || tadoru_core::UrlPath::parse("/dns-query").unwrap();
             let upstream = match protocol {
                 UpstreamProtocol::Tls => Upstream::tls(name, [address]),
-                UpstreamProtocol::Https => Upstream::https(
-                    name,
-                    tadoru_core::UrlPath::parse("/dns-query").unwrap(),
-                    [address],
-                ),
+                UpstreamProtocol::Https => Upstream::https(name, path(), [address]),
+                UpstreamProtocol::Http3 => Upstream::http3(name, path(), [address]),
                 _ => Upstream::quic(name, [address]),
             };
             let error = UpstreamClient::new()

@@ -46,6 +46,20 @@ pub(crate) struct Raw {
 
 /// A server that offers `alpn`, with `transport`: what it lets the client open, and its windows.
 pub(crate) fn raw(alpn: &[&[u8]], transport: TransportConfig) -> Raw {
+    raw_with(alpn, transport, None)
+}
+
+/// A server like [`raw`] whose first handshake waits until `gate` opens, so a test can act while
+/// the connect of a client is under way.
+pub(crate) fn raw_gated(alpn: &[&[u8]], gate: oneshot::Receiver<()>) -> Raw {
+    raw_with(alpn, TransportConfig::default(), Some(gate))
+}
+
+fn raw_with(
+    alpn: &[&[u8]],
+    transport: TransportConfig,
+    mut gate: Option<oneshot::Receiver<()>>,
+) -> Raw {
     let key = rcgen::KeyPair::generate().unwrap();
     let mut params = rcgen::CertificateParams::new(vec![NAME.to_owned()]).unwrap();
     params.distinguished_name = rcgen::DistinguishedName::new();
@@ -72,6 +86,9 @@ pub(crate) fn raw(alpn: &[&[u8]], transport: TransportConfig) -> Raw {
     let count = Arc::clone(&accepted);
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
+            if let Some(gate) = gate.take() {
+                let _ = gate.await;
+            }
             if let Ok(connection) = incoming.await {
                 count.fetch_add(1, Ordering::SeqCst);
                 if sender.send(connection).is_err() {
