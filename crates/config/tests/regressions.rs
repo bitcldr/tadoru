@@ -806,6 +806,8 @@ fn the_two_reads_of_names_part_past_the_bound() {
 const PKCS12_OPENS: &[(&str, pkcs12_read::Verdict)] = &[
     ("bare-empty-iter-8", pkcs12_read::Verdict::Empty),
     ("exactly-64-kib", pkcs12_read::Verdict::Password),
+    ("large-names", pkcs12_read::Verdict::Password),
+    ("openssl3-chain-iter-8", pkcs12_read::Verdict::Password),
     ("openssl3-clear-iter-8", pkcs12_read::Verdict::Password),
     ("openssl3-empty-iter-8", pkcs12_read::Verdict::Empty),
     ("openssl3-iter-8", pkcs12_read::Verdict::Password),

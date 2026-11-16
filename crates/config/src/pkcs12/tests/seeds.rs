@@ -108,6 +108,18 @@ fn seeds() -> Vec<(&'static str, Vec<u8>, Expect)> {
         broken("trailing-byte", [ITER_8, &[0]].concat()),
         broken("trailing-null", [ITER_8, &[0x05, 0x00]].concat()),
         ("exactly-64-kib", at_bound, Expect::Opens(SECRET)),
+        // A chain of three that OpenSSL issued, and a chain of two whose link is a name of about
+        // 28 KiB, held twice.
+        openssl(
+            "openssl3-chain-iter-8",
+            testdata!("openssl3-chain-iter-8.p12"),
+            SECRET,
+        ),
+        (
+            "large-names",
+            super::chain::large_names(),
+            Expect::Opens(SECRET),
+        ),
         ("past-64-kib", past_bound, Expect::TooLarge),
     ]
 }

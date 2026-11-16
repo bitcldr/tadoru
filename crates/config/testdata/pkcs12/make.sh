@@ -5,8 +5,8 @@
 #   OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/1.0.2 \
 #     OPENSSL_3_PREFIX=/path/to/openssl-3/prefix CC=cc ./make.sh
 #
-# `./make.sh task12` writes only the files that task 12 added, and `./make.sh task11c` those of
-# task 11c. A whole run writes them too.
+# `./make.sh task12` writes only the files that task 12 added, and `./make.sh task11c` and
+# `./make.sh task13` those of tasks 11c and 13. A whole run writes them too.
 # OPENSSL_3_PREFIX holds the headers and the library that write.c links against.
 #
 # The salts are random, so a new run writes other bytes, and every test still passes. After a run,
@@ -119,6 +119,39 @@ task11c() {
   chmod 0644 ./*.p12
 }
 
+# The files of task 13: a chain of three that OpenSSL issued, a root, an intermediate and a leaf for
+# the test key, with the DER of each, which the tests hold the order to. The keys of the root and the
+# intermediate are thrown away.
+task13() {
+  local dir
+  dir=$(mktemp -d)
+  "$OPENSSL_3" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$dir/root.key" \
+    -out "$dir/root.pem" -days 36500 -subj /CN=pkcs12.test-root 2>/dev/null
+  "$OPENSSL_3" req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$dir/ca.key" \
+    -out "$dir/ca.csr" -subj /CN=pkcs12.test-ca 2>/dev/null
+  printf 'basicConstraints=critical,CA:TRUE\n' >"$dir/ca.ext"
+  "$OPENSSL_3" x509 -req -in "$dir/ca.csr" -CA "$dir/root.pem" -CAkey "$dir/root.key" -set_serial 2 \
+    -days 36500 -extfile "$dir/ca.ext" -out "$dir/ca.pem" 2>/dev/null
+  "$OPENSSL_3" req -new -key key.pem -out "$dir/leaf.csr" -subj /CN=pkcs12.test 2>/dev/null
+  "$OPENSSL_3" x509 -req -in "$dir/leaf.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" -set_serial 3 \
+    -days 36500 -out "$dir/leaf.pem" 2>/dev/null
+  "$OPENSSL_3" verify -CAfile "$dir/root.pem" -untrusted "$dir/ca.pem" "$dir/leaf.pem" >/dev/null
+  cat "$dir/ca.pem" "$dir/root.pem" >"$dir/chain.pem"
+  "$OPENSSL_3" pkcs12 -export -in "$dir/leaf.pem" -inkey key.pem -certfile "$dir/chain.pem" \
+    -out openssl3-chain-iter-8.p12 -passout pass:secret -iter 8
+  verified "$OPENSSL_3" openssl3-chain-iter-8.p12 secret
+  "$OPENSSL_3" x509 -in "$dir/leaf.pem" -outform DER -out chain-leaf.der
+  "$OPENSSL_3" x509 -in "$dir/ca.pem" -outform DER -out chain-ca.der
+  "$OPENSSL_3" x509 -in "$dir/root.pem" -outform DER -out chain-root.der
+  rm -rf "$dir"
+  chmod 0644 ./*.p12 ./*.der
+}
+
+if [ "${1:-}" = task13 ]; then
+  task13
+  exit 0
+fi
+
 if [ "${1:-}" = task11c ]; then
   task11c
   exit 0
@@ -172,5 +205,6 @@ verified "$OPENSSL_3" openssl3-ber.p12 secret
 
 task12
 task11c
+task13
 chmod 0644 ./*.p12
 echo "written; now write bare-empty.p12 again and run ./make.sh check-bare"

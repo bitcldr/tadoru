@@ -19,7 +19,7 @@ use super::{
     with_plain_bags,
 };
 use crate::pkcs12::{
-    Bounds, Content, DATA, ENCRYPTED_DATA, Form, Opened, Safe, Scheme, Unopened, open_within,
+    Bounds, Content, DATA, ENCRYPTED_DATA, Form, Safe, Scheme, Unopened, Unpacked, unpack_within,
 };
 
 macro_rules! testdata {
@@ -37,7 +37,7 @@ const HMAC_SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549
 const PBE_SHA1_RC2_40: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.6");
 
 /// The keys and the certificates of a file, in file order.
-fn keys_and_certificates(opened: &Opened) -> (Vec<&[u8]>, Vec<&[u8]>) {
+fn keys_and_certificates(opened: &Unpacked) -> (Vec<&[u8]>, Vec<&[u8]>) {
     let keys = opened
         .bags
         .iter()
@@ -58,7 +58,7 @@ fn keys_and_certificates(opened: &Opened) -> (Vec<&[u8]>, Vec<&[u8]>) {
 }
 
 /// The kind of each bag, in file order.
-fn kinds(opened: &Opened) -> Vec<&'static str> {
+fn kinds(opened: &Unpacked) -> Vec<&'static str> {
     opened
         .bags
         .iter()
@@ -263,7 +263,7 @@ fn every_file_of_openssl_gives_its_key_and_its_certificate() {
 #[test]
 fn each_call_derives_its_length_for_its_purpose_and_a_key_in_the_clear_is_derived_once() {
     let trace_of = |file: &[u8], password: &str| {
-        let (result, calls) = trace::every(|| open_within(file, &secret(password), Bounds::FILE));
+        let (result, calls) = trace::every(|| unpack_within(file, &secret(password), Bounds::FILE));
         (result.map(|opened| opened.budget.left), calls)
     };
     // PBES2 of the safe, then PBES2 of the key: one call each.
@@ -367,7 +367,7 @@ fn a_key_inside_a_safe_of_rc2_is_refused_after_its_decryption() {
     for (name, inside) in [("a clear key", key_bag), ("a shrouded key", shrouded_key)] {
         let safe = sealed_safe(Seal::Rc2 { rounds: 3 }, SECRET, Form::Terminated, &[inside]);
         let file = with_safes(OPENSSL3, vec![safe], &terminated(SECRET));
-        let (result, calls) = trace::every(|| open_within(&file, &secret(SECRET), Bounds::FILE));
+        let (result, calls) = trace::every(|| unpack_within(&file, &secret(SECRET), Bounds::FILE));
         assert_eq!(result.unwrap_err(), Unopened::KeyUnderRc2, "{name}");
         // The safe of the certificate and the key in the clear opened first, then the RC2 safe.
         assert_eq!(
@@ -447,7 +447,7 @@ fn a_bag_inside_a_decrypted_safe_takes_the_rules_of_a_plain_one() {
     for (name, inside, refusal) in cases {
         let safe = sealed_safe(seal, SECRET, Form::Terminated, &[inside]);
         let file = with_safes(OPENSSL3, vec![safe], &terminated(SECRET));
-        let (result, calls) = trace::every(|| open_within(&file, &secret(SECRET), Bounds::FILE));
+        let (result, calls) = trace::every(|| unpack_within(&file, &secret(SECRET), Bounds::FILE));
         let got = result.unwrap_err();
         match refusal {
             Some(refusal) => assert_eq!(got, refusal, "{name}"),
@@ -538,7 +538,7 @@ fn the_budget_runs_on_across_the_keys_of_every_safe() {
     // clear 8, safe A 4 and safe B 2 × 4: 36. Then the keys of A 2 + 3, and the key of B 2 × 1: 43.
     let within = |budget| {
         trace::every(|| {
-            open_within(
+            unpack_within(
                 &file,
                 &secret(SECRET),
                 Bounds {
@@ -607,7 +607,7 @@ fn the_two_tries_of_the_bare_password_come_before_the_late_keys() {
     let total = 4 * 2048 + 4 + 3;
     let within = |budget| {
         trace::every(|| {
-            open_within(
+            unpack_within(
                 &file,
                 &secret(""),
                 Bounds {
@@ -671,7 +671,7 @@ fn padding_that_fails_after_the_mac_is_undecrypted() {
         ] {
             let file = with_bad_padding(base, ciphertext, block);
             let (result, every) =
-                trace::every(|| open_within(&file, &secret(SECRET), Bounds::FILE));
+                trace::every(|| unpack_within(&file, &secret(SECRET), Bounds::FILE));
             assert_eq!(result.unwrap_err(), Unopened::Undecrypted, "{name}, {what}");
             // The MAC, then each scheme up to the one that fails. PBES1 makes two calls a scheme.
             let per_scheme = if block == 8 { 2 } else { 1 };
@@ -700,7 +700,7 @@ fn a_key_that_decrypts_to_anything_but_one_sequence_is_undecrypted() {
         ("a key with a byte after it", &trailing[..]),
     ] {
         let file = with_plain_bags(Edit::of(OPENSSL3), &[key(plaintext)]);
-        let (result, calls) = trace::every(|| open_within(&file, &secret(SECRET), Bounds::FILE));
+        let (result, calls) = trace::every(|| unpack_within(&file, &secret(SECRET), Bounds::FILE));
         assert_eq!(result.unwrap_err(), Unopened::Undecrypted, "{name}");
         assert_eq!(calls.last(), Some(&("pbkdf2", 32, 2)), "{name}");
     }
@@ -732,7 +732,7 @@ fn a_key_that_decrypts_to_anything_but_one_sequence_is_undecrypted() {
 #[test]
 fn a_file_of_two_passwords_passes_its_mac_and_does_not_decrypt() {
     let file = testdata!("two-passwords.p12");
-    let (result, calls) = trace::every(|| open_within(file, &secret("other"), Bounds::FILE));
+    let (result, calls) = trace::every(|| unpack_within(file, &secret("other"), Bounds::FILE));
     assert_eq!(result.unwrap_err(), Unopened::Undecrypted);
     assert_eq!(
         calls,
@@ -805,7 +805,7 @@ fn generated_contents_behind_a_valid_mac_never_panic_the_reader() {
                 )
             }
         };
-        let outcome = match open_within(&file, &secret(SECRET), Bounds::FILE) {
+        let outcome = match unpack_within(&file, &secret(SECRET), Bounds::FILE) {
             Ok(opened) => {
                 // With nothing changed, a key is the one that OpenSSL wrote, decrypted, or a clear
                 // key bag copied whole out of the contents. A changed byte under a MAC that passes
@@ -845,12 +845,7 @@ fn generated_contents_behind_a_valid_mac_never_panic_the_reader() {
 }
 
 #[test]
-fn the_attributes_and_the_kinds_of_bags_come_through_owned() {
-    let opened_file = opened(OPENSSL3, SECRET).0.unwrap();
-    // OpenSSL writes a localKeyId on each bag: a SET of attributes.
-    for found in &opened_file.bags {
-        assert!(found.attributes.as_ref().is_some_and(|set| set[0] == 0x31));
-    }
+fn the_kinds_of_bags_come_through_owned() {
     let crl_bag = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.10.1.4");
     let sdsi = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.22.2");
     let sdsi_value = der::asn1::Ia5String::new("sdsi").unwrap().to_der().unwrap();
@@ -887,8 +882,6 @@ fn the_attributes_and_the_kinds_of_bags_come_through_owned() {
             "key"
         ]
     );
-    // The bags written by hand carry no attributes.
-    assert!(opened_file.bags[1].attributes.is_none());
 }
 
 /// A place in a safe that holds a value, and its name.
@@ -930,7 +923,7 @@ fn a_decrypted_safe_is_walked_before_its_bags_are_read() {
         let refused = |value: &[u8]| {
             let file = file(value);
             let (result, calls) =
-                trace::every(|| open_within(&file, &secret(SECRET), Bounds::FILE));
+                trace::every(|| unpack_within(&file, &secret(SECRET), Bounds::FILE));
             // The MAC, the safe of the certificate, the key in the clear, then the sealed safe.
             assert_eq!(calls.len(), 4, "{name}");
             assert_eq!(calls.last(), Some(&("pbkdf2", 32, 2)), "{name}");
@@ -961,7 +954,7 @@ fn a_decrypted_key_with_a_malformed_child_is_undecrypted() {
     };
     for plaintext in [&INDEFINITE_CHILD[..], &OVERRUNNING_CHILD[..]] {
         let file = with_plain_bags(Edit::of(OPENSSL3), &[key(plaintext)]);
-        let (result, calls) = trace::every(|| open_within(&file, &secret(SECRET), Bounds::FILE));
+        let (result, calls) = trace::every(|| unpack_within(&file, &secret(SECRET), Bounds::FILE));
         assert_eq!(
             result.unwrap_err(),
             Unopened::Undecrypted,

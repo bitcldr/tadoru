@@ -11,11 +11,12 @@ use spki::AlgorithmIdentifierOwned;
 use tadoru_core::Secret;
 
 use super::{
-    Aes, Bounds, Budget, DATA, ENCRYPTED_DATA, Form, MAX_BAGS, MAX_FILE, Opened, Pbes1Cipher, Prf,
-    Rounds, Safe, Scheme, Unopened, open, open_within, password_bytes,
+    Aes, Bounds, Budget, DATA, ENCRYPTED_DATA, Form, MAX_BAGS, MAX_FILE, Pbes1Cipher, Prf, Rounds,
+    Safe, Scheme, Unopened, Unpacked, open, open_within, password_bytes, unpack_within,
 };
 
 mod bags;
+mod chain;
 mod decrypt;
 mod files;
 mod seeds;
@@ -103,7 +104,7 @@ fn secret(text: &str) -> Secret {
 
 /// The file opened with its password, within the bounds of a server, and the calls of a KDF that
 /// it took. So every test but the two of `open` itself passes in a fuzz build too.
-fn opened(file: &[u8], password: &str) -> (Result<Opened, Unopened>, Vec<u32>) {
+fn opened(file: &[u8], password: &str) -> (Result<Unpacked, Unopened>, Vec<u32>) {
     opened_within(file, password, Bounds::FILE)
 }
 
@@ -111,13 +112,13 @@ fn opened_within(
     file: &[u8],
     password: &str,
     bounds: Bounds,
-) -> (Result<Opened, Unopened>, Vec<u32>) {
-    trace::calls(|| open_within(file, &secret(password), bounds))
+) -> (Result<Unpacked, Unopened>, Vec<u32>) {
+    trace::calls(|| unpack_within(file, &secret(password), bounds))
 }
 
 /// A refusal that the preflight gives: the variant, and no call of a KDF.
 fn refused_before_any_kdf(file: &[u8], password: &str) -> Unopened {
-    let (result, calls) = trace::every(|| open_within(file, &secret(password), Bounds::FILE));
+    let (result, calls) = trace::every(|| unpack_within(file, &secret(password), Bounds::FILE));
     let refusal = result.expect_err("a refusal");
     assert_eq!(calls, Vec::new(), "{refusal:?} ran a KDF");
     refusal
@@ -133,7 +134,7 @@ fn up_to_mac<'a>(file: &'a [u8], password: &str) -> Result<(Vec<Safe<'a>>, u32, 
 }
 
 /// The budget that a file left, after it opened.
-fn left(opened: &Opened) -> u32 {
+fn left(opened: &Unpacked) -> u32 {
     opened.budget.left
 }
 
@@ -1470,6 +1471,11 @@ fn every_refusal(password: &str) -> Vec<Unopened> {
             .write(&terminated(SECRET));
         refusals.push(opened(&file, password).0.unwrap_err());
     }
+    // The refusals of rules 9 to 11, behind a MAC that this password passes.
+    for bags in chain::refusing_bags() {
+        let file = chain::file_of(&bags, password);
+        refusals.push(open_within(&file, &secret(password), Bounds::FILE).unwrap_err());
+    }
     refusals
 }
 
@@ -1495,11 +1501,21 @@ fn kind(refusal: &Unopened) -> usize {
         Unopened::TooManyBags => 17,
         Unopened::KeyUnderRc2 => 18,
         Unopened::Undecrypted => 19,
+        Unopened::BagType { .. } => 20,
+        Unopened::CertificateType { .. } => 21,
+        Unopened::NoKey => 22,
+        Unopened::ManyKeys { .. } => 23,
+        Unopened::NoCertificate => 24,
+        Unopened::NoLeaf => 25,
+        Unopened::TwoLeaves { .. } => 26,
+        Unopened::OnePlace { .. } => 27,
+        Unopened::Cycle { .. } => 28,
+        Unopened::CertificateUnreadable { .. } => 29,
     }
 }
 
 /// The count of the kinds of `Unopened`.
-const KINDS: usize = 20;
+const KINDS: usize = 30;
 
 #[test]
 fn no_refusal_holds_the_password_and_no_debug_holds_a_safe() {
@@ -1527,6 +1543,6 @@ fn no_refusal_holds_the_password_and_no_debug_holds_a_safe() {
     let opened = opened(OPENSSL3, SECRET).0.unwrap();
     assert_eq!(
         format!("{opened:?}"),
-        r#"Opened { bags: ["certificate", "key"], .. }"#
+        r#"Unpacked { bags: ["certificate", "key"], .. }"#
     );
 }

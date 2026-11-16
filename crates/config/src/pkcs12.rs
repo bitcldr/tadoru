@@ -4,18 +4,19 @@
 //! types of `pkcs12`, `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check
 //! the MAC. `pbkdf2` with `aes` and `cbc`, and the KDF of `pkcs12` with `cbc`, `des` and `rc2`,
 //! decrypt. This file holds the rules of `11-console-parity/07-web-service.md` from the PFX to the
-//! bags: the PFX in DER (rule 1), its MAC (rules 2 and 3), the safes (rule 4), the schemes and the
+//! chain: the PFX in DER (rule 1), its MAC (rules 2 and 3), the safes (rule 4), the schemes and the
 //! budget (rules 5 and 7), the bags (rules 4b and 6), and no key under RC2 (rule 8). It decrypts
-//! each safe and each key, and hands an owned list of bags to the rules 9 to 11 of task 13. The
-//! reader does no IO, and it judges no certificate: `tadoru/src/certificates.rs` does that.
+//! each safe and each key. Then it judges the bags: no bag of another type (rule 11), one key (rule
+//! 9), and the chain ordered by the names (rule 10). It hands on the chain and the key. The reader
+//! does no IO, and it judges no certificate: `tadoru/src/certificates.rs` does that.
 //!
 //! **The order.** A preflight reads the values of the MAC, the count and type of each safe, the
 //! scheme, salt and iterations of each encrypted safe, and the bags of each plain safe with the
 //! scheme of each shrouded key. It checks each one against its rule and against the budget of the
 //! KDFs, before any KDF runs. Then the MAC runs. A file that a rule of the preflight refuses costs
 //! no KDF. Nothing of the preflight is trusted before the MAC passes. The bags of an encrypted safe
-//! and rule 8 come after the MAC, once that safe is decrypted (task 12b). Rules 9 to 11 come with
-//! task 13.
+//! and rule 8 come after the MAC, once that safe is decrypted. Rules 11, 9 and 10 come last, in that
+//! order, over every bag of the file.
 //!
 //! **The budget.** It counts the iterations of each call of a KDF, and a key and its IV are two
 //! calls. It does not count the blocks of output of a call. A key longer than one digest costs up
@@ -45,9 +46,12 @@ use pkcs5::pbes2::EncryptionScheme;
 use spki::AlgorithmIdentifierRef;
 use zeroize::Zeroizing;
 
+mod chain;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+pub use chain::{LeftOut, Opened};
 
 /// The largest file, in bytes. A chain and its key take a few KiB.
 pub const MAX_FILE: usize = 64 * 1024;
@@ -213,6 +217,39 @@ pub enum Unopened {
          or a key can be under a second password, or damaged"
     )]
     Undecrypted,
+    #[error(
+        "it holds a bag of type {kind}, and a PKCS #12 file of a certificate holds keys and \
+         certificates alone"
+    )]
+    BagType { kind: ObjectIdentifier },
+    #[error("it holds a certificate of type {kind}, and the server reads X.509 certificates alone")]
+    CertificateType { kind: ObjectIdentifier },
+    #[error("it holds no key")]
+    NoKey,
+    #[error("it holds {count} keys, and a PKCS #12 file of a certificate holds one")]
+    ManyKeys { count: usize },
+    #[error("it holds no certificate")]
+    NoCertificate,
+    #[error("its certificate {place} is not an X.509 certificate in DER ({reason})")]
+    CertificateUnreadable { place: usize, reason: String },
+    #[error("each of its certificates issued another one of them, so none is the leaf")]
+    NoLeaf,
+    #[error(
+        "its certificates {first} and {second} both issued no other one of them, so it has two \
+         leaves. Export it again with one certificate and its chain"
+    )]
+    TwoLeaves { first: usize, second: usize },
+    #[error(
+        "its certificates {first} and {second} both have the name that issued certificate \
+         {issued}, so its chain does not order"
+    )]
+    OnePlace {
+        issued: usize,
+        first: usize,
+        second: usize,
+    },
+    #[error("its chain comes back to certificate {at}, so it does not order")]
+    Cycle { at: usize },
 }
 
 impl Unopened {
@@ -238,9 +275,9 @@ impl Unopened {
     }
 }
 
-/// What a file holds, in file order, each key decrypted. Task 13 judges the list: one key, the
-/// chain, and the kinds of bag (rules 9 to 11). It owns every byte, and wipes each key when it drops.
-pub struct Opened {
+/// What a file holds, in file order, each key decrypted, before rules 9 to 11 judge it. It owns
+/// every byte, and wipes each key when it drops.
+struct Unpacked {
     bags: Vec<Found>,
     #[cfg_attr(
         not(test),
@@ -255,7 +292,7 @@ pub struct Opened {
 }
 
 /// A key never reaches a log through `Debug`: the list names the kind of each bag alone.
-impl std::fmt::Debug for Opened {
+impl std::fmt::Debug for Unpacked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kinds: Vec<&str> = self
             .bags
@@ -267,21 +304,18 @@ impl std::fmt::Debug for Opened {
                 Content::Other { .. } => "other",
             })
             .collect();
-        f.debug_struct("Opened")
+        f.debug_struct("Unpacked")
             .field("bags", &kinds)
             .finish_non_exhaustive()
     }
 }
 
-/// One bag of the file, with the DER of its attributes, which task 13 reads.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 13 judges the bags"))]
+/// One bag of the file. Its attributes were walked as DER, and no rule reads them, so none is kept.
 struct Found {
     content: Content,
-    attributes: Option<Vec<u8>>,
 }
 
 /// What a bag holds, owned.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 13 judges the bags"))]
 enum Content {
     /// The DER of a PKCS #8 `PrivateKeyInfo`: a key bag, or a shrouded key that the reader
     /// decrypted. Wiped when it drops.
@@ -308,11 +342,9 @@ struct Sealed<'a> {
     ciphertext: &'a [u8],
 }
 
-/// One bag of a safe, in place and checked: its content and the DER of its attributes.
+/// One bag of a safe, in place and checked.
 struct Bag<'a> {
     item: Item<'a>,
-    /// The SET of its attributes, which task 13 reads.
-    attributes: Option<&'a [u8]>,
 }
 
 /// What a bag holds.
@@ -441,6 +473,25 @@ fn open_noting_within(
     bounds: Bounds,
     reached: &mut Reached,
 ) -> Result<Opened, Unopened> {
+    chain::judge(unpack_noting_within(file, password, bounds, reached)?)
+}
+
+/// Rules 1 to 8: the file checked, its MAC, and every safe and key decrypted, in file order.
+#[cfg(test)]
+fn unpack_within(
+    file: &[u8],
+    password: &tadoru_core::Secret,
+    bounds: Bounds,
+) -> Result<Unpacked, Unopened> {
+    unpack_noting_within(file, password, bounds, &mut Reached::default())
+}
+
+fn unpack_noting_within(
+    file: &[u8],
+    password: &tadoru_core::Secret,
+    bounds: Bounds,
+    reached: &mut Reached,
+) -> Result<Unpacked, Unopened> {
     let mut budget = Budget::new(bounds);
     let preflight = preflight(file, &mut budget)?;
     reached.preflight = true;
@@ -476,7 +527,7 @@ fn open_noting_within(
             }
         }
     }
-    Ok(Opened { bags, form, budget })
+    Ok(Unpacked { bags, form, budget })
 }
 
 /// The password, with the form of the empty one that the MAC took.
@@ -505,10 +556,7 @@ fn open_bags(
             Item::OtherCertificate { kind } => Content::OtherCertificate { kind: *kind },
             Item::Other { kind } => Content::Other { kind: *kind },
         };
-        out.push(Found {
-            content,
-            attributes: bag.attributes.map(<[u8]>::to_vec),
-        });
+        out.push(Found { content });
     }
     Ok(())
 }
@@ -855,35 +903,26 @@ fn read_bags(contents: &[u8]) -> Result<Vec<RawBag<'_>>, Unopened> {
     }
 }
 
-/// A `SafeBag`, in place: its type, the DER of its value, and the DER of its attributes.
+/// A `SafeBag`, in place: its type and the DER of its value. Its attributes are walked, not kept.
 struct RawBag<'a> {
     id: ObjectIdentifier,
     value: &'a [u8],
-    attributes: Option<&'a [u8]>,
 }
 
 fn read_bag<'a, R: Reader<'a>>(reader: &mut R) -> der::Result<RawBag<'a>> {
     reader.sequence(|bag| {
         let id = ObjectIdentifier::decode(bag)?;
         let value = explicit_value(bag)?;
-        let attributes = if bag.is_finished() {
-            None
-        } else {
-            let set = bag.tlv_bytes()?;
-            read_attributes(set)?;
-            Some(set)
-        };
-        Ok(RawBag {
-            id,
-            value,
-            attributes,
-        })
+        if !bag.is_finished() {
+            read_attributes(bag.tlv_bytes()?)?;
+        }
+        Ok(RawBag { id, value })
     })
 }
 
 /// The attributes of a bag, read in place: a SET of `Attribute`, each a SEQUENCE of its type and
 /// its SET of values. Each value is walked down to its leaves (`read_tree`), so a length that is
-/// not stated is `Ber` at any depth. Task 13 decodes the values it reads.
+/// not stated is `Ber` at any depth. No rule reads a value.
 fn read_attributes(set: &[u8]) -> der::Result<()> {
     let mut reader = SliceReader::new(set)?;
     let header = Header::decode(&mut reader)?;
@@ -975,10 +1014,7 @@ fn check_bags<'a>(
                 CERT_BAG => certificate(bag.value)?,
                 kind => Item::Other { kind },
             };
-            Ok(Bag {
-                item,
-                attributes: bag.attributes,
-            })
+            Ok(Bag { item })
         })
         .collect()
 }
