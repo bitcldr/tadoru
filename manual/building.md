@@ -28,10 +28,15 @@ cargo build --release
 The binary lands in `target/release/tadoru`. `cargo build` with no flag makes a debug build in `target/debug/tadoru`. It
 is slower, and it builds faster while you change the code.
 
-Two environment variables change what the build records. `TADORU_COMMIT` names the commit, which `tadoru --version`
+Three environment variables change what the build records. `TADORU_COMMIT` names the commit, which `tadoru --version`
 and `GET /api/info` show. It takes 7 to 40 lower-case hexadecimal digits, and any other text stops the build.
 `SOURCE_DATE_EPOCH` gives the time of the commit. The server treats a clock earlier than that time as wrong. The build
-runs no `git`, so you set both yourself. The image build takes both as build arguments of `packaging/Dockerfile`:
+runs no `git`, so you set both yourself. `TADORU_RELEASE_VERSION` names the version, in place of the version in
+`Cargo.toml`. The release workflow sets it, and a build by hand leaves it out. It must be the version in `Cargo.toml`,
+or that version with `-dev.N` after it, such as `0.1.0-dev.42`. After a pre-release, such as `3.0.0-alpha.2`, it is
+`.dev.N`. Any other value stops the build. While the variable is set, build metadata after `+` in the version in
+`Cargo.toml` stops the build too. Without the variable, such a version builds as before. The image build takes
+`TADORU_COMMIT` and `SOURCE_DATE_EPOCH` as build arguments of `packaging/Dockerfile`:
 
 ```bash
 TADORU_COMMIT=$(git rev-parse --short HEAD) SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cargo build --release

@@ -124,15 +124,21 @@ const BUILD: Option<&str> = match env!("TADORU_BUILD").as_bytes() {
     _ => Some(env!("TADORU_BUILD")),
 };
 
+/// The version that this build names, which `build.rs` checked: `TADORU_RELEASE_VERSION` where the
+/// release workflow set it, such as `0.1.0-dev.42` for a build of main, and the version of
+/// `Cargo.toml` where nothing did. An archive names the version of `Cargo.toml` instead, so that a
+/// build of main and the release of its version read each other's archives.
+pub(crate) const RELEASE_VERSION: &str = env!("TADORU_EFFECTIVE_VERSION");
+
 /// What `--version` prints after the name: the version, and the build after it where it is known.
 static VERSION: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| version_line(env!("CARGO_PKG_VERSION"), BUILD));
+    std::sync::LazyLock::new(|| version_line(RELEASE_VERSION, BUILD));
 
 /// What `GET /api/info` describes: this build, the start of this run, and the host name of the
 /// machine, read here once.
 fn process(started: api::info::Started) -> api::info::Process {
     api::info::Process {
-        version: env!("CARGO_PKG_VERSION"),
+        version: RELEASE_VERSION,
         build: BUILD,
         started,
         host_name: read_host_name(std::path::Path::new(HOST_NAME_FILE)),
@@ -633,7 +639,7 @@ fn main() -> std::process::ExitCode {
             }
         };
         let roots = Roots::resolve(&args.roots(), &bootstrap);
-        return cli::archive(what, &roots, env!("CARGO_PKG_VERSION"));
+        return cli::archive(what, &roots, cli::ArchiveVersion::DECLARED);
     }
 
     // A panic message and the last line of a start that fails go to standard error through a
@@ -3094,7 +3100,7 @@ async fn run(
     // A machine with no usable certificate store fetches nothing over HTTPS, and it can still
     // read a file source in its own config root. So the fetcher is optional rather than a gate
     // on the whole task. Found by review.
-    let fetcher = match blocklist_sources::Fetcher::new(env!("CARGO_PKG_VERSION")) {
+    let fetcher = match blocklist_sources::Fetcher::new(RELEASE_VERSION) {
         Ok(fetcher) => Some(fetcher),
         Err(why) => {
             tracing::warn!(reason = %why, "no blocklist source can be fetched over https");
@@ -3224,7 +3230,7 @@ async fn run(
         .map_or_else(|| "off".to_string(), |address| address.to_string());
 
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = RELEASE_VERSION,
         revision = snapshot.revision,
         %listen,
         %metrics,
@@ -4172,12 +4178,34 @@ mod tests {
     fn the_version_names_the_build_where_it_is_known() {
         assert_eq!(version_line("0.1.0", Some("c1847881")), "0.1.0 (c1847881)");
         assert_eq!(version_line("0.1.0", None), "0.1.0");
+        assert_eq!(
+            version_line("0.1.0-dev.42", Some("c1847881")),
+            "0.1.0-dev.42 (c1847881)"
+        );
         let printed = <Args as clap::CommandFactory>::command().render_version();
         let want = match BUILD {
-            None => "tadoru 0.1.0".to_string(),
-            Some(build) => format!("tadoru 0.1.0 ({build})"),
+            None => format!("tadoru {}", named_version()),
+            Some(build) => format!("tadoru {} ({build})", named_version()),
         };
         assert_eq!(printed.trim_end(), want);
+    }
+
+    /// The version that this build names: the version of the workspace, written here by hand,
+    /// where `TADORU_RELEASE_VERSION` did not name another for the build of the tests.
+    fn named_version() -> &'static str {
+        option_env!("TADORU_RELEASE_VERSION").unwrap_or("0.1.0")
+    }
+
+    /// An archive names the version of the workspace, and a release name never reaches it, so a
+    /// build of main and the release of its version read each other's archives.
+    ///
+    /// The type of `cli::archive` keeps the release name from its call site. This holds the one
+    /// value of the type: in a build of the tests with `TADORU_RELEASE_VERSION=0.1.0-dev.1`, a
+    /// `DECLARED` made from the release name fails it.
+    #[test]
+    fn an_archive_names_the_version_of_the_workspace() {
+        assert_eq!(cli::ArchiveVersion::DECLARED.as_str(), "0.1.0");
+        assert_eq!(RELEASE_VERSION, named_version());
     }
 
     /// The host name is the trimmed text of the file, where it fits the rule of `name`. A file
@@ -4203,11 +4231,11 @@ mod tests {
         }
     }
 
-    /// The process the API describes carries the version of the workspace, written here by hand.
+    /// The process the API describes carries the version that this build names.
     #[test]
-    fn the_process_names_the_version_of_the_workspace() {
+    fn the_process_names_the_version_of_the_build() {
         let process = process(api::info::Started::now());
-        assert_eq!(process.version, "0.1.0");
+        assert_eq!(process.version, named_version());
         assert_eq!(process.build, BUILD);
     }
 

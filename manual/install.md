@@ -39,6 +39,14 @@ variable the build names no commit, because the build runs no `git`.
 TADORU_COMMIT=$(git rev-parse --short HEAD) cargo build --release
 ```
 
+A build names the version in `Cargo.toml`, such as `0.1.0`. The release workflow sets
+`TADORU_RELEASE_VERSION` to give a build of `main` a version of its own, such as `0.1.0-dev.42`,
+where 42 is the number of the run. `tadoru --version`, `GET /api/info`, the startup log and the
+user agent of the server then name it. The value must be the version in `Cargo.toml`, or that
+version and `-dev.N`. A version that is already a pre-release, such as `3.0.0-alpha.2`, takes
+`.dev.N`. Any other value stops the build. A backup archive always names the version in
+`Cargo.toml`.
+
 ## A container
 
 Build the image from a checkout, make the directory it writes to, and start it:

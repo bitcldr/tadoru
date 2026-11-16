@@ -95,6 +95,11 @@ zone.workspace = true
 # (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
 webpki.workspace = true
 
+[build-dependencies]
+# The check of `TADORU_RELEASE_VERSION`, by the rule that the release workflow reads too
+# (`18-ops-polish/01-packaging-final.md`, "The version rules").
+tadoru-core.workspace = true
+
 [lints]
 workspace = true
 
