@@ -34,7 +34,7 @@ means the phase's exit criteria in its `00-phase.md` are met.
 | 15 DHCP                                  | not started | Deferred on purpose. The work order goes past it to phase 16, because the project stays on DNS. Its own `00-phase.md` says what stays undone while it waits, and no DNS phase waits for it     |
 | 16 authentication and authorization      | not started |                                                                                                                                                                                                |
 | 17 WASM plugins                          | not started | Narrowed by ADR-015                                                                                                                                                                            |
-| 18 ops polish and stretch goals          | not started |                                                                                                                                                                                                |
+| 18 ops polish and stretch goals          | in progress | The doc of feature 01, release publication, was written 2026-11-16. ADR-358 and ADR-359 record its decisions. It is a plan, and no part of it runs yet. An eligible push to main or a version tag is to become a release: two Linux archives and one image for amd64 and arm64. The self-hosted runner builds them once. Both architectures test them, and GitHub Releases and GHCR publish them. The plan had one Codex pass and two reviews of its docs. The other features of the phase have no doc yet |
 
 ## Map
 

@@ -1,0 +1,300 @@
+# Release publication
+
+## What
+
+A successful push to main, and a version tag, each ask for a release. A release is two Linux archives on
+GitHub Releases, for amd64 and arm64. It is also one image for both, at `ghcr.io/<owner>/tadoru` in GHCR (the
+GitHub Container Registry). One build makes all of them from one commit. The packaging tests run on those bytes
+before anything is published. GitHub records a digest of each, and `SHA256SUMS` lists the archives. The gates
+below can refuse a request, and the newest 20 builds of main stay published.
+
+## Why
+
+Today nobody can install Tadoru without a Rust toolchain. `manual/install.md` says that there is no release.
+The Raspberry Pi hosts of the maintainer need a binary that runs on their C library. A build of arm64 under
+emulation takes too long to run on each push.
+
+## Spec
+
+- A `workflow_run` trigger runs in the context of the default branch. Its `github.sha` is the head of that
+  branch, and the commit that passed CI (continuous integration) is `workflow_run.head_sha`. `head_branch` is
+  a branch name, so a fork pull request from a branch named `main` matches `branches: [main]`.
+- One push of several commits starts one CI run, for the last commit. Several pushes in a row start one run
+  each, and `cancel-in-progress` cancels the older ones.
+- An event that a workflow causes with `GITHUB_TOKEN`, such as a tag that a release creates, starts no run.
+- A concurrency group keeps one waiting run or job by default (`queue: single`), and a newer one cancels it.
+  `queue: max` keeps up to 100 in order, and it needs `cancel-in-progress: false`.
+- A called workflow cannot raise the permissions of the job that calls it.
+- A rerun keeps `github.run_number` and the inputs, and raises `github.run_attempt`. A run can be re-run for 30
+  days.
+- A draft release has no tag until it is published, but it names its target commit. Each asset carries
+  `digest` (`sha256:<hex>`) and `state`.
+- An OCI (Open Container Initiative) image layout lists its images in `index.json`. The image digest is the
+  digest of the descriptor there, not of the file.
+- [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) section 11: `0.1.0-dev.42` comes before
+  `0.1.0`, and `3.0.0-alpha.2.dev.42` after `3.0.0-alpha.2`. Words sort in ASCII order, so `beta` comes
+  before `dev`.
+- glibc (the GNU C library) keeps old symbol versions, so a binary linked against 2.31 runs on 2.31 and later.
+  Debian 11 and the 64-bit Raspberry Pi OS 11 ship 2.31.
+- GitHub gives hosted arm64 runners (`ubuntu-24.04-arm`, 2 vCPUs) to private repositories, and build
+  provenance attestations to private repositories only on the Enterprise Cloud plan.
+
+## Design
+
+[ADR-358](../00-project/02-decisions.md) and [ADR-359](../00-project/02-decisions.md) hold the decisions.
+
+### CI
+
+- **R1.** Every job of a push to main runs on the self-hosted runner `tadoru-self-hosted-runner`, `workflow
+  lint` and `ci passed` included. A pull request or a run by hand runs on hosted runners with a read-only
+  token. The routing is not the security control: a pull request can change it. The control is the private
+  repository, fork pull request workflows turned off, and one collaborator.
+- **R2.** `ci passed` needs every other job and fails unless each one succeeded. The release reads that job
+  alone.
+- **R3.** The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Each Rust job reads the
+  channel from `rust-toolchain.toml`, sets `RUSTUP_TOOLCHAIN` itself, installs the channel with clippy and
+  rustfmt, and checks that `rustc --version` names it.
+- **R4.** A pull request fuzzes each target for 10 seconds, a push to main for 60.
+- **R5.** On a hosted runner: `kernel.apparmor_restrict_unprivileged_userns=0` before `cargo test`, so the
+  device tests run, with `TADORU_REQUIRE_DEVICE_TESTS` kept. A disk step removes the unused toolchains of the
+  image, and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`. The cache saves on a push alone.
+- **R6.** The group of `ci.yml` names the event, so a run by hand on main never cancels the push run.
+- **R7.** `workflow lint` runs jactionlint 1.8.2, the oldest release of the maintained fork of actionlint
+  that knows `queue`. Its
+  download is checked against the published SHA-256.
+
+Only a commit with a push CI run of its own can pass the gate. After several pushes in a row, a cancelled run
+can be re-run with "Re-run all jobs", and then that commit can be tagged. The re-run cancels a newer push run
+that still runs, which then needs a re-run too. A commit inside one push of several commits has no run and
+cannot be tagged.
+
+### The release workflow
+
+`release.yml` starts on a successful CI run of a push to main, on a push of a tag `v*`, and by hand on main. A
+run by hand publishes only with its input `publish`. Nothing runs until the variable `RELEASES_ENABLED` is
+`true`, except a run by hand. The workflow group is `release-<ref>` with the default queue, so a newer build
+of main replaces a waiting older one, and that one is skipped.
+
+| Job | Runner | Token | Work |
+| --- | --- | --- | --- |
+| `plan` | hosted | read | The gate, the version, the helper build |
+| `build` | self-hosted | read | Console once, both binaries, archives, image archive |
+| `test` | hosted amd64 and `ubuntu-24.04-arm` | read | `packaging.yml` on the payload |
+| `publish` | hosted | write, OIDC | Release, image, check, prune |
+
+- **W1.** The jobs pass `release-plan` (`plan.json`), `release-helper` and `release-payload` by artifact ID,
+  kept 30 days. Generated files stay in the temporary directory of the runner. `build` and `publish` check
+  that the plan names their checkout, their payload and this run.
+- **W2.** `publish` checks out nothing and compiles nothing. It runs the helper of `plan` after it checks the
+  digest that `plan.json` records. Build scripts and procedural macros run only in read-only jobs. The runtime
+  code of the helper's dependencies runs with the write token, and the digest detects a change in transfer,
+  not a bad build. ADR-358 records this as an accepted risk, so the helper keeps few dependencies.
+- **W3.** `publish` has the job group `release-publish` with `queue: max` and `cancel-in-progress: false`.
+  One publication runs at a time, and up to 100 wait and run later in order. A run past 100 is cancelled and
+  needs "Re-run failed jobs".
+- **W4.** The input `stop_after_upload` of a run by hand is off by default. Where it is on and
+  `github.run_attempt` is 1, `publish` fails on purpose after the uploads.
+
+### The xtask
+
+The logic is the crate `xtask/`, a workspace member that ships nowhere. It reaches the network only through
+`gh`, `git` and `skopeo`, and reads no token itself. Each decision is a pure function over parsed JSON or text.
+Commands: `release plan`, `check-plan`, `build`, `check-binary`, `check-payload`, `publish --stage draft`,
+`publish --stage final`, `prune`.
+
+### The gate
+
+- **G1.** The event is one of the three triggers.
+- **G2.** A `workflow_run` is a `push`, from this repository, from exactly `.github/workflows/ci.yml`, with
+  `success`. Its commit is `head_sha`, never `GITHUB_SHA`.
+- **G3.** A tag resolves to `GITHUB_SHA` after a fetch, and that commit is on main.
+- **G4.** A run by hand runs on `refs/heads/main`. Its commit is `GITHUB_SHA`.
+- **G5.** A push CI run of that exact commit has `success` and a successful job `ci passed`.
+- **G6.** The image is `ghcr.io/<owner, lower case>/tadoru`, from `GITHUB_REPOSITORY`.
+- **G7.** The checkout is that commit before the helper reads any file, such as the Cargo version.
+- **G8.** A build of main from the commit of the newest dev release (highest N), or from an ancestor of it, is
+  refused. No older code ships as a newer dev version.
+
+### The versions
+
+| Input | Version and image tag | GitHub release |
+| --- | --- | --- |
+| Cargo `0.1.0`, main, run 42 | `0.1.0-dev.42` | prerelease |
+| Cargo `3.0.0-alpha.2`, main, run 42 | `3.0.0-alpha.2.dev.42` | prerelease |
+| Cargo `3.0.0-alpha.2`, tag `v3.0.0-alpha.2` | `3.0.0-alpha.2` | prerelease |
+| Cargo `3.0.0`, tag `v3.0.0` | `3.0.0` | release, marked latest |
+
+- **V1.** N is the run number of `release.yml`, with gaps.
+- **V2.** A Cargo version with build metadata after `+` is refused.
+- **V3.** A tag is `v` and the Cargo version, byte for byte.
+- **V4.** The tag passes `tadoru_core::Version::parse_tag`.
+- **V5.** The order counts tags only. A dev tag is not a tag here. A tag must rank above every earlier tag. A
+  build of main must rank above the newest tag, so after `v0.2.0` it waits for a raised Cargo version. A build
+  of main never blocks a tag. A refusal fails the run with "Raise the version in Cargo.toml". `plan` checks
+  V5, and `publish` checks it again in its group, after C0.
+- **V6.** Notes start at the newest published release below the version: a stable one for a stable version,
+  any one for a prerelease. With none, the notes take the whole history.
+
+Dev versions can go down: `0.2.0-dev.60`, then a Cargo version of `0.2.0-beta.1`, gives `0.2.0-beta.1.dev.61`.
+A node on `0.2.0-dev.60` is not told of it. The binary reports the version through `TADORU_RELEASE_VERSION`,
+checked in `build.rs`. An archive of the configuration keeps the Cargo version. The update check must compare
+the release version ([Update check](../11-console-parity/09-update-check.md), task 7).
+
+### The build
+
+On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-zigbuild`:
+
+1. A clean checkout. The helper deletes any `console/out/` and runs `just build-console` once.
+2. One `cargo zigbuild --release --locked -p tadoru --bin tadoru --features console` for
+   `x86_64-unknown-linux-gnu.2.31` and `aarch64-unknown-linux-gnu.2.31`. No `target-cpu=native`.
+3. `check-binary` reads each ELF (executable and linkable format) file with `readelf`: the machine, and no
+   `GLIBC_` version above 2.31. The amd64 binary prints `tadoru <version> (<commit>)`.
+4. `tadoru-<version>-linux-<arch>.tar.gz` holds `tadoru`, `install.sh`, the units that it installs, and
+   `LICENSE`, with owner 0, sorted names and the commit time. `SHA256SUMS` lists both.
+5. `packaging/release/Release.Dockerfile` copies the binaries into the layout of `packaging/Dockerfile`.
+   `setcap` runs on the build platform, and no stage of the target platform runs a command.
+6. `check-payload`: `index.json` names one image index, and it names `linux/amd64` and `linux/arm64`. In each,
+   `/usr/bin/tadoru` equals the archive binary and carries `cap_net_bind_service=+ep`. The descriptor digest is
+   the digest that GHCR must report.
+
+### The tests of the payload
+
+`packaging.yml` takes `payload-artifact-id` and `sha`. The calling job gives `contents: read` and
+`actions: read`. Each job checks out `sha`. Its group is `packaging-${{ github.workflow }}-${{ github.ref }}`,
+so it never equals the group of its caller. On amd64 and on `ubuntu-24.04-arm`, each with its own bytes:
+
+- `image`: every existing step on the loaded image, the binary equals the archive binary, the version line is
+  exact, and port 53 works through the capability.
+- `unit`: the archive's `install.sh` and every existing systemd step.
+- `oldest-libc`: the archive binary in `debian:bullseye` prints its version.
+
+### Publication
+
+`publish` logs in with `skopeo` before any registry read. Then: the draft and its missing assets, the image,
+attestations once public, publication, the check, and pruning.
+
+- **C0.** A release with the same tag, commit and bytes exists: check it and complete it. No order rule
+  refuses it, so a rerun after a newer tag still finishes and writes no new object.
+- **C1.** A published release whose assets differ: stop.
+- **C2.** A draft asset of another digest: stop. **C3.** A draft asset whose `state` is not `uploaded`: delete
+  it and upload it again.
+- **C4.** The image tag with another digest: stop.
+- **C5.** A git tag at another commit: stop. A tag with no release: in a tag run, the triggering tag at the
+  planned commit goes on. In a build of main, stop. A tag at the commit with its published release goes on.
+- **C6.** A draft whose target is not the planned commit: stop.
+- **C7.** A registry read that fails for another reason than "manifest unknown": stop.
+- **C8.** In the group, a new dev release needs a run number above the floor of P2, and G8 again. So a rerun
+  of a pruned version never makes it again.
+- The check after publication requires every asset and digest, the image digest, and the tag at the commit.
+
+Nothing is ever replaced. The recovery is "Re-run failed jobs" within 30 days, with the same artifacts. A
+re-run of `publish` alone writes no object of its own release, but its pruning can still delete. While the
+repository is private, `SHA256SUMS` and GitHub's digest are the whole check. An image tag can be pulled while
+its release is a draft, so a conflict before publication can concern a public image. A published release is
+never deleted as a draft cleanup.
+
+### Pruning
+
+The update check reads the 150 newest releases, so dev releases past the newest 20 go.
+
+- **P1.** A dev version has a tag that ends in `-dev.N` or `.dev.N`. A stable, alpha, beta or rc tag never goes.
+- **P2.** The 20 dev releases with the highest N stay, and the lowest of them is the floor. A draft stays.
+- **P3.** A dev version below the floor goes where a published release, a git tag with no release, or an image
+  version holds it. A dev tag below the floor with no release is the rest of a pruning that stopped, so it
+  goes. A tag that C5 meets is never below the floor.
+- **P4.** Per version: the image, then the release, then the tag. A missing object counts as done.
+- **P5.** `/users/<owner>/packages/container/tadoru/versions/<id>`, or `/orgs/...`. An image version with any
+  other tag stays.
+- **P6.** At most 50 versions per run, the lowest first. The next run takes the rest.
+
+### Limits while the repository is private
+
+A download and an image pull need a login. The update check reports `unavailable`. The deferred Pi deployment
+will need a read-only token. There are no attestations. Before it goes public, the maintainer sets "Require
+approval for all external contributors" and turns the attestation steps on.
+
+### Go-live
+
+1. Tasks 1 to 20 are on main, and runner01 is rebuilt from a clean image.
+2. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
+3. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
+   uploads, then fails. "Re-run failed jobs" finishes it with the same artifacts. A re-run of `publish` alone
+   then passes.
+4. The maintainer gives the repository the admin role on the new image package. The first prune, after the
+   21st dev release, proves it.
+
+## Tasks
+
+Each task is one commit of about 400 changed lines or less. The estimate is in brackets.
+
+- [x] 1. Docs: ADR-358 and ADR-359. [about 110]
+- [x] 2. Docs: this file, `00-phase.md`, `docs/README.md`, a line of task 7 of the update check. [about 300]
+- [ ] 3. `ci.yml`: R1 to R7, `ci passed`, and `01-wire-format-and-transports/08-fuzzing.md`. Tests: a pull
+      request runs all hosted, a push runs all self-hosted, and a skipped job fails `ci passed`. [about 150]
+- [ ] 4. `tadoru-core`: `dev_version` and `effective_version`. Tests: the version table, the refusals, the
+      bounds, and both orders of the Spec. [about 330]
+- [ ] 5. `tadoru`: `TADORU_RELEASE_VERSION` in `build.rs` and its uses. Tests: `--version`, `GET /api/info` and
+      the startup log show the release version. The archive keeps the Cargo version. [about 110]
+- [ ] 6. `xtask`: the crate, `error.rs`, `release plan` with G1, G4, G6. Tests: each trigger, a run on another
+      branch, an owner with capitals. [about 350]
+- [ ] 7. `xtask`: `run.rs`, G2, G3, G7. Tests: a `workflow_run` of a pull request, of a fork branch `main`, of a
+      failure, of another path. A tag that moved, a tag off main. `GITHUB_SHA` and `head_sha` differ with
+      different Cargo versions: the plan takes `head_sha`. [about 350]
+- [ ] 8. `xtask`: G5, G8, V5, V6. Tests: `ci passed` passed, failed, missing, of another commit. G8 at the same
+      commit, at an ancestor, at a descendant. V5: a dev build after its stable tag, a tag after many dev
+      builds, a beta after `dev.60`. V6 per channel and with no release. [about 380]
+- [ ] 9. `xtask`: `plan.json`, the helper digest, `check-plan`. Tests: another commit, run or version, a payload
+      copy one byte off, a changed helper. [about 250]
+- [ ] 10. `xtask`: `release build`, `mise.release.toml`, `just release-build`. Tests: archive files, modes,
+      owner, and the same bytes twice. One real build of both targets on runner01. [about 300]
+- [ ] 11. `xtask`: `check-binary` and the archive part of `check-payload`. Tests: `readelf` text of both
+      machines, 2.31 passes, 2.34 is refused, a missing, extra or changed file. [about 250]
+- [ ] 12. `xtask`: the image part of `check-payload`. Tests on a real BuildKit export: the descriptor digest,
+      one or three platforms, an attestation manifest, a missing capability, a binary that differs.
+      [about 350]
+- [ ] 13. `release.yml` with `plan` and `build`, `Release.Dockerfile`, and `tadoru/tests/packaging.rs` for both
+      Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload. [about 330]
+- [ ] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
+      download and the commit. An arm64 archive with the amd64 binary fails. [about 280]
+- [ ] 15. `xtask`: C0 to C6, C8 and V5 again. Tests: each state from nothing to verified, and each refusal. A crash after
+      publication. A tag run with its tag and no release. An empty draft for another commit. A lower version
+      after a higher one. C0: a dev rerun after a newer tag writes nothing new. C8: a rerun after a complete
+      and after a stopped pruning is refused. [about 380]
+- [ ] 16. `xtask`: registry reads with C7, and the check after publication. Tests: "manifest unknown" is
+      missing, 401, 403 and a network error stop, a tag at another commit fails. [about 300]
+- [ ] 17. `xtask`: `release publish` and W4. Tests against fake `gh` and `skopeo`: a stop after each write, a
+      resume to the end, `stop_after_upload` on attempt 1 and off on attempt 2. [about 380]
+- [ ] 18. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. [about 250]
+- [ ] 19. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
+      and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
+      candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.
+      [about 300]
+- [ ] 20. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 17: a
+      stop after each deletion, objects already gone, both endpoints. [about 280]
+- [ ] 21. The go-live steps and the first release. [about 60]
+- [ ] An install script that downloads and checks a release (not designed yet).
+- [ ] A Homebrew formula (not designed yet).
+- [ ] A Debian package (not designed yet).
+- [ ] A seccomp profile in the systemd unit (not designed yet).
+
+## Testing
+
+The tests of each task are on its line. Above them: jactionlint in CI, a run by hand of `release.yml`, and the
+go-live proof. Last, `tadoru --version` on a Raspberry Pi with the 64-bit Raspberry Pi OS 11.
+
+## Deferred work
+
+- Nightly builds, the mapping of Pi hosts, `ansible-pull` roles, timers, health reports and a rollout.
+- A moving image tag, an SBOM (software bill of materials), and musl builds, which need a measurement first.
+- Attestations while the repository is private.
+
+## References
+
+- [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
+- [Events that trigger workflows](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#workflow_run)
+- [Control the concurrency of workflows and jobs](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/control-the-concurrency-of-workflows-and-jobs)
+- [Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+- [OCI Image Layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md)
+- [REST endpoints for packages](https://docs.github.com/en/rest/packages/packages)
+- [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
+- [jactionlint](https://github.com/jdx/jactionlint)
