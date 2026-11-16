@@ -43,6 +43,9 @@ pub struct Server {
     hedge: bool,
     recursion_parallel: RecursionParallel,
     rate_queries_per_minute: u32,
+    /// `None` where the file names none: UDP then takes `rate_queries_per_minute`, and a change of
+    /// that setting reaches it.
+    rate_udp_queries_per_minute: Option<u32>,
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
@@ -262,6 +265,15 @@ impl Server {
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub fn rate_queries_per_minute(&self) -> u32 {
         self.rate_queries_per_minute
+    }
+
+    /// How many queries over plain UDP one client address can send in a minute, on the same count
+    /// as `rate_queries_per_minute`, where zero turns this bar off:
+    /// `rate_udp_queries_per_minute`, or `rate_queries_per_minute` where the file names none
+    /// (`11-console-parity/06-transport-settings.md`, decision 313).
+    pub fn rate_udp_queries_per_minute(&self) -> u32 {
+        self.rate_udp_queries_per_minute
+            .unwrap_or(self.rate_queries_per_minute)
     }
 
     /// How many resolutions one client address can start in a minute, where zero is off.
@@ -747,6 +759,10 @@ impl Server {
         Rule::of("case_randomization", &[]),
         Rule::of("lame_interval_minutes", &[between(Self::LAME_INTERVAL)]),
         Rule::of("rate_queries_per_minute", &[between(Self::RATE_QUERIES)]),
+        Rule::of(
+            "rate_udp_queries_per_minute",
+            &[between(Self::RATE_QUERIES)],
+        ),
         Rule::of(
             "rate_resolutions_per_minute",
             &[between(Self::RATE_RESOLUTIONS)],
@@ -1565,6 +1581,16 @@ impl Server {
                     "",
                 )?,
             },
+            rate_udp_queries_per_minute: match raw.rate_udp_queries_per_minute {
+                None => None,
+                Some(rate) => Some(check::in_range(
+                    file,
+                    "rate_udp_queries_per_minute",
+                    rate,
+                    Self::RATE_QUERIES,
+                    "",
+                )?),
+            },
             rate_resolutions_per_minute: match raw.rate_resolutions_per_minute {
                 None => defaults.rate_resolutions_per_minute,
                 Some(rate) => check::in_range(
@@ -2294,6 +2320,7 @@ impl Default for Server {
             hedge: true,
             recursion_parallel: RecursionParallel::One,
             rate_queries_per_minute: tadoru_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
+            rate_udp_queries_per_minute: None,
             rate_resolutions_per_minute: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
             rate_resolutions_in_flight: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
@@ -2644,6 +2671,7 @@ impl From<&Server> for raw::Server {
             hedge: Some(server.hedge),
             recursion_parallel: Some(server.recursion_parallel.count()),
             rate_queries_per_minute: Some(server.rate_queries_per_minute),
+            rate_udp_queries_per_minute: server.rate_udp_queries_per_minute,
             rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
@@ -3550,6 +3578,13 @@ mod tests {
             case("lame_interval_minutes", "30", Some("29"), ""),
             case("lame_interval_minutes", "1440", Some("1441"), ""),
             case("rate_queries_per_minute", "1000000", Some("1000001"), ""),
+            case(
+                "rate_udp_queries_per_minute",
+                "1000000",
+                Some("1000001"),
+                "",
+            ),
+            case("rate_udp_queries_per_minute", "0", None, ""),
             case("rate_resolutions_per_minute", "100000", Some("100001"), ""),
             case("rate_resolutions_in_flight", "1000", Some("1001"), ""),
             case("rate_connections", "1000", Some("1001"), ""),
@@ -3621,6 +3656,59 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// `rate_udp_queries_per_minute` reads 0 to 1000000. Without it, the bar of UDP is the value of
+    /// `rate_queries_per_minute`, whatever that one says, and the shape of the file names no key,
+    /// so a later change of `rate_queries_per_minute` still reaches it. A value written is kept
+    /// and written back, 0 included. Breaks: a fixed default of 1000; `Some` in the shape of the
+    /// file where the file names none.
+    #[test]
+    fn the_bar_of_udp_takes_the_other_bar_unless_it_is_written() {
+        assert_eq!(parse("").unwrap().rate_udp_queries_per_minute(), 1000);
+        let other = parse("rate_queries_per_minute = 300").unwrap();
+        assert_eq!(other.rate_udp_queries_per_minute(), 300);
+        let shape = raw::Server::from(&other);
+        assert_eq!(shape.rate_udp_queries_per_minute, None);
+        let text = toml::to_string(&shape).unwrap();
+        assert!(!text.contains("rate_udp_queries_per_minute"), "{text}");
+        assert_eq!(
+            parse("rate_queries_per_minute = 0")
+                .unwrap()
+                .rate_udp_queries_per_minute(),
+            0
+        );
+        for written in [0, 100, 1_000_000] {
+            let server = parse(&format!(
+                "rate_queries_per_minute = 300\nrate_udp_queries_per_minute = {written}"
+            ))
+            .unwrap();
+            assert_eq!(server.rate_udp_queries_per_minute(), written);
+            assert_eq!(server.rate_queries_per_minute(), 300);
+            let shape = raw::Server::from(&server);
+            assert_eq!(shape.rate_udp_queries_per_minute, Some(written));
+        }
+        // `tadoru config show` prints the bar in use, written or not. Break: drop its case in
+        // `setting_value_of`, and the read of a file without it is refused.
+        let shown = |text: &str| {
+            crate::setting_value_of(FILE, text, "rate_udp_queries_per_minute")
+                .unwrap()
+                .and_then(|value| value.as_integer())
+        };
+        assert_eq!(shown("rate_queries_per_minute = 300\n"), Some(300));
+        assert_eq!(shown(""), Some(1000));
+        assert_eq!(shown("rate_udp_queries_per_minute = 50\n"), Some(50));
+        let error = parse("rate_udp_queries_per_minute = 1000001").expect_err("past its range");
+        assert_eq!(
+            error.setting.as_deref(),
+            Some("rate_udp_queries_per_minute")
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("1000001 is outside 0 to 1000000"),
+            "{error}"
+        );
     }
 
     /// `rate_prefix` reads two lengths in the form of its pattern, 24/56 where it is absent, and

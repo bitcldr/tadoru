@@ -9,13 +9,20 @@ use dns_proto::IpNet;
 /// The access list says who may ask. This says how much. A client past a limit is dropped rather
 /// than answered (`05-recursive-resolver/07-rate-limiting.md`).
 ///
+/// Queries have one count and two bars: a query over plain UDP passes under
+/// [`RateLimits::udp_queries_per_minute`], and a query over any other transport under
+/// [`RateLimits::queries_per_minute`] (`11-console-parity/06-transport-settings.md`, decision 313).
+///
 /// In `core` for the reason [`crate::Recursion`] is: `config` reads the numbers from `server.toml`
 /// and the bypass list from `node.toml`, `pipeline` holds a client to them, and neither crate can
 /// depend on the other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateLimits {
-    /// Queries of any kind in one minute, per client address. Zero turns the limit off.
+    /// Queries of any kind in one minute, per client address, for a query over any transport but
+    /// plain UDP. Zero turns this bar off.
     queries_per_minute: u32,
+    /// The bar of the same count for a query over plain UDP. Zero turns this bar off.
+    udp_queries_per_minute: u32,
     /// Resolutions started in one minute, per client address, which is what a miss costs. Zero
     /// turns the limit off.
     resolutions_per_minute: u32,
@@ -50,11 +57,13 @@ impl RateLimits {
     /// in a loop never reaches the open cap, and it costs an accept each time.
     pub const ACCEPTED_FACTOR: u32 = 5;
 
-    /// These query limits, with the default resolution limits, and `bypass` exempt from them.
+    /// These query limits, with the default resolution limits, and `bypass` exempt from them. The
+    /// bar of UDP is the same as the bar of the other transports, which counts as one bar does.
     #[must_use]
     pub fn new(queries_per_minute: u32, bypass: Vec<IpNet>) -> Self {
         Self {
             queries_per_minute,
+            udp_queries_per_minute: queries_per_minute,
             resolutions_per_minute: Self::DEFAULT_RESOLUTIONS_PER_MINUTE,
             resolutions_in_flight: Self::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             connections: Self::DEFAULT_CONNECTIONS,
@@ -67,6 +76,13 @@ impl RateLimits {
     pub fn with_resolutions(mut self, per_minute: u32, in_flight: u16) -> Self {
         self.resolutions_per_minute = per_minute;
         self.resolutions_in_flight = in_flight;
+        self
+    }
+
+    /// The same, with this bar for a query over plain UDP, on the one count of queries.
+    #[must_use]
+    pub fn with_udp_queries(mut self, per_minute: u32) -> Self {
+        self.udp_queries_per_minute = per_minute;
         self
     }
 
@@ -85,10 +101,17 @@ impl RateLimits {
             .with_connections(0)
     }
 
-    /// Queries of any kind in one minute, per client address, or `None` where the limit is off.
+    /// The bar of queries in one minute, per client address, for a query over any transport but
+    /// plain UDP, or `None` where the bar is off.
     #[must_use]
     pub fn queries_per_minute(&self) -> Option<u32> {
         (self.queries_per_minute > 0).then_some(self.queries_per_minute)
+    }
+
+    /// The bar of the same count for a query over plain UDP, or `None` where the bar is off.
+    #[must_use]
+    pub fn udp_queries_per_minute(&self) -> Option<u32> {
+        (self.udp_queries_per_minute > 0).then_some(self.udp_queries_per_minute)
     }
 
     /// Resolutions started in one minute, per client address, or `None` where the limit is off.
@@ -145,15 +168,33 @@ mod tests {
     fn zero_turns_a_limit_off() {
         let off = RateLimits::off();
         assert_eq!(off.queries_per_minute(), None);
+        assert_eq!(off.udp_queries_per_minute(), None);
         assert_eq!(off.resolutions_per_minute(), None);
         assert_eq!(off.resolutions_in_flight(), None);
         assert_eq!(off.connections_open(), None);
         let on = RateLimits::default();
         assert_eq!(on.queries_per_minute(), Some(1000));
+        assert_eq!(on.udp_queries_per_minute(), Some(1000));
         assert_eq!(on.resolutions_per_minute(), Some(100));
         assert_eq!(on.resolutions_in_flight(), Some(100));
         assert_eq!(on.connections_open(), Some(20));
         assert_eq!(on.connections_accepted(), Some(100));
+    }
+
+    /// `new` gives the bar of UDP the value of the other bar, and `with_udp_queries` sets it
+    /// alone, where zero turns it off.
+    #[test]
+    fn the_bar_of_udp_follows_the_other_bar_unless_set() {
+        assert_eq!(
+            RateLimits::new(7, Vec::new()).udp_queries_per_minute(),
+            Some(7)
+        );
+        let lower = RateLimits::new(1000, Vec::new()).with_udp_queries(100);
+        assert_eq!(lower.udp_queries_per_minute(), Some(100));
+        assert_eq!(lower.queries_per_minute(), Some(1000));
+        let off = RateLimits::new(1000, Vec::new()).with_udp_queries(0);
+        assert_eq!(off.udp_queries_per_minute(), None);
+        assert_eq!(off.queries_per_minute(), Some(1000));
     }
 
     #[test]

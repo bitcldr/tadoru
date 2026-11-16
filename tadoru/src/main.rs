@@ -2417,7 +2417,10 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.rate_resolutions_per_minute(),
             settings.rate_resolutions_in_flight(),
         )
-        .with_connections(settings.rate_connections()),
+        .with_connections(settings.rate_connections())
+        // The bar of a query over plain UDP, on the same count, which is the bar above where the
+        // file names none (`11-console-parity/06-transport-settings.md`, decision 313).
+        .with_udp_queries(settings.rate_udp_queries_per_minute()),
         // The window those limits count over, which `config` held to 1 to 60 minutes
         // (`11-console-parity/06-transport-settings.md`).
         rate_window: pipeline::rate::Window::of_minutes(settings.rate_window_minutes()),
@@ -5794,6 +5797,40 @@ mod tests {
         assert_eq!(window(""), 1);
         assert_eq!(window("rate_window_minutes = 7\n"), 7);
         assert_eq!(window("rate_window_minutes = 60\n"), 60);
+    }
+
+    /// `rate_udp_queries_per_minute` of `server.toml` reaches the limits of each revision, and the
+    /// value of `rate_queries_per_minute` where it is absent, so the limits are those of before.
+    /// Break: leave out `with_udp_queries` in `build_settings`.
+    #[test]
+    fn the_bar_of_udp_reaches_the_policy() {
+        let rates = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            );
+            build_settings(&snapshot, &Walking::default()).rates
+        };
+        let written = rates("rate_udp_queries_per_minute = 100\n");
+        assert_eq!(written.udp_queries_per_minute(), Some(100));
+        assert_eq!(written.queries_per_minute(), Some(1000));
+        assert_eq!(rates("").udp_queries_per_minute(), Some(1000));
+        assert_eq!(
+            rates("rate_queries_per_minute = 300\n"),
+            tadoru_core::RateLimits::new(300, Vec::new())
+        );
+        assert_eq!(
+            rates("rate_udp_queries_per_minute = 0\n").udp_queries_per_minute(),
+            None
+        );
     }
 
     /// `rate_prefix` of `server.toml` reaches the policy of each revision, IPv4 then IPv6, and a

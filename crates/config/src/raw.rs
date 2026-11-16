@@ -358,12 +358,24 @@ pub struct Server {
     /// RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
     /// server of a zone is marked, the zone is asked anyway.
     pub lame_interval_minutes: Option<u32>,
-    /// How many queries one client address can send in a minute, times `rate_window_minutes` in
-    /// its window, before this server drops the rest until the window ends. 0 to 1000000, and
-    /// 1000 by default. Zero turns the limit off.
-    /// The subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight
-    /// times as many.
+    /// How many queries one client address can send in a minute over TCP, DoT, DoH, DoQ and DoH
+    /// over HTTP/3, times `rate_window_minutes` in its window, before this server drops the rest
+    /// until the window ends. A query over plain UDP spends the same count, and is held to this
+    /// bar only where `rate_udp_queries_per_minute` is absent. 0 to 1000000, and 1000 by default.
+    /// Zero turns this bar off: a query over those transports is never refused, and it is still
+    /// counted where the bar of UDP is on. Where `rate_udp_queries_per_minute` is absent, zero
+    /// turns the bar of UDP off too, and nothing is counted. The subnet of `rate_prefix` around
+    /// the address, a /24 or a /56 by default, is allowed eight times as many.
     pub rate_queries_per_minute: Option<u32>,
+    /// How many queries over plain UDP one client address can send in a minute, times
+    /// `rate_window_minutes` in its window. It is a second bar on the same count: a query over
+    /// plain UDP passes under this bar, and a query over TCP, DoT, DoH, DoQ or DoH over HTTP/3
+    /// passes under `rate_queries_per_minute`, so a query over TCP spends what UDP can send too.
+    /// 0 to 1000000. Without it, UDP takes `rate_queries_per_minute`, so the value of
+    /// `rate_queries_per_minute` is its default. Zero turns this bar off, and queries over UDP are
+    /// still counted where the other bar is on. The subnet of `rate_prefix` is allowed eight
+    /// times as many.
+    pub rate_udp_queries_per_minute: Option<u32>,
     /// How many resolutions one client address can start in a minute, times `rate_window_minutes`
     /// in its window. A resolution is a question the cache could not answer, which costs this
     /// server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A

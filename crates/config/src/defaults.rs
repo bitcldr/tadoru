@@ -658,15 +658,28 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # recursion_parallel = 1
 
-#: How many queries one client address can send in a minute, and that many
-#: times rate_window_minutes in its window. Past it, this server drops the rest
-#: until the window ends, with no answer over UDP and a REFUSED over TCP. The
-#: subnet of rate_prefix around the address, a /24 for IPv4 and a /56 for IPv6
-#: by default, is allowed eight times as many. Zero turns the limit off.
+#: How many queries one client address can send in a minute over TCP, DoT,
+#: DoH, DoQ and DoH over HTTP/3, and that many times rate_window_minutes in its
+#: window. Past it, this server drops the rest until the window ends, with a
+#: REFUSED over a stream. A query over plain UDP spends the same count, and is
+#: held to this bar only where rate_udp_queries_per_minute below is not set; it
+#: gets no answer past its bar. The subnet of rate_prefix around the address, a
+#: /24 for IPv4 and a /56 for IPv6 by default, is allowed eight times as many.
+#: Zero turns this bar off, and the queries of those transports are still
+#: counted where the bar of UDP is on. Where rate_udp_queries_per_minute is not
+#: set, zero turns UDP off too, and nothing is counted.
 #:
 #: Between 0 and 1000000.
 
 # rate_queries_per_minute = 1000
+
+#: A second bar on the same count, for a query over plain UDP, as in
+#: rate_udp_queries_per_minute = 100. A UDP source can be forged, and a reply to
+#: a forged source is what a flood wants, so UDP can be held lower. A query over
+#: TCP, DoT, DoH, DoQ or DoH over HTTP/3 passes under rate_queries_per_minute,
+#: and spends the same count, so 900 queries over TCP leave 100 over UDP at a
+#: bar of 1000. Between 0 and 1000000, and zero turns this bar off. No default
+#: of its own: without it, UDP takes rate_queries_per_minute, as before.
 
 #: How many resolutions one client address can start in a minute, and that
 #: many times rate_window_minutes in its window. A resolution is a question the
@@ -2070,7 +2083,12 @@ mod tests {
         // read.
         let without_line = |file: ConfigFile, setting: &str| {
             let named = match file {
-                ConfigFile::Server => &["ns_ttl", "forwarder_timeout_ms", "forwarder_retries"][..],
+                ConfigFile::Server => &[
+                    "ns_ttl",
+                    "forwarder_timeout_ms",
+                    "forwarder_retries",
+                    "rate_udp_queries_per_minute",
+                ][..],
                 ConfigFile::Node => &["udp_receive_buffer_kib", "udp_send_buffer_kib"][..],
                 _ => &[][..],
             };

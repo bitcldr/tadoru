@@ -643,6 +643,39 @@ mod tests {
         assert_eq!(at("ServerPatch", "default"), None);
     }
 
+    /// `rate_udp_queries_per_minute` of `GET` and `PATCH /api/server` holds 0 to 1000000, with no
+    /// default in the read or in a body, because without it UDP takes `rate_queries_per_minute`.
+    /// It waits for no restart, and its description says which transports each bar holds (11.06
+    /// task 17). Breaks: a range of 1 to 1000000 in the rule of `config`; a commented line with a
+    /// default in the default `server.toml`.
+    #[test]
+    fn the_schema_of_the_bar_of_udp() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "rate_udp_queries_per_minute")
+                .get(keyword)
+                .cloned()
+        };
+        for component in ["Server", "ServerPatch"] {
+            assert_eq!(at(component, "minimum"), Some(json!(0)), "{component}");
+            assert_eq!(
+                at(component, "maximum"),
+                Some(json!(1_000_000)),
+                "{component}"
+            );
+            assert_eq!(at(component, "default"), None, "{component}");
+            assert_eq!(at(component, "x-restart"), None, "{component}");
+        }
+        let description = at("Server", "description");
+        let description = description
+            .as_ref()
+            .and_then(|text| text.as_str())
+            .unwrap_or_default();
+        for named in ["plain UDP", "TCP, DoT, DoH, DoQ or DoH over HTTP/3"] {
+            assert!(description.contains(named), "{named} in {description}");
+        }
+    }
+
     /// `denial_without_soa_ttl` is 0 to 300 seconds of `GET` and `PATCH /api/server`, 0 by default
     /// in the read and with no default in a body, and it waits for no restart (11.05 task 13).
     /// Breaks: a range of (0, 3600), or a default of 30, in the rules of `config`.
