@@ -177,8 +177,9 @@ A tag counts only where it is `v`, then a version, with nothing else. The gramma
 - A pre-release part after `-`: identifiers split by `.`, each one or more of `[0-9A-Za-z-]`. A
   numeric identifier has no leading zero and at most 19 digits. The part is at most 48 bytes.
 - A tag with build metadata, after `+`, is refused, so two tags never name one version.
-- The running version is `CARGO_PKG_VERSION`. Its build metadata, where it has any, takes no part in
-  the order, as section 11 says.
+- The running version is `CARGO_PKG_VERSION` today. Task 7 moves it to `RELEASE_VERSION`, the release
+  version of the binary (ADR-358), so a node on a dev build counts pre-releases. Its build metadata,
+  where it has any, takes no part in the order, as section 11 says.
 - Every refusal is a value, never a panic.
 
 The order is section 11, written as a small function of our own in `tadoru-core`. Its tests:
@@ -523,7 +524,8 @@ brackets.
       - a change of `update_prereleases` picks again from the kept set, with no request [about 350]
 - [ ] 7. `config`, `api` and `tadoru`: `update_check` and `update_prereleases`, the call of `apply`
       inside `Reload::commit`, and the field `update` of `GET /api/info` with its states and their
-      examples. Needs feature 08 task 15, so that the check never goes direct where a proxy covers
+      examples. The running version is `RELEASE_VERSION`, not `CARGO_PKG_VERSION` (ADR-358). Needs
+      feature 08 task 15, so that the check never goes direct where a proxy covers
       `updates`. `manual/configuration.md`, `manual/troubleshooting.md` and `manual/api.md`. Tests:
       - on a paused clock, with the check off at the start: past 10 minutes and past 25 hours, a
         fake feed counts no request. The control, on the same clock and setup with the check on,

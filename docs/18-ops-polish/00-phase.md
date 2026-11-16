@@ -15,8 +15,10 @@ Round out operational features and take on the deferred learning projects.
 
 ## Features
 
-1. `01-packaging-final.md` - polished install script, Homebrew formula, Debian
-   package, systemd hardening (seccomp, capabilities), release automation.
+1. `01-packaging-final.md` - release automation first. `release.yml` builds two Linux
+   archives and one image for amd64 and arm64 once. It tests those bytes and publishes them
+   to GitHub Releases and GHCR, the GitHub Container Registry (ADR-358, ADR-359). Later in the same file: an install script,
+   a Homebrew formula, a Debian package and a seccomp profile.
 2. `02-benchmarks-final.md` - full comparison vs the reference server and Unbound: qps, latency
    percentiles, memory; publish methodology and results.
 3. `03-dnsbl-hosting.md` - host DNSBL/RBL block lists (RFC 5782).
