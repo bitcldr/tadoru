@@ -61,7 +61,14 @@ impl Renewal {
         let reporter = Arc::clone(listeners);
         let live_changes = live.changed();
         let task = acme::task::Task {
-            client: acme::client::Client::new(roots, crate::RELEASE_VERSION),
+            // Every request goes direct until task 15 of `08-outbound-proxy.md` hands the task
+            // the routes of the revision and the password of the proxy, and writes them again at
+            // each publish and at each write of the secret.
+            client: acme::client::Client::new(
+                roots,
+                crate::RELEASE_VERSION,
+                acme::client::Way::direct(),
+            ),
             store: self.store.clone(),
             sinks: listeners.acme_sinks((
                 place(Arc::clone(&live)),
@@ -709,7 +716,11 @@ mod tests {
 
     /// Sweep the lines of `store` as a task does, and give how many stay.
     async fn sweep(store: &acme::store::Store, sinks: &acme::run::Sinks) -> usize {
-        let client = acme::client::Client::new(rustls::RootCertStore::empty(), "test");
+        let client = acme::client::Client::new(
+            rustls::RootCertStore::empty(),
+            "test",
+            acme::client::Way::direct(),
+        );
         let run = acme::run::Run {
             client: &client,
             store,

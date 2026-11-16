@@ -1669,7 +1669,11 @@ mod tests {
             .unwrap()
             .script
             .push_back(AcmeOutcome::RefusedRetry(String::from("frozen")));
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let run = Run {
             client: &client,
             store: &store,
@@ -1704,7 +1708,11 @@ mod tests {
             .push_back(AcmeOutcome::RefusedFinal(String::from(
                 "zone gone-zone is gone",
             )));
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let run = Run {
             client: &client,
             store: &store,
@@ -1754,7 +1762,11 @@ mod tests {
                 fake.delays.push_back(Duration::from_millis(500));
             }
         }
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let run = Run {
             client: &client,
             store: &store,
@@ -1833,7 +1845,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let (fixture, fake) = dns01_fixture(dir.path());
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let started = tokio::time::Instant::now();
         waiting_run(&client, &store, &fixture)
             .wait_dns01(&published(None))
@@ -1882,7 +1898,11 @@ mod tests {
             fake.probe_delays
                 .insert(addresses[0], Duration::from_secs(86_400));
         }
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let run = Run {
             client: &client,
             store: &store,
@@ -1913,7 +1933,11 @@ mod tests {
         let store = Store::new(dir.path());
         let (fixture, fake) = dns01_fixture(dir.path());
         fake.lock().unwrap().servers_delay = Some(Duration::from_secs(86_400));
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let run = Run {
             client: &client,
             store: &store,
@@ -1953,7 +1977,11 @@ mod tests {
                 addresses: vec![first, lagging],
             }],
         );
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let run = waiting_run(&client, &store, &fixture);
         run.wait_dns01(&published(Some(alias()))).await.unwrap();
         let kinds: Vec<(std::net::IpAddr, bool)> = fake
@@ -2029,7 +2057,11 @@ mod tests {
             .unwrap()
             .answers
             .insert(silent, std::iter::repeat_n(none, 1000).collect());
-        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let client = Client::new(
+            tokio_rustls::rustls::RootCertStore::empty(),
+            "test",
+            crate::client::Way::direct(),
+        );
         let error = waiting_run(&client, &store, &fixture)
             .wait_dns01(&published(None))
             .await

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Gets and renews the certificate of the encrypted listeners from an ACME authority, such as Let's Encrypt. It speaks HTTPS to the authority, keeps the tokens and certificates of the challenges that the listeners of the server answer, and writes pki/acme/. Nothing on the query path depends on it."
+description = "Gets and renews the certificate of the encrypted listeners from an ACME authority, such as Let's Encrypt. It speaks HTTPS to the authority, direct or through the outbound proxy by the host of each URL, keeps the tokens and certificates of the challenges that the listeners of the server answer, and writes pki/acme/. Nothing on the query path depends on it."
 
 [dependencies]
 # ECDSA P-256 keys, the ES256 signature and SHA-256 (ADR-001 names ring for crypto primitives).
@@ -21,6 +21,8 @@ toml.workspace = true
 # The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring (ADR-001).
 # The binary hands over the roots of the trust store, so this crate reads no file.
 tokio.workspace = true
+# The connection of each request, direct or through the proxy of the outbound settings (ADR-346).
+outbound.workspace = true
 tokio-rustls.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -30,6 +32,7 @@ tadoru-core.workspace = true
 # The warning in the log that names each failed order.
 tracing.workspace = true
 # The table of HTTP-01 tokens, which the order task writes and every connection of the responder
+# reads, and the routes and the password of the proxy, which the binary writes and each request
 # reads.
 arc-swap.workspace = true
 

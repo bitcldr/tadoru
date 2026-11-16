@@ -141,7 +141,7 @@ async fn pebble_issues_with_both_challenges() {
     for certificate in CertificateDer::pem_file_iter(&ca).unwrap() {
         roots.add(certificate.unwrap()).unwrap();
     }
-    let client = acme::client::Client::new(roots, "pebble-test");
+    let client = acme::client::Client::new(roots, "pebble-test", acme::client::Way::direct());
 
     let tokens = Http01Tokens::default();
     let http_paths: Seen = Arc::default();

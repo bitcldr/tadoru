@@ -600,6 +600,43 @@ What task 8 built (`blocklist-sources/src/fetch.rs`, plan review SP-P-001 to SP-
   `Password` the password of now, from the secret store, at each write and clear. Until then the
   binary passes `Way::direct()`, so every fetch goes direct.
 
+### The requests of ACME (task 9)
+
+What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
+
+- Every request of the ACME client goes through `Client::send`. That is the directory, a nonce and
+  its retry, the account, the order and its poll, an authorization, a challenge, the finalize, the
+  download of the certificate, the renewal information, and the key change of the rotation. Each
+  request reads the routes and the password once, at its start. It selects with the kind `acme` on
+  the host and the port of its own URL, before any socket opens. So a revision that changes the
+  routes during an order reaches the next request of that order.
+- `Way` holds the routes and the password as two handles that the clones share, as the `Way` of the
+  update check does. `Client::new` takes it, so no caller makes a client without a route. The
+  client keeps no connection, so it needs no generation of the password.
+- A host that `PeerName` does not read follows the rule of task 8. It is refused where the proxy
+  covers ACME, and looked up as before where no proxy does. A name under `onion` is refused where it
+  would go direct or through an HTTP proxy.
+- Through the proxy, the name goes to `outbound::connect`, and this machine looks up nothing for it.
+  A direct name keeps its lookup and its order of addresses, with no rule on public addresses,
+  because a homelab can run its own authority. A direct IP literal is not looked up.
+- A refusal of the proxy is `ClientError::Proxy`, which names the proxy, the destination and the
+  reason. It counts as a request that never left, so a refused tunnel to a challenge of DNS-01 keeps
+  the first backoff of the order. A timeout names the proxy where the request went through one. It
+  is the same whichever timer ran out. It counts as a request that the authority can have read.
+- The client follows no redirect. A `Location` is read as the URL of a new account or a new order
+  alone. The machine moves on after a nonce whatever its status, as it did before this task. A
+  stricter rule there is a change of its own.
+- A test that a URL of the authority on a host of the bypass list, or on `localhost`, goes direct
+  under a directory through the proxy holds the per-URL rule of ADR-346.
+- The binary passes `Way::direct()` in two places: the renewal task (`tadoru/src/renewal.rs`) and
+  `tadoru acme rotate-account-key` (`tadoru/src/cli.rs`). Task 15 fills both. The rotation runs with
+  the server stopped, so it builds its way from the routes of the revision that runs, which
+  `running_node` reads, and from the password in `secrets/node/`, read under the claim of the state
+  root that the command holds.
+- The bounded sweep `a_sweep_of_hosts_takes_exact_routes` checks the route of 20 000 generated hosts
+  across the classes against outcomes written by hand. `TADORU_ACME_SWEEP=<count>` runs more. The fuzz target
+  `order_step` does not reach the selection of a route.
+
 ### Forwarders through a proxy
 
 - An encrypted forwarder through the proxy connects to each destination of its entry through the
@@ -832,7 +869,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         rule of today
       - a redirect on the same host and port: followed
       - a proxy that is down: the list keeps its body, and its status names the proxy [about 350]
-- [ ] 9. `acme` and `tadoru`: every request of the ACME client selects on the host of its own URL,
+- [x] 9. `acme` and `tadoru`: every request of the ACME client selects on the host of its own URL,
       the rotation of the account key with the server stopped included. The binary passes `Routes`
       with no proxy until task 15. Tests, with each proxied host under `.invalid`, and each direct
       host through the lookup fixture, which no proxied host calls:
@@ -905,7 +942,12 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         with its message, and none goes direct
       - a clear for SOCKS5 with a user, and an unreadable secret with a user: each request fails,
         and none goes direct
-      - a revision that removes the proxy under a named entry: refused [about 350]
+      - a revision that removes the proxy under a named entry: refused
+      - `tadoru acme rotate-account-key` with the server stopped, where the active generation and
+        the editable checkout name different routes: it uses the routes of the active generation
+        and the stored password. With an unreadable password and a SOCKS5 user, it looks up no
+        destination and opens no direct socket. A command that passes `Way::direct()` fails this
+        test (review AR-P-001) [about 350]
 - [ ] 16. `config`: the profile of the hidden resolver in the catalog of feature 05, with
       `needs: "socks5"`, after the evidence of the operator and a check of TLS through Tor. The
       route of the catalog marks it, and `manual/encrypted-dns.md` gains its example. Tests: the

@@ -4698,7 +4698,11 @@ fn rotate_account_key(roots: &Roots) -> Result<(), String> {
         ));
     };
     let trust = crate::trust_store::TrustStore::load();
-    let client = acme::client::Client::new(trust.roots(), crate::RELEASE_VERSION);
+    // Every request goes direct until task 15 of `08-outbound-proxy.md`. It builds the way from
+    // the routes of `node`, the revision that runs, and from the password in `secrets/node/`,
+    // read under the claim above.
+    let way = acme::client::Way::direct();
+    let client = acme::client::Client::new(trust.roots(), crate::RELEASE_VERSION, way);
     let store = acme::store::Store::new(&roots.state.path);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

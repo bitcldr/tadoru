@@ -763,6 +763,8 @@ mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Instant;
 
+    mod proxied;
+
     /// 2026-01-01, the `notBefore` of the certificate of a test.
     const JANUARY: i64 = 1_767_225_600;
     const DAY: i64 = 86_400;

@@ -125,7 +125,8 @@ Dependency rules that prevent cycles (from external review):
   it one slice later. The rule that matters is ADR-029's, and it is unchanged. Nothing on the query
   path depends on `blocklist-sources`: `pipeline` depends on `blocklist` and never on `api`.
 - `acme` gets and renews the certificate of the encrypted listeners (RFC 8555). It depends on
-  `config`, for the checked node configuration, and on `tadoru-core`, for the clock gate. It does
+  `config`, for the checked node configuration, on `tadoru-core`, for the clock gate and the
+  routes, and on `outbound`, for the connection of each request. It does
   not depend on `server`, and `server` does not depend on it: the binary hands the certificate
   that `acme` writes to the listeners, and hands `server` a lookup over the table of HTTP-01
   tokens that `acme` keeps, so the plain HTTP listener answers that challenge

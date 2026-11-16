@@ -6,6 +6,13 @@
 //! status, its body, and three header fields: `Replay-Nonce`, `Location` and `Retry-After`. The
 //! nonce and the `badNonce` retry live in the machine, because the machine signs.
 //!
+//! Each request takes the route of the host of its own URL, direct or through the proxy of the
+//! outbound settings, by [`Routes::select`] with the kind `acme`
+//! (`11-console-parity/08-outbound-proxy.md`). So a certificate URL on another host than the
+//! directory takes the route of its own host. Through the proxy, the name goes to the proxy, and
+//! this machine looks up nothing for it. A request that the proxy cannot carry fails, and never
+//! goes direct. The client follows no redirect.
+//!
 //! The authority's certificate is checked against the roots the binary hands over, which are the
 //! trust store of the machine. This crate reads no file. A private address is allowed, because a
 //! homelab can run its own authority, such as step-ca.
@@ -14,16 +21,21 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use arc_swap::{ArcSwap, ArcSwapOption};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
+use outbound::{Credential, Refusal};
 use tadoru_core::retry::retry_after;
+use tadoru_core::{Destination, PeerName, Proxy, ProxyKind, RequestKind, Route, Routes};
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::order::{Answer, Method, Request};
 
-/// How long one request can take, from the connect to the last octet of the answer.
+/// How long one request can take, from the connect to the last octet of the answer. Through a
+/// proxy, the socket to the proxy, its handshake and the tunnel count in it too.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The largest answer the client reads. A chain of three certificates is a few kilobytes, and
@@ -37,6 +49,15 @@ pub enum ClientError {
     /// endpoint of the authority can hold a path and a query of its own (decision 478).
     #[error("{0} is not an https URL this client can ask")]
     Url(String),
+    /// The host of the URL has no route: a name under `onion` that would go direct, or through an
+    /// HTTP proxy, or a host that does not read where the proxy covers ACME. No socket opened.
+    #[error("{0}")]
+    Route(String),
+    /// The proxy did not carry the request: it refused the connection, the login or the tunnel,
+    /// or its password is missing or unreadable. The refusal names the proxy, the destination and
+    /// the reason, and nothing of the credential. The request never went direct.
+    #[error("{0}")]
+    Proxy(Refusal),
     /// The name did not resolve, or no address took the connection. Each `host` of this type is
     /// the place of the URL as [`config::url::shown`] gives it.
     #[error("could not connect to {host}: {detail}")]
@@ -50,33 +71,243 @@ pub enum ClientError {
     /// The answer is larger than any ACME answer is.
     #[error("{host} sent an answer larger than {MAX_ANSWER} octets")]
     TooLarge { host: String },
-    /// The request took longer than [`REQUEST_TIMEOUT`].
-    #[error("{host} did not answer within {} seconds", REQUEST_TIMEOUT.as_secs())]
-    TimedOut { host: String },
+    /// The request took longer than [`REQUEST_TIMEOUT`], with the proxy that it went through. The
+    /// value is the same whichever timer ran out: the one of the request, or the one of the
+    /// connection through the proxy.
+    #[error("{}", timed_out(.host, .through.as_ref()))]
+    TimedOut {
+        host: String,
+        through: Option<Proxy>,
+    },
 }
 
-impl ClientError {
-    /// Whether the request surely never left this server: its URL did not read, no connection
-    /// opened, or the TLS handshake failed, all before the request was written. Any other error
-    /// can come after the authority read the request.
-    pub fn never_sent(&self) -> bool {
-        matches!(self, Self::Url(_) | Self::Connect { .. } | Self::Tls { .. })
+/// The message of [`ClientError::TimedOut`].
+fn timed_out(host: &str, through: Option<&Proxy>) -> String {
+    let seconds = REQUEST_TIMEOUT.as_secs();
+    match through {
+        Some(proxy) => {
+            format!("{host} did not answer within {seconds} seconds through the proxy {proxy}")
+        }
+        None => format!("{host} did not answer within {seconds} seconds"),
     }
 }
 
-/// The client: a TLS configuration and the `User-Agent` it sends.
+impl ClientError {
+    /// Whether the request surely never left this server: its URL did not read, its host had no
+    /// route, the proxy did not carry it, no connection opened, or the TLS handshake failed, all
+    /// before the request was written. Any other error can come after the authority read the
+    /// request. A timeout counts as one that can, wherever it ran out.
+    pub fn never_sent(&self) -> bool {
+        matches!(
+            self,
+            Self::Url(_)
+                | Self::Route(_)
+                | Self::Proxy(_)
+                | Self::Connect { .. }
+                | Self::Tls { .. }
+        )
+    }
+}
+
+/// The routes of the running revision and the password of `outbound_proxy_password`, as two
+/// handles that the clones share.
+///
+/// A revision writes the routes, and the secret store the password. Each request reads both once,
+/// at its start, so a change between two requests of one order reaches the next request. The
+/// client keeps no connection, so it needs no generation of the password: each request through
+/// the proxy opens a new tunnel with the password of now.
+#[derive(Clone)]
+pub struct Way {
+    routes: Arc<ArcSwap<Routes>>,
+    password: Arc<ArcSwapOption<Credential>>,
+}
+
+impl Way {
+    /// A way of `routes`, with `password` as the store holds it: `None` where it holds none.
+    #[must_use]
+    pub fn new(routes: Routes, password: Option<Credential>) -> Self {
+        Self {
+            routes: Arc::new(ArcSwap::from_pointee(routes)),
+            password: Arc::new(ArcSwapOption::new(password.map(Arc::new))),
+        }
+    }
+
+    /// No proxy: every request goes direct, as before the outbound proxy.
+    #[must_use]
+    pub fn direct() -> Self {
+        Self::new(Routes::direct(), None)
+    }
+
+    /// The routes of a new revision, from the next request on.
+    pub fn set_routes(&self, routes: Routes) {
+        self.routes.store(Arc::new(routes));
+    }
+
+    /// The password of now, from the next request on.
+    pub fn set_password(&self, password: Option<Credential>) {
+        self.password.store(password.map(Arc::new));
+    }
+
+    fn routes(&self) -> Arc<Routes> {
+        self.routes.load_full()
+    }
+
+    fn password(&self) -> Option<Arc<Credential>> {
+        self.password.load_full()
+    }
+}
+
+/// The routes, which print no user, and which of the three states the password is in, never the
+/// password.
+impl std::fmt::Debug for Way {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let password = match self.password().as_deref() {
+            None => "none",
+            Some(Credential::Password(_)) => "set",
+            Some(Credential::Unreadable) => "unreadable",
+        };
+        f.debug_struct("Way")
+            .field("routes", &self.routes())
+            .field("password", &password)
+            .finish()
+    }
+}
+
+/// Where a lookup and a socket of the client come from: this machine, or the fixture of a test.
+///
+/// Every lookup and every socket of a request goes through here, so a test that counts them counts
+/// them all.
+#[derive(Clone)]
+enum Net {
+    /// The resolver and the sockets of this machine.
+    System,
+    /// A table of names, and sockets that a test counts.
+    #[cfg(test)]
+    Fixture(Arc<crate::testing::Lookups>),
+}
+
+impl Net {
+    /// The addresses of `host` at `port`.
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        match self {
+            Self::System => Ok(tokio::net::lookup_host((host, port)).await?.collect()),
+            #[cfg(test)]
+            Self::Fixture(fixture) => fixture.lookup(host, port),
+        }
+    }
+
+    /// A socket to `address`: a direct one, or the one to the proxy.
+    async fn open(&self, address: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
+        match self {
+            Self::System => tokio::net::TcpStream::connect(address).await,
+            #[cfg(test)]
+            Self::Fixture(fixture) => fixture.open(address).await,
+        }
+    }
+}
+
+/// The client: a TLS configuration, the `User-Agent` it sends, and the way its requests leave.
 #[derive(Clone)]
 pub struct Client {
     tls: TlsConnector,
     agent: String,
+    way: Way,
+    net: Net,
+    /// [`REQUEST_TIMEOUT`], which a test can make short.
+    timeout: Duration,
 }
 
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client")
             .field("agent", &self.agent)
+            .field("way", &self.way)
             .finish()
     }
+}
+
+/// How one request leaves this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Leg {
+    /// Direct, to the addresses that a lookup of this machine gives for the host.
+    Lookup,
+    /// Direct, to the address that the URL names.
+    Address(SocketAddr),
+    /// Through the proxy of `route`, to `destination`, which the proxy resolves where it is a name.
+    Proxied {
+        route: Route,
+        destination: Destination,
+    },
+}
+
+impl Leg {
+    /// The proxy of this leg, where it goes through one.
+    fn proxy(&self) -> Option<Proxy> {
+        match self {
+            Self::Proxied {
+                route: Route::Proxy { proxy, .. },
+                ..
+            } => Some(*proxy),
+            _ => None,
+        }
+    }
+}
+
+/// The leg of a request to `target`, by the one selector on the host and the port of its URL.
+///
+/// A host that [`PeerName`] does not read, such as one with `_`, has no target of the selector. It
+/// is refused where the routes send ACME through a proxy, and it goes direct, as before the proxy,
+/// where they do not. A host under `onion` is refused where its route is direct, in every form and
+/// before any lookup (RFC 7686), and where its route is an HTTP proxy, because `CONNECT` to it can
+/// make the proxy ask the public DNS for it (decision 581). A SOCKS5 proxy takes it as a name.
+fn leg(routes: &Routes, target: &Target) -> Result<Leg, ClientError> {
+    let Some(peer) = PeerName::parse(&target.host) else {
+        if routes.proxy().is_some() && routes.kinds().contains(&RequestKind::Acme) {
+            return Err(ClientError::Route(format!(
+                "{} names a host that does not read as a name or an address, so its route \
+                 through the proxy cannot be chosen, and the request goes nowhere",
+                target.shown()
+            )));
+        }
+        if under_onion(&target.host) {
+            return Err(ClientError::Route(format!(
+                "{} names a host under onion, which is reached through Tor alone, so it cannot go \
+                 direct",
+                target.shown()
+            )));
+        }
+        return Ok(Leg::Lookup);
+    };
+    let destination = Destination::of(&peer, target.port);
+    let route = routes
+        .select(
+            RequestKind::Acme,
+            &tadoru_core::Target::host(peer, target.port),
+        )
+        .map_err(|problem| ClientError::Route(problem.to_string()))?;
+    match route {
+        Route::Direct => Ok(match destination {
+            Destination::Address(address) => Leg::Address(address),
+            Destination::Name { .. } => Leg::Lookup,
+        }),
+        Route::Proxy { proxy, .. }
+            if proxy.kind() == ProxyKind::Http && under_onion(&target.host) =>
+        {
+            Err(ClientError::Route(format!(
+                "{} names a host under onion, which is reached through Tor alone, and the proxy \
+                 {proxy} is an HTTP proxy, which can ask the public DNS for it. A name under onion \
+                 goes through a SOCKS5 proxy of Tor",
+                target.shown()
+            )))
+        }
+        route @ Route::Proxy { .. } => Ok(Leg::Proxied { route, destination }),
+    }
+}
+
+/// Whether a host is `onion` or under it, in any case and with any final dots.
+fn under_onion(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "onion" || host.ends_with(".onion")
 }
 
 /// The parts of an https URL the client needs.
@@ -146,8 +377,10 @@ impl Target {
 }
 
 impl Client {
-    /// A client that trusts `roots`, and names itself `tadoru/<version>`.
-    pub fn new(roots: RootCertStore, version: &str) -> Self {
+    /// A client that trusts `roots`, names itself `tadoru/<version>`, and sends each request by
+    /// the route that `way` selects for the host of its URL. [`Way::direct`] sends every request
+    /// direct.
+    pub fn new(roots: RootCertStore, version: &str, way: Way) -> Self {
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -160,23 +393,55 @@ impl Client {
         Self {
             tls: TlsConnector::from(Arc::new(config)),
             agent: format!("tadoru/{version} (ACME)"),
+            way,
+            net: Net::System,
+            timeout: REQUEST_TIMEOUT,
         }
     }
 
+    /// This client with the lookups and the sockets of a test fixture.
+    #[cfg(test)]
+    pub(crate) fn with_lookups(mut self, lookups: &Arc<crate::testing::Lookups>) -> Self {
+        self.net = Net::Fixture(Arc::clone(lookups));
+        self
+    }
+
+    /// This client with a timeout of its requests other than [`REQUEST_TIMEOUT`].
+    #[cfg(test)]
+    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     /// Send `request` and read its answer, inside [`REQUEST_TIMEOUT`].
+    ///
+    /// The routes and the password are read once, at the start, and the route is chosen before any
+    /// socket opens.
     pub async fn send(&self, request: &Request) -> Result<Answer, ClientError> {
         let target = Target::of(&request.url)?;
-        match tokio::time::timeout(REQUEST_TIMEOUT, self.exchange(&target, request)).await {
+        let leg = leg(&self.way.routes(), &target)?;
+        let credential = self.way.password();
+        let deadline = Instant::now() + self.timeout;
+        let exchange = self.exchange(&target, &leg, credential.as_deref(), request, deadline);
+        match tokio::time::timeout_at(deadline, exchange).await {
             Ok(answer) => answer,
             Err(_) => Err(ClientError::TimedOut {
                 host: target.shown(),
+                through: leg.proxy(),
             }),
         }
     }
 
-    async fn exchange(&self, target: &Target, request: &Request) -> Result<Answer, ClientError> {
+    async fn exchange(
+        &self,
+        target: &Target,
+        leg: &Leg,
+        credential: Option<&Credential>,
+        request: &Request,
+        deadline: Instant,
+    ) -> Result<Answer, ClientError> {
         let host = target.shown();
-        let stream = connect(target).await?;
+        let stream = self.connect(target, leg, credential, deadline).await?;
         let _ = stream.set_nodelay(true);
         let name = ServerName::try_from(target.host.clone()).map_err(|error| ClientError::Tls {
             host: host.clone(),
@@ -298,25 +563,71 @@ fn tls_failure(error: &std::io::Error) -> String {
     })
 }
 
-/// A connection to the first address of `target` that takes one.
-async fn connect(target: &Target) -> Result<tokio::net::TcpStream, ClientError> {
-    let failed = |detail: String| ClientError::Connect {
-        host: target.shown(),
-        detail,
-    };
-    let found: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
-        .await
-        .map_err(|error| failed(format!("the name did not resolve: {error}")))?
-        .collect();
-    let mut last = String::from("the name resolved to no address");
-    for at in found {
-        match tokio::net::TcpStream::connect(at).await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last = format!("{at} did not accept a connection: {error}"),
+impl Client {
+    /// A stream to the authority by `leg`: through the proxy with the name and no lookup, or direct
+    /// to the first address that takes one.
+    async fn connect(
+        &self,
+        target: &Target,
+        leg: &Leg,
+        credential: Option<&Credential>,
+        deadline: Instant,
+    ) -> Result<outbound::Stream, ClientError> {
+        let open = |at| self.net.open(at);
+        let found = match leg {
+            Leg::Proxied { route, destination } => {
+                return outbound::connect(destination, route, credential, open, deadline)
+                    .await
+                    .map_err(|refusal| self.refused(target, leg, refusal));
+            }
+            Leg::Address(address) => vec![*address],
+            Leg::Lookup => self
+                .net
+                .lookup(&target.host, target.port)
+                .await
+                .map_err(|error| ClientError::Connect {
+                    host: target.shown(),
+                    detail: format!("the name did not resolve: {error}"),
+                })?,
+        };
+        let mut last = String::from("the name resolved to no address");
+        for at in found {
+            let destination = Destination::Address(at);
+            match outbound::connect(&destination, &Route::Direct, None, open, deadline).await {
+                Ok(stream) => return Ok(stream),
+                Err(refusal) => match refusal.problem() {
+                    outbound::Problem::Deadline { .. } => {
+                        return Err(self.refused(target, leg, refusal));
+                    }
+                    outbound::Problem::Io { fact, .. } => {
+                        last = format!("{at} did not accept a connection: {fact}");
+                    }
+                    problem => last = format!("{at} did not accept a connection: {problem}"),
+                },
+            }
+        }
+        Err(ClientError::Connect {
+            host: target.shown(),
+            detail: last,
+        })
+    }
+
+    /// The error of a connection that `outbound` refused. A deadline is the timeout of the
+    /// request, with the proxy of the leg, the same value that the timer of the request gives.
+    fn refused(&self, target: &Target, leg: &Leg, refusal: Refusal) -> ClientError {
+        match refusal.problem() {
+            outbound::Problem::Deadline { .. } => ClientError::TimedOut {
+                host: target.shown(),
+                through: leg.proxy(),
+            },
+            _ => ClientError::Proxy(refusal),
         }
     }
-    Err(failed(last))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod proxied;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -377,7 +688,7 @@ mod tests {
             "https://ca.test:0/",
             "http://user:hunter2@ca.test/hunter2?t=hunter2",
         ] {
-            let refused = Client::new(RootCertStore::empty(), "test")
+            let refused = Client::new(RootCertStore::empty(), "test", Way::direct())
                 .send(&Request {
                     method: Method::Get,
                     url: url.to_owned(),
@@ -419,7 +730,7 @@ mod tests {
 
         // A client that does not trust the authority fails the handshake.
         let authority = Authority::start(vec![canned(200, json!({}))]).await;
-        let refused = Client::new(RootCertStore::empty(), "test")
+        let refused = Client::new(RootCertStore::empty(), "test", Way::direct())
             .send(&Request {
                 method: Method::Get,
                 url: authority.url("/dir"),
