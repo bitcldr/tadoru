@@ -1,4 +1,4 @@
-//! Every input that ever failed the `setting_write`, `blocking_read` and `clients_read` fuzz
+//! Every input that ever failed the `setting_write`, `blocking_read`, `clients_read` and `list_import` fuzz
 //! targets, replayed under `cargo test`, and the seeds of the targets, written and replayed here.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
@@ -24,6 +24,10 @@ mod blocking_read;
 /// The input of the target `clients_read` and what it holds the read to.
 #[path = "support/clients_read.rs"]
 mod clients_read;
+
+/// The input of the target `list_import` and what it holds the import to.
+#[path = "support/list_import.rs"]
+mod list_import;
 
 fn fuzz_dir(kind: &str) -> PathBuf {
     target_dir(kind, "setting_write")
@@ -597,5 +601,176 @@ fn the_set_names_the_group_that_names_a_source() {
         )
         .expect_err("no source strict");
         assert_eq!(refused.setting.as_deref(), Some("group.kids.sources"));
+    }
+}
+
+/// The seeds of `list_import`, each with what the import makes of it: names into each list in each
+/// shape the file writes them, names held already, patterns with and without an address, and each
+/// kind of refusal.
+fn import_seeds() -> Vec<(&'static str, Vec<u8>, list_import::Verdict)> {
+    use list_import::{List, Verdict, encode};
+    let held_rule = "[[regex]]\npattern = \"^ads\\\\.\"\naction = \"block\"\n";
+    vec![
+        (
+            "names-into-block",
+            encode(
+                List::Block,
+                "mode = \"nxdomain\"\n",
+                b"ads.example.com\n0.0.0.0 a.example b.example\n# a comment\n",
+            ),
+            Verdict::Taken { added: 3 },
+        ),
+        (
+            "names-held",
+            encode(
+                List::Allow,
+                "[[allow]]\nname = \"a.example\"\n",
+                b"A.Example.\n",
+            ),
+            Verdict::Taken { added: 0 },
+        ),
+        (
+            "names-inline",
+            encode(
+                List::Block,
+                "block = [{ name = \"x.example\" }]\n",
+                b"y.example\r\nx.example\r\n",
+            ),
+            Verdict::Taken { added: 1 },
+        ),
+        (
+            "name-line-refused",
+            encode(List::Block, "", b"a.example\n||b.example^$badfilter\n"),
+            Verdict::Line,
+        ),
+        (
+            "name-line-not-text",
+            encode(List::Allow, "", b"a.example\n\xc3(\n"),
+            Verdict::Line,
+        ),
+        ("names-empty", encode(List::Block, "", b""), Verdict::File),
+        (
+            "names-comments-alone",
+            encode(List::Allow, "", b"# nothing\n\n"),
+            Verdict::File,
+        ),
+        (
+            "names-into-broken-file",
+            encode(List::Block, "==\n.=", b"a.example\n"),
+            Verdict::Unreadable,
+        ),
+        (
+            "rules",
+            encode(
+                List::Regex,
+                "block_v4 = \"0.0.0.0\"\n",
+                b"# rules\n^ads\\.;querytype=A,AAAA;reply=IP\n\n^b\\.;reply=nodata;invert\n",
+            ),
+            Verdict::Taken { added: 2 },
+        ),
+        (
+            "rules-held",
+            encode(List::Regex, held_rule, b"^ads\\.\n"),
+            Verdict::Taken { added: 0 },
+        ),
+        (
+            "rule-line-refused",
+            encode(List::Regex, "", b"^a\\.\n^b\\.;nosuch\n"),
+            Verdict::Line,
+        ),
+        ("rules-empty", encode(List::Regex, "", b""), Verdict::File),
+        (
+            "rule-reply-without-address",
+            encode(List::Regex, "", b"# x\n\n^a\\.;reply=IP\n"),
+            Verdict::Unreadable,
+        ),
+        (
+            "regex-not-a-list",
+            encode(List::Regex, "regex = \"keep me\"\n", b"^a\\.\n"),
+            Verdict::Unreadable,
+        ),
+    ]
+}
+
+/// The seeds of `list_import`: written where `TADORU_WRITE_FUZZ_SEEDS` is set, and else held to
+/// the files, which the target reads alike.
+#[test]
+fn import_seeds_are_written_and_hold() {
+    let dir = target_dir("seeds", "list_import");
+    for (name, data, verdict) in import_seeds() {
+        let input = list_import::decode(&data).expect("a seed is an input");
+        assert_eq!(list_import::check(&input), verdict, "{name}");
+        let path = dir.join(name);
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).expect("the seed directory");
+            std::fs::write(&path, &data).expect("a seed written");
+        }
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            Some(data),
+            "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds"
+        );
+    }
+}
+
+/// Every file under `regressions/list_import/` holds the rules of the target. The target has found
+/// no crash, so the directory holds no input, and this says so rather than passing on nothing.
+#[test]
+fn every_import_regression_holds() {
+    let dir = target_dir("regressions", "list_import");
+    assert!(
+        inputs(&dir).is_empty(),
+        "flip this assertion with the first crash file"
+    );
+    for (name, bytes) in inputs(&dir) {
+        if let Some(input) = list_import::decode(&bytes) {
+            eprintln!("replaying {name}");
+            let _ = list_import::check(&input);
+        }
+    }
+}
+
+/// The four refusals of the whole file, through the rules of the target: an empty file into each
+/// list, a list one past the bound of the entries, a file one past the bound of the patterns, and a
+/// `blocking.toml` that does not read.
+#[test]
+fn the_four_refusals_of_the_whole_file_hold() {
+    use list_import::{List, Verdict, encode};
+    let check = |data: &[u8]| list_import::check(&list_import::decode(data).expect("an input"));
+    for list in [List::Allow, List::Block, List::Regex] {
+        assert_eq!(check(&encode(list, "", b"")), Verdict::File, "{list:?}");
+    }
+
+    let full: String = (0..config::blocking::MAX_ENTRIES)
+        .map(|at| format!("[[block]]\nname = \"n{at}.example\"\n"))
+        .collect();
+    assert_eq!(
+        check(&encode(List::Block, &full, b"one-more.example\n")),
+        Verdict::TooMany
+    );
+    // The same list again adds nothing, so it is no bound.
+    assert_eq!(
+        check(&encode(List::Block, &full, b"n7.example\n")),
+        Verdict::Taken { added: 0 }
+    );
+
+    let rules: String = (0..blocklist::pattern::MAX_PATTERNS)
+        .map(|at| format!("[[regex]]\npattern = \"^r{at}\\\\.\"\n"))
+        .collect();
+    assert_eq!(
+        check(&encode(List::Regex, &rules, b"^one-more\\.\n")),
+        Verdict::TooMany
+    );
+
+    for list in [List::Allow, List::Block, List::Regex] {
+        let body: &[u8] = match list {
+            List::Regex => b"^a\\.\n",
+            _ => b"a.example\n",
+        };
+        assert_eq!(
+            check(&encode(list, "==\n.=", body)),
+            Verdict::Unreadable,
+            "{list:?}"
+        );
     }
 }

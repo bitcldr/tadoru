@@ -155,6 +155,7 @@ jobs:
           - crate: config
             targets: >-
               setting_write blocking_read clients_read
+              list_import
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body

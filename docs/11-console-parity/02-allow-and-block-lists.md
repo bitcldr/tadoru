@@ -1668,12 +1668,20 @@ AB-A-021).
       The name `Untaken` avoids `zone_clock::Unwritten`, which `config` already has.
       New tests in `config` pin each message, the bound at 200 and 201, and a held entry written
       twice, which counts twice against the bound.
-- [ ] 25. `config`: a new fuzz target `list_import`, which changes no code that runs. It reads any
+- [x] 25. `config`: a new fuzz target `list_import`, which changes no code that runs. It reads any
       file into each list. Its oracle: a refusal of one line names a line of the file. A refusal of
       the whole file names none. A file that the import takes, imported again into its result, adds
       nothing. The text of `blocking.toml` changes only where the import takes the file. Tests of
       four refusals of the whole file: the empty file, the bound of the entries, the bound of the
-      patterns, and a `blocking.toml` that does not read.
+      patterns, and a `blocking.toml` that does not read. As built: the first byte of an input
+      chooses the list, the bytes up to the first `0xFF` are `blocking.toml`, and the rest is the
+      file. The oracle in `crates/config/tests/support/list_import.rs` also holds that the import
+      counts each entry once, as added or held already, that a refusal past a bound names a total
+      past it, and that an import that adds nothing leaves the same TOML. "Changes only where the
+      import takes the file" is held as: the text differs where the import adds something. The
+      seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`, and
+      `the_four_refusals_of_the_whole_file_hold` in `tests/regressions.rs` holds the four refusals.
+      The smoke run of 60 seconds found no crash.
 - [ ] 26. `api`: `POST /api/blocking/import` with `writer_or_socket`, and `GET
       /api/blocking/export`. `admin-portal-gaps.md` C10 reads "Built" for the routes.
       `manual/api.md`, `manual/blocking.md` and `manual/troubleshooting.md`. Tests:

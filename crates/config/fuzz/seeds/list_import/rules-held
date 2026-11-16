@@ -1,0 +1,4 @@
+[[regex]]
+pattern = "^ads\\."
+action = "block"
+ÿ^ads\.
