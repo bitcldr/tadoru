@@ -2018,6 +2018,8 @@ and a `tcp://` destination for the reasons a `tcp://` entry is.
 The refusal names it by its place, such as `forward[0].to[1]`. [Configuration](configuration.md)
 lists those reasons.
 
+A refusal shows the scheme and the host of an entry, such as `tls://dns.example`, only where the scheme is `tcp`, `tls`, `https`, `quic` or `h3`. For any other text it says "the entry" in its place, because the text before `://` can hold a user and a password, and a refused `tcp://` entry is named "a tcp:// entry". The user, the password, the path and the query never show.
+
 Two more need the zones beside the file, so they come from `tadoru config validate` with no
 file named, and from any change you apply:
 

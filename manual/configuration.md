@@ -1080,7 +1080,7 @@ certificates.
 Each address is an upstream of its own, so the fastest is preferred, as with plain entries. An
 encrypted query never goes out in plain text. If every encrypted upstream fails, the query fails.
 
-These entries are refused, and the refusal names the entry:
+These entries are refused. The refusal names the entry by its place, such as `forwarders[0]`, and shows its scheme and host where the scheme is known:
 
 1. A scheme other than `tcp`, `tls`, `https` or `quic`. `tcp://` is plain DNS over TCP, above.
    An `h3://` entry, DNS over HTTPS on HTTP/3, is refused too, because this version does not send
