@@ -2249,6 +2249,14 @@ pub const COPIES: &str = "overwritten";
 /// `config` writes it, and names it by this.
 pub const PROJECTION: &str = "projected.toml";
 
+/// The record of the lists of a pass of the watcher that wait for their commands, at the root of
+/// the state root (task 10d of `11-console-parity/02-allow-and-block-lists.md`). `config` writes
+/// it, and names it by this.
+pub const PENDING_LISTS: &str = "pending-lists.toml";
+
+/// The name of that record before its rename into place.
+pub const PENDING_LISTS_NEW: &str = "pending-lists.toml.new";
+
 /// The names of the node that an archive never holds and a restore never touches, beside the
 /// locks and the serial witness.
 const NODE_NAMES: &[&str] = &[COPIES, PROJECTION];

@@ -1442,7 +1442,30 @@ AB-A-021).
       Latin-1 bytes whose source the save takes away, or replaces with another, and a stop
       between the two commands: the start takes the list. A deletion between `blocking.toml` and
       the list. A set near the bound of 256 MiB. A second source that names the list in another
-      case. Each with a control that does not stop, and the same bytes at the end
+      case. Each with a control that does not stop, and the same bytes at the end.
+  - [x] 10d1. `config`: the record and its read, on Unix: a regular file alone, with no link
+        followed and no wait on a special file, its bounds, and a read that fails now kept apart
+        from a record that does not read. No caller yet, and its tests come with 10d2
+  - [ ] 10d2. `config`: the write of the record, which flushes the state root and says where that
+        flush fails, and the record on a system that is not Unix. Tests: written and read back,
+        the bounds of the write and of the read, each form that does not read, a link, a
+        directory and a pipe, and two thousand damaged records that never panic
+  - [ ] 10d3. `state`, `tadoru` and `config`: a restore deletes the record and its new copy under
+        its mark, refuses a name of the record that is no file before the mark, and refuses an
+        archive that names it. `tadoru config recover-pending` moves a record aside. These come
+        before any pass reads the record (review PL10-C-003). `manual/backup.md`, `manual/cli.md`
+        and `manual/troubleshooting.md`
+  - [ ] 10d4. `config`: the command path reads the record against the ledger, takes a list out of
+        it once its command has an outcome, keeps a spent list in the process, and leaves every
+        file that can be a list where a record cannot be used, with no pass that writes it yet
+  - [ ] 10d5. `config`: the pass writes and reads the record. Tests in `watcher/tests/owed.rs`:
+        each case of the task line, with a stop before the list, inside it before its row, its flip
+        and its projection, and after its outcome, a second stop, a refusal, a list changed or
+        deleted after the stop, a removal that fails, a write, a flush and a second flush that
+        fail, a read that fails, a record that does not read or of another history, a copy of the
+        data directory, and a change of the API that recovery finishes. The test near the bound of
+        256 MiB runs in the suite `bounds` of the extended checks. `manual/configuration.md`,
+        `manual/cli.md` and `manual/troubleshooting.md`
 - [ ] 10e. `config`: the file limit of the config root agrees with what holds (decision 645). The
       staged record of 1 MiB binds near 4,700 files before `MAX_FILES` (10,000), and an adoption
       past it is refused with "what was staged is ... bytes, over the 1048576 allowed". The plan of
