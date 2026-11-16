@@ -9,15 +9,12 @@ import { placesOf } from "../../../features/blocklists/sources.ts"
 import {
   acceptAfter,
   acceptOf,
-  nextPending,
-  nextSend,
   offersUpload,
   staleLine,
   UNKNOWN_LINE,
   UPLOAD_LIMIT,
   uploadCheck,
   type UploadForm,
-  uploadOutcome,
   uploadPhrase,
   uploadProblem,
   type UploadRequest,
@@ -27,7 +24,7 @@ import {
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
-import { type PendingWrite, writeKey } from "../../../lib/drafts/write.ts"
+import { nextPending, nextSend, type PendingWrite, writeKey, writeOutcome } from "../../../lib/drafts/write.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 import { english, readFixture, ROOT } from "../../helpers.ts"
@@ -512,13 +509,13 @@ test("nextSend keeps the key and the first tag for the request that the pending 
   }
 })
 
-test("uploadOutcome takes a 500 as an unknown outcome and keeps every other outcome", () => {
+test("writeOutcome takes a 500 as an unknown outcome and keeps every other outcome", () => {
   const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500 }
-  assert.deepEqual(uploadOutcome({ kind: "failed", problem: internal }), { kind: "unknown", problem: internal })
+  assert.deepEqual(writeOutcome({ kind: "failed", problem: internal }), { kind: "unknown", problem: internal })
   const busy = { type: "/problems/busy", title: "Busy", status: 503 }
-  assert.deepEqual(uploadOutcome({ kind: "failed", problem: busy }), { kind: "failed", problem: busy })
-  assert.deepEqual(uploadOutcome(SAVED), SAVED)
-  assert.deepEqual(uploadOutcome(UNKNOWN), UNKNOWN)
+  assert.deepEqual(writeOutcome({ kind: "failed", problem: busy }), { kind: "failed", problem: busy })
+  assert.deepEqual(writeOutcome(SAVED), SAVED)
+  assert.deepEqual(writeOutcome(UNKNOWN), UNKNOWN)
 })
 
 // The tests run no browser, so they read the source: the page keeps the

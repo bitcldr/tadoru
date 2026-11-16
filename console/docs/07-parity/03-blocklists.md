@@ -876,8 +876,9 @@ list while this page holds a change.
 - `lib/api/rules.ts`: `importEntries` and `exportEntries`, and the types `ImportInto` and
   `ListImported` (task 10a).
 - `lib/api/blocking.ts`: no new function. `BlockingState` gains its fields with the generated type.
-- `lib/drafts/write.ts`: `writeView`, `writeKey`, `keySettles` and `pendingFor`, the rules that the
-  upload, the delete and the import share (ADR-048.3).
+- `lib/drafts/write.ts`: `writeView`, `writeKey`, `keySettles`, `pendingFor`, `PendingSend`,
+  `nextSend`, `nextPending` and `writeOutcome`, the rules that the upload, the delete and the import
+  share (ADR-048.3).
 - `components/forms/write-review.tsx`: `WriteReview`, the review of a write.
 - `lib/blocking/switch.ts`: the kind `setting-off` of `Switch`, `switchOf` and `switchAt` for it,
   and `changedPhrase(change, answer)`.

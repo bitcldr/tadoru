@@ -22,7 +22,8 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import * as session from "../../lib/session/store.ts"
 import { refreshAll, type RefreshAllOptions, type RunOutcome } from "./refresh-run.ts"
-import { type PendingSend, type PendingUpload, uploadOutcome } from "./upload.ts"
+import { type PendingSend, writeOutcome } from "../../lib/drafts/write.ts"
+import type { PendingUpload } from "./upload.ts"
 import { afterPass } from "./view.ts"
 
 // The known lists of "Add a known list". The picker reads them only while it is open, and does
@@ -127,11 +128,11 @@ export type Upload = PendingUpload & { wait?: (ms: number) => Promise<void> }
 // upload makes a revision of blocking.toml, so a saved upload runs the actions of the file, and the
 // page reads the file and the sources again. A 409 stale-revision marks the file stale, so the
 // page reads it again and the form checks the name on the new read. A 500 is an unknown outcome
-// (uploadOutcome).
+// (writeOutcome).
 export function uploadChange(send?: typeof fetch) {
   return {
     mutationFn: async ({ request, key, etag, wait }: Upload) =>
-      uploadOutcome(await sendKeyed((guard) => uploadList(request, guard, send), etag, key, { wait })),
+      writeOutcome(await sendKeyed((guard) => uploadList(request, guard, send), etag, key, { wait })),
     gcTime: 0,
     onMutate: (_upload: Upload, { client }: MutationFunctionContext) => startChange(client),
     onSuccess: (
@@ -157,7 +158,7 @@ export type Delete = PendingSend<{ id: string }> & { wait?: (ms: number) => Prom
 export function deleteChange(send?: typeof fetch) {
   return {
     mutationFn: async ({ request, key, etag, wait }: Delete) =>
-      uploadOutcome(await sendKeyed((guard) => deleteList(request.id, guard, send), etag, key, { wait })),
+      writeOutcome(await sendKeyed((guard) => deleteList(request.id, guard, send), etag, key, { wait })),
     gcTime: 0,
     onMutate: (_delete: Delete, { client }: MutationFunctionContext) => startChange(client),
     onSuccess: (outcome: SentOutcome<Applied>, _delete: Delete, apply: ReturnType<typeof startChange> | undefined) => {
