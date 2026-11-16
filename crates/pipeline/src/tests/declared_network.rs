@@ -64,7 +64,12 @@ async fn root() -> SocketAddr {
     tokio::spawn(async move {
         let mut buffer = vec![0u8; 4096];
         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-            let query = Message::parse(&buffer[..len]).unwrap();
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
+            let Ok(query) = Message::parse(&buffer[..len]) else {
+                continue;
+            };
             let mut reply = Message::response_to(&query, 1232).into_owned();
             let ttl = Ttl::new(300).unwrap();
             let (owner, server, address) = match query.questions[0].name.is_root() {
@@ -109,7 +114,12 @@ async fn zone(scope: u8) -> (SocketAddr, Arc<Zone>) {
     tokio::spawn(async move {
         let mut buffer = vec![0u8; 4096];
         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-            let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
+            let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                continue;
+            };
             let asked = query.questions[0].name.to_string();
             let option = match query.edns.as_ref().map(Edns::client_subnet) {
                 Some(Some(Ok(option))) => Some(option),
