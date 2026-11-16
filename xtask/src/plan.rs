@@ -14,6 +14,9 @@ use crate::error::Error;
 use crate::event::Sha;
 use crate::gate;
 
+/// The name of the copy that the payload holds.
+pub const PAYLOAD_COPY: &str = "plan.json";
+
 /// What started the release, as the plan records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -214,6 +217,35 @@ impl Plan {
         }
         Ok(())
     }
+
+    /// The helper that runs is the one that wrote the plan.
+    pub fn check_helper(&self, running: &str) -> Result<(), Error> {
+        if running != self.helper_sha256 {
+            return Err(Error::PlanOtherHelper {
+                plan: self.helper_sha256.clone(),
+                running: running.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The copy of the plan in the payload is another file, and the plan byte for byte.
+pub fn check_copy(plan: &[u8], plan_path: &Path, copy_path: &Path) -> Result<(), Error> {
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).map_err(|error| file_error(path, error));
+    if canonical(plan_path)? == canonical(copy_path)? {
+        return Err(Error::PlanCopySame {
+            path: copy_path.to_owned(),
+        });
+    }
+    let copy = std::fs::read(copy_path).map_err(|error| file_error(copy_path, error))?;
+    if copy != plan {
+        return Err(Error::PlanCopyDiffers {
+            path: copy_path.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The path of the binary that runs, and its SHA-256 in lower-case hexadecimal.

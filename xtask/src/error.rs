@@ -260,6 +260,19 @@ pub enum Error {
     )]
     PlanOtherRun { plan: String, run: String },
 
+    #[error(
+        "the plan was written by the helper with SHA-256 {plan}, and the helper that runs has {running}; run the helper of the plan job of this run"
+    )]
+    PlanOtherHelper { plan: String, running: String },
+
+    #[error(
+        "the copy {path} of the plan is the plan file itself; name the downloaded release-plan artifact with --plan"
+    )]
+    PlanCopySame { path: PathBuf },
+
+    #[error("the copy {path} of the plan differs from the plan; the payload is not of this plan")]
+    PlanCopyDiffers { path: PathBuf },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
