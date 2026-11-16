@@ -86,10 +86,11 @@ async fn run(
                     actor,
                     reply,
                     permit,
+                    keep,
                 } = ask;
                 let answer = Err(ChangeFailed::Stopping);
                 logged(secret, &actor, Kind::of(&change), &answer);
-                drop(permit);
+                drop((permit, keep));
                 let _ = reply.send(answer);
             }
         }
@@ -138,6 +139,7 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
         actor,
         reply,
         permit,
+        keep,
     } = ask;
     let mut reply = reply;
     let kind = Kind::of(&change);
@@ -158,8 +160,9 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
     let answer = answer_of(answered);
     logged(secret, &actor, kind, &answer);
     // The permit goes before the answer, so a caller who asks again the moment it is answered is
-    // not refused as though this change still ran.
-    drop(permit);
+    // not refused as though this change still ran. The charge of the body of a write goes with it,
+    // once the value is gone (task 26e).
+    drop((permit, keep));
     // An error is a caller that stopped waiting. The line above already says what happened.
     let _ = reply.send(answer);
 }
