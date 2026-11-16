@@ -15,14 +15,17 @@ use config::{Applied, CommandError, CommandId, ConfigManager};
 
 use crate::problem::Problem;
 
-/// Which route a command of a list file is: the upload, or the delete of task 20. It picks the words
-/// of an answer, so a delete never says "upload". The upload's words are as they were.
+/// Which route a command of a list file, or of the entries, is: the upload, the delete of task 20,
+/// or the import of task 26. It picks the words of an answer, so a delete never says "upload". The
+/// upload's words are as they were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     /// `PUT /api/blocking/sources/{id}/list`.
     Upload,
     /// `DELETE /api/blocking/sources/{id}/list`.
     Delete,
+    /// `POST /api/blocking/import` (`crate::list_import`).
+    Import,
 }
 
 impl Act {
@@ -31,6 +34,7 @@ impl Act {
         match self {
             Self::Upload => "upload",
             Self::Delete => "delete",
+            Self::Import => "import",
         }
     }
 
@@ -39,6 +43,7 @@ impl Act {
         match self {
             Self::Upload => "The upload did not finish",
             Self::Delete => "The delete did not finish",
+            Self::Import => "The import did not finish",
         }
     }
 }
@@ -237,6 +242,11 @@ pub fn moved(base: u64, act: Act) -> Problem {
             "revision {base}, which the delete read, no longer runs: the configuration changed \
              before the delete was written, and nothing was deleted. Read the sources again, and \
              send the delete again"
+        ),
+        Act::Import => format!(
+            "revision {base}, which the import read, no longer runs: the configuration changed \
+             before the import was written, and nothing was imported. Read the entries again, and \
+             send the import again"
         ),
     };
     Problem::conflict(None, detail)

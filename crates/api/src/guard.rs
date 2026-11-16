@@ -833,7 +833,7 @@ impl Budgets {
         let taking = std::sync::Arc::clone(&self.large).acquire_owned();
         match tokio::time::timeout_at(waiting, taking).await {
             Ok(Ok(place)) => Ok(std::sync::Arc::new(Charge {
-                _place: place,
+                _place: Some(place),
                 _bytes: None,
             })),
             _ => Err(Problem::new(
@@ -848,16 +848,19 @@ impl Budgets {
     }
 }
 
-/// What a large body holds: the place of the large bodies and the bytes of its budget.
+/// What a body holds: the bytes of its budget, and for a large body the place of the large bodies.
 ///
-/// The guard of the body puts one in the extensions of the request, and keeps one of its own
-/// until the handler has its answer. A handler that gives the text of the body to a blocking task
+/// The guard of the body puts one in the extensions of the request, for every body it reads, and
+/// keeps one of its own until the handler has its answer. A small body holds its bytes too, so a
+/// handler that gives its text to a task that outlives the answer keeps them counted. Review found
+/// the bytes of a small body given back before the handler ran, so seven imports of 4 MiB each
+/// held their bodies while the budget called them free (review IR-C-001). A handler that gives the text of the body to a blocking task
 /// gives the task a clone as well, so the place and the bytes stay taken until the last task that
 /// holds the text ends, such as a change that the write path holds past its answer. Review found
 /// a change that had answered `still-writing` holding its 16 MiB outside every budget (ADR-150).
 #[derive(Debug)]
 pub struct Charge {
-    _place: tokio::sync::OwnedSemaphorePermit,
+    _place: Option<tokio::sync::OwnedSemaphorePermit>,
     _bytes: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
@@ -873,7 +876,7 @@ impl Charge {
             .try_acquire_many_owned(bytes)
             .ok()?;
         Some(std::sync::Arc::new(Self {
-            _place: place,
+            _place: Some(place),
             _bytes: Some(bytes),
         }))
     }
@@ -960,14 +963,11 @@ pub async fn body(
         // The place and the bytes go back as they drop here.
         return too_slow().into_response();
     }
-    let charge = place.map(|place| {
-        let charge = std::sync::Arc::new(Charge {
-            _place: place,
-            _bytes: held,
-        });
-        parts.extensions.insert(std::sync::Arc::clone(&charge));
-        charge
+    let charge = std::sync::Arc::new(Charge {
+        _place: place,
+        _bytes: held,
     });
+    parts.extensions.insert(std::sync::Arc::clone(&charge));
     let answer = next
         .run(axum::extract::Request::from_parts(
             parts,

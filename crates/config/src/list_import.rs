@@ -84,12 +84,21 @@ pub struct Written {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Untaken {
     /// The list would pass its bound: `total` is what it would hold, `bound` what one revision
-    /// carries.
+    /// carries. For names, the import stops at the first name past the bound, so `total` is
+    /// `bound + 1`, the least that it would hold (review IR-A-002). For patterns it is the whole
+    /// count.
     TooMany {
-        /// How many entries the list would hold after the import.
+        /// How many entries the list would hold after the import, at least.
         total: usize,
         /// How many entries one revision carries.
         bound: usize,
+    },
+    /// A `;reply=IP` rule where `blocking.toml` names no `block_v4` or `block_v6`, so no address
+    /// answers it. `line` is the line of the file that holds the rule, counted as the reader
+    /// counts them, comments and blank lines included (review IR-P-003).
+    NoAddress {
+        /// The line of the file, counting from one.
+        line: usize,
     },
     /// `blocking.toml` cannot take the import as it is, and the text says why, ending in what
     /// was not done.
@@ -102,10 +111,11 @@ impl Untaken {
     pub fn said_of_names(&self, which: Which) -> String {
         match self {
             Self::TooMany { total, bound } => format!(
-                "this would make {total} entries in the {} list, and the file carries {bound}. \
-                 Nothing was imported",
+                "this would make at least {total} entries in the {} list, and the file carries \
+                 {bound}. Nothing was imported",
                 which.key()
             ),
+            Self::NoAddress { line } => no_address(*line),
             Self::Unreadable(why) => why.clone(),
         }
     }
@@ -118,9 +128,19 @@ impl Untaken {
                 "this would make {total} pattern rules, and one revision carries {bound}. \
                  Nothing was imported"
             ),
+            Self::NoAddress { line } => no_address(*line),
             Self::Unreadable(why) => why.clone(),
         }
     }
+}
+
+/// The words of [`Untaken::NoAddress`] for the rule on `line`, as the command line printed them.
+fn no_address(line: usize) -> String {
+    format!(
+        "line {line} asks for `reply=IP`, and {} names no address for a blocked answer. Write \
+         `block_v4` or `block_v6` in it and run this again. Nothing was imported",
+        blocking::FILE
+    )
 }
 
 /// What an export writes: the manual entries of one list, one name per line, sorted.
@@ -184,13 +204,29 @@ pub fn exported(blocking: &Blocking, which: Which) -> String {
 /// [`Refused`] with the line, for a line that is not a name, and with no line for a file that
 /// holds no name.
 pub fn names_in(body: &[u8]) -> Result<Vec<blocklist::Name>, Refused> {
-    let reading = blocklist::Reading::default();
     let mut names = Vec::new();
+    each_name(body, |name| {
+        names.push(name);
+        std::ops::ControlFlow::Continue(())
+    })?;
+    Ok(names)
+}
+
+/// Give each name of `body` to `keep`, in the order of the file, until `keep` breaks, or answer
+/// the first line that is not a name. A line is read whole before its names are given, so a
+/// refused line gives none.
+fn each_name(
+    body: &[u8],
+    mut keep: impl FnMut(blocklist::Name) -> std::ops::ControlFlow<()>,
+) -> Result<(), Refused> {
+    let reading = blocklist::Reading::default();
+    let mut any = false;
     let body = body.strip_suffix(b"\n").unwrap_or(body);
     for (at, line) in body.split(|byte| *byte == b'\n').enumerate() {
         let at = at + 1;
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let mut refused = None;
+        let mut names = Vec::new();
         blocklist::read_each(line, reading, |read| match read {
             blocklist::Line::Block { name, .. } | blocklist::Line::Allow { name, .. } => {
                 names.push(name);
@@ -223,14 +259,20 @@ pub fn names_in(body: &[u8]) -> Result<Vec<blocklist::Name>, Refused> {
         if let Some(refused) = refused {
             return Err(refused);
         }
+        for name in names {
+            any = true;
+            if keep(name).is_break() {
+                return Ok(());
+            }
+        }
     }
-    if names.is_empty() {
+    if !any {
         return Err(Refused {
             line: None,
             reason: "holds no names".to_string(),
         });
     }
-    Ok(names)
+    Ok(())
 }
 
 /// `blocking.toml` with these names added to one of its lists.
@@ -247,6 +289,69 @@ pub fn names_in(body: &[u8]) -> Result<Vec<blocklist::Name>, Refused> {
 /// [`Untaken::Unreadable`] where `blocking.toml` does not read, and [`Untaken::TooMany`]
 /// where the list would pass [`blocking::MAX_ENTRIES`].
 pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result<Written, Untaken> {
+    listed(text, which, names, 0)
+}
+
+/// The names of a file, each once, in the order of the file, with how many names repeat one
+/// before them: what [`distinct_names_in`] reads for a route.
+#[derive(Debug)]
+pub struct Names {
+    /// Each name of the file once, as the reader gives it back.
+    pub names: Vec<blocklist::Name>,
+    /// How many names of the file repeat a name before them. The import counts them as there
+    /// already.
+    pub repeats: usize,
+}
+
+/// The names a file of names holds, each once, or the first line that is not one: [`names_in`]
+/// with a bound on what it keeps, for `POST /api/blocking/import` (review IR-A-002).
+///
+/// A repeated name is counted rather than kept. The read stops at the name past
+/// [`blocking::MAX_ENTRIES`] different names, because no list can take that file, whatever it
+/// holds: [`with_distinct_names`] then refuses it as [`Untaken::TooMany`]. So a line that is not
+/// a name, after that point, is not read, and the refusal is the bound. A 4 MiB body of two million
+/// names keeps 10,001 of them.
+///
+/// # Errors
+///
+/// As [`names_in`].
+pub fn distinct_names_in(body: &[u8]) -> Result<Names, Refused> {
+    let mut seen = BTreeSet::new();
+    let mut read = Names {
+        names: Vec::new(),
+        repeats: 0,
+    };
+    each_name(body, |name| {
+        if seen.insert(blocklist::text_of(name.encoded())) {
+            read.names.push(name);
+        } else {
+            read.repeats += 1;
+        }
+        match read.names.len() > blocking::MAX_ENTRIES {
+            true => std::ops::ControlFlow::Break(()),
+            false => std::ops::ControlFlow::Continue(()),
+        }
+    })?;
+    Ok(read)
+}
+
+/// [`with_names`] for the names that [`distinct_names_in`] read: the repeats count as there
+/// already.
+///
+/// # Errors
+///
+/// As [`with_names`].
+pub fn with_distinct_names(text: &str, which: Which, read: &Names) -> Result<Written, Untaken> {
+    listed(text, which, &read.names, read.repeats)
+}
+
+/// The body of [`with_names`], with `repeats` more names of the file counted as there already.
+fn listed(
+    text: &str,
+    which: Which,
+    names: &[blocklist::Name],
+    repeats: usize,
+) -> Result<Written, Untaken> {
     let mut document = parsed(text).map_err(Untaken::Unreadable)?;
 
     let key = which.key();
@@ -275,7 +380,7 @@ pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result
     // name the configuration already holds. Comparing the raw text missed that. Found by
     // review.
     let mut adding: Vec<String> = Vec::new();
-    let mut already = 0;
+    let mut already = repeats;
     let mut seen = BTreeSet::new();
     for name in names {
         let text = blocklist::text_of(name.encoded());
@@ -284,13 +389,15 @@ pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result
             continue;
         }
         adding.push(text);
-    }
-    let total = held.len() + adding.len();
-    if total > blocking::MAX_ENTRIES {
-        return Err(Untaken::TooMany {
-            total,
-            bound: blocking::MAX_ENTRIES,
-        });
+        // Refused at the first name past the bound, rather than after every name of the file is
+        // compared and copied (review IR-A-002).
+        let total = held.len() + adding.len();
+        if total > blocking::MAX_ENTRIES {
+            return Err(Untaken::TooMany {
+                total,
+                bound: blocking::MAX_ENTRIES,
+            });
+        }
     }
 
     // Added in the shape the file already uses, so an import does not rewrite how somebody
@@ -568,8 +675,9 @@ pub fn normalized(text: &str) -> String {
 ///
 /// # Errors
 ///
-/// [`Untaken::Unreadable`] for a file that does not read, for a `reply=IP` rule where
-/// `blocking.toml` names no `block_v4` or `block_v6`, and for a `regex` key that is not a list.
+/// [`Untaken::Unreadable`] for a file that does not read and for a `regex` key that is not a list.
+/// [`Untaken::NoAddress`] for a `reply=IP` rule where `blocking.toml` names no `block_v4` or
+/// `block_v6`.
 /// [`Untaken::TooMany`] where the file would hold more than [`blocklist::pattern::MAX_PATTERNS`]
 /// rules.
 pub fn with_rules(text: &str, rules: &[Pattern]) -> Result<Written, Untaken> {
@@ -588,12 +696,7 @@ pub fn with_rules(text: &str, rules: &[Pattern]) -> Result<Written, Untaken> {
     let six = file_address("block_v6");
     let asking = rules.iter().find(|wanted| wanted.address);
     if let (Some(wanted), None, None) = (asking, &four, &six) {
-        return Err(Untaken::Unreadable(format!(
-            "line {} asks for `reply=IP`, and {} names no address for a blocked answer. Write \
-             `block_v4` or `block_v6` in it and run this again. Nothing was imported",
-            wanted.at,
-            blocking::FILE
-        )));
+        return Err(Untaken::NoAddress { line: wanted.at });
     }
 
     let key = "regex";
@@ -980,8 +1083,8 @@ mod tests {
         assert_eq!(
             error.said_of_names(Which::Block),
             format!(
-                "this would make {} entries in the block list, and the file carries {max}. \
-                 Nothing was imported",
+                "this would make at least {} entries in the block list, and the file carries \
+                 {max}. Nothing was imported",
                 max + 1
             )
         );
@@ -1007,6 +1110,52 @@ mod tests {
         assert!(
             matches!(&error, Untaken::Unreadable(why) if why.starts_with("blocking.toml: ")),
             "{error:?}"
+        );
+    }
+
+    /// The bound of the names is met at the first name past it, and the read of a route keeps each
+    /// name once and stops at the name past the bound, before a later line it would refuse
+    /// (review IR-A-002). Its repeats count as there already, as `with_names` counts them.
+    #[test]
+    fn the_read_of_a_route_stops_at_the_bound() {
+        let max = blocking::MAX_ENTRIES;
+        let mut body: String = (0..max + 5).map(|at| format!("n{at}.example\n")).collect();
+        body.push_str("||x.example^$badfilter\n");
+        let read = distinct_names_in(body.as_bytes()).unwrap();
+        assert_eq!((read.names.len(), read.repeats), (max + 1, 0));
+        let error = with_distinct_names("", Which::Block, &read).unwrap_err();
+        assert_eq!(
+            error,
+            Untaken::TooMany {
+                total: max + 1,
+                bound: max
+            }
+        );
+        // The same file through the read of the command line refuses the line.
+        assert_eq!(names_in(body.as_bytes()).unwrap_err().line, Some(max + 6));
+        // The writer of the command line ends at the first name past the bound too.
+        let names = names_in(body.as_bytes().split_at(body.find("||").unwrap()).0).unwrap();
+        let error = with_names("", Which::Allow, &names).unwrap_err();
+        assert!(matches!(error, Untaken::TooMany { total, .. } if total == max + 1));
+
+        let read = distinct_names_in(b"a.example\nA.example.\nb.example\na.example\n").unwrap();
+        assert_eq!((read.names.len(), read.repeats), (2, 2));
+        let written =
+            with_distinct_names("[[block]]\nname = \"b.example\"\n", Which::Block, &read).unwrap();
+        let alike = with_names(
+            "[[block]]\nname = \"b.example\"\n",
+            Which::Block,
+            &names_in(b"a.example\nA.example.\nb.example\na.example\n").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (written.added, written.already, &written.content),
+            (alike.added, alike.already, &alike.content)
+        );
+        assert_eq!((written.added, written.already), (1, 3));
+        assert_eq!(
+            distinct_names_in(b"# nothing\n").unwrap_err(),
+            names_in(b"# nothing\n").unwrap_err()
         );
     }
 
@@ -1166,20 +1315,20 @@ mod tests {
         );
     }
 
-    /// A file that cannot take the patterns is `Unreadable`, with the text the command printed.
+    /// A file that cannot take the patterns is `Unreadable`, and a `reply=IP` rule with no
+    /// address is `NoAddress` with the line of the file that holds it, after comments and blank
+    /// lines too, each with the text the command printed.
     #[test]
     fn a_file_that_cannot_take_patterns_is_unreadable() {
-        let rules = rules_in(b"^ads\\.;reply=IP\n").unwrap();
+        let rules = rules_in(b"# a comment\n\n^b\\.\n\n^ads\\.;reply=IP\n").unwrap();
         let error = with_rules("", &rules).unwrap_err();
+        assert_eq!(error, Untaken::NoAddress { line: 5 });
         assert_eq!(
-            error,
-            Untaken::Unreadable(
-                "line 1 asks for `reply=IP`, and blocking.toml names no address for a blocked \
-                 answer. Write `block_v4` or `block_v6` in it and run this again. Nothing was \
-                 imported"
-                    .to_string()
-            )
+            error.said_of_rules(),
+            "line 5 asks for `reply=IP`, and blocking.toml names no address for a blocked answer. \
+             Write `block_v4` or `block_v6` in it and run this again. Nothing was imported"
         );
+        let rules = rules_in(b"^ads\\.;reply=IP\n").unwrap();
         let written = with_rules("block_v4 = \"0.0.0.0\"\n", &rules).unwrap();
         assert_eq!(written.address.as_deref(), Some("0.0.0.0"));
 

@@ -257,6 +257,7 @@ async fn the_submit_keeps_each_outcome_apart() {
         base,
         deadline: later(),
         act: landing::Act::Upload,
+        summary: None,
     };
     let first = submit(&request, list(&manager, "a.example\n"), None)
         .await
@@ -320,6 +321,7 @@ async fn a_write_past_the_deadline_keeps_its_charge_until_it_lands() {
         base,
         deadline: Instant::now() + Duration::from_millis(300),
         act: landing::Act::Upload,
+        summary: None,
     };
     let refused = problem(submit(&request, list(&manager, "late.example\n"), Some(charge)).await);
     assert_eq!(refused.kind, "/problems/still-writing");
@@ -358,6 +360,7 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
         base,
         deadline: later(),
         act: landing::Act::Upload,
+        summary: None,
     };
     let stands = refuse(&unkeyed, "no", "the list holds no rule").await;
     assert!(matches!(stands, Err(Refusal::Stands("no"))), "{stands:?}");
@@ -408,4 +411,67 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
         }
     }
     assert_eq!(current(&manager), now);
+}
+
+/// `confirm` holds a base and an `If-Match` under the lock of the applier, and records nothing:
+/// the base that runs passes, a base that moved is the `409` of the route, and an `If-Match` of a
+/// revision that no longer runs is `409 stale-revision` (reviews IR-P-001 and IR-A-006).
+#[tokio::test]
+async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
+    let (_dir, state, manager, _token) = crate::testing::served();
+    let identity = identity_of(&asked("a"), &ListText::new(String::from("a.example\n")));
+    let ana = caller();
+    let base = current(&manager);
+    let tag = crate::entity_tag::header(&crate::entity_tag::tag_of(&state, base).await.unwrap());
+    let tagged = headers(&[("if-match", tag.as_str())]);
+    let request = Request {
+        state: &state,
+        headers: &tagged,
+        identity: &identity,
+        caller: &ana,
+        base,
+        deadline: later(),
+        act: landing::Act::Import,
+        summary: None,
+    };
+    confirm(&request).await.unwrap();
+    let rows = manager.audit(0, 1000).unwrap().len();
+
+    let command = config::Command {
+        id: config::CommandId::new("test:moved").unwrap(),
+        origin: tadoru_core::ChangeOrigin::Filesystem,
+        revision: None,
+        payload: list(&manager, "b.example\n"),
+    };
+    manager.submit(command, 200).unwrap();
+    let rows_after = manager.audit(0, 1000).unwrap().len();
+
+    let moved = problem(confirm(&request).await);
+    assert_eq!(moved.kind, "/problems/stale-revision");
+    assert!(
+        moved.detail.contains("which the import read"),
+        "{}",
+        moved.detail
+    );
+
+    let stale = Request {
+        base: base + 1,
+        ..request
+    };
+    let refused = problem(confirm(&stale).await);
+    assert_eq!(refused.kind, "/problems/stale-revision");
+    assert!(
+        !refused.detail.contains("which the import read"),
+        "{}",
+        refused.detail
+    );
+
+    let none = HeaderMap::new();
+    let bare = Request {
+        headers: &none,
+        ..stale
+    };
+    confirm(&bare).await.unwrap();
+    assert_eq!(rows_after, rows + 1);
+    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows_after);
 }
