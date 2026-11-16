@@ -1446,7 +1446,7 @@ AB-A-021).
   - [x] 10d1. `config`: the record and its read, on Unix: a regular file alone, with no link
         followed and no wait on a special file, its bounds, and a read that fails now kept apart
         from a record that does not read. No caller yet, and its tests come with 10d2
-  - [ ] 10d2. `config`: the write of the record, which flushes the state root and says where that
+  - [x] 10d2. `config`: the write of the record, which flushes the state root and says where that
         flush fails, and the record on a system that is not Unix. Tests: written and read back,
         the bounds of the write and of the read, each form that does not read, a link, a
         directory and a pipe, and two thousand damaged records that never panic
