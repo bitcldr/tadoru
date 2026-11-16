@@ -1,7 +1,8 @@
 # The crates
 
 The Tadoru workspace has 15 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
-together. This page says what each crate holds.
+together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
+each crate holds.
 
 The direction of dependencies is a rule. A crate that parses or decides, such as `dns-proto`,
 depends on no crate that reads a socket or a file. That keeps the protocol code testable with
@@ -27,6 +28,7 @@ plain bytes.
 | `crates/console-files`     | The built web console: the checks, the types, the policy, the file a path names. Pure    |
 | `crates/api`               | The management API, and the console files with its feature. It writes nothing itself     |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
+| `xtask`                    | The release tasks, run as `cargo xtask`. A tool of the repository: it ships nowhere      |
 
 A pure crate does no input or output. It takes values in and gives values back.
 

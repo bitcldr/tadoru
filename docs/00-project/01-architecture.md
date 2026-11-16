@@ -30,7 +30,8 @@ tadoru/
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
 │   ├── console-files/ # The web console that console/ builds: the checks of each file, the types, the policy, the lookup of a path. Pure.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
-└── tadoru/           # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
+├── tadoru/           # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
+└── xtask/            # The release tasks, run as `cargo xtask`. A tool of the repository; it ships nowhere.
 ```
 
 Crates are created when their phase starts (phase 01 creates dns-proto, core,
@@ -39,6 +40,11 @@ that every directory exists today.
 
 Dependency rules that prevent cycles (from external review):
 
+- `xtask` is a tool of the repository, not a part of the server. It holds the steps of the release
+  workflow, run as `cargo xtask release <command>` (`18-ops-polish/01-packaging-final.md`). It is in
+  no archive and no image, and `publish = false` keeps it off any registry. No crate depends on it.
+  Of the workspace, it may depend on `tadoru-core` alone, for the rules of a release version, and on
+  no other server crate. It reads no token.
 - Cache keys and results live in `core`, so `resolver` depends on `cache` and never the
   reverse.
 - `resolver` holds the client side of the encrypted transports, and `server` the listener side.
