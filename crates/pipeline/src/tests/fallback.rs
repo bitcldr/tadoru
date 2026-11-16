@@ -39,7 +39,8 @@ pub(super) async fn lossy_signed(
 async fn lossy_serving(table: Table, path: usize) -> (std::net::SocketAddr, Arc<Mutex<Vec<u16>>>) {
     let table = Arc::new(table);
     let reply = move |query: &[u8]| -> Vec<u8> {
-        let bytes = scripted_reply(&table, &[], &Mutex::default(), query);
+        let bytes =
+            scripted_reply(&table, &[], &Mutex::default(), query).expect("a query this test wrote");
         let mut message = Message::parse(&bytes).unwrap().into_owned();
         for at in 0..100u8 {
             message.additionals.push(Record {
@@ -70,7 +71,12 @@ async fn lossy_serving(table: Table, path: usize) -> (std::net::SocketAddr, Arc<
     tokio::spawn(async move {
         let mut buffer = vec![0u8; 4096];
         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-            let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
+            let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                continue;
+            };
             let offer = query.edns.as_ref().map_or(512, |edns| edns.payload_size);
             noting.lock().unwrap().push(offer);
             let whole = datagrams(&buffer[..len]);
@@ -188,7 +194,12 @@ async fn root_serving(table: Table) -> (std::net::SocketAddr, Arc<Mutex<Vec<u16>
     tokio::spawn(async move {
         let mut buffer = vec![0u8; 4096];
         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-            let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
+            let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                continue;
+            };
             noting
                 .lock()
                 .unwrap()

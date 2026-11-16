@@ -13982,6 +13982,14 @@ impl<'a> Answer<'a> {
     }
 }
 
+/// Whether a datagram is no query: a reply (QR set) or too short for a header. A test server
+/// skips it before it counts or answers. Two servers that answer each other's replies would else
+/// ping-pong on a port that a closed client socket freed, and their counts would grow.
+#[cfg(test)]
+fn not_a_query(datagram: &[u8]) -> bool {
+    datagram.len() < 12 || datagram[2] & 0x80 != 0
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -16190,8 +16198,13 @@ mod tests {
             let socket = Arc::new(socket);
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let (records, socket, held) =
                     (records.clone(), Arc::clone(&socket), Arc::clone(&held));
                 tokio::spawn(async move {
@@ -16265,20 +16278,73 @@ mod tests {
 
     /// An upstream that answers the first query with `records` and then stops listening.
     async fn answering_once(records: Vec<Record<'static>>) -> Upstream {
+        Upstream::udp([answering_once_at(records).await])
+    }
+
+    /// The address of a server that answers the first query with `records` and then stops
+    /// listening. A reply or a short datagram before it is skipped and does not use up the answer.
+    async fn answering_once_at(records: Vec<Record<'static>>) -> SocketAddr {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         let local = socket.local_addr().unwrap();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
-            if let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 4096).into_owned();
                 reply.answers = records;
                 let mut out = Vec::new();
                 reply.write(&mut out).unwrap();
                 let _ = socket.send_to(&out, from).await;
+                break;
             }
         });
-        Upstream::udp([local])
+        local
+    }
+
+    /// A datagram is no query where it is shorter than a header or has QR set, and a query
+    /// otherwise.
+    #[test]
+    fn a_datagram_is_no_query_when_it_is_short_or_has_qr_set() {
+        assert!(crate::not_a_query(&[]));
+        assert!(crate::not_a_query(&[0x12, 0x34]));
+        let mut header = [0u8; 12];
+        assert!(!crate::not_a_query(&header), "a header with QR clear");
+        header[2] = 0x80;
+        assert!(crate::not_a_query(&header), "a header with QR set");
+        assert!(crate::not_a_query(&header[..11]), "a header one byte short");
+    }
+
+    /// A reply that reaches the one-shot server first does not use up its answer: the query that
+    /// follows is answered.
+    #[tokio::test]
+    async fn a_one_shot_server_answers_the_query_after_a_stray_reply() {
+        let record = Record::new(
+            Name::from_text("x.corp.example").unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80)),
+        );
+        let server = answering_once_at(vec![record]).await;
+        let client = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let query = query_for(b"\x01x\x04corp\x07example\x00", RecordType::A);
+        let mut stray = query.clone();
+        stray[..2].copy_from_slice(&[0xBE, 0xEF]);
+        stray[2] |= 0x80;
+        client.send_to(&stray, server).await.unwrap();
+        client.send_to(&query, server).await.unwrap();
+        let mut buffer = vec![0u8; 4096];
+        let (len, _) = tokio::time::timeout(Duration::from_secs(5), client.recv_from(&mut buffer))
+            .await
+            .expect("an answer within five seconds")
+            .unwrap();
+        let answer = Message::parse(&buffer[..len]).unwrap();
+        assert_eq!(answer.answers.len(), 1);
+        assert_eq!(answer.id, 0x1234);
     }
 
     /// `reload_zones` puts a new set of zones and a designation in force, and keeps the rest. A
@@ -17169,7 +17235,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 4096).into_owned();
                 reply.answers = answers.clone();
                 reply.authorities = authorities.clone();
@@ -18815,7 +18886,10 @@ mod tests {
         let counter = Arc::clone(&asked);
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
-            while socket.recv_from(&mut buffer).await.is_ok() {
+            while let Ok((len, _)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
             }
         });
@@ -22979,8 +23053,13 @@ mod tests {
             let socket = Arc::new(socket);
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let records = records.clone();
                 let socket = Arc::clone(&socket);
                 tokio::spawn(async move {
@@ -24116,7 +24195,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.set_rcode(rcode);
                 let mut out = Vec::new();
@@ -24138,8 +24222,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let asked_for = query.questions[0].name.clone().into_owned();
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.answers.push(Record {
@@ -24173,8 +24262,13 @@ mod tests {
             let socket = Arc::new(socket);
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let socket = Arc::clone(&socket);
                 tokio::spawn(async move {
                     tokio::time::sleep(delay).await;
@@ -24204,8 +24298,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.set_rcode(rcode);
                 // The zone above the name, which is where a real denial's SOA comes from. An
@@ -24254,8 +24353,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.answers.push(Record {
                     name: query.questions[0].name.clone().into_owned(),
@@ -24294,7 +24398,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.answers.push(Record {
                     name: query.questions[0].name.clone().into_owned(),
@@ -24319,7 +24428,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.answers.push(Record {
                     name: query.questions[0].name.clone().into_owned(),
@@ -24617,7 +24731,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let asked = query.questions[0].qtype;
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 for (private, payload) in &payloads {
@@ -24674,7 +24793,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
                 log.lock()
                     .unwrap()
@@ -24716,7 +24840,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let out = scripted_reply(&table, &denial, &log, &buffer[..len]);
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Some(out) = scripted_reply(&table, &denial, &log, &buffer[..len]) else {
+                    continue;
+                };
                 let _ = socket.send_to(&out, from).await;
             }
         });
@@ -24731,9 +24860,9 @@ mod tests {
         denial: &[Record<'static>],
         asked: &Mutex<Vec<(String, RecordType)>>,
         query: &[u8],
-    ) -> Vec<u8> {
-        let query = Message::parse(query).unwrap();
-        let question = &query.questions[0];
+    ) -> Option<Vec<u8>> {
+        let query = Message::parse(query).ok()?;
+        let question = query.questions.first()?;
         let key = (question.name.to_string().to_lowercase(), question.qtype);
         asked.lock().unwrap().push(key.clone());
         let mut reply = Message::response_to(&query, 1232).into_owned();
@@ -24758,7 +24887,7 @@ mod tests {
         }
         let mut out = Vec::new();
         reply.write(&mut out).unwrap();
-        out
+        Some(out)
     }
 
     /// What a route validates with: `anchor` as the root's trust point, a clock a time client
@@ -24917,7 +25046,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let mut out = scripted_reply(&table, &[], &log, &buffer[..len]);
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Some(mut out) = scripted_reply(&table, &[], &log, &buffer[..len]) else {
+                    continue;
+                };
                 if let Some(code) = code {
                     let mut reply = Message::parse(&out).unwrap().into_owned();
                     reply.set_rcode(code);
@@ -25236,8 +25370,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 let served = table.lock().unwrap().clone();
-                let mut out = scripted_reply(&served, &[], &log, &buffer[..len]);
+                let Some(mut out) = scripted_reply(&served, &[], &log, &buffer[..len]) else {
+                    continue;
+                };
                 if quiet.load(std::sync::atomic::Ordering::SeqCst) {
                     continue;
                 }
@@ -25984,7 +26123,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let out = scripted_reply(&table, &[], &asked, &buffer[..len]);
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Some(out) = scripted_reply(&table, &[], &asked, &buffer[..len]) else {
+                    continue;
+                };
                 let (socket, noted) = (Arc::clone(&socket), Arc::clone(&noted));
                 tokio::spawn(async move {
                     tokio::time::sleep(delay).await;
@@ -26852,11 +26996,18 @@ mod tests {
             let mut buffer = vec![0u8; 4096];
             let mut holding = true;
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let question = &query.questions[0];
                 let key = (question.name.to_string().to_lowercase(), question.qtype);
                 let served = table.lock().unwrap().clone();
-                let out = scripted_reply(&served, &[], &log, &buffer[..len]);
+                let Some(out) = scripted_reply(&served, &[], &log, &buffer[..len]) else {
+                    continue;
+                };
                 if holding && key == held {
                     holding = false;
                     arrived.notify_one();
@@ -27744,7 +27895,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.set_rcode(Rcode::REFUSED);
                 let mut out = Vec::new();
@@ -27861,11 +28017,18 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     if silent_on_ds && query.questions[0].qtype == RecordType::DS {
                         continue;
                     }
-                    let out = scripted_reply(&table, &[], &log, &buffer[..len]);
+                    let Some(out) = scripted_reply(&table, &[], &log, &buffer[..len]) else {
+                        continue;
+                    };
                     let _ = socket.send_to(&out, from).await;
                 }
             });
@@ -27974,7 +28137,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.set_rcode(rcode);
                 let mut out = Vec::new();
@@ -28216,7 +28384,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let out = match refuses_dnskey && query.questions[0].qtype == RecordType::DNSKEY
                     {
                         true => {
@@ -28226,7 +28399,10 @@ mod tests {
                             reply.write(&mut out).unwrap();
                             out
                         }
-                        false => scripted_reply(&table, &[], &log, &buffer[..len]),
+                        false => match scripted_reply(&table, &[], &log, &buffer[..len]) {
+                            Some(out) => out,
+                            None => continue,
+                        },
                     };
                     let _ = socket.send_to(&out, from).await;
                 }
@@ -28578,7 +28754,9 @@ mod tests {
             table.insert(("www.example.".to_string(), RecordType::A), www(&example));
             let peer_asked: Asked = Arc::default();
             let log = Arc::clone(&peer_asked);
-            let answer = move |query: &[u8]| scripted_reply(&table, &[], &log, query);
+            let answer = move |query: &[u8]| {
+                scripted_reply(&table, &[], &log, query).expect("a query this test wrote")
+            };
             let peer = match over {
                 tadoru_core::Encryption::Tls => Peer::over_tls(answer).await,
                 tadoru_core::Encryption::Https { .. } => Peer::over_https(answer).await,
@@ -30260,7 +30438,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = &query.questions[0];
                     let key = (question.name.to_string().to_lowercase(), question.qtype);
                     log.lock().unwrap().push(key.clone());
@@ -30855,8 +31038,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.answers.push(Record {
                     name: query.questions[0].name.clone().into_owned(),
@@ -30884,8 +31072,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.answers.push(Record {
                     name: query.questions[0].name.clone().into_owned(),
@@ -30972,8 +31165,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 // The chain leaves the parent's own names at the first hop, so every record after it
                 // is owned by a name the child covers.
@@ -31073,7 +31271,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let asked = query.questions[0].name.clone().into_owned();
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 // An alias into the suffix, then the private address at the end of it.
@@ -31206,7 +31409,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let asked = query.questions[0].name.clone().into_owned();
                 let target = Name::from_text("elsewhere.example.com").expect("a name");
                 let mut reply = Message::response_to(&query, 1232).into_owned();
@@ -33654,7 +33862,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 4096).into_owned();
                 reply.flags = reply.flags.with_authoritative(true);
                 reply.answers = vec![address_of("www.example.com", [192, 0, 2, 1])];
@@ -34608,8 +34821,13 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
                 counter.fetch_add(1, Ordering::Relaxed);
-                let query = Message::parse(&buffer[..len]).unwrap();
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 4096).into_owned();
                 reply.set_rcode(rcode);
                 reply.answers = records.clone();
@@ -34893,7 +35111,12 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                    continue;
+                };
                 let mut reply = Message::response_to(&query, 4096).into_owned();
                 reply.set_rcode(rcode);
                 reply.authorities = authorities.clone();
@@ -38410,7 +38633,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = &query.questions[0];
                     let key = (question.name.to_string().to_lowercase(), question.qtype);
                     let mut reply = Message::response_to(&query, 1232).into_owned();
@@ -38558,7 +38786,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = query.questions[0].clone().into_owned();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
@@ -38656,7 +38889,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = query.questions[0].clone().into_owned();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
@@ -38755,7 +38993,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = &query.questions[0];
                     if !(question.name.is_root() && question.qtype == RecordType::NS) {
                         continue;
@@ -38844,10 +39087,15 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     if silent {
                         continue;
                     }
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
                     reply.answers.push(Record::new(
@@ -39051,7 +39299,7 @@ mod tests {
             }
         }
 
-        /// A root that answers nothing and counts every datagram it receives, the priming query
+        /// A root that answers nothing and counts every query it receives, the priming query
         /// included. For the tests that assert nothing leaves this server at all.
         async fn counting_root() -> (SocketAddr, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -39060,7 +39308,10 @@ mod tests {
             let counted = Arc::clone(&received);
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
-                while socket.recv_from(&mut buffer).await.is_ok() {
+                while let Ok((len, _)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -39324,7 +39575,7 @@ mod tests {
             );
         }
 
-        /// A root that never answers, and counts every datagram it receives.
+        /// A root that never answers, and counts every query it receives.
         async fn silent_root() -> (SocketAddr, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
@@ -39332,7 +39583,10 @@ mod tests {
             let counted = Arc::clone(&received);
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
-                while socket.recv_from(&mut buffer).await.is_ok() {
+                while let Ok((len, _)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -39428,7 +39682,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     counted.fetch_add(1, Ordering::SeqCst);
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
@@ -39479,7 +39738,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = query.questions[0].clone().into_owned();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     let ttl = Ttl::new(300).unwrap();
@@ -39588,7 +39852,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
                     reply.answers.push(Record::new(
@@ -39715,7 +39984,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let option = query.edns.as_ref().and_then(Edns::client_subnet);
                     let option = option.and_then(Result::ok);
                     keeping
@@ -40204,8 +40478,13 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counting.fetch_add(1, Ordering::SeqCst);
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     match reading.load(Ordering::SeqCst) {
                         SILENT => continue,
@@ -40306,7 +40585,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                        continue;
+                    };
                     let hold = held.load(Ordering::SeqCst);
                     let (socket, released) = (Arc::clone(&socket), Arc::clone(&released));
                     counting.fetch_add(1, Ordering::SeqCst);
@@ -40655,7 +40939,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     recorder.lock().unwrap().push(query.edns.is_some());
                     let mut reply = Message::response_to(&query, 512).into_owned();
                     match query.edns.is_some() {
@@ -40757,8 +41046,13 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     let number = counted.fetch_add(1, Ordering::SeqCst);
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     let name = query.questions[0].name.clone().into_owned();
                     if number >= answers {
@@ -42568,10 +42862,15 @@ mod tests {
                 let one = Ttl::new(1).expect("a lifetime");
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     if reading.load(Ordering::SeqCst) {
                         continue;
                     }
-                    let query = Message::parse(&buffer[..len]).expect("a query");
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     let asked = query.questions[0].name.clone().into_owned();
                     let first = asked.labels().next().map(<[u8]>::to_vec);
@@ -43450,7 +43749,12 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let query = Message::parse(&buffer[..len]).expect("a query");
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.answers.push(Record::new(
                         query.questions[0].name.clone().into_owned(),
@@ -44248,10 +44552,13 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counter.fetch_add(1, Ordering::Relaxed);
-                    let query = Message::parse(&buffer[..len])
-                        .expect("a query")
-                        .into_owned();
+                    let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 4096).into_owned();
                     reply.answers = records.clone();
                     let mut out = Vec::new();
@@ -44709,7 +45016,12 @@ mod tests {
                 tokio::spawn(async move {
                     let mut buffer = vec![0u8; 4096];
                     while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                        let query = Message::parse(&buffer[..len]).unwrap();
+                        if crate::not_a_query(&buffer[..len]) {
+                            continue;
+                        }
+                        let Ok(query) = Message::parse(&buffer[..len]) else {
+                            continue;
+                        };
                         let question = &query.questions[0];
                         let name = question.name.to_string().to_lowercase();
                         let mut reply = Message::response_to(&query, 1232).into_owned();
@@ -44864,8 +45176,13 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = query.questions[0].clone().into_owned();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
@@ -44892,8 +45209,13 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let question = query.questions[0].clone().into_owned();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
@@ -44941,8 +45263,13 @@ mod tests {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
-                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
                     answer(&query, &mut reply);
@@ -46325,7 +46652,12 @@ mod tests {
                     tokio::spawn(async move {
                         let mut buffer = vec![0u8; 4096];
                         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                            let query = Message::parse(&buffer[..len]).unwrap();
+                            if crate::not_a_query(&buffer[..len]) {
+                                continue;
+                            }
+                            let Ok(query) = Message::parse(&buffer[..len]) else {
+                                continue;
+                            };
                             let held = served.hold.lock().unwrap().as_ref().and_then(
                                 |(owner, arrived, held)| {
                                     (*owner == query.questions[0].name)
@@ -52560,6 +52892,52 @@ mod tests {
             }
         }
 
+        /// Sends `datagram` to `server` and waits at most five seconds for what comes back.
+        async fn exchange(
+            client: &tokio::net::UdpSocket,
+            server: SocketAddr,
+            datagram: &[u8],
+        ) -> Vec<u8> {
+            client.send_to(datagram, server).await.unwrap();
+            let mut buffer = vec![0u8; 4096];
+            let (len, _) =
+                tokio::time::timeout(Duration::from_secs(5), client.recv_from(&mut buffer))
+                    .await
+                    .expect("an answer within five seconds")
+                    .unwrap();
+            buffer.truncate(len);
+            buffer
+        }
+
+        /// A test server that is sent a query, a reply and a query counts two and answers two. A
+        /// reply of a client socket that closed in flight must not make two servers answer each
+        /// other, as they did on a port that another server bound after it.
+        #[tokio::test]
+        async fn a_test_server_skips_a_reply_before_it_counts_or_answers() {
+            let name_bytes = b"\x01x\x04corp\x07example\x00";
+            for which in 0..3 {
+                let (server, asked) = match which {
+                    0 => dc1().await,
+                    1 => answering_with(std::net::Ipv4Addr::new(203, 0, 113, 81)).await,
+                    _ => answering(|_, _| {}).await,
+                };
+                let client = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                let first = exchange(&client, server, &query_for(name_bytes, RecordType::A)).await;
+                assert_eq!(first[..2], [0x12, 0x34], "server {which}: the first answer");
+                // The answer, as a reply under another id, is what a stray sender can send.
+                let mut stray = first.clone();
+                stray[..2].copy_from_slice(&[0xBE, 0xEF]);
+                client.send_to(&stray, server).await.unwrap();
+                let second = exchange(&client, server, &query_for(name_bytes, RecordType::A)).await;
+                assert_eq!(
+                    second[..2],
+                    [0x12, 0x34],
+                    "server {which}: the next datagram is the answer of the second query, not of the reply"
+                );
+                assert_eq!(asked.load(Ordering::SeqCst), 2, "server {which}: the count");
+            }
+        }
+
         /// A server that answers each name with an alias to `target` and `target`'s private address
         /// `10.0.0.5`, and a count of its queries.
         async fn aliasing_privately(target: &'static str) -> (SocketAddr, Arc<AtomicUsize>) {
@@ -53407,7 +53785,12 @@ mod tests {
                 tokio::spawn(async move {
                     let mut buffer = vec![0u8; 4096];
                     while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                        let query = Message::parse(&buffer[..len]).unwrap();
+                        if crate::not_a_query(&buffer[..len]) {
+                            continue;
+                        }
+                        let Ok(query) = Message::parse(&buffer[..len]) else {
+                            continue;
+                        };
                         let mut reply = Message::response_to(&query, 1232).into_owned();
                         answer(&query, &mut reply);
                         let mut out = Vec::new();
@@ -53814,7 +54197,10 @@ mod tests {
             let counted = Arc::clone(&asked);
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
-                while socket.recv_from(&mut buffer).await.is_ok() {
+                while let Ok((len, _)) = socket.recv_from(&mut buffer).await {
+                    if crate::not_a_query(&buffer[..len]) {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -54021,7 +54407,12 @@ mod tests {
                     tokio::spawn(async move {
                         let mut buffer = vec![0u8; 4096];
                         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                            let query = Message::parse(&buffer[..len]).unwrap();
+                            if crate::not_a_query(&buffer[..len]) {
+                                continue;
+                            }
+                            let Ok(query) = Message::parse(&buffer[..len]) else {
+                                continue;
+                            };
                             let mut reply = Message::response_to(&query, 1232).into_owned();
                             reply.authorities.push(record(
                                 "sub.corp.example",

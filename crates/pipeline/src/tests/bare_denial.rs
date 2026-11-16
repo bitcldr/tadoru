@@ -60,6 +60,9 @@ async fn serve(script: Arc<Script>, held: Option<(&str, RecordType, usize)>) -> 
     tokio::spawn(async move {
         let mut buffer = vec![0u8; 4096];
         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
             let Ok(query) = Message::parse(&buffer[..len]) else {
                 continue;
             };
