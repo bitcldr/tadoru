@@ -3397,6 +3397,46 @@
         "address": "{{addresses}}",
         "addressNone": "an address, with none set"
       }
+    },
+    "import": {
+      "open": "Import from a file",
+      "title": "Import from a file",
+      "into": "Into",
+      "intoOf": {
+        "block": "Blocked names",
+        "allow": "Allowed names",
+        "regex": "Patterns"
+      },
+      "file": "File",
+      "helpNames": "One name on each line, such as ads.example.com. A line such as 0.0.0.0 ads.example.com and a line such as *.example.com work too. A line that starts with # is skipped.",
+      "helpPatterns": "One pattern on each line, with ;querytype=, ;reply= and ;invert where the rule needs them.",
+      "about": "An import adds the entries that the list does not hold. After you click \"Import and save\" in the review, it saves as a new revision. One bad line refuses the whole file.",
+      "waits": "An import saves at once. Save or discard your changes first.",
+      "button": "Import and save",
+      "review": {
+        "line": "Import {{file}} into {{list}}",
+        "lines": "Lines to read",
+        "now": "Now in the list",
+        "serverCounts": "The server reads each line. Its answer says how many entries it added."
+      },
+      "fileTooLarge": "This file is larger than 4 MiB, the most that the server takes.",
+      "added": "{{count, number}} names added. Already in the list: {{already, number}}.",
+      "added_one": "{{count, number}} name added. Already in the list: {{already, number}}.",
+      "addedPatterns": "{{count, number}} patterns added. Already in the list: {{already, number}}.",
+      "addedPatterns_one": "{{count, number}} pattern added. Already in the list: {{already, number}}.",
+      "address": "The patterns that answer an address answer {{address}}.",
+      "unchanged": "The list holds every entry of this file already. Nothing changed.",
+      "repeat": "The file is imported, as revision {{revision}}.",
+      "lineLabel": "Line",
+      "unknown": "The server did not say whether the import landed. Read the lists again before you import again.",
+      "stale": "Another change of blocking.toml came first. Import again to add the file over it."
+    },
+    "export": {
+      "open": "Export",
+      "block": "Export blocked names",
+      "allow": "Export allowed names",
+      "saved": "The file holds the saved lists, not your changes.",
+      "failed": "The list did not download."
     }
   },
   "search": {

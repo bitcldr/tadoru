@@ -1652,6 +1652,11 @@ export type ExpiryZoneHealth = {
 };
 
 /**
+ * Which list an export writes.
+ */
+export type ExportList = 'allow' | 'block';
+
+/**
  * A change the server refused.
  */
 export type Failure = {
@@ -2176,6 +2181,11 @@ export type Identity = {
 };
 
 /**
+ * Where the entries of an import go.
+ */
+export type ImportInto = 'allow' | 'block' | 'regex';
+
+/**
  * What runs: the version of the binary and of the API, the build, and since when.
  */
 export type Info = {
@@ -2371,6 +2381,52 @@ export type ListCounts = {
      * Lines in a syntax this build does not read.
      */
     unsupported: number;
+};
+
+/**
+ * The answer of an import.
+ *
+ * Three forms. A revision that this request made gives `revision`, `command`, `added`, `already`,
+ * and `address` where an added `;reply=IP` rule answers with the address of `blocking.toml`. A
+ * keyed repeat gives `revision` and `command` of the first try, with `repeat: true`, and no counts,
+ * because the ledger keeps the revision and the command alone. A file that adds nothing, sent with
+ * no key, gives the revision that runs, `added: 0`, `already` and `unchanged: true`, and no
+ * `command`.
+ */
+export type ListImported = {
+    /**
+     * How many names or rules of the file this added. Absent on a repeat.
+     */
+    added?: number;
+    /**
+     * With `into=regex`, the address that the added `;reply=IP` rules answer with, as
+     * `blocking.toml` names it. Absent otherwise, and on a repeat.
+     */
+    address?: string;
+    /**
+     * How many names or rules of the file were there already, or twice in the file. Absent on a
+     * repeat.
+     */
+    already?: number;
+    /**
+     * The command of the change, or of the first try on a repeat. A keyed file that adds nothing
+     * has one too, because it makes a revision of its own. Absent only where the request had no
+     * key and the file added nothing.
+     */
+    command?: string;
+    /**
+     * True for the answer of a keyed repeat. Absent otherwise.
+     */
+    repeat?: boolean;
+    /**
+     * The revision that the import made, or the one that runs where nothing changed.
+     */
+    revision: number;
+    /**
+     * True where the request had no key and the revision that runs holds every name or rule of
+     * the file. Absent otherwise.
+     */
+    unchanged?: boolean;
 };
 
 /**
@@ -7319,6 +7375,131 @@ export type CheckBlockingResponses = {
 };
 
 export type CheckBlockingResponse = CheckBlockingResponses[keyof CheckBlockingResponses];
+
+export type ExportEntriesData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * `allow` or `block`.
+         */
+        list: ExportList;
+    };
+    url: '/api/blocking/export';
+};
+
+export type ExportEntriesErrors = {
+    /**
+     * No `list`, a word that is not `allow` or `block`, or another query key. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ExportEntriesError = ExportEntriesErrors[keyof ExportEntriesErrors];
+
+export type ExportEntriesResponses = {
+    /**
+     * The names of the list, one a line, sorted, with the note of each name as `# ` lines above it
+     */
+    200: string;
+};
+
+export type ExportEntriesResponse = ExportEntriesResponses[keyof ExportEntriesResponses];
+
+export type ImportEntriesData = {
+    /**
+     * The file, up to 4 MiB, the bound of `blocking.toml`: one name or one pattern a line. Any content type is taken, so `curl --data-binary @names.txt` works. A line that is not UTF-8 is refused as that line
+     */
+    body: string;
+    headers?: {
+        /**
+         * The ETag of a read of the configuration, as the read gave it, or a list of such tags. An import written against a tag that does not run is refused with 409, before the file is read
+         */
+        'if-match'?: string | null;
+        /**
+         * Names this import, by the file and `into`, so sending it again answers with the first outcome rather than importing twice. The same key with another file or another `into` is another import
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query: {
+        /**
+         * `allow` or `block` for a file of names, `regex` for a file of patterns.
+         */
+        into: ImportInto;
+    };
+    url: '/api/blocking/import';
+};
+
+export type ImportEntriesErrors = {
+    /**
+     * No `into`, a word that is not `allow`, `block` or `regex`, another query key, an empty or unreadable `Idempotency-Key`, or an `If-Match` this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * An `If-Match` that does not name the revision that runs, or a revision that moved between the read of `blocking.toml` and the write (`stale-revision`): nothing was imported, so read again and send it again. Or the first try of the key was refused (`already-refused`), with its words: send it again with a new key, or with none. A request with a key keeps its first refusal, the 409 of an `If-Match` and each 422 included. A revision that moved is not kept, so the same request with the same key reads the new revision and can land
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 4 MiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * A line of the file that the import cannot take, or a file that holds no name or no rule (`invalid-import`), with `line` where one line is at fault. A pattern file of more than 200 different rules is refused at the 201st, as a line. A `;reply=IP` rule where `blocking.toml` names no `block_v4` or `block_v6` is `invalid-import` too, with its `line` and `file` `blocking.toml`. A list that would pass its bound, 10,000 names in one list or 200 patterns, with what it holds already (`too-many-entries`): a file of names is read up to the name past the bound, and refused there. Or `blocking.toml` with the import would not be valid (`invalid-configuration`), with `file` and `setting`
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * `blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
+     */
+    500: Problem;
+    /**
+     * The import ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Too many changes wait (`too-many-changes`), with nothing submitted. The ledger did not answer for the key in time (`ledger-unread`): an earlier try may have landed, so send it again with the same key. The change did not settle in time (`still-writing`): its outcome is not known, and the answer names the command, so send it again with the same key, or look for it in `GET /api/revisions`. Or the server is stopping (`stopping`), and nothing changed. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ImportEntriesError = ImportEntriesErrors[keyof ImportEntriesErrors];
+
+export type ImportEntriesResponses = {
+    /**
+     * Imported, with the revision it became and the counts. A keyed repeat gets `revision` and `command` of its first try and `repeat: true`, with no counts, whatever runs now. A file that adds nothing, sent with no key, answers `unchanged: true` with the revision that runs, and no command
+     */
+    200: ListImported;
+};
+
+export type ImportEntriesResponse = ImportEntriesResponses[keyof ImportEntriesResponses];
 
 export type RefreshAllData = {
     body?: never;
