@@ -235,7 +235,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       bounds, and both orders of the Spec. [about 330]
 - [x] 5. `tadoru`: `TADORU_RELEASE_VERSION` in `build.rs` and its uses. Tests: `--version`, `GET /api/info` and
       the startup log show the release version. The archive keeps the Cargo version. [about 110]
-- [ ] 6. `xtask`: the crate, `error.rs`, `release plan` with G1, G4, G6. Tests: each trigger, a run on another
+- [x] 6. `xtask`: the crate, `error.rs`, `release plan` with G1, G4, G6. Tests: each trigger, a run on another
       branch, an owner with capitals. [about 350]
 - [ ] 7. `xtask`: `run.rs`, G2, G3, G7. Tests: a `workflow_run` of a pull request, of a fork branch `main`, of a
       failure, of another path. A tag that moved, a tag off main. `GITHUB_SHA` and `head_sha` differ with
