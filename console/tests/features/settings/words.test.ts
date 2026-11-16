@@ -430,7 +430,7 @@ test("the help of the rate limits quotes the labels of the window and of the net
 })
 
 // 07.01 task 10b: with "UDP queries per minute" set, "Queries per minute" is
-// the bar of the other transports alone, DoQ and DoH over HTTP/3 among them.
+// the bar of the other transports alone, DoQ and DoH on HTTP/3 among them.
 // The help of each bar quotes the label of the other, and the bar of UDP
 // counts over the window and the network as the other bar does.
 test("the help of the two bars of queries quotes the label of the other and names the transports", () => {
@@ -439,10 +439,8 @@ test("the help of the two bars of queries quotes the label of the other and name
   assert.ok(help("rate_queries_per_minute").includes(label("rate_udp_queries_per_minute")))
   const queries = help("rate_queries_per_minute")
   // A shorter name matches inside a longer one, such as "DNS over HTTPS" in
-  // "DNS over HTTPS over HTTP/3", so the list is one whole sentence.
-  assert.ok(
-    queries.includes("They are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTPS over HTTP/3."),
-  )
+  // "DNS over HTTPS on HTTP/3", so the list is one whole sentence.
+  assert.ok(queries.includes("They are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTPS on HTTP/3."))
   assert.match(queries, /DNS over QUIC and HTTP\/3 [^.]*\bkeep this limit\./)
   // Past the limit, a query over UDP gets no answer, and the others get
   // REFUSED and lose their connection, so the help does not say "drops" alone.
@@ -526,4 +524,29 @@ test("common.json holds no key of the public forwarders that the table does not"
   const keys = leaves("settings.catalog", english("settings.catalog"))
   assert.ok(keys.length >= 60, `common.json gave only ${keys.length} keys`)
   for (const key of keys) assert.ok(table.has(key), `the table has no ${key}`)
+})
+
+// 07.02 task 4: the help of Forwarders and of Servers names the forms tcp://
+// and h3:// of server 11.05 tasks 14, 16 and 17. The sentence on tcp:// comes
+// before the sentence on the encrypted forms, and the sentence on h3:// after
+// it. A shorter scheme matches inside a longer one, such as "https://" in a
+// list, so each check reads a whole sentence.
+test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
+  const sentences = (key: string) => String(english(key)).split(/(?<=\.) (?=[A-Z"])/)
+  const forwarders = sentences("settingsFields.server.forwarders.help")
+  const tcp = forwarders.indexOf(
+    "An address after tcp://, such as tcp://192.0.2.1, gets its questions over TCP alone, with no encryption.",
+  )
+  const encrypted = forwarders.indexOf(
+    "An entry that starts with tls://, https://, quic:// or h3:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1).",
+  )
+  assert.ok(tcp >= 0, "no sentence on tcp://")
+  assert.equal(encrypted, tcp + 1, "the sentence on the encrypted forms does not follow the one on tcp://")
+  assert.equal(
+    forwarders[encrypted + 1],
+    "An h3:// entry asks DNS over HTTPS on HTTP/3, which runs on UDP, and needs a path, as https:// does, such as h3://dns.example.net/dns-query (192.0.2.1).",
+  )
+  const servers = sentences("settingsTableMembers.forward.to.help")
+  assert.ok(servers.includes("A tcp:// server, such as tcp://192.168.1.1, gets its questions over TCP alone."))
+  assert.ok(servers.includes("A tls://, https://, quic:// or h3:// server works too."))
 })
