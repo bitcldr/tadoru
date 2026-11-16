@@ -542,3 +542,63 @@ fn output(command: &mut Command) -> Output {
     }
     panic!("the program stays busy")
 }
+
+fn digest(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+/// The plan.json that the command writes for run 9000, number 42, of Cargo 1.0.0.
+fn plan_text(sha: &str, kind: &str, version: &str, notes_from: &str) -> String {
+    format!(
+        "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"{kind}\",\n  \"tag\": \"v{version}\",\n  \
+         \"version\": \"{version}\",\n  \"cargo_version\": \"1.0.0\",\n  \
+         \"image\": \"ghcr.io/bitcldr/tadoru\",\n  \"notes_from\": {notes_from},\n  \
+         \"run_id\": 9000,\n  \"run_number\": 42,\n  \"helper_sha256\": \"{}\"\n}}\n",
+        digest(Path::new(HELPER))
+    )
+}
+
+#[test]
+fn the_plan_of_a_dispatch_is_written_byte_for_byte_with_its_helper() {
+    let (repos, sha) = at_main();
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(passed, "{text}");
+    let path = repos.dir.path().join("out/plan.json");
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, plan_text(&sha, "main", "1.0.0-dev.42", "null"));
+    let helper = text.lines().find_map(|line| line.strip_prefix("helper="));
+    let helper = helper.unwrap_or_else(|| panic!("no helper line: {text}"));
+    assert_eq!(digest(Path::new(helper)), digest(Path::new(HELPER)));
+}
+
+#[test]
+fn the_plan_of_a_tag_run_after_a_release_is_written_byte_for_byte() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    git(&repos.work, &["tag", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    let stable = r#"{"tag_name":"v0.9.0","draft":false,"prerelease":false}"#;
+    answer(root, RELEASES, ".[]", stable, true);
+    answer(root, TAGS, ".[]", r#"{"name":"v0.9.0"}"#, true);
+    let (passed, text) = tag_run(&repos.work, &sha, false);
+    assert!(passed, "{text}");
+    let written = std::fs::read_to_string(root.join("out/plan.json")).unwrap();
+    assert_eq!(written, plan_text(&sha, "tag", "1.0.0", "\"v0.9.0\""));
+}
+
+#[test]
+fn a_plan_inside_the_checkout_is_refused_from_a_subdirectory() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    let src = repos.work.join("src");
+    let event = ["workflow_dispatch", "refs/heads/main", &sha, "{}"];
+    let (passed, text) = plan_in(&src, root, Path::new("../plan.json"), event);
+    assert!(
+        !passed && text.contains("lies inside the checkout"),
+        "{text}"
+    );
+    assert!(!repos.work.join("plan.json").exists());
+    let (passed, text) = plan_in(&src, root, Path::new("../../out/plan.json"), event);
+    assert!(passed, "the control: {text}");
+}
