@@ -138,9 +138,36 @@ pub enum Error {
     },
 
     #[error(
+        "the commit {sha} is the commit of the newest dev release {tag} ({release}), or an ancestor of it; no older code ships as a newer dev version"
+    )]
+    OldCommit {
+        sha: String,
+        tag: String,
+        release: String,
+    },
+
+    #[error(
+        "cannot fetch the tag {tag} of the newest dev release from origin: {stderr}; restore the tag, or delete that release"
+    )]
+    DevTagMissing { tag: String, stderr: String },
+
+    #[error(
         "the version {version} does not rank above the tag {tag}. Raise the version in Cargo.toml"
     )]
     Order { version: String, tag: String },
+
+    #[error(
+        "the tag {tag} is not v and the version {declared} of Cargo.toml; tag the version that Cargo.toml names"
+    )]
+    TagNotCargo { tag: String, declared: String },
+
+    #[error(
+        "the tag {tag} ends in dev.N, which names a build of main; give Cargo.toml a version without dev.N, then tag it"
+    )]
+    DevTag { tag: String },
+
+    #[error("the release version is not a version: {0}")]
+    Version(#[from] tadoru_core::VersionProblem),
 
     #[error("cannot start {program}: {source}")]
     Start {
