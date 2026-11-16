@@ -469,3 +469,33 @@ test("the setting Blocking has the words of the table of the setting and the top
   assert.equal(english("settingsFields.blocking.enabled.short"), parts[2])
   assert.equal(english("settingsFields.blocking.enabled.help"), rows.get("settingsFields.blocking.enabled.help"))
 })
+
+// The words of "Add a public forwarder" (docs/07-parity/02-forwarders.md). Its table holds every
+// key of settings.catalog, and the help of Forwarders and of Servers of a forward. Each task of
+// that file that changes a help changes its row in the same commit.
+const FORWARDERS = "docs/07-parity/02-forwarders.md"
+
+test("each key of the public forwarders has the text of the table, with the help of the two fields", () => {
+  const rows = wordsTable(FORWARDERS)
+  assert.ok(rows.length >= 60, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+  const keys = rows.map(([key]) => key)
+  assert.ok(keys.includes("settingsFields.server.forwarders.help"), "the table has no help of Forwarders")
+  assert.ok(keys.includes("settingsTableMembers.forward.to.help"), "the table has no help of Servers")
+  for (const key of keys) {
+    assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
+  }
+})
+
+test("common.json holds no key of the public forwarders that the table does not", () => {
+  const table = new Set(wordsTable(FORWARDERS).map(([key]) => key))
+  const leaves = (prefix: string, node: unknown): string[] =>
+    typeof node === "object" && node !== null
+      ? Object.entries(node).flatMap(([part, child]) => leaves(`${prefix}.${part}`, child))
+      : [prefix]
+  const keys = leaves("settings.catalog", english("settings.catalog"))
+  assert.ok(keys.length >= 60, `common.json gave only ${keys.length} keys`)
+  for (const key of keys) assert.ok(table.has(key), `the table has no ${key}`)
+})

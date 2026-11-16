@@ -361,7 +361,98 @@
       "file": "File",
       "setting": "Setting"
     },
-    "fileLabel": "File"
+    "fileLabel": "File",
+    "catalog": {
+      "open": "Add a public forwarder",
+      "openForward": "Pick a public forwarder",
+      "title": "Add a public forwarder",
+      "about": "Public DNS services that this release of Tadoru knows. Pick a service and a transport. Nothing is saved until Review and save.",
+      "find": "Find a service",
+      "findPlaceholder": "A service or its operator",
+      "services": "Services",
+      "loading": "Loading the public forwarders",
+      "empty": "This server knows no public forwarders.",
+      "noMatch": "No service matches. Try another word.",
+      "failed": "The public forwarders did not load.",
+      "operator": "Operator",
+      "filters": "Filters",
+      "filter": {
+        "malware": "Malware",
+        "adult": "Adult content",
+        "ads": "Ads",
+        "none": "None of malware, adult content or ads"
+      },
+      "dnssec": "DNSSEC",
+      "dnssecValue": {
+        "yes": "Checks the signatures of DNSSEC",
+        "no": "Does not check the signatures of DNSSEC",
+        "unknown": "Not known",
+        "other": "{{value}}, a value that this console does not know"
+      },
+      "ecs": "Client subnet",
+      "ecsValue": {
+        "yes": "Sends a part of the address of a device to other DNS servers",
+        "no": "Does not send a part of the address of a device to other DNS servers",
+        "unknown": "Not known",
+        "other": "{{value}}, a value that this console does not know"
+      },
+      "asOf": "Facts as of {{date}}",
+      "privacy": "Privacy policy",
+      "homepage": "Home page",
+      "needsTor": "Needs Tor. The server reaches it only through the SOCKS port of a Tor client.",
+      "needsOther": "Needs {{value}}.",
+      "transport": "Transport",
+      "transports": {
+        "udp": {
+          "label": "Plain DNS",
+          "about": "UDP, and TCP for a long answer. Anybody on the path can read the names."
+        },
+        "tcp": {
+          "label": "Plain DNS over TCP",
+          "about": "TCP alone, for a network that blocks UDP. Anybody on the path can read the names."
+        },
+        "tls": {
+          "label": "DNS over TLS (DoT)",
+          "about": "Encrypted, on port 853."
+        },
+        "https": {
+          "label": "DNS over HTTPS (DoH)",
+          "about": "Encrypted, on port 443, over HTTP/2."
+        },
+        "h3": {
+          "label": "DNS over HTTPS over HTTP/3",
+          "about": "Encrypted, on port 443, over QUIC."
+        },
+        "quic": {
+          "label": "DNS over QUIC (DoQ)",
+          "about": "Encrypted, on port 853, over QUIC."
+        },
+        "other": "A transport that this console does not know."
+      },
+      "inUse": "In use",
+      "inUseHelp": "The running revision holds these entries, in Forwarders or in a forward by name.",
+      "entries": {
+        "forwarders": "These entries go into Forwarders:",
+        "forward": "These entries go into Servers:"
+      },
+      "mode": {
+        "forwarders": "What to do with the forwarders there now",
+        "forward": "What to do with the servers there now"
+      },
+      "replace": {
+        "forwarders": "Replace the forwarders",
+        "forward": "Replace the servers"
+      },
+      "add": {
+        "forwarders": "Add to the forwarders",
+        "forward": "Add to the servers"
+      },
+      "addHelp": "The server refuses a list that mixes plain and encrypted entries, or that holds more than 8 addresses.",
+      "recurse": "Resolution mode is recurse, and the server refuses forwarders in that mode. This pick also sets it to forward.",
+      "pickService": "Pick a service.",
+      "use": "Use this forwarder",
+      "back": "Back"
+    }
   },
   "settingsSections": {
     "server": {

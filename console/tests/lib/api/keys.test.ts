@@ -25,11 +25,21 @@ const restart = (key: readonly unknown[], exact = true): Action => ({ do: "resta
 const TABLE: [Change, Action[]][] = [
   [
     { kind: "settings", file: "server" },
-    [invalidate(["settings", "server"]), restart(["revisions", "list"]), invalidate(["health"])],
+    [
+      invalidate(["settings", "server"]),
+      restart(["revisions", "list"]),
+      invalidate(["health"]),
+      invalidate(["forwarders", "catalog"]),
+    ],
   ],
   [
     { kind: "settings", file: "node" },
-    [invalidate(["settings", "node"]), restart(["revisions", "list"]), invalidate(["health"])],
+    [
+      invalidate(["settings", "node"]),
+      restart(["revisions", "list"]),
+      invalidate(["health"]),
+      invalidate(["forwarders", "catalog"]),
+    ],
   ],
   [
     { kind: "settings", file: "blocking" },
@@ -94,6 +104,7 @@ test("a rollback resets each family of pages and marks every other family but th
     reset(["logs"], false),
     reset(["cache"], false),
     invalidate(["settings"], false),
+    invalidate(["forwarders"], false),
     restart(["revisions", "list"], false),
     reset(["revisions", "difference"], false),
     invalidate(["accounts", "list"], false),
@@ -135,6 +146,7 @@ test("each key of the table belongs to one family", () => {
     keys.logPage({ level: "info" }),
     keys.cacheName("example.com."),
     keys.settings("clients"),
+    keys.forwarderCatalog,
     keys.difference("7"),
     keys.zone("z1"),
     keys.records("z1"),

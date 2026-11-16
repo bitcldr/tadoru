@@ -3937,6 +3937,101 @@
         }
       }
     },
+    "/api/forwarders/catalog": {
+      "get": {
+        "tags": ["configuration"],
+        "summary": "The public forwarders, in the order that the console shows them.",
+        "description": "Role: any role, as the other reads of the settings. The table is fixed by the release, and\n`in_use` is the one field that reads the running revision. The socket proves nobody here.",
+        "operationId": "read_forwarder_catalog",
+        "responses": {
+          "200": {
+            "description": "Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ForwarderCatalogEntry"
+                  }
+                },
+                "example": [
+                  {
+                    "as_of": "2026-11-15",
+                    "dnssec": "yes",
+                    "ecs": "no",
+                    "entries": [
+                      {
+                        "entries": ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"],
+                        "transport": "udp"
+                      },
+                      {
+                        "entries": [
+                          "tls://one.one.one.one (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
+                        ],
+                        "transport": "tls"
+                      },
+                      {
+                        "entries": [
+                          "https://one.one.one.one/dns-query (1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001)"
+                        ],
+                        "transport": "https"
+                      }
+                    ],
+                    "filters": [],
+                    "homepage": "https://developers.cloudflare.com/1.1.1.1/",
+                    "id": "cloudflare",
+                    "in_use": ["tls"],
+                    "operator": "Cloudflare",
+                    "privacy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
+                    "service": "1.1.1.1"
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "tags": ["health"],
@@ -12567,6 +12662,111 @@
           }
         },
         "additionalProperties": false
+      },
+      "ForwarderCatalogEntry": {
+        "type": "object",
+        "description": "One public service, a profile of one operator.",
+        "required": [
+          "id",
+          "operator",
+          "service",
+          "filters",
+          "dnssec",
+          "ecs",
+          "entries",
+          "privacy",
+          "homepage",
+          "as_of",
+          "in_use"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "description": "The date that the operator's pages were read, `YYYY-MM-DD`."
+          },
+          "dnssec": {
+            "$ref": "#/components/schemas/ForwarderStated",
+            "description": "Whether it validates DNSSEC."
+          },
+          "ecs": {
+            "$ref": "#/components/schemas/ForwarderStated",
+            "description": "Whether it sends EDNS Client Subnet onward."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForwarderTransportEntries"
+            },
+            "description": "For each transport that it offers, the entries that reach it."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForwarderFilter"
+            },
+            "description": "What it refuses to answer. Empty where it filters nothing."
+          },
+          "homepage": {
+            "type": "string",
+            "description": "The page of the service, `https`."
+          },
+          "id": {
+            "type": "string",
+            "description": "The name of the profile, unique in the table, such as `quad9-secure`."
+          },
+          "in_use": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForwarderTransport"
+            },
+            "description": "The transports whose every entry stands in one list of the running revision: the\n`forwarders` list, or the `to` of one `[[forward]]`. Two entries are the same where they\nread to the same transport, name, port, path and set of addresses. The order does not count."
+          },
+          "operator": {
+            "type": "string",
+            "description": "Who runs the service."
+          },
+          "privacy": {
+            "type": "string",
+            "description": "The page of its privacy policy, `https`."
+          },
+          "service": {
+            "type": "string",
+            "description": "The name of the service, from the page of its operator."
+          }
+        }
+      },
+      "ForwarderFilter": {
+        "type": "string",
+        "description": "What a service refuses to answer.",
+        "enum": ["malware", "adult", "ads"]
+      },
+      "ForwarderStated": {
+        "type": "string",
+        "description": "What the pages of the operator say about a property of a service.",
+        "enum": ["yes", "no", "unknown"]
+      },
+      "ForwarderTransport": {
+        "type": "string",
+        "description": "The transport of an entry of `forwarders`.",
+        "enum": ["udp", "tcp", "tls", "https", "quic"]
+      },
+      "ForwarderTransportEntries": {
+        "type": "object",
+        "description": "The entries of `forwarders` that reach a service over one transport.",
+        "required": ["transport", "entries"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The entries, each as an entry of `forwarders` is written. A plain service has one entry for\neach address. An encrypted one has one entry, with its addresses in parentheses."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/ForwarderTransport",
+            "description": "The transport of every entry of the list."
+          }
+        }
       },
       "Frozen": {
         "type": "object",

@@ -1813,6 +1813,88 @@ export type Forward = {
 };
 
 /**
+ * One public service, a profile of one operator.
+ */
+export type ForwarderCatalogEntry = {
+    /**
+     * The date that the operator's pages were read, `YYYY-MM-DD`.
+     */
+    as_of: string;
+    /**
+     * Whether it validates DNSSEC.
+     */
+    dnssec: ForwarderStated;
+    /**
+     * Whether it sends EDNS Client Subnet onward.
+     */
+    ecs: ForwarderStated;
+    /**
+     * For each transport that it offers, the entries that reach it.
+     */
+    entries: Array<ForwarderTransportEntries>;
+    /**
+     * What it refuses to answer. Empty where it filters nothing.
+     */
+    filters: Array<ForwarderFilter>;
+    /**
+     * The page of the service, `https`.
+     */
+    homepage: string;
+    /**
+     * The name of the profile, unique in the table, such as `quad9-secure`.
+     */
+    id: string;
+    /**
+     * The transports whose every entry stands in one list of the running revision: the
+     * `forwarders` list, or the `to` of one `[[forward]]`. Two entries are the same where they
+     * read to the same transport, name, port, path and set of addresses. The order does not count.
+     */
+    in_use: Array<ForwarderTransport>;
+    /**
+     * Who runs the service.
+     */
+    operator: string;
+    /**
+     * The page of its privacy policy, `https`.
+     */
+    privacy: string;
+    /**
+     * The name of the service, from the page of its operator.
+     */
+    service: string;
+};
+
+/**
+ * What a service refuses to answer.
+ */
+export type ForwarderFilter = 'malware' | 'adult' | 'ads';
+
+/**
+ * What the pages of the operator say about a property of a service.
+ */
+export type ForwarderStated = 'yes' | 'no' | 'unknown';
+
+/**
+ * The transport of an entry of `forwarders`.
+ */
+export type ForwarderTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
+
+/**
+ * The entries of `forwarders` that reach a service over one transport.
+ */
+export type ForwarderTransportEntries = {
+    /**
+     * The entries, each as an entry of `forwarders` is written. A plain service has one entry for
+     * each address. An encrypted one has one entry, with its addresses in parentheses.
+     */
+    entries: Array<string>;
+    /**
+     * The transport of every entry of the list.
+     */
+    transport: ForwarderTransport;
+};
+
+/**
  * What a freeze answers.
  */
 export type Frozen = {
@@ -8290,6 +8372,43 @@ export type CheckClientsResponses = {
 };
 
 export type CheckClientsResponse = CheckClientsResponses[keyof CheckClientsResponses];
+
+export type ReadForwarderCatalogData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/forwarders/catalog';
+};
+
+export type ReadForwarderCatalogErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadForwarderCatalogError = ReadForwarderCatalogErrors[keyof ReadForwarderCatalogErrors];
+
+export type ReadForwarderCatalogResponses = {
+    /**
+     * Every public forwarder profile, in the order of the table. `in_use` lists the transports whose every entry stands in one list of the running revision, the `forwarders` list or the `to` of one `[[forward]]`, in any order. A part of a list is not in use
+     */
+    200: Array<ForwarderCatalogEntry>;
+};
+
+export type ReadForwarderCatalogResponse = ReadForwarderCatalogResponses[keyof ReadForwarderCatalogResponses];
 
 export type HealthData = {
     body?: never;

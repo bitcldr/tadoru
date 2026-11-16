@@ -369,6 +369,7 @@ family of its routes.
 | `GET /api/blocking/state`                                                   | `["blocking", "state"]`                                          | no               |
 | `GET /api/blocking/sources`                                                 | `["blocking", "sources"]`                                        | no               |
 | `GET /api/blocking/search`                                                  | `["blocking", "search", name, by, device, type]`                 | no               |
+| `GET /api/forwarders/catalog`                                               | `["forwarders", "catalog"]`                                      | no               |
 | `GET /api/queries`                                                          | `["queries", filters]`                                           | no               |
 | `GET /api/cache/...`                                                        | `["cache", name]`, its pages under it                            | no               |
 | `GET /api/server`, `/api/node`, `/api/clients`, the read of `blocking.toml` | `["settings", file]`                                             | yes              |
@@ -413,6 +414,7 @@ whether the key matches exactly or as a prefix:
 | Change                                              | Actions                                                                                                                                               |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, restart `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
+| Save of `server.toml` or `node.toml`, also          | invalidate `["forwarders", "catalog"]` exact: `in_use` follows `server.toml`, and the mark of decision 360 follows the proxy of `node.toml`           |
 | Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, restart `["revisions", "list"]`, invalidate `["blocking", "search"]` prefix                               |
 | Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                              |
 | Rollback                                            | reset each family of pages, restart each family that restarts, invalidate every other key except `["openapi"]` and `["session"]`                      |
