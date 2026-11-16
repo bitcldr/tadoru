@@ -17,10 +17,10 @@ mod schedule;
 
 pub use race::{Candidate, Entrant, Race};
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use dns_proto::{Message, Rcode};
+use tadoru_core::Destination;
 use tokio::time::Instant;
 
 use crate::allowance::{Allowance, Budget};
@@ -187,7 +187,7 @@ pub(crate) fn carried_by(
 fn record(
     path: &mut Path,
     exchange: &Exchange,
-    (server, protocol): (SocketAddr, crate::UpstreamProtocol),
+    (server, protocol): (Destination, crate::UpstreamProtocol),
     question: &dns_proto::Question<'_>,
     elapsed: Duration,
     purpose: Purpose,
@@ -499,7 +499,7 @@ impl Resolution {
         record(
             path,
             &outcome,
-            (address.socket(), upstream.protocol()),
+            (Destination::Address(address.socket()), upstream.protocol()),
             &question.question,
             probe_started.elapsed(),
             Purpose::Probe,
@@ -526,7 +526,7 @@ impl Resolution {
         let health = claimed.keep();
         health.heard(
             probe.upstream,
-            address.socket(),
+            &Destination::Address(address.socket()),
             upstream.protocol().label(),
             heard,
             Instant::now(),
@@ -1251,13 +1251,13 @@ pub(crate) mod tests {
     /// Upstream `upstream` of `health` put to rest at `now`: three silences, then the silence of
     /// its probe.
     fn rest_now(health: &UpstreamHealth, upstream: usize, now: Instant) {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+        let address = Destination::Address(SocketAddr::from((Ipv4Addr::LOCALHOST, 53)));
         for _ in 0..3 {
-            health.heard(upstream, address, "udp", Heard::Silence(None), now);
+            health.heard(upstream, &address, "udp", Heard::Silence(None), now);
         }
         let probe = health.claim(upstream, now, Duration::from_secs(1));
         assert!(probe.is_some(), "a suspect is due its probe");
-        health.heard(upstream, address, "udp", Heard::Silence(probe), now);
+        health.heard(upstream, &address, "udp", Heard::Silence(probe), now);
     }
 
     /// A health for `upstreams` where `upstream` rested and its rest is over, so its probe is due.
@@ -3181,7 +3181,7 @@ pub(crate) mod tests {
     fn steps_of(path: &Path) -> Vec<(SocketAddr, Outcome, Purpose)> {
         path.steps()
             .iter()
-            .map(|step| (step.server, step.outcome, step.purpose))
+            .map(|step| (step.socket(), step.outcome, step.purpose))
             .collect()
     }
 
@@ -3218,7 +3218,10 @@ pub(crate) mod tests {
             assert_eq!(step.qtype, RecordType::A);
             assert_eq!(step.queries, 1);
         }
-        assert_eq!(path.answered().map(|step| step.server), Some(good.address));
+        assert_eq!(
+            path.answered().map(|step| step.socket()),
+            Some(good.address)
+        );
         assert_eq!(path.left_out(), 0);
 
         let mut off = Path::off();
@@ -3261,7 +3264,7 @@ pub(crate) mod tests {
         );
         let answered = path.answered().unwrap();
         assert_eq!(answered.outcome, Outcome::Code(reply.rcode()));
-        assert_eq!(answered.server, refusing.address);
+        assert_eq!(answered.socket(), refusing.address);
     }
 
     /// A turn that comes back to an address whose answer cannot be walked sends nothing, so it
@@ -3559,7 +3562,7 @@ pub(crate) mod tests {
             record(
                 &mut path,
                 &exchange,
-                (address, protocol),
+                (Destination::Address(address), protocol),
                 &question(),
                 Duration::ZERO,
                 Purpose::Answer,
@@ -3596,7 +3599,7 @@ pub(crate) mod tests {
             let first = path
                 .steps()
                 .first()
-                .map(|step| (step.server, step.protocol, step.outcome, step.queries));
+                .map(|step| (step.socket(), step.protocol, step.outcome, step.queries));
             assert_eq!(
                 first,
                 Some((at, Tcp, outcome, 2)),

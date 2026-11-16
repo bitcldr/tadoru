@@ -309,6 +309,16 @@ impl Upstream {
     }
 }
 
+/// The peer named `host` at `port`: an upstream that a proxy reaches by its name, for a test of
+/// the keys of such a peer. `host` must be a host name.
+#[cfg(test)]
+pub(crate) fn named(host: &str, port: u16) -> tadoru_core::Destination {
+    match tadoru_core::PeerName::parse(host) {
+        Some(tadoru_core::PeerName::Host(host)) => tadoru_core::Destination::Name { host, port },
+        _ => panic!("{host} is no host name"),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

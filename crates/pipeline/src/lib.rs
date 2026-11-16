@@ -3544,7 +3544,8 @@ fn traced_answer(answer: Answer<'static>, path: resolver::Path) -> Answer<'stati
 }
 
 /// The upstream that a path names: the server of its last step of the question that a server
-/// replied to ([`resolver::Path::answered`]), as the address and port.
+/// replied to ([`resolver::Path::answered`]), as its address and port, or as the name and port of
+/// an upstream that a proxy reaches by its name.
 fn upstream_of(path: Option<&resolver::Path>) -> Option<String> {
     path.and_then(resolver::Path::answered)
         .map(|step| step.server.to_string())
@@ -14013,6 +14014,16 @@ mod tests {
     use super::*;
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The address of the server of `step`, for a test whose servers all have one.
+    fn socket_of(step: &resolver::path::Step) -> std::net::SocketAddr {
+        match &step.server {
+            tadoru_core::Destination::Address(socket) => *socket,
+            tadoru_core::Destination::Name { .. } => {
+                panic!("a step to {} has no address", step.server)
+            }
+        }
+    }
 
     impl Forwarder {
         /// [`Forwarder::forward_for`] of a question that a client waits on, as most tests ask.
@@ -25312,9 +25323,13 @@ mod tests {
             }
             let millis = 10 * (u64::try_from(n).unwrap() + 1);
             let socket = upstream.addresses()[0].socket();
-            forwarder
-                .health
-                .record(n, 0, socket, "udp", Duration::from_millis(millis));
+            forwarder.health.record(
+                n,
+                0,
+                &tadoru_core::Destination::Address(socket),
+                "udp",
+                Duration::from_millis(millis),
+            );
         }
         service
     }
@@ -25326,9 +25341,13 @@ mod tests {
         let forwarder = policy.forwarder.clone().unwrap();
         let socket = upstreams[n].addresses()[0].socket();
         for _ in 0..8 {
-            forwarder
-                .health
-                .record(n, 0, socket, "udp", Duration::from_secs(2));
+            forwarder.health.record(
+                n,
+                0,
+                &tadoru_core::Destination::Address(socket),
+                "udp",
+                Duration::from_secs(2),
+            );
         }
         service
     }
@@ -25742,7 +25761,7 @@ mod tests {
         let lost: Vec<_> = path
             .steps()
             .iter()
-            .filter(|step| step.server == second_at && step.qtype == RecordType::A)
+            .filter(|step| socket_of(step) == second_at && step.qtype == RecordType::A)
             .map(|step| (step.outcome, step.elapsed < Duration::from_millis(250)))
             .collect();
         assert_eq!(
@@ -26674,8 +26693,8 @@ mod tests {
         assert_eq!(heard.len(), 4, "{heard:?}");
         assert_eq!(path_of(&answer), heard);
         let path = answer.path.as_deref().unwrap();
-        let server = path.steps()[0].server;
-        assert!(path.steps().iter().all(|step| step.server == server));
+        let server = socket_of(&path.steps()[0]);
+        assert!(path.steps().iter().all(|step| socket_of(step) == server));
         assert_eq!(path.answered().map(|step| step.qtype), Some(RecordType::A));
 
         let again = forwarder.forward(&request, &policy, None, None, true).await;
@@ -27929,7 +27948,7 @@ mod tests {
         assert_eq!(answer.rcode, Rcode::REFUSED);
         let path = answer.path.as_deref().expect("the failure has its path");
         assert!(!path.steps().is_empty());
-        assert!(path.steps().iter().all(|step| step.server == at
+        assert!(path.steps().iter().all(|step| socket_of(step) == at
             && step.outcome == resolver::path::Outcome::Code(Rcode::REFUSED)));
     }
 
@@ -28104,7 +28123,7 @@ mod tests {
         let servers: Vec<_> = answer
             .path
             .as_deref()
-            .map(|path| path.steps().iter().map(|step| step.server).collect())
+            .map(|path| path.steps().iter().map(socket_of).collect())
             .unwrap_or_default();
         assert_eq!(servers, vec![at]);
     }
@@ -28130,7 +28149,7 @@ mod tests {
         let servers: Vec<_> = answer
             .path
             .as_deref()
-            .map(|path| path.steps().iter().map(|step| step.server).collect())
+            .map(|path| path.steps().iter().map(socket_of).collect())
             .unwrap_or_default();
         assert_eq!(servers, vec![at]);
     }
@@ -28321,7 +28340,7 @@ mod tests {
         };
         let mut path = resolver::Path::new();
         path.record(|| resolver::path::Step {
-            server: "192.0.2.53:53".parse().unwrap(),
+            server: tadoru_core::Destination::Address("192.0.2.53:53".parse().unwrap()),
             protocol: resolver::UpstreamProtocol::Udp,
             zone: None,
             name: name_of("www.example"),
@@ -28519,14 +28538,7 @@ mod tests {
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.rcode, Rcode::REFUSED);
         assert_eq!(answer.upstream, Some(refusing.to_string()));
-        let last = answer
-            .path
-            .as_deref()
-            .unwrap()
-            .steps()
-            .last()
-            .unwrap()
-            .server;
+        let last = socket_of(answer.path.as_deref().unwrap().steps().last().unwrap());
         assert_eq!(last, silent_at, "the silent upstream was asked after");
 
         let service = DnsService::new().built_with(fast(vec![Upstream::udp([silent_at])]));
@@ -28638,10 +28650,40 @@ mod tests {
         assert_eq!(upstream_of_walk(&full), None);
     }
 
+    /// The upstream of a forwarded answer whose answering step went to an upstream that a proxy
+    /// reaches by its name is that name and its port, as the column `upstream` keeps it, and an
+    /// address keeps its form. Break: write the upstream from anything but the `Display` of the
+    /// peer, such as its host alone, and the first check fails.
+    #[test]
+    fn a_named_upstream_is_its_name_and_port() {
+        let host = match tadoru_core::PeerName::parse("dns.example") {
+            Some(tadoru_core::PeerName::Host(host)) => host,
+            _ => panic!("a host name"),
+        };
+        let mut path = resolver::Path::new();
+        path.record(|| step_to(1));
+        path.record(|| resolver::path::Step {
+            server: tadoru_core::Destination::Name { host, port: 853 },
+            ..step_to(2)
+        });
+        assert_eq!(upstream_of(Some(&path)).as_deref(), Some("dns.example:853"));
+        let text = path_text::path_json(&path).unwrap();
+        assert!(text.contains(r#""server":"dns.example:853""#), "{text}");
+        let mut v6 = resolver::Path::new();
+        v6.record(|| resolver::path::Step {
+            server: tadoru_core::Destination::Address("[2001:db8::1]:853".parse().unwrap()),
+            ..step_to(1)
+        });
+        assert_eq!(upstream_of(Some(&v6)).as_deref(), Some("[2001:db8::1]:853"));
+    }
+
     /// A step to `192.0.2.<last>` for the question, for the tests of a joined path.
     fn step_to(last: u8) -> resolver::path::Step {
         resolver::path::Step {
-            server: std::net::SocketAddr::from(([192, 0, 2, last], 53)),
+            server: tadoru_core::Destination::Address(std::net::SocketAddr::from((
+                [192, 0, 2, last],
+                53,
+            ))),
             protocol: resolver::UpstreamProtocol::Udp,
             zone: None,
             name: Name::from_text("www.example").unwrap(),
@@ -28678,7 +28720,7 @@ mod tests {
         let servers: Vec<u8> = joined
             .steps()
             .iter()
-            .map(|step| match step.server.ip() {
+            .map(|step| match socket_of(step).ip() {
                 std::net::IpAddr::V4(address) => address.octets()[3],
                 std::net::IpAddr::V6(_) => unreachable!("the tests use IPv4"),
             })
@@ -39287,10 +39329,8 @@ mod tests {
             assert_eq!(answer.source, Source::Local);
             let path = answer.path.as_deref().expect("the path of the walk");
             assert!(
-                path.steps()
-                    .iter()
-                    .any(|step| step.server == root
-                        && step.outcome == resolver::path::Outcome::Referral),
+                path.steps().iter().any(|step| socket_of(step) == root
+                    && step.outcome == resolver::path::Outcome::Referral),
                 "{:?}",
                 path.steps()
             );
@@ -39311,18 +39351,14 @@ mod tests {
             assert_eq!(answer.source, Source::Local);
             let path = answer.path.as_deref().expect("the path of the walk");
             assert!(
-                path.steps()
-                    .iter()
-                    .any(|step| step.server == root
-                        && step.outcome == resolver::path::Outcome::Referral),
+                path.steps().iter().any(|step| socket_of(step) == root
+                    && step.outcome == resolver::path::Outcome::Referral),
                 "{:?}",
                 path.steps()
             );
             assert!(
-                path.steps()
-                    .iter()
-                    .any(|step| step.server == zone
-                        && step.outcome == resolver::path::Outcome::Timeout),
+                path.steps().iter().any(|step| socket_of(step) == zone
+                    && step.outcome == resolver::path::Outcome::Timeout),
                 "{:?}",
                 path.steps()
             );
@@ -41001,7 +41037,7 @@ mod tests {
             let socket = forwarder.upstreams[0].addresses()[0].socket();
             forwarder.health.heard(
                 0,
-                socket,
+                &tadoru_core::Destination::Address(socket),
                 "udp",
                 resolver::health::Heard::Reply,
                 tokio::time::Instant::now(),
@@ -51018,7 +51054,7 @@ mod tests {
                         .steps()
                         .iter()
                         .filter(|step| step.purpose == resolver::path::Purpose::Answer)
-                        .map(|step| (step.name.to_string(), step.server))
+                        .map(|step| (step.name.to_string(), socket_of(step)))
                         .collect();
                     assert_eq!(answering.len(), 3, "{answering:?}");
                     assert_eq!(answering[0].0, "alias.example.");
@@ -51532,7 +51568,7 @@ mod tests {
                     for _ in 0..3 {
                         health.heard(
                             0,
-                            socket,
+                            &tadoru_core::Destination::Address(socket),
                             "udp",
                             resolver::health::Heard::Silence(None),
                             now,
@@ -51542,7 +51578,7 @@ mod tests {
                     assert!(probe.is_some(), "a suspect is due its probe");
                     health.heard(
                         0,
-                        socket,
+                        &tadoru_core::Destination::Address(socket),
                         "udp",
                         resolver::health::Heard::Silence(probe),
                         now,
@@ -51577,7 +51613,7 @@ mod tests {
                     let socket = forward.upstreams[0].addresses()[0].socket();
                     forward.health.heard(
                         0,
-                        socket,
+                        &tadoru_core::Destination::Address(socket),
                         "udp",
                         resolver::health::Heard::Reply,
                         tokio::time::Instant::now(),

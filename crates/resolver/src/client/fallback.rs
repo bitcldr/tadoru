@@ -227,7 +227,7 @@ async fn a_failure_that_is_no_lost_large_datagram_keeps_the_offer() {
     let (quiet, marked) = silent().await;
     let marks = Arc::new(EdnsMarks::default());
     marks.mark(
-        quiet.local_addr().unwrap(),
+        &tadoru_core::Destination::Address(quiet.local_addr().unwrap()),
         UpstreamProtocol::Udp,
         std::time::Instant::now(),
     );

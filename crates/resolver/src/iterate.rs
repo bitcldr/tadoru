@@ -4106,7 +4106,7 @@ impl Exchanged {
         purpose: Purpose,
     ) {
         walk.path_mut().record(|| crate::path::Step {
-            server: self.server,
+            server: tadoru_core::Destination::Address(self.server),
             protocol: self.protocol,
             zone: Some(zone.clone().into_owned()),
             name: asking.question.name.clone().into_owned(),
@@ -4550,7 +4550,7 @@ mod tests {
             walk.take_path()
                 .steps()
                 .iter()
-                .map(|step| (step.server, step.outcome))
+                .map(|step| (step.socket(), step.outcome))
                 .collect::<Vec<_>>()
         };
         for read_at in 0..3_u8 {
@@ -5970,7 +5970,7 @@ mod tests {
                     .as_ref()
                     .map(ToString::to_string)
                     .unwrap_or_default();
-                (step.server, zone, step.outcome)
+                (step.socket(), zone, step.outcome)
             })
             .collect()
     }
@@ -6004,7 +6004,7 @@ mod tests {
             assert_eq!(step.purpose, Purpose::Answer);
         }
         assert_eq!(
-            path.answered().map(|step| step.server),
+            path.answered().map(|step| step.socket()),
             Some(example.socket)
         );
     }
@@ -6042,7 +6042,7 @@ mod tests {
             steps_of(&path).last(),
             Some(&(dead.socket, "example.com.".to_string(), Outcome::Timeout))
         );
-        assert_eq!(path.answered().map(|step| step.server), Some(com.socket));
+        assert_eq!(path.answered().map(|step| step.socket()), Some(com.socket));
     }
 
     /// A server that answers SERVFAIL is a step with its code, and the next server answers. A lame
@@ -6152,7 +6152,7 @@ mod tests {
             "{steps:?}"
         );
         assert_eq!(
-            path.answered().map(|step| step.server),
+            path.answered().map(|step| step.socket()),
             Some(example.socket)
         );
     }
@@ -6243,7 +6243,7 @@ mod tests {
         let mut path = Path::new();
         for _ in 0..62 {
             path.record(|| crate::path::Step {
-                server: root.socket,
+                server: tadoru_core::Destination::Address(root.socket),
                 protocol: UpstreamProtocol::Udp,
                 zone: None,
                 name: name("before.example"),
@@ -6266,7 +6266,7 @@ mod tests {
             .unwrap();
         assert_eq!(path.steps().len(), crate::path::MAX_STEPS);
         assert_eq!(path.left_out(), 1);
-        assert_eq!(path.steps()[63].server, com.socket);
+        assert_eq!(path.steps()[63].socket(), com.socket);
     }
 
     /// `example.com`, which holds `www` and denies everything else.
@@ -7653,7 +7653,7 @@ mod tests {
             let first = &path.steps()[0];
             assert_eq!(
                 (
-                    first.server,
+                    first.socket(),
                     first.zone.as_ref().map(ToString::to_string),
                     first.name.to_string(),
                     first.qtype,
@@ -7694,7 +7694,7 @@ mod tests {
                     .iter()
                     .any(|step| step.purpose == Purpose::Chain
                         && step.qtype == RecordType::DNSKEY
-                        && step.server == server.socket),
+                        && step.socket() == server.socket),
                 "{:?}",
                 path.steps()
             );
@@ -10505,7 +10505,10 @@ mod tests {
                 matches!(failed, Err(IterationError::Spent(Bound::Queries))),
                 "{failed:?}"
             );
-            let last = path.steps().last().map(|step| (step.server, step.outcome));
+            let last = path
+                .steps()
+                .last()
+                .map(|step| (step.socket(), step.outcome));
             assert_eq!(last, Some((zone.socket, Outcome::Code(Rcode::REFUSED))));
         }
 
@@ -10703,7 +10706,7 @@ mod tests {
                         .as_ref()
                         .is_some_and(|zone| zone.to_string() == "example.com.")
                 })
-                .map(|step| (step.server, step.outcome, step.queries))
+                .map(|step| (step.socket(), step.outcome, step.queries))
                 .collect()
         }
 
@@ -10929,7 +10932,7 @@ mod tests {
                         .as_ref()
                         .is_some_and(|zone| zone.to_string() == "example.com.")
                 })
-                .map(|step| (step.server, step.outcome, step.queries))
+                .map(|step| (step.socket(), step.outcome, step.queries))
                 .collect();
             assert_eq!(zone, vec![(lead.socket, Outcome::Code(Rcode::SERVFAIL), 1)]);
         }
@@ -11382,7 +11385,7 @@ mod tests {
                         .as_ref()
                         .is_some_and(|zone| zone.to_string() == "example.com.")
                 })
-                .map(|step| (step.server, step.protocol, step.outcome, step.queries))
+                .map(|step| (step.socket(), step.protocol, step.outcome, step.queries))
                 .collect();
             assert_eq!(zone.len(), 3, "{zone:?}");
             assert_eq!(
@@ -12328,7 +12331,7 @@ mod tests {
             let steps: Vec<_> = path
                 .steps()
                 .iter()
-                .map(|step| (step.server, step.name.to_string(), step.purpose))
+                .map(|step| (step.socket(), step.name.to_string(), step.purpose))
                 .collect();
             assert!(
                 steps.contains(&(
@@ -12374,7 +12377,7 @@ mod tests {
             let looked: Vec<_> = path
                 .steps()
                 .iter()
-                .map(|step| (step.server, step.outcome, step.purpose))
+                .map(|step| (step.socket(), step.outcome, step.purpose))
                 .collect();
             assert_eq!(
                 looked.first(),

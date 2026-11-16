@@ -657,7 +657,10 @@ mod tests {
     /// A step to the server at `192.0.2.<last>`, so a test tells steps apart by their address.
     fn step(last: u8, outcome: Outcome, purpose: Purpose) -> Step {
         Step {
-            server: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)), 53),
+            server: tadoru_core::Destination::Address(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)),
+                53,
+            )),
             protocol: UpstreamProtocol::Udp,
             zone: None,
             name: Name::from_text("example.com.").unwrap(),
@@ -695,7 +698,7 @@ mod tests {
     fn kept(path: &Path) -> Vec<(u8, Outcome, Purpose)> {
         path.steps()
             .iter()
-            .map(|step| match step.server.ip() {
+            .map(|step| match step.socket().ip() {
                 IpAddr::V4(address) => (address.octets()[3], step.outcome, step.purpose),
                 IpAddr::V6(_) => unreachable!("the tests use IPv4"),
             })
@@ -737,7 +740,7 @@ mod tests {
                 (10, Outcome::Answer, Purpose::Chain),
             ]
         );
-        assert_eq!(path.answered().map(|step| step.server.ip()), Some(ip(1)));
+        assert_eq!(path.answered().map(|step| step.socket().ip()), Some(ip(1)));
         assert_eq!(path.left_out(), 0);
     }
 
@@ -765,13 +768,15 @@ mod tests {
         let mut path = Path::new();
         join(members(), Some(Entrant(1)), Vec::new(), &mut path);
         assert_eq!(
-            path.answered().map(|step| (step.server.ip(), step.outcome)),
+            path.answered()
+                .map(|step| (step.socket().ip(), step.outcome)),
             Some((ip(1), Outcome::Code(Rcode::REFUSED)))
         );
         let mut path = Path::new();
         join(members(), None, Vec::new(), &mut path);
         assert_eq!(
-            path.answered().map(|step| (step.server.ip(), step.outcome)),
+            path.answered()
+                .map(|step| (step.socket().ip(), step.outcome)),
             Some((ip(1), Outcome::Code(Rcode::REFUSED))),
             "the failed member's reply step is the last reply"
         );
@@ -809,7 +814,8 @@ mod tests {
         assert_eq!(path.steps().len(), MAX_STEPS);
         assert_eq!(path.left_out(), 8);
         assert_eq!(
-            path.answered().map(|step| (step.server.ip(), step.outcome)),
+            path.answered()
+                .map(|step| (step.socket().ip(), step.outcome)),
             Some((ip(2), Outcome::Answer))
         );
         assert_eq!(
@@ -907,7 +913,8 @@ mod tests {
             for (n, upstream) in upstreams.iter().enumerate() {
                 let millis = 10 * (u64::try_from(n).unwrap() + 1);
                 let socket = upstream.addresses()[0].socket();
-                health.record(n, 0, socket, "udp", Duration::from_millis(millis));
+                let peer = tadoru_core::Destination::Address(socket);
+                health.record(n, 0, &peer, "udp", Duration::from_millis(millis));
             }
             health
         }
@@ -1015,7 +1022,7 @@ mod tests {
             let steps: Vec<(SocketAddr, Outcome)> = path
                 .steps()
                 .iter()
-                .map(|step| (step.server, step.outcome))
+                .map(|step| (step.socket(), step.outcome))
                 .collect();
             assert_eq!(
                 steps,
@@ -1024,7 +1031,10 @@ mod tests {
                     (fast.address, Outcome::Answer)
                 ]
             );
-            assert_eq!(path.answered().map(|step| step.server), Some(fast.address));
+            assert_eq!(
+                path.answered().map(|step| step.socket()),
+                Some(fast.address)
+            );
         }
 
         /// After `settle`, no query of the loser leaves: no stream after a truncated datagram, and
@@ -1354,7 +1364,7 @@ mod tests {
             assert!(selected.is_some());
             race.join(selected, Vec::new(), &mut path);
             assert_eq!(
-                path.answered().map(|step| (step.server, step.outcome)),
+                path.answered().map(|step| (step.socket(), step.outcome)),
                 Some((refuses.address, Outcome::Code(Rcode::REFUSED)))
             );
         }
@@ -1642,7 +1652,7 @@ mod tests {
                     let mut sent = (0, 0);
                     for member in &race.ended {
                         for step in member.path.steps() {
-                            if step.server != server.address {
+                            if step.socket() != server.address {
                                 continue;
                             }
                             let queries = usize::try_from(step.queries).unwrap();
@@ -1953,7 +1963,7 @@ mod tests {
             for _ in 0..3 {
                 health.heard(
                     1,
-                    resting.address,
+                    &tadoru_core::Destination::Address(resting.address),
                     "udp",
                     crate::health::Heard::Silence(None),
                     now,
@@ -1962,7 +1972,7 @@ mod tests {
             let probe = health.claim(1, now, Duration::from_secs(2));
             health.heard(
                 1,
-                resting.address,
+                &tadoru_core::Destination::Address(resting.address),
                 "udp",
                 crate::health::Heard::Silence(probe),
                 now,
