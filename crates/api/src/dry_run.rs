@@ -20,6 +20,8 @@
 //! changes that wait. It takes a place of the checks first ([`admit`]), so the checks hold half of
 //! the places at most, and the saves keep the rest.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -27,6 +29,7 @@ use axum::response::IntoResponse as _;
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
 
+use crate::guard::Charge;
 use crate::problem::Problem;
 use crate::routes::{
     keyed_id, now_seconds, replace_payload, settings_payload, too_many_changes, waits_for_restart,
@@ -164,6 +167,7 @@ pub(crate) async fn check_file(
     caller: &auth::Caller,
     file: SettingsFile,
     body: &[u8],
+    keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     let payload = match payload_of(headers, file, body) {
         Ok(payload) => payload,
@@ -199,8 +203,11 @@ pub(crate) async fn check_file(
     };
     let config = std::sync::Arc::clone(&state.config);
     let now = now_seconds();
+    // The command copies the body, so the check keeps its charge until it ends, also past a `503
+    // still-checking` (review IR-K-001).
     let checking = tokio::task::spawn_blocking(move || {
         let _place = place;
+        let _keep = keep;
         // Without a key, as the save: a repeat of a refused change is checked again (ADR-200).
         match keyed {
             true => config.check(&command, false, now),
@@ -320,13 +327,15 @@ pub(crate) async fn check_server(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    check_file(&state, &headers, &caller, SettingsFile::Server, &body).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    check_file(&state, &headers, &caller, SettingsFile::Server, &body, keep).await
 }
 
 /// Check a change of `node.toml` as its save would check it, and change nothing.
@@ -366,13 +375,15 @@ pub(crate) async fn check_node(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    check_file(&state, &headers, &caller, SettingsFile::Node, &body).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    check_file(&state, &headers, &caller, SettingsFile::Node, &body, keep).await
 }
 
 /// Check a change of `blocking.toml` as its save would check it, and change nothing.
@@ -412,13 +423,23 @@ pub(crate) async fn check_blocking(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    check_file(&state, &headers, &caller, SettingsFile::Blocking, &body).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    check_file(
+        &state,
+        &headers,
+        &caller,
+        SettingsFile::Blocking,
+        &body,
+        keep,
+    )
+    .await
 }
 
 /// Check a change of `clients.toml` as its save would check it, and change nothing.
@@ -458,13 +479,23 @@ pub(crate) async fn check_clients(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    check_file(&state, &headers, &caller, SettingsFile::Clients, &body).await
+    let keep = charge.map(|axum::Extension(charge)| charge);
+    check_file(
+        &state,
+        &headers,
+        &caller,
+        SettingsFile::Clients,
+        &body,
+        keep,
+    )
+    .await
 }
 
 #[cfg(test)]

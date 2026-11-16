@@ -424,6 +424,7 @@ async fn first_check(
                 problem: refusal,
                 base: view.snapshot.revision,
                 deadline,
+                keep: None,
             },
         )
         .await;

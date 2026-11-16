@@ -23,6 +23,7 @@ use config::command::record_submit::{
 };
 use serde::Serialize;
 
+use crate::guard::Charge;
 use crate::routes::now_seconds;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
@@ -52,6 +53,52 @@ thread_local! {
     /// Whether every place among the repeat lookups is taken for the requests of this thread, so
     /// a test sees what a request does when no lookup runs before the lock (review ZI24-001).
     pub(crate) static LOOKUPS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A stall of the next blocking task of this thread at one stage, so a test holds a read or a
+    /// lookup inside its task past the deadline of its handler (review WC-C-002).
+    pub(crate) static STALL: std::cell::Cell<Option<(Stage, Stall)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The blocking tasks of the route that a test can stall.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// The read of the request.
+    Read,
+    /// The repeat lookup before the writers.
+    Lookup,
+    /// The read of the file of a merge against the apex.
+    Parse,
+}
+
+/// A stall of a blocking task: it says that it started, then waits until the test lets it go or
+/// drops its sender.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Stall {
+    pub(crate) started: std::sync::mpsc::Sender<()>,
+    pub(crate) release: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl Stall {
+    /// The stall of `stage` that the test set on this thread, taken, or `None`.
+    pub(crate) fn of(stage: Stage) -> Option<Self> {
+        let set = STALL.with(std::cell::Cell::take);
+        match set {
+            Some((at, stall)) if at == stage => Some(stall),
+            other => {
+                STALL.with(|cell| cell.set(other));
+                None
+            }
+        }
+    }
+
+    /// Say that the task started, and wait for the test.
+    pub(crate) fn wait(self) {
+        let _ = self.started.send(());
+        let _ = self.release.recv();
+    }
 }
 
 /// What a change of records answers where it lands, or where every line is in effect already: the
@@ -223,10 +270,12 @@ fn still_wanted(wanted: &AtomicBool, deadline: tokio::time::Instant) -> bool {
 }
 
 /// The repeat lookup of `submission` alone, on a blocking thread under the bound of the lookups,
-/// by `deadline`: the answer of a settled row of the key, or `None` to go on.
+/// by `deadline`: the answer of a settled row of the key, or `None` to go on. The thread keeps
+/// `keep`, the charge of the body that the submission is made of, until it ends.
 async fn settled(
     state: &ApiState,
     submission: &Arc<RecordSubmission>,
+    keep: Option<Arc<Charge>>,
     deadline: tokio::time::Instant,
 ) -> Option<RecordChangeAnswer> {
     #[cfg(test)]
@@ -240,8 +289,15 @@ async fn settled(
     let place = LOOKUPS.try_acquire().ok()?;
     let config = Arc::clone(&state.config);
     let sent = Arc::clone(submission);
+    #[cfg(test)]
+    let stall = Stall::of(Stage::Lookup);
     let looking = tokio::task::spawn_blocking(move || {
         let _place = place;
+        let _keep = keep;
+        #[cfg(test)]
+        if let Some(stall) = stall {
+            stall.wait();
+        }
         config.record_repeat(&sent, now_seconds())
     });
     match tokio::time::timeout_at(deadline, looking).await {
@@ -385,8 +441,12 @@ pub async fn change(
     local: auth::FromSocket,
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> Response {
+    // Each task that holds the body, or the submission made of it, keeps its charge until it ends,
+    // also past the answer (review IR-K-001).
+    let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -398,11 +458,19 @@ pub async fn change(
     let deadline = tokio::time::Instant::now() + WRITE_TIMEOUT;
     #[cfg(test)]
     let panics = READ_PANICS.with(std::cell::Cell::take);
+    #[cfg(test)]
+    let stall = Stall::of(Stage::Read);
     let read = {
         let (id, headers, caller) = (id.clone(), headers.clone(), caller.clone());
+        let keep = charge.clone();
         move || {
+            let _keep = keep;
             #[cfg(test)]
             assert!(!panics, "a reading that panics");
+            #[cfg(test)]
+            if let Some(stall) = stall {
+                stall.wait();
+            }
             request::read(id, &headers, &body, &caller)
         }
     };
@@ -411,19 +479,21 @@ pub async fn change(
         Err(answer) => return answer,
     };
     // A settled repeat answers before it takes a place among the writers (ADR-095 Decision 5).
-    if let Some(answer) = settled(&state, &submission, deadline).await {
+    if let Some(answer) = settled(&state, &submission, charge.clone(), deadline).await {
         return answer::response_of(answer, &id);
     }
-    submitted(&state, &id, submission, deadline).await
+    submitted(&state, &id, submission, charge, deadline).await
 }
 
 /// The steps of a change of records after its reading and its settled lookup, which the merge of a
 /// file shares: the place among the writers, and `submit_record_change` on a blocking thread by
-/// `deadline`.
+/// `deadline`. The thread keeps `keep`, the charge of the body, until it ends, also past a `503
+/// still-writing`.
 async fn submitted(
     state: &ApiState,
     id: &zone::ZoneId,
     submission: Arc<RecordSubmission>,
+    keep: Option<Arc<Charge>>,
     deadline: tokio::time::Instant,
 ) -> Response {
     // Where the reading and the lookup took the whole deadline, the change takes no place and
@@ -434,7 +504,7 @@ async fn submitted(
     }
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
         // Every place is taken: the second lookup, and then 503.
-        return match settled(state, &submission, deadline).await {
+        return match settled(state, &submission, keep, deadline).await {
             Some(answer) => answer::response_of(answer, id),
             None => crate::routes::too_many_changes().into_response(),
         };
@@ -447,6 +517,7 @@ async fn submitted(
     let sent = Arc::clone(&submission);
     let working = tokio::task::spawn_blocking(move || {
         let _place = place;
+        let _keep = keep;
         let still = || still_wanted(&wanted, deadline);
         config.submit_record_change(&sent, &now_seconds, &still, &now_seconds)
     });

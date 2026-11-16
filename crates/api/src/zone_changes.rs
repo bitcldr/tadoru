@@ -21,12 +21,14 @@
 //! it (ADR-087, extending ADR-025).
 
 use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 
+use crate::guard::Charge;
 use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
 use crate::{ApiState, auth};
@@ -164,8 +166,12 @@ pub async fn create(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
+    // The identity and the payload are made of the body, so each task that holds them keeps its
+    // charge until it ends, also past the answer (review IR-K-001).
+    let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -186,10 +192,16 @@ pub async fn create(
         let base = view.snapshot.revision;
         let step = match new_zone(&asked, &view.snapshot, std::time::SystemTime::now()) {
             Err(problem) => {
-                crate::routes::refuse_keyed(
-                    &state, &headers, &identity, &caller, problem, base, deadline,
-                )
-                .await
+                let refusal = crate::routes::Refused {
+                    identity: &identity,
+                    summary: None,
+                    caller: &caller,
+                    problem,
+                    base,
+                    deadline,
+                    keep: charge.clone(),
+                };
+                crate::routes::refuse_keyed_as(&state, &headers, refusal).await
             }
             Ok(payload) => {
                 let change = crate::routes::Change {
@@ -205,7 +217,7 @@ pub async fn create(
                     },
                     base: Some(base),
                     deadline: Some(deadline),
-                    keep: None,
+                    keep: charge.clone(),
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
@@ -762,8 +774,12 @@ pub async fn patch(
     local: auth::FromSocket,
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
+    // The payload is made of the body, so each task that holds it keeps its charge until it ends,
+    // also past the answer (review IR-K-001).
+    let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -809,10 +825,16 @@ pub async fn patch(
         };
         let step = match refusal {
             Some(problem) => {
-                crate::routes::refuse_keyed(
-                    &state, &headers, &payload, &caller, problem, base, deadline,
-                )
-                .await
+                let refusal = crate::routes::Refused {
+                    identity: &payload,
+                    summary: None,
+                    caller: &caller,
+                    problem,
+                    base,
+                    deadline,
+                    keep: charge.clone(),
+                };
+                crate::routes::refuse_keyed_as(&state, &headers, refusal).await
             }
             None => {
                 let change = crate::routes::Change {
@@ -823,7 +845,7 @@ pub async fn patch(
                     refine: |_| None,
                     base: Some(base),
                     deadline: Some(deadline),
-                    keep: None,
+                    keep: charge.clone(),
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
