@@ -2620,7 +2620,10 @@ fn not_a_network(entry: &str) -> String {
 /// One entry of `forwarders`, read by [`tadoru_core::Forwarder::parse`]. An encrypted refusal
 /// follows the entry it refuses, and a plain one starts with its own words. An encrypted entry is
 /// shown by the scheme and the host of its part before the list of addresses, because it can hold
-/// a user, a password, a path token and a query (decision 478, review LS1-A-003).
+/// a user, a password, a path token and a query (decision 478, review LS1-A-003). The scheme is
+/// shown only where it is one that the reader knows: any other text shows "the entry", because
+/// the user and the password of `user:password@host`, or a prefix such as `secret123://`, stand
+/// where a scheme would (decision 584, as the DNS client shows its target).
 fn forwarder(
     file: &Path,
     setting: &str,
@@ -2628,12 +2631,28 @@ fn forwarder(
 ) -> Result<tadoru_core::Forwarder, ConfigError> {
     tadoru_core::Forwarder::parse(text).map_err(|error| {
         let problem = if error.follows_entry() {
-            format!("{} {error}", crate::url::shown_entry(text))
+            // A `tcp://` entry has no scheme of its own to show before "names no IP address": its
+            // shown host would read as the address that it names (review FT-A-005).
+            let subject = match error {
+                tadoru_core::ForwarderError::TcpNotAnAddress(_) => String::from("a tcp:// entry"),
+                _ => shown_forwarder(text),
+            };
+            format!("{subject} {error}")
         } else {
             error.to_string()
         };
         ConfigError::invalid(file, setting, problem)
     })
+}
+
+/// The scheme and the host of an entry of `forwarders` whose scheme is `tcp`, `tls`, `https`,
+/// `quic` or `h3`, and "the entry" for any other text. The text is not trimmed, as
+/// [`tadoru_core::Forwarder::parse`] does not trim it: a scheme with a space before it is no scheme.
+fn shown_forwarder(text: &str) -> String {
+    match text.split_once("://") {
+        Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => crate::url::shown_entry(text),
+        _ => String::from("the entry"),
+    }
 }
 
 /// The domain value back in the shape of the file, every field written.
@@ -4642,7 +4661,7 @@ mod tests {
         let encrypted = message("udp://x (192.0.2.1)");
         assert!(
             encrypted.ends_with(
-                "udp://x has a scheme other than tcp, tls, https and quic. tcp:// asks over plain \
+                "the entry has a scheme other than tcp, tls, https and quic. tcp:// asks over plain \
                  TCP, which is not encrypted, and tls://, https:// and quic:// are the encrypted \
                  forms"
             ),
@@ -4718,17 +4737,28 @@ mod tests {
                 "tls://dns.example:0",
             ),
             // A scheme that holds a credential or a control character (review LS1F-002).
-            (
-                "user:hunter2-j@://dns.example (192.0.2.1)",
-                "a URL that does not read",
-            ),
-            (
-                "hunter2-k\t://dns.example (192.0.2.1)",
-                "a URL that does not read",
-            ),
+            ("user:hunter2-j@://dns.example (192.0.2.1)", "the entry"),
+            ("hunter2-k\t://dns.example (192.0.2.1)", "the entry"),
             (
                 "hunter2-l\nINFO forged://dns.example (192.0.2.1)",
-                "a URL that does not read",
+                "the entry",
+            ),
+            // A scheme that reads but is not known: its text is a secret (decision 584).
+            ("hunter2-o://dns.example (192.0.2.1)", "the entry"),
+            ("udp://dns.example (192.0.2.1)", "the entry"),
+            // The known schemes still show. The text is not trimmed, as the reader does not trim.
+            ("tcp://192.0.2.1:x", "a tcp:// entry"),
+            (
+                "quic://user:hunter2-p@dns.example:53 (192.0.2.1)",
+                "quic://dns.example:53",
+            ),
+            (" tls://dns.example (192.0.2.1)", "the entry"),
+            ("tcp://user:hunter2-s@192.0.2.1", "a tcp:// entry"),
+            // A plain text that is no address, or that mimics a scheme (review FT-A-003).
+            ("admin:hunter2-q@dns.example", "the entry"),
+            (
+                "https:/admin:hunter2-r@dns.example/tok3n (192.0.2.1)",
+                "the entry",
             ),
         ];
         let forward_of =
@@ -4739,6 +4769,10 @@ mod tests {
                 assert!(refused.contains(&format!("{shown} ")), "{entry}: {refused}");
                 assert!(!refused.contains("hunter2"), "{entry}: {refused}");
                 assert!(!refused.contains("%68"), "{entry}: {refused}");
+                assert!(
+                    !refused.contains("tcp://192.0.2.1 names"),
+                    "{entry}: {refused}"
+                );
             }
         }
     }
@@ -4803,7 +4837,7 @@ mod tests {
         refused(
             "[\"ldap://resolver (192.0.2.1)\"]",
             "forward[0].to[0]",
-            "ldap",
+            "the entry has a scheme other than",
         );
         // A name rustls refuses, and the IPv4 wildcard written as an IPv6 address.
         refused(
@@ -4869,7 +4903,7 @@ mod tests {
         );
     }
 
-    /// A refused `tcp://` entry is named by its index, follows the entry as `tcp://` and its host,
+    /// A refused `tcp://` entry is named by its index, follows the entry as "a tcp:// entry",
     /// and shows no user or password that the text held.
     #[test]
     fn a_refused_tcp_entry_names_its_place_and_no_secret() {
@@ -4878,7 +4912,7 @@ mod tests {
         assert_eq!(error.setting.as_deref(), Some("forwarders[1]"));
         let said = error.to_string();
         assert!(
-            said.contains("tcp://192.0.2.1 names no IP address. A tcp entry is tcp://"),
+            said.contains("a tcp:// entry names no IP address. A tcp entry is tcp://"),
             "{said}"
         );
         assert!(!said.contains("hunter2"), "{said}");

@@ -270,7 +270,7 @@ fn each_other_form_keeps_its_result() {
     }
     assert_eq!(
         Forwarder::parse(""),
-        Err(ForwarderError::PlainNotAnAddress(String::new()))
+        Err(ForwarderError::PlainNotAnAddress("".into()))
     );
     assert_eq!(
         Forwarder::parse("tls://dns.example (192.0.2.1"),

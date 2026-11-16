@@ -330,12 +330,13 @@ pub enum ForwarderError {
          this file configures"
     )]
     TcpNotAnAddress(Withheld),
-    /// A plain entry that is not an IP address, with a port or without.
+    /// A plain entry that is not an IP address, with a port or without. The text names no part of
+    /// the entry, which can hold a user and a password.
     #[error(
-        "{0:?} is not an address. Write an IP address, with a port after it or left out to use \
-         53. A name is not accepted, because resolving one needs the resolver this file configures"
+        "is not an address. Write an IP address, with a port after it or left out to use 53. A \
+         name is not accepted, because resolving one needs the resolver this file configures"
     )]
-    PlainNotAnAddress(String),
+    PlainNotAnAddress(Withheld),
     /// A plain entry that is the wildcard address.
     #[error(
         "{0} is every address rather than one. As a destination it means this machine, so a \
@@ -441,8 +442,9 @@ impl ForwarderError {
     #[must_use]
     pub fn follows_entry(&self) -> bool {
         match self {
-            Self::PlainNotAnAddress(_) | Self::PlainWildcard(_) | Self::PlainPortZero(..) => false,
-            Self::NoAddress
+            Self::PlainWildcard(_) | Self::PlainPortZero(..) => false,
+            Self::PlainNotAnAddress(_)
+            | Self::NoAddress
             | Self::TooManyAddresses(_)
             | Self::SameAddressTwice(_)
             | Self::PortZero
@@ -492,7 +494,7 @@ fn plain(text: &str) -> Result<SocketAddr, ForwarderError> {
         Ok(ip) => SocketAddr::new(ip, PLAIN_PORT),
         Err(_) => text
             .parse::<SocketAddr>()
-            .map_err(|_| ForwarderError::PlainNotAnAddress(text.to_owned()))?,
+            .map_err(|_| ForwarderError::PlainNotAnAddress(text.into()))?,
     };
     destination(address, PLAIN_PORT)
 }
@@ -1088,11 +1090,11 @@ mod tests {
         let refused = |text: &str| Forwarder::parse(text).unwrap_err();
         assert_eq!(
             refused("dns.example").to_string(),
-            "\"dns.example\" is not an address. Write an IP address, with a port after it or \
+            "is not an address. Write an IP address, with a port after it or \
              left out to use 53. A name is not accepted, because resolving one needs the \
              resolver this file configures"
         );
-        assert!(!refused("dns.example").follows_entry());
+        assert!(refused("dns.example").follows_entry());
         assert!(matches!(
             refused("::ffff:0.0.0.0"),
             ForwarderError::PlainWildcard(_)
@@ -1290,7 +1292,7 @@ mod tests {
         let host = || PeerName::parse("x.example").unwrap();
         let built = |error: Result<EncryptedForwarder, ForwarderError>| error.unwrap_err();
         let cases = [
-            (Forwarder::parse("dns.example").unwrap_err(), false),
+            (Forwarder::parse("dns.example").unwrap_err(), true),
             (Forwarder::parse("0.0.0.0").unwrap_err(), false),
             (Forwarder::parse("9.9.9.9:0").unwrap_err(), false),
             (Forwarder::parse("udp://x (192.0.2.1)").unwrap_err(), true),
@@ -1481,6 +1483,25 @@ mod tests {
             Forwarder::parse("TCP://192.0.2.1"),
             Err(ForwarderError::BadScheme("TCP".into()))
         );
+    }
+
+    /// A refused plain entry shows no part of its text, which can hold a user and a password.
+    /// Break: carry the text in `PlainNotAnAddress`.
+    #[test]
+    fn a_refused_plain_entry_shows_no_part_of_its_text() {
+        for text in [
+            "admin:hunter2@dns.example",
+            "https:/admin:hunter2@dns.example/tok3n (192.0.2.1)",
+        ] {
+            let error = Forwarder::parse(text).unwrap_err();
+            assert!(
+                matches!(error, ForwarderError::PlainNotAnAddress(_)),
+                "{text}"
+            );
+            assert!(!error.to_string().contains("hunter2"), "{error}");
+            assert!(!format!("{error:?}").contains("hunter2"), "{error:?}");
+            assert!(error.follows_entry());
+        }
     }
 
     /// A refused `tcp://` entry shows no part of its text, which can hold a user and a password.
