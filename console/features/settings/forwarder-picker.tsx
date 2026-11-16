@@ -18,12 +18,16 @@ import {
 import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useIsMobile } from "@/hooks/use-mobile"
 import {
   chosenTransport,
   holdsEntries,
   type ListMode,
   outcomeOfUse,
   type PickChange,
+  type PickerBack,
+  pickerFocus,
+  pickerFooter,
   type PickerTarget,
   profileFacts,
   setsForward,
@@ -103,16 +107,34 @@ export function ForwarderDrawer({ open, target, list, resolution, onClose, onUse
   )
 }
 
-type ForwarderPickerProps = Pick<ForwarderDrawerProps, "open" | "target" | "list" | "resolution" | "onUse">
+type ForwarderPickerProps = Pick<ForwarderDrawerProps, "open" | "target" | "list" | "resolution" | "onUse"> & {
+  // The picker shows second in its drawer, in place of the entry form of a forward (ADR-070.3).
+  back?: PickerBack
+}
 
 // The picker: "Find a service", the radio group "Services", the part of the
 // picked service, and the footer. It has no form element, so Enter in the
 // search sends nothing and picks nothing. The search stays above the part
 // that scrolls, as the title and the footer do. Each open starts with no
-// search and no pick.
-export function ForwarderPicker({ open, target, list, resolution, onUse }: ForwarderPickerProps) {
+// search and no pick. As a second view, the drawer keeps the title of the
+// form, so the picker gives its own line at its top (ADR-070.1). Its footer
+// says "Back", and "Back" and each close by the user go back to the first
+// view (pickerFooter). It takes the focus as it shows (pickerFocus).
+export function ForwarderPicker({ open, target, list, resolution, onUse, back }: ForwarderPickerProps) {
   const { t } = useTranslation()
   const id = useId()
+  const mobile = useIsMobile()
+  const find = useRef<HTMLInputElement>(null)
+  const top = useRef<HTMLDivElement>(null)
+  // True until the picker has shown once: the focus moves only as it shows.
+  const showing = useRef(back !== undefined)
+  useEffect(() => {
+    const place = pickerFocus(showing.current, mobile, find.current !== null)
+    showing.current = false
+    if (place === "search") find.current?.focus()
+    else if (place === "drawer") top.current?.closest<HTMLElement>('[data-slot="drawer-popup"]')?.focus()
+  }, [mobile])
+  const footer = pickerFooter(back)
   const [search, setSearch] = useState("")
   const [picked, setPicked] = useState<string | null>(null)
   const [transport, setTransport] = useState<string | null>(null)
@@ -224,22 +246,29 @@ export function ForwarderPicker({ open, target, list, resolution, onUse }: Forwa
 
   return (
     <>
-      {failed || empty ? null : (
-        <Field className="shrink-0 border-b p-4">
-          <FieldLabel htmlFor={`${id}-find`}>{t("settings.catalog.find")}</FieldLabel>
-          <Input
-            id={`${id}-find`}
-            type="search"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={t("settings.catalog.findPlaceholder")}
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value)
-              setPicked(shownProfiles(catalog ?? [], event.target.value, picked).picked)
-            }}
-          />
-        </Field>
+      {back === undefined && (failed || empty) ? null : (
+        <div ref={top} className="flex shrink-0 flex-col gap-4 border-b p-4">
+          {/* The drawer keeps the title of the entry form, so the picker says what it does. */}
+          {back ? <p className="text-muted-foreground text-sm">{t("settings.catalog.aboutForward")}</p> : null}
+          {failed || empty ? null : (
+            <Field>
+              <FieldLabel htmlFor={`${id}-find`}>{t("settings.catalog.find")}</FieldLabel>
+              <Input
+                ref={find}
+                id={`${id}-find`}
+                type="search"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("settings.catalog.findPlaceholder")}
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                  setPicked(shownProfiles(catalog ?? [], event.target.value, picked).picked)
+                }}
+              />
+            </Field>
+          )}
+        </div>
       )}
       <FormDrawerBody>
         {body}
@@ -256,8 +285,8 @@ export function ForwarderPicker({ open, target, list, resolution, onUse }: Forwa
           />
         ) : null}
       </FormDrawerBody>
-      <FormDrawerFooter edited={false}>
-        <FormDrawerCancel />
+      <FormDrawerFooter edited={footer.edited} onBack={footer.onBack}>
+        <FormDrawerCancel word={footer.word} />
         {failed || empty ? null : (
           <Button
             type="button"

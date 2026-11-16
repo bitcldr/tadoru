@@ -717,6 +717,22 @@ name under it.
 To change an entry, click "Edit" on its row. To take it out, click "Remove". A forward with
 "DNSSEC" set to `insecure` also takes a note, which says why.
 
+"Pick a public forwarder" under "Servers" of a forward fills "Servers" from the list of public DNS
+services, as "Add a public forwarder" fills "Forwarders". The list shows in the same panel, in
+place of the fields of the forward, and the panel keeps its title. A line at the top of the list
+says that the entries go into "Servers", and that the forward goes into the list with "Done". Pick
+a service and a transport.
+If "Servers" holds entries, pick under "What to do with the servers there now". As in
+"Forwarders", an add of a plain service whose addresses "Servers" holds already adds them again,
+because the field shows them with their port. Click "Use this forwarder": the entries go into
+"Servers", and the fields of the forward show again. The forward goes into the list after "Done"
+alone. A forward by name works in both resolution modes, so the list does not change "Resolution
+mode".
+
+"Back" shows the fields of the forward again, as you left them. While the list shows, Escape, a
+click outside the panel, the close button and a swipe do the same, and the panel stays open. The
+back gesture of a phone closes the panel at once.
+
 "Cancel" closes the panel of an entry. Escape, a click outside the panel, the close button at the
 top and a swipe close it too. If you changed the entry, the panel does not close at once. "Cancel"
 turns red and says "Discard changes", and a line beside it says "Click again to close without your

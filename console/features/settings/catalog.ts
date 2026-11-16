@@ -6,8 +6,9 @@
 import type { ForwarderProfile } from "../../lib/api/forwarders.ts"
 import { hasRoute } from "../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
+import type { IdleWord } from "../../lib/form-close.ts"
 import type { Field } from "../../lib/drafts/fields.ts"
-import type { TableKey } from "../../lib/drafts/tables.ts"
+import type { EntryInputs, TableKey } from "../../lib/drafts/tables.ts"
 import { type Input, inputOf, shownInput } from "../../lib/drafts/values.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { fold } from "../../lib/places/match.ts"
@@ -234,10 +235,13 @@ export function outcomeOfUse(
 
 // The view of the entry form of a forward: the form, or the picker in its place (ADR-050). "Back"
 // and "Use this forwarder" go back to the form. A close by the user in the picker acts as "Back".
-// A close in the form gives "drawer": the drawer applies ADR-049, point 4.
+// A close in the form gives "drawer": the drawer applies ADR-049, point 4. The entry form sends
+// no close: the drawer runs "Back" for each close in the picker, and handles the rest itself.
 export type PickerView = "form" | "picker"
 export type PickerEvent = "pick" | "back" | "use" | "close"
 
+export function pickerView(view: PickerView, event: Exclude<PickerEvent, "close">): PickerView
+export function pickerView(view: PickerView, event: PickerEvent): PickerView | "drawer"
 export function pickerView(view: PickerView, event: PickerEvent): PickerView | "drawer" {
   switch (event) {
     case "pick":
@@ -248,4 +252,33 @@ export function pickerView(view: PickerView, event: PickerEvent): PickerView | "
     case "close":
       return view === "picker" ? "form" : "drawer"
   }
+}
+
+// The picker shows second in its drawer, in place of the entry form of a forward (ADR-070.3).
+// `onBack` goes back to the form, and `edited` says whether the entry form holds a change.
+export type PickerBack = { onBack: () => void; edited: boolean }
+
+// Where the focus goes as the picker shows. A first view gets it from the open of the drawer
+// (null). A second view takes it, because the button that showed it is gone: the search on a wide
+// screen, and the drawer on a phone or where no search shows, as an open of the drawer does.
+export function pickerFocus(second: boolean, mobile: boolean, searchShown: boolean): "search" | "drawer" | null {
+  if (!second) return null
+  return !mobile && searchShown ? "search" : "drawer"
+}
+
+// The footer of the picker. As a first view, Cancel closes it at once. As a second view, the
+// button says "Back", and it and each close by the user run `onBack` and hold the drawer. The
+// drawer learns from `edited` whether the entry form holds a change.
+export function pickerFooter(back: PickerBack | undefined): {
+  word: IdleWord
+  edited: boolean
+  onBack: (() => void) | undefined
+} {
+  return { word: back ? "back" : "cancel", edited: back?.edited ?? false, onBack: back?.onBack }
+}
+
+// The inputs of the entry form after "Use this forwarder": each input that the pick changes, and
+// the others as they were.
+export function afterUse(inputs: Readonly<EntryInputs>, changes: readonly PickChange[]): EntryInputs {
+  return { ...inputs, ...Object.fromEntries(changes.map((change) => [change.key, change.input])) }
 }

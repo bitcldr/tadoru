@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react"
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
@@ -8,6 +8,9 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input as TextInput } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { useApi } from "@/contexts/api"
+import { afterUse, offersPicker, type PickerEvent, type PickerView, pickerView } from "@/features/settings/catalog"
+import { ForwarderPicker } from "@/features/settings/forwarder-picker"
 import { nextShown, type Shown, takesDone } from "@/lib/form-close"
 import type { Phrase } from "@/lib/phrase"
 import type { Field as SettingField } from "@/lib/drafts/fields"
@@ -192,19 +195,40 @@ function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) 
       description={t(`settings.table.about.${table}`)}
       onClose={onClose}
     >
-      <EntryForm table={table} entry={entry} onDone={onDone} />
+      <EntryForm open={open} table={table} entry={entry} onDone={onDone} />
     </FormDrawer>
   )
 }
 
-function EntryForm({ table, entry, onDone }: Pick<EntryDialogProps, "table" | "entry" | "onDone">) {
+// The form of an entry. A forward also offers "Pick a public forwarder" under
+// "Servers" (offersPicker). The picker then takes the place of the <form>
+// element, as the second view of the drawer (ADR-070.3), so the inputs stay
+// and Enter in its search sends nothing. "Back", "Use this forwarder" and each
+// close by the user show the form again, with the focus on the button.
+function EntryForm({ open, table, entry, onDone }: Pick<EntryDialogProps, "open" | "table" | "entry" | "onDone">) {
   const id = useId()
   const { t } = useTranslation()
+  const api = useApi()
   // What the form opened with, so a close asks only after a change.
   const [opened] = useState<EntryInputs>(() => entryInputs(table, entry))
   const [inputs, setInputs] = useState<EntryInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const set = (key: string, input: string | boolean) => setInputs((old) => ({ ...old, [key]: input }))
+  const edited = entryEdited(table, opened, inputs)
+  // The entry form only opens for a writer of a list that is not read-only.
+  const picker = api.kind === "ready" && offersPicker("forward", { table, key: "to" }, true, api.spec)
+  const [view, setView] = useState<PickerView>("form")
+  // Each return to the form from the picker, after which the button takes the focus.
+  const [returns, setReturns] = useState(0)
+  const pickButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (returns > 0) pickButton.current?.focus()
+  }, [returns])
+  function go(event: Exclude<PickerEvent, "close">) {
+    const next = pickerView(view, event)
+    setView(next)
+    if (next === "form") setReturns((count) => count + 1)
+  }
   // A note of a forward does not go with an entry that is validated. A word
   // of a newer server keeps the note.
   const noNote = hidesNote(table, inputs)
@@ -218,8 +242,20 @@ function EntryForm({ table, entry, onDone }: Pick<EntryDialogProps, "table" | "e
     else setErrors(built.errors)
   }
 
-  return (
-    <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+  return view === "picker" ? (
+    <ForwarderPicker
+      key="picker"
+      open={open}
+      target="forward"
+      list={String(inputs.to ?? "")}
+      back={{ onBack: () => go("back"), edited }}
+      onUse={(changes) => {
+        setInputs((old) => afterUse(old, changes))
+        go("use")
+      }}
+    />
+  ) : (
+    <form key="form" onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
         {shown.map((member) => (
           <MemberField
@@ -230,10 +266,27 @@ function EntryForm({ table, entry, onDone }: Pick<EntryDialogProps, "table" | "e
             input={inputs[member.key] ?? ""}
             error={errors[member.key]}
             onInput={set}
+            action={
+              picker && member.key === "to" ? (
+                // In a div, because a field gives each child the whole width.
+                <div>
+                  <Button
+                    ref={pickButton}
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0"
+                    onClick={() => go("pick")}
+                  >
+                    {t("settings.catalog.openForward")}
+                  </Button>
+                </div>
+              ) : undefined
+            }
           />
         ))}
       </FormDrawerBody>
-      <FormDrawerFooter edited={entryEdited(table, opened, inputs)}>
+      <FormDrawerFooter edited={edited}>
         <FormDrawerCancel />
         <Button type="submit">{t("settings.table.done")}</Button>
       </FormDrawerFooter>
@@ -248,9 +301,11 @@ type MemberFieldProps = {
   input: string | boolean
   error: Phrase | undefined
   onInput: (key: string, input: string | boolean) => void
+  // A button under the control, such as "Pick a public forwarder" under "Servers".
+  action?: ReactNode
 }
 
-function MemberField({ id, table, member, input, error, onInput }: MemberFieldProps) {
+function MemberField({ id, table, member, input, error, onInput, action }: MemberFieldProps) {
   const { t } = useTranslation()
   const names = `settingsTableMembers.${table}.${member.key}`
   const help = `${id}-help`
@@ -314,6 +369,7 @@ function MemberField({ id, table, member, input, error, onInput }: MemberFieldPr
     <Field data-invalid={error ? true : undefined}>
       <FieldLabel htmlFor={id}>{t(`${names}.label`)}</FieldLabel>
       {control}
+      {action}
       <FieldDescription id={help}>{t(`${names}.help`)}</FieldDescription>
       {error ? <FieldError>{t(error.key, error.values)}</FieldError> : null}
     </Field>
