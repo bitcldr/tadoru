@@ -91,6 +91,11 @@ fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool,
     (done.status.success(), text)
 }
 
+fn tag_run(dir: &Path, sha: &str, deleted: bool) -> (bool, String) {
+    let json = format!(r#"{{"ref":"refs/tags/v1.0.0","deleted":{deleted}}}"#);
+    plan(dir, "push", "refs/tags/v1.0.0", sha, &json)
+}
+
 fn dispatch(dir: &Path, sha: &str) -> (bool, String) {
     plan(dir, "workflow_dispatch", "refs/heads/main", sha, "{}")
 }
@@ -109,6 +114,104 @@ fn ci_run(dir: &Path, head_sha: &str) -> (bool, String) {
         &"f".repeat(40),
         &json,
     )
+}
+
+#[test]
+fn a_lightweight_or_annotated_tag_on_main_releases() {
+    for annotated in [false, true] {
+        let repos = repos();
+        let sha = git(&repos.work, &["rev-parse", "HEAD"]);
+        let tag: &[&str] = if annotated {
+            &["tag", "-a", "-m", "v", "v1.0.0"]
+        } else {
+            &["tag", "v1.0.0"]
+        };
+        git(&repos.work, tag);
+        git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+        let (passed, text) = tag_run(&repos.work, &sha, false);
+        assert!(passed, "annotated {annotated}: {text}");
+        assert!(
+            text.contains(&format!("sha={sha}\nkind=tag\ntag=v1.0.0\n")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_tag_off_main_is_refused() {
+    for annotated in [false, true] {
+        let repos = repos();
+        git(&repos.work, &["checkout", "--quiet", "-b", "side"]);
+        let side = commit(&repos.work, "side");
+        let tag: &[&str] = if annotated {
+            &["tag", "-a", "-m", "v", "v1.0.0"]
+        } else {
+            &["tag", "v1.0.0"]
+        };
+        git(&repos.work, tag);
+        git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+        let (passed, text) = tag_run(&repos.work, &side, false);
+        assert!(
+            !passed && text.contains("is not on main"),
+            "annotated {annotated}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_tag_that_moved_on_origin_is_refused() {
+    let repos = repos();
+    let first = git(&repos.work, &["rev-parse", "HEAD"]);
+    let second = commit(&repos.work, "two");
+    git(&repos.work, &["push", "--quiet", "origin", "main"]);
+    git(&repos.work, &["tag", "v1.0.0", &second]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    git(&repos.work, &["tag", "--force", "v1.0.0", &first]);
+    git(&repos.work, &["checkout", "--quiet", &first]);
+    let (passed, text) = tag_run(&repos.work, &first, false);
+    assert!(
+        !passed && text.contains(&format!("names {second} now")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_tag_that_origin_does_not_hold_is_refused() {
+    let repos = repos();
+    let sha = git(&repos.work, &["rev-parse", "HEAD"]);
+    // Never pushed: the clone holds it, origin does not.
+    git(&repos.work, &["tag", "v1.0.0"]);
+    let (passed, text) = tag_run(&repos.work, &sha, false);
+    assert!(!passed && text.contains("cannot fetch"), "{text}");
+    // Pushed, then deleted on origin.
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    git(
+        &repos.work,
+        &["push", "--quiet", "origin", ":refs/tags/v1.0.0"],
+    );
+    let (passed, text) = tag_run(&repos.work, &sha, false);
+    assert!(!passed && text.contains("cannot fetch"), "{text}");
+}
+
+#[test]
+fn the_run_of_a_deletion_is_refused_when_the_tag_is_back() {
+    let repos = repos();
+    let sha = git(&repos.work, &["rev-parse", "HEAD"]);
+    git(&repos.work, &["tag", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    assert!(tag_run(&repos.work, &sha, false).0, "the control passes");
+    let (passed, text) = tag_run(&repos.work, &sha, true);
+    assert!(!passed && text.contains("deleted"), "{text}");
+}
+
+#[test]
+fn github_sha_that_names_a_tag_object_is_refused_as_such() {
+    let repos = repos();
+    git(&repos.work, &["tag", "-a", "-m", "v", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    let object = git(&repos.work, &["rev-parse", "refs/tags/v1.0.0"]);
+    let (passed, text) = tag_run(&repos.work, &object, false);
+    assert!(!passed && text.contains("names the tag object"), "{text}");
 }
 
 #[test]
