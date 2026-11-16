@@ -160,6 +160,7 @@ constant. It never reads the `Link` header for the next page.
 | A 403 with `x-ratelimit-remaining: 0` or `Retry-After`, or a 429  | `limit`       |
 | A 403 without those, or any other status                          | `status`      |
 | A 200 whose `content-type` is not JSON, a body past 4 MiB, a body that is not a JSON array, or a body that breaks or fails to read after a 200 head | `body` |
+| The running version does not read as a version, so no check runs (decision 666) | `version` |
 
 - A 200 with an empty array is a good check with no release.
 - A message of failure holds the status or the kind of failure, never bytes of the body and never
@@ -209,10 +210,13 @@ The order is section 11, written as a small function of our own in `tadoru-core`
 no `/`, no `.` segment and no character to escape. `html_url` and the text of a release, its name
 and its notes, are never read, so nothing of them reaches the console.
 
-**What the check keeps.** The task keeps the counted set of the last good check, every release that
-passed the grammar with its two flags. A revision that changes `update_prereleases` picks the newest
-again from that set, with no request. A revision that turns the check off drops the set, so a check
-that is turned on again starts from nothing.
+**What the check keeps.** The slot of the report keeps the last good check as two picks: the newest
+counted release where pre-releases count, and the one where they do not. Each pick comes from the
+whole set of that check, every release that passed the grammar with its two flags. The running
+version does not change while a process runs, so a later change of `update_prereleases` needs no
+more than these two picks. A revision that changes the setting shows the other pick, with no
+request. A failure keeps the picks. A revision that turns the check off drops them, so a check that
+is turned on again starts from nothing.
 
 ### Who runs the check (decision 340)
 
@@ -400,6 +404,26 @@ The module `tadoru/src/release_check.rs`, with the plan review UF-P-001 to UF-P-
   `limit` even where its value does not read.
 - `serde_json` gains its feature `raw_value` in the binary alone.
 
+### What task 6a built
+
+`api::info::UpdateSlot` in `crates/api/src/info/update.rs`, with no caller yet.
+
+- One mutex holds the epoch and what the check found: nothing while the check is off, and while it
+  is on, the choice of `update_prereleases`, the last good check, and the failure after it. The
+  report `Update` is built from these at each read, so it takes only the six shapes of the table.
+- The last good check is kept as its two picks, the newest release where pre-releases count and
+  where they do not. The running version does not change while a process runs. So a later change of
+  the setting needs only these two picks. A new choice is a store of the choice alone.
+- `start` and `stop` move the epoch. `restart` moves it and keeps the report, for a task that ended.
+  `publish` compares and stores in one hold of the lock. `holding` runs a step under the lock, where
+  the epoch is the epoch of now. The step makes only calls that do not block, and takes no lock of
+  this server. It can take the internal locks of tokio, so a hold has no fixed bound of time
+  (reviews RC-X-003 and RC-A-002).
+- `update(enabled)` takes `update_check` of the snapshot that the reader loaded: absent where it is
+  off, and `waiting` where it is on and the slot holds nothing (review RC-P-003).
+- `UpdateReason` has a ninth word, `version`, for a running version that does not read (decision
+  666). The check then does not run.
+
 ### The ADR this feature needs
 
 ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub about once a day for a
@@ -512,16 +536,34 @@ brackets.
         [about 400]
 - [ ] 6. `tadoru` and `api`: `ReleaseCheck` with its runtime handle, and the task that owns the
       check and its connection. The epoch and the report under one lock, the deadlines as `Instant`,
-      the kept set, and the types of the report in `api`. `rand` joins the dependencies of the
-      binary. No commit calls it yet. Tests, on a paused clock:
-      - a cancel during the tunnel, TLS and the body: nothing runs on. A cancel during the lookup
-        fixture: no result of it is read
-      - a hook pauses the task at its publish, before it takes the mutex of the report.
-        `apply(false)` and `apply(true)` run to their end. The task then resumes, takes the mutex,
-        and its publish is refused: nothing of the old epoch shows (review UC-C-001)
-      - two calls in a row, off then on: both are seen
-      - a jump of the injected wall clock moves `checked_at` and no deadline
-      - a change of `update_prereleases` picks again from the kept set, with no request [about 350]
+      the kept set, and the types of the report in `api`. The binary takes no `rand` of its own:
+      `Draw::random` of `tadoru-core` draws (decision 665). No commit calls it yet. Two commits
+      (decision 666):
+      - [x] 6a. `api`: `UpdateSlot`, which holds the epoch and what the checks found under one
+            mutex, and the report `Update` with the six shapes of its table. Tests: each shape, a
+            publish of an old epoch, a stop that drops the kept result, a new choice and a restart
+            that keep it, the field for a snapshot with the check on and off, and the compare and
+            the store under one hold of the lock (review RC-P-005) [about 300]
+      - [ ] 6b. `tadoru`: `ReleaseCheck` and its task, and the gate that each step of a check
+            starts under. Tests, on a paused clock:
+            - a cancel during the tunnel, TLS and the body: nothing runs on. A cancel during the
+              lookup fixture: no result of it is read
+            - a hook pauses the task at its publish, before it takes the mutex of the report.
+              `apply(None)` and `apply(Some)` run to their end. The task then resumes, takes the
+              mutex, and its publish is refused: nothing of the old epoch shows (review UC-C-001)
+            - a hook pauses the task after TLS and before the hand-off of the request. `apply(None)`
+              runs to its end, and the feed reads no request (review RC-P-001)
+            - a drop of the check while the task waits before its publish: nothing shows (review
+              RC-P-002)
+            - two calls in a row, off then on: both are seen
+            - a jump of the injected wall clock moves `checked_at` and no deadline, and a date of
+              `Retry-After` reads the injected wall clock (review RC-P-007)
+            - a change of `update_prereleases` picks again from the kept set, with no request, and
+              a running pre-release counts pre-releases
+            - a task that panicked starts again at the next revision, and keeps the report (review
+              RC-P-004)
+            - the log lines: each kind of failure in a row once, and each newer version once until
+              another one is named (review RC-P-009) [about 350]
 - [ ] 7. `config`, `api` and `tadoru`: `update_check` and `update_prereleases`, the call of `apply`
       inside `Reload::commit`, and the field `update` of `GET /api/info` with its states and their
       examples. The running version is `RELEASE_VERSION`, not `CARGO_PKG_VERSION` (ADR-358). Needs

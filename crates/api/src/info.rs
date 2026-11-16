@@ -14,6 +14,12 @@ use serde::Serialize;
 use crate::problem::Problem;
 use crate::{ApiState, auth};
 
+mod update;
+
+pub use update::{
+    Epoch, Found, Latest, Outcome, Stale, Update, UpdateReason, UpdateSlot, UpdateState,
+};
+
 /// When the process started, by the wall clock and by the monotonic clock.
 ///
 /// Two clocks, because the wall clock can move after the start. `started_at` is the wall clock,
