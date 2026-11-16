@@ -1326,8 +1326,10 @@ mod tests {
                 crate::upstream::Upstream::quic(ServerName::try_from(name).unwrap(), [peer.socket])
                     .addresses()[0]
                     .clone();
-            let doq =
-                crate::doq::Doq::new(Arc::clone(crate::TlsClients::new(roots).unwrap().quic()));
+            let doq = crate::doq::Doq::new(
+                Arc::clone(crate::TlsClients::new(roots).unwrap().quic()),
+                crate::quic::Endpoints::default(),
+            );
             let (query, budget, sends) = (query.clone(), &budget, &sends);
             async move {
                 let deadline = Instant::now() + Duration::from_secs(10);

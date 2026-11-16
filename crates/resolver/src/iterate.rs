@@ -9762,7 +9762,7 @@ mod tests {
             spent.spend_on(
                 iteration.socket(plan.second),
                 &asking.question,
-                crate::allowance::Used::from_counts([3, 0, 0, 0, 0]),
+                crate::allowance::Used::of(&[(crate::UpstreamProtocol::Udp, 3)]),
             );
             assert!(
                 iteration
@@ -10374,7 +10374,7 @@ mod tests {
             // Three datagrams spent, so none is left for the retry.
             let exchange = Exchange {
                 queries: 3,
-                used: crate::allowance::Used::from_counts([3, 0, 0, 0, 0]),
+                used: crate::allowance::Used::of(&[(crate::UpstreamProtocol::Udp, 3)]),
                 reply: Ok(refusal),
                 replied: true,
                 lost_large: false,

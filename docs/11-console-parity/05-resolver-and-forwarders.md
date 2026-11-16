@@ -1638,16 +1638,27 @@ top. The estimate of each is in brackets.
       certificate:
       - an answer over HTTP/3, and a second query on the same connection
       - a server that offers no `h3`: the attempt fails, with no fallback
-      - a status that is not 200, a wrong media type, a body over 65535 bytes, and a header section
-        over 16 KiB: each fails the attempt
+      - a status that is not 2xx, a wrong media type, a body over 65535 bytes, and a header section
+        over 16 KiB: each fails the attempt, and a 204 with a DNS body answers (decision 659)
       - the `Age` header comes off the lifetimes
       - a peer that opens a fourth unidirectional stream, or a bidirectional one: it cannot
-      - a GOAWAY: a request below its ID answers, a request at or above it fails, and the next query
+      - a GOAWAY: a request below its ID answers, a request at or above it fails where the server
+        resets it or closes the connection, and otherwise at its deadline, because `h3` does not give
+        a client the ID (decision 660). No new request starts after the GOAWAY, and the next query
         opens a new connection
       - a dropped request resets its stream
       - the label `h3` on the metrics
       - the controls: `config` takes an `h3://` entry, an `h3://` entry at an `http3_listen` of this
         node is refused, and the DNS client still refuses both forms of an `h3://` target [about 400]
+      - [x] 17a. `resolver`: the QUIC endpoint moves to `Encrypted`, which gives it to DoQ, the head
+            of a DoH answer is one function (`doh::head`), and `UpstreamProtocol::ALL` sizes every
+            count of transports. No change of behavior
+      - [ ] 17b. `resolver`: the adapter of `h3` over quinn in place of `h3-quinn`, with its bounds
+            of octets and its drops, and the client configuration of HTTP/3 (decision 660, the ADR
+            that supersedes point 7 of ADR-341)
+      - [ ] 17c. `resolver`: the client of HTTP/3, `UpstreamProtocol::Http3` and the dispatch
+      - [ ] 17d. `core`, `config`, `resolver`, `api`, `pipeline` and `tadoru`: forwarders take
+            `h3://`, the types of the DNS client with no HTTP/3, the manual and the docs
 - [x] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and
       `AnswerIdentity`. `manual/configuration.md` with the cost of privacy, the refusals in
       `manual/troubleshooting.md`, and RFC 7871 in the index. Tests:

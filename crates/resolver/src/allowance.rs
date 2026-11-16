@@ -26,8 +26,9 @@ use crate::upstream::UpstreamProtocol;
 /// section 3.1).
 pub const PER_TRANSPORT: u8 = 3;
 
-/// One count for each transport.
-const TRANSPORTS: usize = 5;
+/// One count for each transport: the allowance, the queries of an exchange ([`Used`]) and the
+/// counts of `Sends` all take this length.
+pub(crate) const TRANSPORTS: usize = UpstreamProtocol::ALL.len();
 
 /// Where `protocol` keeps its count. A `match` with every arm, so a new protocol has to name one.
 const fn slot(protocol: UpstreamProtocol) -> usize {
@@ -121,6 +122,16 @@ impl Used {
 
     pub(crate) fn from_counts(counts: [u8; TRANSPORTS]) -> Self {
         Self(counts)
+    }
+
+    /// The queries of `counts`, each a protocol and its count, for a test that names a few.
+    #[cfg(test)]
+    pub(crate) fn of(counts: &[(UpstreamProtocol, u8)]) -> Self {
+        let mut used = [0; TRANSPORTS];
+        for (protocol, count) in counts {
+            used[slot(*protocol)] = *count;
+        }
+        Self(used)
     }
 }
 
@@ -332,13 +343,7 @@ pub(crate) const fn slot_of(protocol: UpstreamProtocol) -> usize {
 mod tests {
     use super::*;
 
-    const ALL: [UpstreamProtocol; 5] = [
-        UpstreamProtocol::Udp,
-        UpstreamProtocol::Tcp,
-        UpstreamProtocol::Tls,
-        UpstreamProtocol::Https,
-        UpstreamProtocol::Quic,
-    ];
+    const ALL: [UpstreamProtocol; TRANSPORTS] = UpstreamProtocol::ALL;
 
     /// Each transport keeps its own count. Spending one leaves the other four whole, which is
     /// what RFC 9520 section 3.1 means by a given transport. TLS and QUIC on one socket are two.
@@ -491,7 +496,10 @@ mod exchange_tests {
 
     /// `allowance` less `udp` datagrams and `tcp` streams.
     fn less(udp: u8, tcp: u8) -> Allowance {
-        Allowance::FULL.after(Used::from_counts([udp, tcp, 0, 0, 0]))
+        Allowance::FULL.after(Used::of(&[
+            (UpstreamProtocol::Udp, udp),
+            (UpstreamProtocol::Tcp, tcp),
+        ]))
     }
 
     /// One exchange with `server` under `allowance`, its server's counts, and the refusals
@@ -853,7 +861,10 @@ mod exchange_tests {
         assert_eq!(address_of(&exchange), Some(RData::A(REAL.into())));
         assert_eq!((exchange.queries, counts), (5, (2, 3)));
         assert_eq!(exchange.queries, crate::client::Exchange::MOST_QUERIES);
-        assert_eq!(exchange.used, Used::from_counts([2, 3, 0, 0, 0]));
+        assert_eq!(
+            exchange.used,
+            Used::of(&[(UpstreamProtocol::Udp, 2), (UpstreamProtocol::Tcp, 3)])
+        );
         assert_eq!(refused, "");
     }
 }

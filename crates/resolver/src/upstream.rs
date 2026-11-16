@@ -38,6 +38,10 @@ pub enum UpstreamProtocol {
 }
 
 impl UpstreamProtocol {
+    /// Every protocol, each once. The count of transports of the allowance and of the count of
+    /// the queries of an exchange is its length, so a new protocol takes a count of its own there.
+    pub const ALL: [Self; 5] = [Self::Udp, Self::Tcp, Self::Tls, Self::Https, Self::Quic];
+
     /// The port used when an address does not name one.
     pub const fn default_port(self) -> u16 {
         match self {
@@ -286,6 +290,26 @@ impl Upstream {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// [`UpstreamProtocol::ALL`] holds each protocol once, and the `match` names every variant, so
+    /// a new one stops the build here until it joins the list. Break: leave a protocol out of
+    /// `ALL`, and the count does not match.
+    #[test]
+    fn all_holds_each_protocol_once() {
+        let at = |protocol| match protocol {
+            UpstreamProtocol::Udp => 0,
+            UpstreamProtocol::Tcp => 1,
+            UpstreamProtocol::Tls => 2,
+            UpstreamProtocol::Https => 3,
+            UpstreamProtocol::Quic => 4,
+        };
+        let mut seen = [false; UpstreamProtocol::ALL.len()];
+        for protocol in UpstreamProtocol::ALL {
+            assert!(!seen[at(protocol)], "{protocol:?} twice");
+            seen[at(protocol)] = true;
+        }
+        assert!(seen.iter().all(|seen| *seen), "{seen:?}");
+    }
 
     /// Hand-written from the RFCs rather than derived from the enum, so a
     /// mistyped constant shows up here.

@@ -53,12 +53,13 @@ pub(crate) struct Doq {
 }
 
 impl Doq {
-    /// DNS over QUIC on `crypto`, the DoQ client of `TlsClients` in the form quinn takes. This
-    /// starts the task that closes idle connections, so it needs a tokio runtime.
+    /// DNS over QUIC on `crypto`, the DoQ client of `TlsClients` in the form quinn takes, from
+    /// `endpoints`, which every protocol over QUIC shares. This starts the task that closes idle
+    /// connections, so it needs a tokio runtime.
     ///
     /// The client allows the server to open no stream, of either kind. The idle timeout is the
     /// one of the pool, and the client sends no keep-alive.
-    pub(crate) fn new(crypto: Arc<QuicClientConfig>) -> Self {
+    pub(crate) fn new(crypto: Arc<QuicClientConfig>, endpoints: Endpoints) -> Self {
         let mut transport = TransportConfig::default();
         let idle = u32::try_from(IDLE_LIMIT.as_millis()).unwrap_or(u32::MAX);
         transport
@@ -72,20 +73,28 @@ impl Doq {
         pool.sweep_every(SWEEP_EVERY);
         Self {
             client,
-            endpoints: Endpoints::default(),
+            endpoints,
             pool,
         }
     }
 
-    /// Put the outbound rules of a revision in force for the next connect.
+    /// Put the outbound rules of a revision in force for the next connect, with the endpoints
+    /// alone. `Encrypted::set_rules` gives the rules to the pool of each protocol over QUIC under
+    /// one lock of the endpoints, through [`Doq::take_rules`].
+    #[cfg(test)]
+    pub(crate) fn set_rules(&self, rules: Outbound) {
+        self.endpoints
+            .set_rules(&rules, |rules| self.take_rules(rules.clone()));
+    }
+
+    /// Give the pool the outbound rules of a revision. The caller holds the lock of the endpoints
+    /// ([`Endpoints::set_rules`]).
     ///
     /// The pool forgets a connection that breaks the rules, and quinn closes it once the last
     /// query on it drops its handle. An endpoint that breaks them retires: it keeps its
     /// connections until they end, and the next connect of its family binds a new one.
-    pub(crate) fn set_rules(&self, rules: Outbound) {
-        self.endpoints.set_rules(&rules, |rules| {
-            drop(self.pool.set_rules(rules.clone()));
-        });
+    pub(crate) fn take_rules(&self, rules: Outbound) {
+        drop(self.pool.set_rules(rules));
     }
 
     /// Whether this and `other` share one pool of connections.
@@ -454,7 +463,10 @@ pub(crate) mod tests {
     }
 
     fn doq(roots: RootCertStore) -> Doq {
-        Doq::new(Arc::clone(TlsClients::new(roots).unwrap().quic()))
+        Doq::new(
+            Arc::clone(TlsClients::new(roots).unwrap().quic()),
+            Endpoints::default(),
+        )
     }
 
     /// `Doq::ask` on arguments it owns, so a test can join it with the server side.
@@ -1273,7 +1285,11 @@ pub(crate) mod tests {
         config.alpn_protocols = vec![b"doq".to_vec()];
         config.resumption = rustls::client::Resumption::store(Arc::clone(&store) as _);
         let quic = QuicClientConfig::try_from(Arc::new(config)).unwrap();
-        (Doq::new(Arc::new(quic)), verifier, store)
+        (
+            Doq::new(Arc::new(quic), Endpoints::default()),
+            verifier,
+            store,
+        )
     }
 
     /// Each connect takes the one client config, so a second connection resumes the session of
