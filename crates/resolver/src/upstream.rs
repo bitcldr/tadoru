@@ -268,6 +268,9 @@ impl Upstream {
                             Self::https(name.clone(), path.clone(), [socket])
                         }
                         tadoru_core::Encryption::Quic => Self::quic(name.clone(), [socket]),
+                        tadoru_core::Encryption::Http3 { path } => {
+                            Self::http3(name.clone(), path.clone(), [socket])
+                        }
                     })
                     .collect()
             }

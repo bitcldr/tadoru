@@ -405,15 +405,15 @@ fn a_secret_of_the_server_never_comes_back() {
         // A scheme that the DNS client does not take is no scheme to show (review CC-001).
         (
             "secret123://dns.example",
-            "server: the server has a scheme other than tcp, tls, https and quic. tcp:// asks over \
-             plain TCP, which is not encrypted, and tls://, https:// and quic:// are the encrypted \
-             forms",
+            "server: the server has a scheme other than tcp, tls, https, quic and h3. tcp:// asks \
+             over plain TCP, which is not encrypted, and tls://, https://, quic:// and h3:// are \
+             the encrypted forms",
         ),
         (
             "SECRET://dns.example (192.0.2.1)",
-            "server: the server has a scheme other than tcp, tls, https and quic. tcp:// asks over \
-             plain TCP, which is not encrypted, and tls://, https:// and quic:// are the encrypted \
-             forms",
+            "server: the server has a scheme other than tcp, tls, https, quic and h3. tcp:// asks \
+             over plain TCP, which is not encrypted, and tls://, https://, quic:// and h3:// are \
+             the encrypted forms",
         ),
         // A `(` in the userinfo does not start the list (review CC-A-001).
         (
@@ -447,26 +447,27 @@ fn a_secret_of_the_server_never_comes_back() {
              addresses. Write the address in parentheses after the entry too, as in \
              https://192.0.2.1/dns-query (192.0.2.1)",
         ),
-        // An `h3://` target is refused in both forms, and `h3` is no scheme to show yet (11.05
-        // task 16). The address form keeps the refusal of its `https://` twin (review H3-C-001).
+        // An `h3://` target is refused in both forms until 11.05 task 21, and its scheme and host
+        // are shown, as for the other encrypted forms (11.05 task 17, review H3-A-002). The
+        // address form keeps the refusal of its `https://` twin (review H3-C-001).
         (
             "h3://dns.example/SECRET",
-            "server: the server asks over HTTP/3, which this version of Tadoru does not send. If \
-             the resolver supports HTTP/2, replace the h3:// prefix with https://",
+            "server: h3://dns.example asks over HTTP/3, which the DNS client does not send yet. \
+             If the resolver supports HTTP/2, replace the h3:// prefix with https://",
         ),
         (
             "h3://user:SECRET@dns.example/SECRET (192.0.2.1)",
-            "server: the server names a port that does not read, and a port is a number from 1 \
-             to 65535",
+            "server: h3://dns.example names a port that does not read, and a port is a number \
+             from 1 to 65535",
         ),
         (
             "h3://dns.example/SECRET (192.0.2.1)",
-            "server: the server asks over HTTP/3, which this version of Tadoru does not send. If \
-             the resolver supports HTTP/2, replace the h3:// prefix with https://",
+            "server: h3://dns.example asks over HTTP/3, which the DNS client does not send yet. \
+             If the resolver supports HTTP/2, replace the h3:// prefix with https://",
         ),
         (
             "h3://192.0.2.1/SECRET",
-            "server: the server names the address 192.0.2.1 where the name goes, and no \
+            "server: h3://192.0.2.1 names the address 192.0.2.1 where the name goes, and no \
              addresses. Write the address in parentheses after the entry too, as in \
              h3://192.0.2.1/dns-query (192.0.2.1)",
         ),
@@ -641,4 +642,29 @@ fn an_unknown_field_or_a_wrong_type_is_an_unreadable_body() {
     // A body that is not JSON by its type.
     let problem = DnsClientQuery::read(&HeaderMap::new(), b"{}").expect_err("no type");
     assert_eq!(problem.status, 415);
+}
+
+/// The rule of decision 659 Q1: no type of a target of the DNS client has `Deserialize`, so a value
+/// comes from `ClientTarget::parse` or `ClientEntry::try_from` alone, and a target of HTTP/3 meets
+/// its refusal. By the orphan rule only `core` could give one, and `core` has no serde. The probe
+/// answers at compile time: the inherent constant where the type is `DeserializeOwned`, and the
+/// constant of the trait where it is not. Break: derive `Deserialize` on `ClientEntry`, and the
+/// test does not build.
+#[test]
+fn no_type_of_a_target_reads_from_serde() {
+    struct Probe<T>(std::marker::PhantomData<T>);
+    trait Not {
+        const READS: bool = false;
+    }
+    impl<T> Not for Probe<T> {}
+    impl<T: serde::de::DeserializeOwned> Probe<T> {
+        #[allow(dead_code)]
+        const READS: bool = true;
+    }
+    // Checked as the test builds: a `Deserialize` on any of the three stops the build here.
+    const { assert!(!Probe::<tadoru_core::ClientEntry>::READS) };
+    const { assert!(!Probe::<tadoru_core::ClientEncryption>::READS) };
+    const { assert!(!Probe::<tadoru_core::ClientTarget>::READS) };
+    // The control: a type that reads from serde answers true.
+    const { assert!(Probe::<String>::READS) };
 }

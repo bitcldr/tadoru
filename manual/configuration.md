@@ -1069,6 +1069,10 @@ forwarders = [
 - `tls://` is DNS over TLS, on port 853 unless the entry names another.
 - `https://` is DNS over HTTPS, on port 443, and it needs a path, most often `/dns-query`.
 - `quic://` is DNS over QUIC, on port 853 unless the entry names another.
+- `h3://` is DNS over HTTPS on HTTP/3, on port 443, and it takes a path as `https://` does, as in
+  `h3://dns.example.net/dns-query (192.0.2.1)`. The server asks it over HTTP/3 alone, on UDP, and
+  never falls back to HTTP/2 or to plain DNS. `https://` asks over HTTP/2 alone, so a resolver that
+  answers both is two entries, and the server measures each.
 
 A port goes after the name, as in `tls://dns.example.net:8853 (192.0.2.1)`. The parentheses hold
 one to eight IP addresses, with no port. The server never looks the name up, because at a cold
@@ -1082,14 +1086,12 @@ encrypted query never goes out in plain text. If every encrypted upstream fails,
 
 These entries are refused. The refusal names the entry by its place, such as `forwarders[0]`, and shows its scheme and host where the scheme is known:
 
-1. A scheme other than `tcp`, `tls`, `https` or `quic`. `tcp://` is plain DNS over TCP, above.
-   An `h3://` entry, DNS over HTTPS on HTTP/3, is refused too, because this version does not send
-   HTTP/3. The server checks it by the rules of an `https` entry first, so a wrong one gets the
-   refusal of its rule. If the resolver supports HTTP/2, write `https://` in place of `h3://`.
+1. A scheme other than `tcp`, `tls`, `https`, `quic` or `h3`. `tcp://` is plain DNS over TCP,
+   above.
 2. A name with no addresses in parentheses after it.
-3. An `https` entry with no path, or a `tls` or `quic` entry with one.
-4. An `https` path with a query in it. A trailing `{?dns}`, the form operators publish, is dropped
-   rather than refused.
+3. An `https` or `h3` entry with no path, or a `tls` or `quic` entry with one.
+4. An `https` or `h3` path with a query in it. A trailing `{?dns}`, the form operators publish, is
+   dropped rather than refused.
 5. A name that is neither a host name of letters, digits and hyphens nor an IP address. A host
    name whose last label is digits alone, such as `resolver.123`, is refused too. TLS cannot take
    it as the name of a certificate.
@@ -1098,7 +1100,7 @@ These entries are refused. The refusal names the entry by its place, such as `fo
    after the name is refused too.
 7. A `tls` or `quic` entry on port 53, which carries plain DNS.
 8. An entry aimed at this machine: at `listen`, or at the listener of its own kind, such as
-   `tls_listen` for a `tls` entry.
+   `tls_listen` for a `tls` entry and `http3_listen` for an `h3` entry.
 
 A list is refused where it mixes plain and encrypted entries. A plain entry answers whenever the
 encrypted ones fail, so anybody on the path can block port 853 and read every name. Make every

@@ -344,7 +344,7 @@ fn transport_of(text: &str) -> Result<Transport, QueryRefusal> {
 /// (review CC-001).
 fn shown(text: &str) -> String {
     match text.trim_start().split_once("://") {
-        Some(("tls" | "https" | "quic", _)) => config::url::shown_entry(text),
+        Some(("tls" | "https" | "quic" | "h3", _)) => config::url::shown_entry(text),
         _ => String::from("the server"),
     }
 }

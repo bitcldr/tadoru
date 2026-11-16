@@ -97,7 +97,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8310](https://datatracker.ietf.org/doc/html/rfc8310)                                              | Usage Profiles for DNS over TLS and DNS over DTLS      | 08         | partial |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8467](https://datatracker.ietf.org/doc/html/rfc8467)                                              | Padding Policies for EDNS(0)                           | 08         | partial |
-| [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | done    |
+| [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08, 11     | done    |
 | [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                              | Ed25519/Ed448 for SSH                                  | 09         | partial |
 | [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                              | Serving Stale Data                                     | 06         | done    |
 | [8806](https://datatracker.ietf.org/doc/html/rfc8806)                                              | Running a Root Server Local to a Resolver              | 12         | planned |
@@ -181,6 +181,6 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 7396](https://datatracker.ietf.org/doc/html/rfc7396)                     | JSON Merge Patch                                    | 10     | partial |
 | [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000)                     | QUIC: A UDP-Based Multiplexed and Secure Transport  | 08     | partial |
 | [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001)                     | Using TLS to Secure QUIC                            | 08     | partial |
-| [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)                     | HTTP/3                                              | 08     | partial |
+| [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)                     | HTTP/3                                              | 08, 11 | partial |
 | [RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838)                     | HTTP Alternative Services                           | 08     | partial |
 | [RFC 9204](https://datatracker.ietf.org/doc/html/rfc9204)                     | QPACK: Field Compression for HTTP/3                 | 08     | partial |

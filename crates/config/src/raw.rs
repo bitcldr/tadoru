@@ -705,8 +705,8 @@ pub struct Forward {
     pub suffix: Option<String>,
     /// Where to send a query for a name inside the suffix. Each destination takes a form of
     /// `forwarders`. A plain address takes a port after it, or defaults to 53, and so does
-    /// `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://`
-    /// entry holds its addresses in parentheses. One destination is
+    /// `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://`, `quic://` or
+    /// `h3://` entry holds its addresses in parentheses. One destination is
     /// required, and 8 addresses in all. One forward holds plain destinations or encrypted ones,
     /// not both. A wildcard address and a port of zero are refused. So is one of this machine's own
     /// listeners, because a query to it comes back here and waits for itself.

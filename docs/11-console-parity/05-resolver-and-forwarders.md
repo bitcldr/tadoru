@@ -775,8 +775,9 @@ the name of the entry as its authority.
 
 - `tadoru_core::Encryption` gains `Http3 { path }`, with the scheme `h3`. `UpstreamProtocol` gains
   `Http3`, with the label `h3`.
-- `resolver` gains a client of HTTP/3 with `h3` and `h3-quinn`, which the workspace holds already
-  for the listener of `server`. ADR-001 names `h3` among the crates of HTTP.
+- `resolver` gains a client of HTTP/3 with `h3`, which the workspace holds already for the listener
+  of `server`, on a glue of its own over quinn in place of `h3-quinn` (ADR-360, decision 660). ADR-001
+  names `h3` among the crates of HTTP.
 - `https://` keeps HTTP/2 alone. A server that answers both is two entries, and the latency table
   measures each.
 - An `h3://` upstream never falls back to HTTP/2 or to plain DNS. Where the QUIC handshake fails,
@@ -828,15 +829,18 @@ The client configuration of HTTP/3 names each bound:
 
 A GOAWAY from the server ends new requests on that connection. A request below the stream ID of the
 GOAWAY goes on to its answer. A request at or above it was not processed (RFC 9114 section 5.2). It
-fails its attempt, and the scheduler moves on as it does after a failed attempt. The next query
-opens a new connection.
+fails its attempt where the server resets it or closes the connection, and otherwise at its
+deadline, because `h3` 0.0.8 does not give a client the ID of a GOAWAY (decision 660). No new
+request starts after the GOAWAY, and the scheduler moves on as it does after a failed attempt. The
+next query opens a new connection.
 
 #### The request and the answer
 
 The rules of DoH today (`resolver/src/doh.rs`) hold, word for word:
 
 - `POST`, with `content-type` and `accept` of `application/dns-message`, and an ID of 0.
-- The status must be 200, and the media type `application/dns-message`, with or without a parameter.
+- The status must be 2xx (RFC 8484 section 4.2.1, decision 659), and the media type
+  `application/dns-message`, with or without a parameter.
 - The body is at most 65535 bytes. A longer body fails the attempt, and the client stops reading it.
 - The `Age` header comes off the lifetimes of the answer.
 - The answer passes the checks of a TCP answer.
@@ -857,6 +861,65 @@ path with parentheses reads as a path. The transport of the request is not compa
 transport names HTTP/3 yet. `Encryption::Http3` comes with task 17, with the client that its
 matches need, and `Transport::Http3` with task 21 (decisions 626 and 629). `BadScheme` keeps its
 words, so the refusal of every other scheme stays as it was.
+
+#### As built (task 17)
+
+Task 17 landed as four commits, after the plan pass of decision 659 and the decisions of 660.
+
+- **17a.** `Encrypted` owns the QUIC endpoint and gives it to DoQ and to HTTP/3, and sets the rules
+  of both pools under its one lock. `doh::head` holds the rules of the head of an answer, which DoH
+  on HTTP/2 and on HTTP/3 share: a 2xx status, the media type and the `Age`. `UpstreamProtocol::ALL`
+  sizes every count of transports, in the allowance, `Used` and `Sends` (review H3C-P-006).
+- **17b, the glue (ADR-360).** `h3` stays the library of HTTP/3 and quinn the library of QUIC, and
+  `resolver` runs `h3` on `resolver/src/http3_quic.rs` in place of `h3-quinn`. A read polls its
+  stream in place, so a stop of a read that waits cannot panic (H3C-P-001). A request stream hands
+  at most 128 KiB to `h3`, and a stream of the peer 16 KiB in its life, so a frame that `h3` buffers
+  whole has a bound, on the control stream too (H3C-P-003). A request stream that drops before its
+  end resets its send side and stops its receive side with `H3_REQUEST_CANCELLED`, also while its
+  HEADERS leave (H3C-P-002). A request stream past its bound stops with `H3_EXCESSIVE_LOAD`, and a
+  stream of the peer does not, because RFC 9114 section 6.2.1 keeps a receiver from asking the
+  sender to close the control stream (review H3C-A-008). The client sends no grease: `h3` 0.0.8
+  drops a frame of the control stream while its grease stream waits for credit, and a GOAWAY would
+  be lost. `resolver` turns on the feature of `h3` for such glue, which shows `is_closing`, and the
+  `h3` of `server` takes the feature too.
+- **17c, the client (`resolver/src/http3.rs`).** `UpstreamProtocol::Http3` has the label `h3` on
+  every metric of an upstream and in the path of a query. Each connection has one driver, which
+  holds no handle of the connection and ends with it. A query counts as sent once its stream opens,
+  also where a cancel follows. The trailers are read always, under the deadline of the query, so
+  their header section keeps its bound and the stream must end after them (H3C-P-004). A query that
+  waits for the credit of a stream when the GOAWAY comes drops its open and moves once to a new
+  connection (H3C-P-005). The GOAWAY goes first in that race, so a credit that comes with it opens
+  nothing (review H3C-X-001), and each poll of the start reads the flag of `h3` first, which `h3`
+  sets before the driver tells the watch (H3C-K-001). Any error of the start of a request before its
+  stream opens is `Closed` and moves once, and the client reads the flag of `h3` beside the watch of
+  the driver, which `h3` sets first (reviews H3C-X-002, H3C-A-002). A stream past its bound of
+  octets fails as `protocol`, with no resend (review H3C-A-001). A reset or a rejection by the
+  server, a fault of HTTP/3, and a break of a connection that was going away fail the attempt with
+  no resend (decision 659, Q3). A break of a connection that answered before goes once more, as on
+  DoH. `UpstreamError::Protocol` names its protocol, so its line reads "broke HTTP/3" or "broke DNS
+  over QUIC".
+- **17d, the forms.** `Encryption::Http3 { path }` has the scheme `h3`, port 443, and the path in
+  its written form. `ForwarderError::Http3NotYet` is gone: `forwarders` and the `to` of a
+  `[[forward]]` take `h3://`, `Upstream::of` makes an upstream of HTTP/3, and
+  `no_forward_points_here` checks an `h3://` entry against `listen` and `http3_listen`. `BadScheme`
+  and the refusal of a path on `tls` or `quic` name `h3`. `Encryption::path` feeds the `(` that
+  `by_proxy` refuses and the path that `Display` writes (review H3-A-002).
+- **The DNS client (decision 659, Q1 and Q5).** Its types hold no HTTP/3: `ClientEncryption` (TLS,
+  HTTPS, QUIC) in `ClientTransport` and in `ClientProtocol`, and `ClientEntry`, an encrypted entry
+  that `ClientEntry::try_from` alone makes, in `ClientTarget::Encrypted`. So a target that code
+  builds by hand meets `ClientTargetError::Http3NotYet` there, before any `Transport`, and every map
+  to a `Transport` is total (review H3-K-001). `ask` needs no path of refusal: no `ClientServer` can
+  hold HTTP/3. The text keeps the order of task 16, with the words "asks over HTTP/3, which the DNS
+  client does not send yet. If the resolver supports HTTP/2, replace the h3:// prefix with
+  https://". No type of a target has `Deserialize`, and a test of `api` holds that. `shown` of `api`
+  shows the scheme and host of an `h3://` target. `QueryStepProtocol` takes `h3`.
+- **Departures.** A request above a GOAWAY that the server neither resets nor closes fails at its
+  deadline (decision 660). A server that sends many unknown frames on its control stream passes the
+  bound of 16 KiB and pays a new handshake. The catalog of forwarders lists no `h3://` entry, and
+  its test reads one as of no transport of the catalog, until task 21 adds `Transport::Http3`. RFC
+  9114 stays `partial`: no 0-RTT, no dynamic table of QPACK, and the DNS client waits for task 21.
+  No proxy carries a forwarder yet. Task 14 of `08-outbound-proxy.md`, still open, is to refuse
+  `h3://` through a proxy with its refusal of QUIC, as its text says.
 
 ### A fixed network for EDNS Client Subnet (decision 301)
 
@@ -1112,8 +1175,10 @@ Each new setting has a rule in `Server::RULES`, with its default and its limits.
 3. A socket budget that runs out during a race or a group: the members that got a socket go on.
 4. A loser with a write or a connect under way at the win: the write ends and the connection goes to
    its pool, bounded by the connect limit. The connection does not drain for it.
-5. An HTTP/3 handshake that fails: the attempt fails, with no fallback. A GOAWAY: a request at or
-   above its stream ID fails its attempt, and the next query opens a new connection.
+5. An HTTP/3 handshake that fails: the attempt fails, with no fallback. A GOAWAY: no new request
+   starts on the connection. A request at or above its stream ID fails its attempt where the server
+   resets it or closes the connection, and otherwise at its deadline (decision 660). The next query
+   opens a new connection.
 6. A `tcp://` connection that breaks: a waiting query fails, or goes once more on a new connection
    where the connection had answered before it took its ID, and the next query opens a new one.
 7. A revision that changes a setting during a race: the race ends under the settings it started
@@ -1169,7 +1234,8 @@ keep them. Its points:
    7871 section 10.
 7. `h3://` is DoH over HTTP/3, in `resolver`, with `h3` and `h3-quinn`. It shares the QUIC
    endpoint of DoQ, and each connection has the client configuration and the pool of its own
-   protocol. It never falls back to HTTP/2 or to plain DNS.
+   protocol. It never falls back to HTTP/2 or to plain DNS. (ADR-360 replaces `h3-quinn` with a
+   glue of `resolver`'s own.)
 
 The rest needs no ADR. The keys of the wait and the retries are settings. `tcp://` is one more form
 of an entry. The catalog follows feature 02.
@@ -1605,7 +1671,7 @@ top. The estimate of each is in brackets.
       626). `manual/configuration.md` and `manual/troubleshooting.md`. Tests: the entry beneath its
       refusal and its URI of `https`, each refusal of `https` in its order, both forms of the DNS
       client, and every other form with its result. [about 150]
-- [ ] 17. `core`, `config`, `resolver`, `pipeline` and `tadoru`: the client of HTTP/3 for
+- [x] 17. `core`, `config`, `resolver`, `pipeline` and `tadoru`: the client of HTTP/3 for
       forwarders. `Encryption::Http3 { path }` with the scheme `h3`, the port 443 and its written
       form, and the reader takes `h3://` in place of `Http3NotYet`. `Upstream::of` makes an
       upstream of HTTP/3, and `no_forward_points_here` checks an `h3://` entry against
@@ -1657,7 +1723,7 @@ top. The estimate of each is in brackets.
             of octets and its drops, and the client configuration of HTTP/3 (decision 660, the ADR
             that supersedes point 7 of ADR-341)
       - [x] 17c. `resolver`: the client of HTTP/3, `UpstreamProtocol::Http3` and the dispatch
-      - [ ] 17d. `core`, `config`, `resolver`, `api`, `pipeline` and `tadoru`: forwarders take
+      - [x] 17d. `core`, `config`, `resolver`, `api`, `pipeline` and `tadoru`: forwarders take
             `h3://`, the types of the DNS client with no HTTP/3, the manual and the docs
 - [x] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and
       `AnswerIdentity`. `manual/configuration.md` with the cost of privacy, the refusals in

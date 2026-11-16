@@ -2011,7 +2011,6 @@ The common refusals come from `server.toml` alone, so `tadoru config validate` r
 | `mixes plain and encrypted destinations` | Make every destination of the forward encrypted, or every one plain                                                                    |
 | `addresses in all`                       | A forward carries 8 addresses. Each address in the parentheses of an encrypted destination counts                                      |
 | `names no IP address. A tcp entry is`    | A `tcp://` destination. Write `tcp://` and an IP address, with a port or without, as in `tcp://192.168.1.1`. A name is not accepted    |
-| `asks over HTTP/3, which this version`   | An `h3://` destination: this version does not send HTTP/3. If the resolver supports HTTP/2, write `https://` in place of `h3://`       |
 
 An encrypted destination in `to` is refused for the reasons an encrypted entry of `forwarders` is,
 and a `tcp://` destination for the reasons a `tcp://` entry is.

@@ -9,8 +9,8 @@ use std::time::Duration;
 use dns_proto::{Class, IpNet, Message, Name, Opcode, Padded, ProtoError, RData, RecordType};
 use tadoru_core::destination::{DnsListener, Refusal, Translation, Unsendable};
 use tadoru_core::{
-    AttemptTime, ClientQuestion, ClientTarget, Encryption, PayloadSize, PeerName, PlainTransport,
-    Transport, UrlPath,
+    AttemptTime, ClientEncryption, ClientQuestion, ClientTarget, PayloadSize, PeerName,
+    PlainTransport, Transport, UrlPath,
 };
 use tokio::sync::watch;
 
@@ -391,7 +391,7 @@ fn a_server_is_pinned_to_an_address_of_its_target() {
         panic!("{pinned:?}");
     };
     assert_eq!(name, &PeerName::parse("dns.example").unwrap());
-    assert_eq!(protocol, &Encryption::Tls);
+    assert_eq!(protocol, &ClientEncryption::Tls);
     assert_eq!(pinned.protocol().transport(), Transport::Tls);
     assert_eq!(
         ClientServer::pinned(&entry, ip("192.0.2.9")),
@@ -408,7 +408,7 @@ fn a_server_is_pinned_to_an_address_of_its_target() {
         pinned.protocol(),
         &ClientProtocol::Encrypted {
             name: PeerName::parse("dns.example").unwrap(),
-            protocol: Encryption::Https {
+            protocol: ClientEncryption::Https {
                 path: UrlPath::parse("/dns-query").unwrap()
             },
         }

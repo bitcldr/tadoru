@@ -33,7 +33,7 @@ use resolver::dns_client::{
     ClientReply, ClientServer, Gate, Lingering, Local, Timeout, Transports,
 };
 use tadoru_core::destination::{self, DnsListener};
-use tadoru_core::{ClientTarget, ClientTransport, Encryption, Transport};
+use tadoru_core::{ClientTarget, ClientTransport, Transport};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -324,7 +324,10 @@ fn client_query(request: &DnsClientRequest, server: ClientServer) -> ClientQuery
 fn server_of(server: &ClientServer) -> DnsClientServer {
     let (certificate_name, path) = match server.protocol() {
         ClientProtocol::Plain(_) => (None, None),
-        ClientProtocol::Encrypted { name, protocol } => (Some(name.to_string()), path_of(protocol)),
+        ClientProtocol::Encrypted { name, protocol } => (
+            Some(name.to_string()),
+            protocol.path().map(|path| path.as_str().to_owned()),
+        ),
     };
     DnsClientServer {
         address: Some(server.address().ip()),
@@ -357,14 +360,6 @@ fn named_server(target: &ClientTarget) -> DnsClientServer {
         path: target.path().map(|path| path.as_str().to_owned()),
         host_name,
         resolved: Vec::new(),
-    }
-}
-
-/// The path of a DoH server.
-fn path_of(protocol: &Encryption) -> Option<String> {
-    match protocol {
-        Encryption::Https { path } => Some(path.as_str().to_owned()),
-        Encryption::Tls | Encryption::Quic => None,
     }
 }
 

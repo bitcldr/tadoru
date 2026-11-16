@@ -4711,22 +4711,24 @@ mod tests {
     }
 
     /// Each encrypted entry becomes one upstream per address, of its protocol, with its name, its
-    /// port and, for HTTPS, its path. Eight addresses in all, the most that `forwarders` holds, make
-    /// eight upstreams, so the retry floor of one attempt per upstream reaches the eighth.
+    /// port and, for HTTPS on HTTP/2 or HTTP/3, its path. Eight addresses in all, the most that
+    /// `forwarders` holds, make eight upstreams, so the retry floor of one attempt per upstream
+    /// reaches the eighth.
     #[test]
     fn each_address_of_an_encrypted_entry_is_an_upstream() {
-        let six: Vec<String> = (1..=6).map(|n| format!("192.0.2.{n}")).collect();
+        let five: Vec<String> = (1..=5).map(|n| format!("192.0.2.{n}")).collect();
         let forwarding = forwarding_of(
             &format!(
                 "[\"tls://dns.example.net ({})\", \"https://dns.example.net/q (198.51.100.1)\", \
-                 \"quic://dns.example.net:8853 (198.51.100.2)\"]",
-                six.join(", ")
+                 \"quic://dns.example.net:8853 (198.51.100.2)\", \
+                 \"h3://dns.example.net/h (198.51.100.3)\"]",
+                five.join(", ")
             ),
             &Walking::default(),
         );
         let upstreams = &forwarding.upstreams;
         assert_eq!(upstreams.len(), 8);
-        for (n, upstream) in upstreams.iter().take(6).enumerate() {
+        for (n, upstream) in upstreams.iter().take(5).enumerate() {
             assert_eq!(upstream.protocol(), resolver::UpstreamProtocol::Tls);
             let address = &upstream.addresses()[0];
             assert_eq!(
@@ -4738,11 +4740,20 @@ mod tests {
                 Some(String::from("dns.example.net"))
             );
         }
-        assert_eq!(upstreams[6].protocol(), resolver::UpstreamProtocol::Https);
-        assert_eq!(upstreams[6].addresses()[0].path(), Some("/q"));
-        assert_eq!(upstreams[6].addresses()[0].socket().port(), 443);
-        assert_eq!(upstreams[7].protocol(), resolver::UpstreamProtocol::Quic);
-        assert_eq!(upstreams[7].addresses()[0].socket().port(), 8853);
+        assert_eq!(upstreams[5].protocol(), resolver::UpstreamProtocol::Https);
+        assert_eq!(upstreams[5].addresses()[0].path(), Some("/q"));
+        assert_eq!(upstreams[5].addresses()[0].socket().port(), 443);
+        assert_eq!(upstreams[6].protocol(), resolver::UpstreamProtocol::Quic);
+        assert_eq!(upstreams[6].addresses()[0].socket().port(), 8853);
+        assert_eq!(upstreams[7].protocol(), resolver::UpstreamProtocol::Http3);
+        assert_eq!(upstreams[7].addresses()[0].path(), Some("/h"));
+        assert_eq!(upstreams[7].addresses()[0].socket().port(), 443);
+        assert_eq!(
+            upstreams[7].addresses()[0]
+                .server_name()
+                .map(|name| name.to_str().into_owned()),
+            Some(String::from("dns.example.net"))
+        );
     }
 
     /// The forwarding and the client of the walk of a `server.toml` of `text`, with the run values
