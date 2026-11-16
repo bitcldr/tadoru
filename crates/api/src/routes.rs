@@ -5011,7 +5011,7 @@ pub struct Queries {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Two reads with `name_contains` ran already, and none ended within 1 second (`busy`), with `Retry-After: 1`"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has a filter other than `name` alone or `client` alone, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`"),
     ),
 )]
 async fn queries(
@@ -5062,20 +5062,25 @@ async fn queries(
         };
     // The reader reads 0 as 1 and caps the rest at its most.
     let limit = asked.limit.unwrap_or(state::telemetry::MAX_PAGE);
-    // A read with `name_contains` serves no index, so it can read every row of the bound of a
-    // page. [`crate::SCANNING_AT_ONCE`] run at once, and one past them waits
-    // [`crate::SCANNING_WAIT`] for a place, then answers 429. The permit goes into the read and
-    // ends with it, so a caller that goes away holds it until its page is read, one page at most
-    // (reviews NC-P-003 and NC-A-006).
-    let scanning = match filter.name_contains {
-        None => None,
-        Some(_) => {
-            let taking = std::sync::Arc::clone(&state.scanning).acquire_owned();
-            match tokio::time::timeout(crate::SCANNING_WAIT, taking).await {
-                Ok(Ok(permit)) => Some(permit),
-                _ => return scanning_busy(),
+    // A read that `Filter::scans` names can read up to the bound of a page in rows that it does
+    // not give. [`crate::SCANNING_AT_ONCE`] run at once. One that finds no place free waits in
+    // turn for [`crate::SCANNING_WAIT`], then answers 429. The permit goes into the read and ends
+    // with it, so a caller that goes away holds it until its page is read, one page at most
+    // (reviews NC-P-003, NC-A-006 and RL-P-001).
+    let scanning = if filter.scans(from, to, order, cursor) {
+        match std::sync::Arc::clone(&state.scanning).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                tracing::debug!("a read of the query log waits for a place");
+                let taking = std::sync::Arc::clone(&state.scanning).acquire_owned();
+                match tokio::time::timeout(crate::SCANNING_WAIT, taking).await {
+                    Ok(Ok(permit)) => Some(permit),
+                    _ => return scanning_busy(),
+                }
             }
         }
+    } else {
+        None
     };
 
     // On a blocking thread, and through the read-only connection: a month of
@@ -6174,16 +6179,16 @@ fn no_stats() -> Problem {
     Problem::unavailable(NOTHING_TO_AGGREGATE)
 }
 
-/// The 429 of a read with `name_contains` that found no free place within
-/// [`crate::SCANNING_WAIT`].
+/// The 429 of a read that `Filter::scans` names and that got no place within
+/// [`crate::SCANNING_WAIT`]. It promises nothing of the next try: others can wait before it.
 fn scanning_busy() -> axum::response::Response {
     let mut response = Problem::new(
         StatusCode::TOO_MANY_REQUESTS,
         "busy",
         "Another request of this kind is running",
         format!(
-            "{} reads with name_contains ran already, and none ended within 1 second. Try again \
-             in a second",
+            "{} reads of the query log that its indexes do not answer alone run at once, and \
+             this read got no place within 1 second. Try again in a second",
             crate::SCANNING_AT_ONCE
         ),
     )
@@ -15708,6 +15713,22 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 "/problems/bad-request",
             ),
+            (
+                "qtype=AAAA",
+                StatusCode::TOO_MANY_REQUESTS,
+                "/problems/busy",
+            ),
+            (
+                "qtype=AAAAA",
+                StatusCode::BAD_REQUEST,
+                "/problems/bad-request",
+            ),
+            // A read that takes no place does not wait for one.
+            (
+                "name=ads.example",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "/problems/query-log-starting",
+            ),
         ] {
             let (answered, body) = call(&router, get(&format!("/api/queries?{query}"))).await;
             assert_eq!(answered, status, "{query}: {body}");
@@ -15719,13 +15740,160 @@ mod tests {
         drop((telemetry, writer));
     }
 
-    /// Two reads with `name_contains` run at once. A third waits `SCANNING_WAIT` for a place, and
-    /// then answers 429 `busy` with `Retry-After: 1`. A place freed while it waits lets it read. A
-    /// read without the filter takes no place, and each read gives its place back when it ends.
-    /// Breaks: take no place, and the third read answers 200; wait for none, and the 429 comes
-    /// before `SCANNING_WAIT`.
+    /// Which reads of `GET /api/queries` take a place, by the table of `Filter::scans`. With
+    /// both places held, each read that scans waits `SCANNING_WAIT` and answers 429 `busy` with
+    /// `Retry-After: 1`. Each read that takes no place answers 200 meanwhile: nothing frees a
+    /// place, so it took none and waited for none. Breaks: give `qtype` no place, judge a
+    /// `before` as the first page (review RL-A-001) or an `after` by its filter alone, read `from`
+    /// or `to` as no range, or refuse at once, and a row fails.
     #[tokio::test]
-    async fn two_reads_with_name_contains_run_at_once() {
+    async fn which_reads_take_a_place() {
+        let (_dir, state, _, _) = crate::testing::served();
+        let scanning = std::sync::Arc::clone(&state.scanning);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let held = [(); crate::SCANNING_AT_ONCE].map(|()| {
+            std::sync::Arc::clone(&scanning)
+                .try_acquire_owned()
+                .unwrap()
+        });
+        let scans = [
+            "qtype=AAAA",
+            "rcode=SERVFAIL",
+            "failure=true",
+            "source=blocked",
+            "policy=bypassed",
+            "group=kids",
+            "client_name=laptop",
+            "name_contains=two",
+            "name=example&subtree=true",
+            "name=two.example&client=192.0.2.10",
+            "client=192.0.2.10&qtype=A",
+            "sort=duration",
+            "sort=duration&client=192.0.2.10",
+            "sort=duration&order=asc&name=two.example",
+            "after=v1.0&qtype=AAAA",
+            "after=v1.0&name=absent.example",
+            "after=v1.0&client=198.51.100.1",
+            "after=v1.0&from=1",
+            "after=v1.0&to=5",
+            "after=v1.1099511627776&rcode=SERVFAIL",
+            // Review RL-A-001: a `before` with a ceiling below every row, made by hand, one far
+            // above them, and one as a walk makes it. Each takes a place, whatever its filter.
+            "before=v1.9223372036854775807.9223372036854775807.0",
+            "before=v1.2000.2.9223372036854775807",
+            "before=v1.2000.2.2&client=192.0.2.10",
+        ];
+        let waiting: Vec<_> = scans
+            .iter()
+            .map(|query| {
+                let router = router.clone();
+                let request = get(&format!("/api/queries?{query}"));
+                tokio::spawn(async move {
+                    let started = tokio::time::Instant::now();
+                    let response = router.oneshot(request).await.unwrap();
+                    (response, started.elapsed())
+                })
+            })
+            .collect();
+        for query in [
+            "",
+            "name=two.example",
+            "client=192.0.2.10",
+            "client=192.0.2.10&order=asc",
+            "from=1500&to=2500",
+            "after=v1.0",
+            "after=v1.0&from=0",
+            "after=v1.1099511627776",
+            "after=v1.0&sort=duration&order=asc",
+        ] {
+            let path = format!("/api/queries?{query}");
+            tokio::time::timeout(LOG_OUTER, page_of(&router, &path))
+                .await
+                .expect("a read with no place answers at once");
+        }
+        for (query, waiting) in scans.iter().zip(waiting) {
+            let (response, waited) = tokio::time::timeout(LOG_OUTER, waiting)
+                .await
+                .expect("each read answers within its wait")
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{query}");
+            assert!(waited >= crate::SCANNING_WAIT, "{query}: {waited:?}");
+            assert_eq!(response.headers()[header::RETRY_AFTER], "1", "{query}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let refused: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(refused["type"], "/problems/busy", "{query}");
+            assert_eq!(
+                refused["detail"],
+                "2 reads of the query log that its indexes do not answer alone run at once, and \
+                 this read got no place within 1 second. Try again in a second",
+                "{query}"
+            );
+        }
+        drop(held);
+        assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE);
+    }
+
+    /// Counts, on this thread, the lines of the route that say a read waits for a place. A test
+    /// on the runtime of one thread sees each such line of its handlers, written as the read
+    /// joins the queue of the places.
+    fn waits_seen() -> (
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tracing::subscriber::DefaultGuard,
+    ) {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        struct Waits(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        struct Message(bool);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 |= field.name() == "message"
+                    && format!("{value:?}") == "a read of the query log waits for a place";
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Waits {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut message = Message(false);
+                event.record(&mut message);
+                if message.0 {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        // The second dispatcher of `capture`, so a callsite met first on another thread is
+        // still asked.
+        drop(crate::testing::capture());
+        let seen = std::sync::Arc::default();
+        let subscriber = tracing_subscriber::registry().with(Waits(std::sync::Arc::clone(&seen)));
+        (seen, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// Wait until `seen` reaches `count`, up to `LOG_OUTER`.
+    async fn reached(seen: &std::sync::atomic::AtomicUsize, count: usize) {
+        let deadline = tokio::time::Instant::now() + LOG_OUTER;
+        while seen.load(std::sync::atomic::Ordering::SeqCst) < count {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{count} reads never waited"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The reads that wait for a place get one in the order that they came, as places are freed
+    /// one at a time: an older waiter, then a page, then the count of new rows of the same
+    /// filter. Each is in the queue before a place is freed, and two places held by the test
+    /// between them show the order. A read that gave up left the queue and took no place, and
+    /// every place comes back (reviews RL-P-003 and RL-P-005). Breaks: refuse at once where no
+    /// place is free, and the older read answers 429. Give `qtype` no place, as task 21 did, and
+    /// the first read answers 200.
+    #[tokio::test]
+    async fn a_read_waits_its_turn_for_a_place() {
+        let (waits, _seen) = waits_seen();
         let (_dir, state, _, _) = crate::testing::served();
         let scanning = std::sync::Arc::clone(&state.scanning);
         let router = crate::testing::router(state, crate::Door::Socket);
@@ -15736,58 +15904,70 @@ mod tests {
             .try_acquire_owned()
             .unwrap();
 
-        let started = tokio::time::Instant::now();
-        let response = tokio::time::timeout(
-            LOG_OUTER,
-            router
-                .clone()
-                .oneshot(get("/api/queries?name_contains=two")),
-        )
-        .await
-        .expect("the third read answers within its wait")
-        .unwrap();
-        assert!(started.elapsed() >= crate::SCANNING_WAIT);
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        let gave_up = call(&router, get("/api/queries?qtype=AAAA"));
+        let (status, _) = tokio::time::timeout(LOG_OUTER, gave_up)
             .await
-            .unwrap();
-        let refused: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(refused["type"], "/problems/busy");
-        assert_eq!(
-            refused["detail"],
-            "2 reads with name_contains ran already, and none ended within 1 second. Try again \
-             in a second"
-        );
-        // A read of another filter, and a refusal of the filter, take no place.
-        let page = page_of(&router, "/api/queries?name=two.example").await;
-        assert_eq!(names_of(&page), ["two.example."]);
-        let (status, _) = call(&router, get("/api/queries?name_contains=")).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+            .expect("the read answers within its wait");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(waits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        // A place freed while a read waits, or before it asks, lets it read.
-        let waiting = tokio::spawn({
+        let read = |path: &'static str| {
             let router = router.clone();
-            async move { call(&router, get("/api/queries?name_contains=two")).await }
-        });
+            tokio::spawn(async move { call(&router, get(path)).await.0 })
+        };
+        // A place of the test, in the queue: polled once, it waits.
+        let queued = || Box::pin(std::sync::Arc::clone(&scanning).acquire_owned());
+        let zero = std::time::Duration::ZERO;
+        let older = read("/api/queries?rcode=SERVFAIL");
+        reached(&waits, 2).await;
+        let mut between = queued();
+        let polled = tokio::time::timeout(zero, between.as_mut()).await;
+        assert!(polled.is_err(), "a place was free");
+        let page = read("/api/queries?qtype=AAAA&limit=1");
+        reached(&waits, 3).await;
+        let mut last = queued();
+        let polled = tokio::time::timeout(zero, last.as_mut()).await;
+        assert!(polled.is_err(), "a place was free");
+        let count = read("/api/queries?qtype=AAAA&after=v1.0");
+        reached(&waits, 4).await;
+
         drop(one);
-        let (status, body) = tokio::time::timeout(LOG_OUTER, waiting)
+        let between = tokio::time::timeout(LOG_OUTER, between)
             .await
-            .expect("the read answers")
+            .expect("the older read ends, and its place comes to the test")
             .unwrap();
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(older.await.unwrap(), StatusCode::OK);
+        assert!(
+            !page.is_finished(),
+            "the page went before the place of the test"
+        );
+        drop(between);
+        let last = tokio::time::timeout(LOG_OUTER, last)
+            .await
+            .expect("the page ends, and its place comes to the test")
+            .unwrap();
+        assert_eq!(page.await.unwrap(), StatusCode::OK);
+        assert!(
+            !count.is_finished(),
+            "the count went before the place of the test"
+        );
+        drop(last);
+        let counted = tokio::time::timeout(LOG_OUTER, count).await;
+        assert_eq!(counted.expect("the count answers").unwrap(), StatusCode::OK);
         assert_eq!(scanning.available_permits(), 1);
         drop(two);
         assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE);
     }
 
-    /// A read with `name_contains` keeps its place while its read runs, after its caller went
-    /// away: the blocking read is not stopped, and the place goes back when it ends (review
-    /// NC-C-001). The read waits at the gate of the reader, which a test holds. Break: drop the
-    /// place before the read, and two places are free while the gate holds.
+    /// Two reads that scan hold both places while they read, on real readers that wait at the
+    /// gate of the reader: one with a filter that took no place before task 22, and one with
+    /// `name_contains`. A third waits and is refused. A caller that goes away keeps its place
+    /// until its read ends: the blocking read is not stopped (reviews NC-C-001 and RL-P-005).
+    /// Breaks: drop the place before the read, and a place is free while the gate holds; give
+    /// `qtype` no place, and the third read answers.
     #[cfg(debug_assertions)]
     #[tokio::test]
-    async fn a_read_keeps_its_place_after_its_caller_goes() {
+    async fn reads_hold_their_places_while_they_read() {
         let (_dir, mut state, _manager, _, writer) =
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
@@ -15803,22 +15983,43 @@ mod tests {
                 .unwrap(),
         );
 
-        let read = tokio::spawn({
+        let read = |path: &'static str| {
             let router = router.clone();
-            async move { call(&router, get("/api/queries?name_contains=ads")).await }
-        });
-        // The wait of the gate blocks, so it runs off the thread that runs the handler.
+            tokio::spawn(async move { call(&router, get(path)).await })
+        };
+        let typed = read("/api/queries?qtype=AAAA");
+        let named = read("/api/queries?name_contains=ads");
+        // The wait of the gate blocks, so it runs off the thread that runs the handlers.
         let reached = tokio::task::spawn_blocking({
             let gate = std::sync::Arc::clone(&gate);
             move || gate.reached(LOG_OUTER)
         });
-        assert!(reached.await.unwrap(), "the read never reached the gate");
-        read.abort();
-        assert!(read.await.unwrap_err().is_cancelled());
-        assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE - 1);
+        assert!(reached.await.unwrap(), "no read reached the gate");
+        let deadline = tokio::time::Instant::now() + LOG_OUTER;
+        while scanning.available_permits() > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a read took no place"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let third = call(&router, get("/api/queries?rcode=SERVFAIL"));
+        let (status, body) = tokio::time::timeout(LOG_OUTER, third)
+            .await
+            .expect("the third read answers within its wait");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
 
-        // The last holder of the gate lets the read go on.
+        typed.abort();
+        assert!(typed.await.unwrap_err().is_cancelled());
+        assert_eq!(scanning.available_permits(), 0);
+
+        // The last holder of the gate lets both reads go on.
         drop(gate);
+        let (status, body) = tokio::time::timeout(LOG_OUTER, named)
+            .await
+            .expect("the read answers")
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
         let deadline = tokio::time::Instant::now() + LOG_OUTER;
         while scanning.available_permits() < crate::SCANNING_AT_ONCE {
             assert!(

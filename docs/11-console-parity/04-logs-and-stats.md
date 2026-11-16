@@ -1716,13 +1716,34 @@ top. The estimate of each is in brackets.
       every byte and length against a rule of its own, each refusal in its place among the 400s and 503s
       of the route, and the third read at once refused after its wait, and the place kept after its
       caller went [about 290, tests on top]
-- [ ] 22. `api`: one limit of the reads of the query log that use no index, shared by every such
+- [x] 22. `api`: one limit of the reads of the query log that use no index, shared by every such
       filter, in place of the limit of `name_contains` alone (task 21). The maintainer chose this on
       2026-11-15, after the measures of task 21: a page of `qtype` that matches nothing uses no index
       and takes about 86 ms, and 16 such reads at once pass one second. The places, the wait and the
       429 `busy` follow task 21 (decision 633). `manual/api.md` and `manual/troubleshooting.md`.
       Tests: which filters take a place and which do not, the bound, the wait, and a read that takes
       no place. [about 150]
+      As built (plan pass RL-P, decision 653): `state::telemetry::Filter::scans` names the reads by
+      the table of `docs/10-web-console/06-query-log.md`, "The filters": a read with no cursor,
+      sorted by time, takes no place with no filter, `name` alone or `client` alone. Every other
+      read with no cursor, every page sorted by duration with no `after`, and every `before` take
+      one (a `before` checks its ceiling on each entry, review RL-A-001). An `after` read in either
+      sort takes none only with no filter, a `from` of 0 or less and no `to` below
+      9223372036854775807. The wait is in turn and promises no place, and the 429 says that this
+      read got none within a second. An older console shows its words of a search by part of a name
+      for every such 429, and a console task changes `queries.busy`. `manual/query-log.md` and
+      `docs/10-web-console/06-query-log.md` too. Tests: the table, the work of SQLite for each line
+      of it in a log four times larger, the reads of each kind refused with both places held and the
+      others served, the queue in order with places freed one at a time, and real readers held at
+      the gate of the reader that keep their places
+- [ ] 22b. `state`: a deep page in one millisecond reads more than `MAX_EXAMINED` counts (review
+      RL-P-002, decision 653). The seek of a deep page bounds `at` alone and checks
+      `(at < ? OR id < ?)` on each entry (`older_upper` and `newer_lower` in `page.rs`), so a page
+      whose place is inside many rows of one millisecond passes over each row of it before its
+      place. 100,000 such rows took a page from about 13,000 operations of SQLite to 1,300,000,
+      where rows of their own times stay at about 500. The page still answers the right rows. Test:
+      the work of SQLite of a deep page, in both directions and on each index, is the same in 1,000
+      and 100,000 rows of one millisecond
 
 Notes for Zeus:
 

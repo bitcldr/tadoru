@@ -1262,3 +1262,439 @@ fn a_walk_switches_between_the_two_reads_and_keeps_its_ceiling() {
         "{came:?}"
     );
 }
+
+/// The filters of the tests of the places, each alone and in the pairs that matter. Each one
+/// matches no row of the log of [`Log::write`] where it can, so a read that scans reads its bound.
+fn place_filters() -> [(&'static str, Filter); 14] {
+    let name = |text: &str| Some(NameFilter::exact(&Name::from_text(text).unwrap()));
+    let none = Filter::default();
+    [
+        ("none", none.clone()),
+        (
+            "name",
+            Filter {
+                name: name("absent."),
+                ..none.clone()
+            },
+        ),
+        (
+            "client",
+            Filter {
+                client: Some(C.parse().unwrap()),
+                ..none.clone()
+            },
+        ),
+        (
+            "name with client",
+            Filter {
+                name: name("example."),
+                client: Some(C.parse().unwrap()),
+                ..none.clone()
+            },
+        ),
+        (
+            "client with qtype",
+            Filter {
+                client: Some(A.parse().unwrap()),
+                qtype: Values::new(vec![99]),
+                ..none.clone()
+            },
+        ),
+        (
+            "subtree",
+            Filter {
+                name: NameFilter::subtree(&Name::from_text("zz.").unwrap()),
+                ..none.clone()
+            },
+        ),
+        (
+            "name_contains",
+            Filter {
+                name_contains: NamePart::new("zz"),
+                ..none.clone()
+            },
+        ),
+        (
+            "qtype",
+            Filter {
+                qtype: Values::new(vec![99]),
+                ..none.clone()
+            },
+        ),
+        (
+            "rcode",
+            Filter {
+                rcode: Values::new(vec![2]),
+                ..none.clone()
+            },
+        ),
+        (
+            "failure",
+            Filter {
+                failure: Some(true),
+                ..none.clone()
+            },
+        ),
+        (
+            "source",
+            Filter {
+                source: Values::new(vec![Source::Blocked]),
+                ..none.clone()
+            },
+        ),
+        (
+            "policy",
+            Filter {
+                policy: Values::new(vec![crate::telemetry::Policy::Bypassed]),
+                ..none.clone()
+            },
+        ),
+        (
+            "group",
+            Filter {
+                group: Some("nobody".to_string()),
+                ..none.clone()
+            },
+        ),
+        (
+            "client_name",
+            Filter {
+                client_name: Some("nobody".to_string()),
+                ..none
+            },
+        ),
+    ]
+}
+
+/// An address that no row of the tests holds.
+const C: &str = "192.0.2.3";
+
+/// Which reads take a place, by the table of `Filter::scans`: each cursor, a `before` with a
+/// ceiling at, below and far above the rows, each sort and direction, each filter, and the ranges
+/// that the newer walk reads on its rows. Breaks: judge `name` with `client` by its name, a
+/// duration sort as a time sort, a `before` as the first page, the `after` of `client` as cheap,
+/// or `from` past 0 as no range, and a row fails.
+#[test]
+fn which_reads_take_a_place() {
+    let before = |order, ceiling| {
+        Cursor::Before(Position {
+            order,
+            ..Position::newest_first(50, 51, ceiling)
+        })
+    };
+    for (label, filter) in place_filters() {
+        let keyed = matches!(label, "none" | "name" | "client");
+        for order in ORDERS {
+            for cursor in [
+                Cursor::Newest,
+                before(order, 99),
+                before(order, 1),
+                before(order, i64::MAX),
+            ] {
+                let scans = match (cursor, order.sort) {
+                    (Cursor::Newest, Sort::Time) => !keyed,
+                    _ => true,
+                };
+                for (from, to) in [(0, i64::MAX), (50, 60), (i64::MIN, -1)] {
+                    assert_eq!(
+                        filter.scans(from, to, order, cursor),
+                        scans,
+                        "{label}, {order:?}, {cursor:?}, {from}..={to}"
+                    );
+                }
+            }
+            for after in [0, 50, i64::MAX] {
+                for (from, to, cheap) in [
+                    (0, i64::MAX, true),
+                    (i64::MIN, i64::MAX, true),
+                    (1, i64::MAX, false),
+                    (0, i64::MAX - 1, false),
+                    (0, 5, false),
+                ] {
+                    assert_eq!(
+                        filter.scans(from, to, order, Cursor::After(after)),
+                        !(cheap && label == "none"),
+                        "{label}, {order:?}, after {after}, {from}..={to}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The work of one page in operations of SQLite, every statement of it counted.
+fn work(log: &Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
+    let (from, to, filter, order, cursor) = read;
+    let counted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let sink = std::sync::Arc::clone(&counted);
+    log.reader.connection.progress_handler(
+        1,
+        Some(move || {
+            sink.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        }),
+    );
+    log.reader
+        .sorted(from, to, filter, order, cursor, 10)
+        .unwrap();
+    log.reader
+        .connection
+        .progress_handler(1, None::<fn() -> bool>);
+    counted.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Each read that `Filter::scans` lets go with no place does the work of its own rows, the same
+/// in a log four times larger: the newest page in both directions, a range, the keyed filters
+/// with rows and with none, and `after` with no condition, from 0, from past the sequence and by
+/// duration. Each read that it names, on a filter that matches no row or a ceiling below every
+/// row, does work that grows with the log. A deep page of a walk that the console made is cheap,
+/// but its `before` comes from the caller, so it takes a place too (review RL-A-001). So the
+/// rule follows the SQL of each walk (reviews RL-P-002 and RL-P-006). Every row has its own time:
+/// rows of one millisecond are task 22b. Breaks: seek the newer walk by time, or judge `name`
+/// with `client`, `client` by duration, a `before`, or the `after` of a `client` as cheap, and a
+/// row fails.
+#[test]
+fn reads_with_no_place_do_the_work_of_their_rows() {
+    let log = log();
+    let rows = |from: i64, to: i64| -> Vec<(i64, &str)> {
+        (from..to)
+            .map(|at| (at, if at % 2 == 0 { A } else { B }))
+            .collect()
+    };
+    let name = |text: &str| Some(NameFilter::exact(&Name::from_text(text).unwrap()));
+    let none = Filter::default();
+    let some_name = Filter {
+        name: name("example."),
+        ..none.clone()
+    };
+    let some_client = Filter {
+        client: Some(A.parse().unwrap()),
+        ..none.clone()
+    };
+    let [_, no_name, no_client, ..] = place_filters().map(|(_, filter)| filter);
+    let rcode = Filter {
+        rcode: Values::new(vec![2]),
+        ..none.clone()
+    };
+    let name_with_client = Filter {
+        client: Some(C.parse().unwrap()),
+        ..some_name.clone()
+    };
+    /// What a read costs: no place and the work of its rows, a place and the work of its rows
+    /// (a deep page of a walk that the console made), or a place and work that grows.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Cost {
+        Free,
+        Held,
+        Grows,
+    }
+    let [newest, oldest, slowest, _] = ORDERS;
+    let deep = |order, last: i64| {
+        Cursor::Before(Position {
+            order,
+            ..Position::newest_first(last / 2, last / 2 + 1, last + 1)
+        })
+    };
+    // Each read, for a log whose last row is at `last`, with id `last + 1`.
+    let reads = |last: i64| {
+        let all = (0, i64::MAX);
+        vec![
+            ("newest", all, &none, newest, Cursor::Newest, Cost::Free),
+            ("name", all, &some_name, newest, Cursor::Newest, Cost::Free),
+            (
+                "absent name",
+                all,
+                &no_name,
+                newest,
+                Cursor::Newest,
+                Cost::Free,
+            ),
+            (
+                "client",
+                all,
+                &some_client,
+                newest,
+                Cursor::Newest,
+                Cost::Free,
+            ),
+            (
+                "absent client",
+                all,
+                &no_client,
+                newest,
+                Cursor::Newest,
+                Cost::Free,
+            ),
+            (
+                "client, oldest first",
+                all,
+                &some_client,
+                oldest,
+                Cursor::Newest,
+                Cost::Free,
+            ),
+            ("deep", all, &none, newest, deep(newest, last), Cost::Held),
+            (
+                "deep, oldest first",
+                all,
+                &none,
+                oldest,
+                deep(oldest, last),
+                Cost::Held,
+            ),
+            (
+                "deep client",
+                all,
+                &some_client,
+                newest,
+                deep(newest, last),
+                Cost::Held,
+            ),
+            (
+                "a range",
+                (last / 2, last / 2 + 100),
+                &none,
+                newest,
+                Cursor::Newest,
+                Cost::Free,
+            ),
+            ("after 0", all, &none, newest, Cursor::After(0), Cost::Free),
+            (
+                "after past the sequence",
+                all,
+                &none,
+                newest,
+                Cursor::After(1 << 40),
+                Cost::Free,
+            ),
+            (
+                "after, by duration",
+                all,
+                &none,
+                slowest,
+                Cursor::After(0),
+                Cost::Free,
+            ),
+            ("rcode", all, &rcode, newest, Cursor::Newest, Cost::Grows),
+            (
+                "name with client",
+                all,
+                &name_with_client,
+                newest,
+                Cursor::Newest,
+                Cost::Grows,
+            ),
+            (
+                "by duration",
+                all,
+                &none,
+                slowest,
+                Cursor::Newest,
+                Cost::Grows,
+            ),
+            (
+                "client by duration",
+                all,
+                &some_client,
+                slowest,
+                Cursor::Newest,
+                Cost::Grows,
+            ),
+            (
+                "after, absent name",
+                all,
+                &no_name,
+                newest,
+                Cursor::After(0),
+                Cost::Grows,
+            ),
+            (
+                "after, absent client",
+                all,
+                &no_client,
+                newest,
+                Cursor::After(0),
+                Cost::Grows,
+            ),
+            (
+                "after, from",
+                (last + 1, i64::MAX),
+                &none,
+                newest,
+                Cursor::After(0),
+                Cost::Grows,
+            ),
+            (
+                "after, to",
+                (i64::MIN, -1),
+                &none,
+                newest,
+                Cursor::After(0),
+                Cost::Grows,
+            ),
+            (
+                "after past the sequence, rcode",
+                all,
+                &rcode,
+                newest,
+                Cursor::After(1 << 40),
+                Cost::Grows,
+            ),
+            (
+                "a low ceiling",
+                all,
+                &none,
+                newest,
+                Cursor::Before(Position::newest_first(last, last + 1, 1)),
+                Cost::Grows,
+            ),
+            // Review RL-A-001: a walk oldest first that reaches the rows written since its first
+            // page, and a cursor made by hand with a ceiling of 0.
+            (
+                "oldest first past the ceiling",
+                all,
+                &none,
+                oldest,
+                Cursor::Before(Position {
+                    order: oldest,
+                    ..Position::newest_first(last / 2, last / 2 + 1, last / 2 + 1)
+                }),
+                Cost::Grows,
+            ),
+            (
+                "a ceiling of 0",
+                all,
+                &none,
+                newest,
+                Cursor::Before(Position::newest_first(i64::MAX, i64::MAX, 0)),
+                Cost::Grows,
+            ),
+        ]
+    };
+    log.write(&rows(0, 2_000));
+    let small: Vec<u64> = reads(1_999)
+        .into_iter()
+        .map(|(_, (from, to), filter, order, cursor, _)| {
+            work(&log, (from, to, filter, order, cursor))
+        })
+        .collect();
+    log.write(&rows(2_000, 8_000));
+    for ((label, (from, to), filter, order, cursor, cost), small) in
+        reads(7_999).into_iter().zip(small)
+    {
+        let place = cost != Cost::Free;
+        assert_eq!(filter.scans(from, to, order, cursor), place, "{label}");
+        let large = work(&log, (from, to, filter, order, cursor));
+        if cost == Cost::Grows {
+            assert!(
+                large >= small * 3,
+                "{label}: {small} operations, then {large}"
+            );
+        } else {
+            assert!(
+                large <= small * 2,
+                "{label}: {small} operations, then {large}"
+            );
+        }
+    }
+}

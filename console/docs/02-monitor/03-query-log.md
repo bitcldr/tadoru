@@ -989,6 +989,13 @@ The lines that say what a result, a code or a step of the path means, with an ex
       a 429 busy reads once more after its second. There is no probe of the parameter, because
       the server builds and embeds its console (ADR-071), so an older server exists only under
       `pnpm dev`. A probe would also read every row when the OpenAPI document does not load.
+- [ ] Give the busy answer of `GET /api/queries` its own words, after task 22 of server 11.04: since
+      that task, every read with a filter other than a name or a client, every sort by duration with no
+      `after`, and every older page (`before`) can answer 429 `/problems/busy` with `Retry-After: 1`.
+      The page says that the server is busy with other searches, not that two searches by part of a
+      name run. A page reads once more after its second, and the count of newer rows waits for its
+      next poll. Tests: busy for a page with a filter that is not a name, for an older page and for
+      the count (review RL-A-002).
 
 ## Testing
 

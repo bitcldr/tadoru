@@ -338,11 +338,49 @@ their last byte, on an AMD EPYC 9R14 of 16 cores that other builds also used. On
 `queries_by_duration` and 215 ms by `after`. About half of it is the read of the rows: the same
 page with `qtype=99`, which matches nothing and serves no index either, read in 86 ms. Eight
 pages at once took about 1.1 seconds each, while the writer's batches stayed under 51 ms. So `ApiState::scanning`
-lets `SCANNING_AT_ONCE`, two, such reads run at once. The route takes the permit after the
-filters read and before the read starts. It waits `SCANNING_WAIT`, one second, for a permit, as
-the place of the large bodies does, and answers 429 `busy` with `Retry-After: 1` where none came
-(review NC-A-006). The permit goes into the blocking read and ends with it, so
-a caller that goes away holds it for one page at most.
+lets `SCANNING_AT_ONCE`, two, such reads run at once (task 21).
+
+Task 22 gives the same two places to every read that can read many rows that it does not give
+(decision 653, reviews RL-P-001, RL-P-006 and RL-A-001). Each walk seeks its index, and SQLite
+checks every other condition on each row that the walk reads. `Filter::scans` names such a read:
+
+| Cursor   | Sort     | Filter                               | Range                           | Place |
+| -------- | -------- | ------------------------------------ | ------------------------------- | ----- |
+| None     | Time     | None, `name` alone or `client` alone | Any: the index seeks it         | No    |
+| None     | Time     | Any other, `name` with `client` too  | Any                             | Yes   |
+| None     | Duration | Any, none too                        | Any                             | Yes   |
+| `before` | Either   | Any, none too                        | Any                             | Yes   |
+| `after`  | Either   | None                                 | `from` 0 or less, `to` the most | No    |
+| `after`  | Either   | Any but none                         | Any                             | Yes   |
+| `after`  | Either   | None                                 | `from` above 0, or a lower `to` | Yes   |
+
+The plans of SQLite show it (review RL-P-002, `EXPLAIN QUERY PLAN` in both directions, deep
+cursors, steps with their far end). Sorted by time, the index of the first page holds the range
+and the key of `name` or `client`, and its ceiling is the newest row, so the page reads about its
+own rows. A `before` comes from the caller, and the walk checks its ceiling on each entry rather
+than seeking it. A ceiling below the rows passes over every entry above it: a walk oldest first
+that reaches the rows written since its first page, or a cursor made by hand with a ceiling of 0.
+So every `before` takes a place (review RL-A-001). The index of the sort by duration holds no
+filter, and a small range is read whole and sorted. The newer walk seeks `id` alone, so it reads
+every other condition on the rows past `after`, and a cursor past the sequence starts from the
+first row, so its value says nothing.
+
+A test counts the work of SQLite for each line of the table, in a log of 2,000 rows and then
+8,000. The reads with no place do the same work in both. The others that match nothing, or that
+have a ceiling below the rows, do about four times as much. On 262 144 rows of short names, a page
+with no place took about 2 ms. A page with a place that matched nothing took 28 to 108 ms, the
+most by duration, and an `after` from the first row about 10 ms. One gap stays: rows of one
+millisecond. The seek of a deep page bounds `at` alone, so it passes over every row of that
+millisecond before its place, and a page reads more than `MAX_EXAMINED` counts (task 22b of
+`11-console-parity/04-logs-and-stats.md`).
+
+The route takes the permit after the filters read and before the read starts. A read that finds
+no place free waits in turn, up to `SCANNING_WAIT`, one second, as the place of the large bodies
+does, and answers 429 `busy` with `Retry-After: 1` where it got none (review NC-A-006). The waits
+are served in order, but that promises no place: a read behind many others can get none, and a
+try again can wait again (review RL-P-003). The permit goes into the blocking read and ends with
+it, so a caller that goes away holds it for one page at most. A console of an earlier version shows
+its words of a search by part of a name for every such 429.
 
 `group` reads a new column, `client_group`, by migration 11. `block_group` names the group of a
 blocked query alone, and before migration 11 no column named the group of a query that no rule
@@ -365,8 +403,12 @@ parameter. No text of a request goes into the SQL.
 ### Each answer reads a bounded number of rows
 
 A filter that no index serves reads rows until it finds `limit` of them. A rare match over a month
-reads the month. So one answer reads at most `MAX_EXAMINED` rows, 65 536, along the index it walks.
-It stops at `limit` matches or at that bound, whichever comes first. Where it stops at the bound, it
+reads the month. So one answer counts at most `MAX_EXAMINED` entries, 65 536, along the index it
+walks: the entries that each step asks for, matched or not. It stops at `limit` matches or at that
+bound, whichever comes first. One case reads more than it counts: where the place of a deep page is
+inside many rows of one millisecond, the seek passes over each row of that millisecond before the
+place, and none of them is counted (review RL-C-001, task 22b of
+`11-console-parity/04-logs-and-stats.md`). Where it stops at the bound, it
 answers the rows it found and a cursor at the place it reached. The next request goes on from
 there.
 
