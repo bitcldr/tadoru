@@ -38,7 +38,7 @@ pub fn confirm(dir: &Path, source: &Source) -> Result<(), Error> {
         let commit = rev_parse(dir, &format!("refs/tags/{tag}^{{commit}}"))?;
         tag_held(tag, &source.sha, &object, &commit)?;
     }
-    let head = rev_parse(dir, "HEAD^{commit}")?;
+    let head = head(dir)?;
     if head != source.sha.as_str() {
         return Err(Error::HeadNotSource {
             head,
@@ -136,6 +136,11 @@ pub fn declared_version(dir: &Path) -> Result<String, Error> {
         })
 }
 
+/// The commit that `HEAD` of `dir` names.
+pub fn head(dir: &Path) -> Result<String, Error> {
+    rev_parse(dir, "HEAD^{commit}")
+}
+
 /// The top level of the work tree that holds `dir`, with every link resolved.
 pub fn top_level(dir: &Path) -> Result<std::path::PathBuf, Error> {
     let found = run::output(dir, "git", &["rev-parse", "--show-toplevel"])?;
@@ -144,6 +149,26 @@ pub fn top_level(dir: &Path) -> Result<std::path::PathBuf, Error> {
         path: top.into(),
         source,
     })
+}
+
+/// Refuses a work tree with a change to a tracked file or a file that git does not ignore.
+pub fn clean(dir: &Path) -> Result<(), Error> {
+    // A submodule set to `ignore = all` still counts: its commit and its files are part of the
+    // build.
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ];
+    let changes = run::output(dir, "git", &args)?;
+    if changes.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::CheckoutDirty {
+            changes: changes.lines().take(5).collect::<Vec<_>>().join(", "),
+        })
+    }
 }
 
 fn rev_parse(dir: &Path, name: &str) -> Result<String, Error> {

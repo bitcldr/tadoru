@@ -206,6 +206,34 @@ pub enum Error {
     #[error("the plan file {path} is a symbolic link; write the plan to a new file")]
     PlanSymlink { path: PathBuf },
 
+    #[error("the checkout {path} is not a directory")]
+    NoCheckout { path: PathBuf },
+
+    #[error(
+        "{path} is not the top level {top} of its work tree; name the top level of the checkout"
+    )]
+    CheckoutNotTop { path: PathBuf, top: PathBuf },
+
+    #[error(
+        "the checkout has changes or files that git does not ignore ({changes}); build from a clean checkout of the planned commit"
+    )]
+    CheckoutDirty { changes: String },
+
+    #[error(
+        "the plan names the commit {plan}, and the checkout is at {head}; check out the planned commit"
+    )]
+    PlanOtherCommit { plan: String, head: String },
+
+    #[error(
+        "the plan names the Cargo version {plan}, and Cargo.toml of the checkout declares {declared}"
+    )]
+    PlanOtherCargo { plan: String, declared: String },
+
+    #[error(
+        "the plan is of the run {plan}, and this is the run {run}; download the plan of this run"
+    )]
+    PlanOtherRun { plan: String, run: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

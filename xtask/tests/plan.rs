@@ -559,6 +559,15 @@ fn plan_text(sha: &str, kind: &str, version: &str, notes_from: &str) -> String {
     )
 }
 
+/// A clone at main, its plan of a dispatch, and the path of that plan.
+fn planned() -> (Repos, String, PathBuf) {
+    let (repos, sha) = at_main();
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(passed, "{text}");
+    let path = repos.dir.path().join("out/plan.json");
+    (repos, sha, path)
+}
+
 #[test]
 fn the_plan_of_a_dispatch_is_written_byte_for_byte_with_its_helper() {
     let (repos, sha) = at_main();
@@ -601,4 +610,166 @@ fn a_plan_inside_the_checkout_is_refused_from_a_subdirectory() {
     assert!(!repos.work.join("plan.json").exists());
     let (passed, text) = plan_in(&src, root, Path::new("../../out/plan.json"), event);
     assert!(passed, "the control: {text}");
+}
+
+/// Runs `release check-plan --plan` of the binary `helper` with `args`, as run 9000, number 42,
+/// of a dispatch on main of bitcldr/tadoru, with `env` over those.
+fn check_plan(helper: &Path, env: &[(&str, &str)], args: &[&Path]) -> (bool, String) {
+    let mut command = Command::new(helper);
+    command.args(["release", "check-plan", "--plan"]).args(args);
+    command.env("GITHUB_RUN_ID", "9000");
+    command.env("GITHUB_RUN_NUMBER", "42");
+    command.env("GITHUB_EVENT_NAME", "workflow_dispatch");
+    command.env("GITHUB_REF", "refs/heads/main");
+    command.env("GITHUB_REPOSITORY", "bitcldr/tadoru");
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
+    command.envs(env.iter().copied());
+    let done = output(&mut command);
+    let text = String::from_utf8_lossy(&done.stderr).into_owned();
+    (done.status.success(), text)
+}
+
+/// Replaces `from` with `to` in the file at `path`.
+fn edit(path: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "{from} in {text}");
+    std::fs::write(path, text.replace(from, to)).unwrap();
+}
+
+fn checkout(plan: &Path, work: &Path) -> (bool, String) {
+    checkout_in(&[], plan, work)
+}
+
+/// Runs `release check-plan --checkout` with `env` over the variables of the run.
+fn checkout_in(env: &[(&str, &str)], plan: &Path, work: &Path) -> (bool, String) {
+    check_plan(
+        Path::new(HELPER),
+        env,
+        &[plan, Path::new("--checkout"), work],
+    )
+}
+
+#[test]
+fn a_checkout_of_another_commit_is_refused_before_cargo_reads_it() {
+    let (repos, sha, path) = planned();
+    let (passed, text) = checkout(&path, &repos.work);
+    assert!(passed, "the control: {text}");
+    // Cargo cannot read this manifest, so only the commit can give the refusal.
+    std::fs::write(repos.work.join("Cargo.toml"), "not a manifest [").unwrap();
+    git(&repos.work, &["add", "."]);
+    let other = commit(&repos.work, "two");
+    let (passed, text) = checkout(&path, &repos.work);
+    let expected = format!("names the commit {sha}, and the checkout is at {other}");
+    assert!(!passed && text.contains(&expected), "{text}");
+}
+
+#[test]
+fn a_checkout_of_another_cargo_version_is_refused() {
+    let (repos, _, path) = planned();
+    edit(
+        &path,
+        "\"cargo_version\": \"1.0.0\"",
+        "\"cargo_version\": \"1.0.1\"",
+    );
+    edit(&path, "1.0.0-dev.42", "1.0.1-dev.42");
+    let (passed, text) = checkout(&path, &repos.work);
+    assert!(
+        !passed && text.contains("Cargo.toml of the checkout declares 1.0.0"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_dirty_checkout_or_another_directory_is_refused() {
+    let (repos, _, path) = planned();
+    let work = repos.work.as_path();
+    std::fs::write(work.join(".git/info/exclude"), "ignored.txt\n").unwrap();
+    std::fs::write(work.join("ignored.txt"), "ignored").unwrap();
+    assert!(checkout(&path, work).0, "an ignored file passes");
+    std::fs::write(work.join("src/main.rs"), "fn main() { }\n").unwrap();
+    let (passed, text) = checkout(&path, work);
+    assert!(!passed && text.contains("M src/main.rs"), "{text}");
+    git(work, &["checkout", "--", "src/main.rs"]);
+    std::fs::write(work.join("build.rs"), "fn main() {}\n").unwrap();
+    let (passed, text) = checkout(&path, work);
+    assert!(!passed && text.contains("?? build.rs"), "{text}");
+    std::fs::remove_file(work.join("build.rs")).unwrap();
+    assert!(checkout(&path, work).0, "clean again");
+    let (passed, text) = checkout(&path, &work.join("src"));
+    assert!(!passed && text.contains("is not the top level"), "{text}");
+    let (passed, text) = checkout(&path, &work.join("nowhere"));
+    assert!(!passed && text.contains("is not a directory"), "{text}");
+}
+
+#[test]
+fn a_change_in_an_ignored_submodule_is_refused() {
+    let (repos, _) = at_main();
+    let root = repos.dir.path();
+    let library = root.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    git(&library, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(library.join("lib.rs"), "// one\n").unwrap();
+    git(&library, &["add", "."]);
+    commit(&library, "one");
+    let url = format!("file://{}", library.display());
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--quiet",
+    ];
+    git(&repos.work, &[&add[..], &[url.as_str(), "lib"]].concat());
+    git(
+        &repos.work,
+        &["config", "-f", ".gitmodules", "submodule.lib.ignore", "all"],
+    );
+    git(&repos.work, &["add", "."]);
+    let sha = commit(&repos.work, "library");
+    git(&repos.work, &["push", "--quiet", "origin", "main"]);
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(passed, "{text}");
+    let path = root.join("out/plan.json");
+    assert!(checkout(&path, &repos.work).0, "the control passes");
+    std::fs::write(repos.work.join("lib/lib.rs"), "// two\n").unwrap();
+    let (passed, text) = checkout(&path, &repos.work);
+    assert!(!passed && text.contains("lib"), "{text}");
+}
+
+#[test]
+fn an_inherited_git_dir_does_not_change_the_checkout() {
+    let (repos, sha, path) = planned();
+    let url = repos.dir.path().join("origin.git");
+    let other = repos.dir.path().join("other");
+    git(
+        repos.dir.path(),
+        &["clone", "--quiet", url.to_str().unwrap(), "other"],
+    );
+    let moved = commit(&other, "two");
+    let git_dir = repos.work.join(".git");
+    let args = [path.as_path(), Path::new("--checkout"), &other];
+    let env = [("GIT_DIR", git_dir.to_str().unwrap())];
+    let (passed, text) = check_plan(Path::new(HELPER), &env, &args);
+    let expected = format!("names the commit {sha}, and the checkout is at {moved}");
+    assert!(!passed && text.contains(&expected), "{text}");
+}
+
+#[test]
+fn a_plan_of_another_run_is_refused() {
+    let (repos, _, path) = planned();
+    let run = |env: &[(&str, &str)]| checkout_in(env, &path, &repos.work);
+    assert!(run(&[]).0, "the control passes");
+    let (passed, text) = run(&[("GITHUB_RUN_ID", "9001")]);
+    assert!(
+        !passed && text.contains("this is the run 9001 (number 42)"),
+        "{text}"
+    );
+    let (passed, text) = run(&[("GITHUB_RUN_NUMBER", "43")]);
+    assert!(
+        !passed && text.contains("this is the run 9000 (number 43)"),
+        "{text}"
+    );
+    let (passed, text) = run(&[("GITHUB_RUN_NUMBER", "+42")]);
+    assert!(!passed && text.contains("no leading 0"), "{text}");
 }

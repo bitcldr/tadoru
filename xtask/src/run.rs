@@ -44,8 +44,30 @@ pub fn answer(dir: &Path, program: &str, args: &[&str]) -> Result<bool, Error> {
     }
 }
 
+/// The variables that make git read another repository, work tree, index or object store than
+/// the one of the directory it runs in. A program starts without them, so `dir` alone decides.
+const GIT_REPOSITORY_VARIABLES: [&str; 13] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_NAMESPACE",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
 fn start(dir: &Path, program: &str, args: &[&str]) -> Result<Output, Error> {
-    Command::new(program)
+    let mut command = Command::new(program);
+    for name in GIT_REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    command
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")

@@ -51,12 +51,23 @@ enum Release {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Refuse a plan.json that is not of this run: GITHUB_RUN_ID and GITHUB_RUN_NUMBER. The build job names its checkout, which must be the clean top level of
+    /// a work tree at the planned commit and Cargo version.
+    CheckPlan {
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+        /// The checkout of the build job.
+        #[arg(long)]
+        checkout: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let done = match cli.command {
         Command::Release(Release::Plan { out }) => plan(&out),
+        Command::Release(Release::CheckPlan { plan, checkout }) => check_plan(&plan, &checkout),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -127,6 +138,29 @@ fn plan(out: &Path) -> Result<(), Error> {
     println!("version={version}");
     println!("notes_from={}", notes_from.unwrap_or_default());
     println!("helper={}", helper.display());
+    Ok(())
+}
+
+/// W1: the plan is of this run, and of the checkout of the build job.
+fn check_plan(path: &Path, dir: &Path) -> Result<(), Error> {
+    let (planned, _) = Plan::read(path)?;
+    planned.check_run(number("GITHUB_RUN_ID")?, number("GITHUB_RUN_NUMBER")?)?;
+    if !dir.is_dir() {
+        return Err(Error::NoCheckout {
+            path: dir.to_owned(),
+        });
+    }
+    let top = checkout::top_level(dir)?;
+    if std::fs::canonicalize(dir).ok().as_ref() != Some(&top) {
+        return Err(Error::CheckoutNotTop {
+            path: dir.to_owned(),
+            top,
+        });
+    }
+    // G7: the commit first, before anything reads a file of the tree.
+    planned.check_head(&checkout::head(dir)?)?;
+    checkout::clean(dir)?;
+    planned.check_cargo(&checkout::declared_version(dir)?)?;
     Ok(())
 }
 
