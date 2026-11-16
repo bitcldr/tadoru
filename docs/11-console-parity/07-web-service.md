@@ -416,8 +416,9 @@ ciphers.
   value against rules 1 to 5 and 7, and charges the budget. A refusal of the preflight runs no KDF,
   and a test counts the calls. Nothing of the preflight counts as trusted before the MAC passes.
   The checked scheme of each encrypted safe goes on to task 12, which charges no KDF of a safe
-  again. Task 12 adds the scheme of each shrouded key in a plain safe. The second half of rule 4,
-  rule 6 and rules 8 to 11 read what only the MAC makes trusted, so they come after it.
+  again. Task 12 adds the bags of each plain safe to the preflight, with rules 4b and 6 and the
+  scheme of each shrouded key. For an encrypted safe, rules 4b, 6 and 8 read what only the MAC
+  makes trusted, so they come after it, as rules 9 to 11 do.
 - **A count of iterations** is read as wide as DER writes it, so a count past `i32` or `u32` is
   refused by its bound, and not as a file that does not read.
 - **The unit of the budget** is the iterations of one call of a KDF. A key and its IV are two
@@ -453,6 +454,26 @@ ciphers.
   11b. The rest come with tasks 12 and 13. `zeroize` is already in the workspace.
   `cms` is a dependency of the tests alone, for the encoder that writes the files that no exporter
   writes.
+
+**As built, task 12 (decision 649, the plan pass PK12-P-001 to PK12-P-009).**
+
+- **The bags of a plain safe are part of the preflight.** Each bag is read in place, with the
+  reader of `der`. A safe inside a safe, more than 16 bags, and a key under RC2 are refused before
+  any KDF runs. The scheme of each shrouded key goes through the same check as the scheme of a
+  safe, and its KDFs are charged there.
+- **Every byte is walked as DER before it is read** (decision 658). The walk reads each TLV down
+  to its leaves, to a depth of 32. So a length that is not stated is BER at any depth, and a child
+  that runs past its parent does not read. It runs over the file, then over each OCTET STRING that
+  carries DER: the authenticated safe, each plain safe, and each X.509 certificate. In task 12b it
+  also runs over each decrypted safe and each decrypted key. A read that takes a header and skips
+  its content, such as the value of a bag, only skips bytes that a walk read before (PK12-C-001,
+  PK12-K-001, PK12-K2-001).
+- **The SafeBag of `pkcs12` is not used.** Its decode copies the value of a bag into a plain `Vec`,
+  which can hold a clear key. It also does not encode back what it decodes, because it wraps its
+  value in a second `[0]`.
+- **A certificate bag** is read as an OCTET STRING only where its kind is X.509. A bag of another
+  kind, such as SDSI, keeps its kind alone, for the refusal of task 13 (rule 11).
+
 - **RFC 7292 is partial.** Task 11 brings the PFX, its MAC in the mode of password integrity, and
   the authenticated safe. Tasks 12 and 13 bring the decryption and the bags. The reader refuses
   some things that the RFC allows: BER, the modes of public-key integrity and privacy, a MAC of
@@ -1163,16 +1184,25 @@ brackets.
         name goes in `ci.yml`, `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,
         `crates/config/tests/regressions.rs`, and the lists of `AGENTS.md`. A bounded run of 60
         seconds. After 11.02 task 26, which adds `list_import` to the same files.
-- [ ] 12. `config`: the second part. The decryption of the safes with the schemes that the
-      preflight checked, and rules 6 and 8. A bag of a shrouded key in a safe in the clear adds
-      its scheme to the preflight. Each bag of a shrouded key is checked against the budget left
-      before its KDF. A bag of safe contents in any safe is refused (the second half of rule 4). The crates
-      `aes`, `cbc`, `des` and `rc2`. Tests:
-      - a file of OpenSSL 3, and one of OpenSSL 1.1 with RC2 on its certificates
-      - a scheme outside the set for a shrouded key, scrypt, a key under RC2, an unencrypted key bag
-        inside an RC2 safe, and a safe inside a safe: refused
-      - a sum of iterations past 400,000, with the KDF of a shrouded key past the budget left:
-        refused before that KDF runs [about 350]
+- [ ] 12. `config`: the second part. The bags of every safe, the decryption of the safes and of
+      the keys with the schemes that the preflight checked, and rules 4b, 6 and 8. Decisions 649
+      and the plan pass PK12-P-001 to PK12-P-009.
+  - [x] 12a. `config`: the bags of each plain safe in the preflight, before the MAC. It refuses a
+        safe inside a safe (rule 4b), more than 16 bags, and a key under RC2 (rule 6). The scheme
+        of each shrouded key goes through the check of a safe, with its charge. The bags are read in place, and a
+        certificate of a kind other than X.509 is kept as its kind alone. Tests, each refusal with
+        no call of a KDF:
+        - the clear key and the clear certificate of files of OpenSSL equal `key.der` and
+          `cert.der`
+        - a key under RC2-40 and RC2-128, a key that passes the budget, a safe inside a safe, 17
+          bags, and a key with a scheme, an IV, a count or a key length outside its rules: refused
+        - 16 keys in a safe each pay their KDF
+  - [ ] 12b. `config`: the decryption of the safes and of the keys, rule 8, the bags of a decrypted
+        safe, and the owned result, with each key in a buffer that is wiped. PBKDF2 of its own with
+        `pbkdf2`, and the crates `aes`, `cbc`, `des` and `rc2` with their feature `zeroize`.
+        Tests against `key.der` and `cert.der`, with the trace of each call. Tests of the budget
+        across late keys, of padding that fails, and of a file of two passwords. A property test
+        computes the MAC again around generated contents.
 - [ ] 13. `config`: the third part. The bags, rules 9, 10 and 11, the order of the chain by the
       names, and the hand-off of the chain and the key. The crate `x509-cert`. Tests:
       - two keys, a key with no attributes beside another, two leaves, two certificates for one
@@ -1189,7 +1219,9 @@ brackets.
       `crates/config/tests/regressions.rs`, and the lists of targets and seeds of `AGENTS.md`. A
       bounded run of each target, 60 seconds. [about 250]
 - [ ] 15. `config` and `tadoru`: `tls_pkcs12_file` as a source, its checks of a key file, and the
-      secret as its password. The judge of `certificates.rs` for its chain and key. The generation
+      secret as its password. A clear key bag stays in the buffer that the file is read into
+      (PK12-P-001). So that buffer has its full size, `MAX_FILE` + 1 bytes, before the first read.
+      It never grows, and it is wiped when it drops. The judge of `certificates.rs` for its chain and key. The generation
       of `tls_pkcs12_password` in the guard of a publish, and one reload at a time. The try of a new
       value, and the file in the watch of task 3. `manual/configuration.md`,
       `manual/encrypted-dns.md` and `manual/troubleshooting.md`. Tests:

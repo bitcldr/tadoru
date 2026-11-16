@@ -34,6 +34,21 @@ checked), 3.6.5 and 1.0.2k-fips. Every password is `secret`, except where the ta
 | `openssl10-wide.p12` | 1.0.2k, defaults | `WIDE` | OpenSSL 1.0 takes each byte of UTF-8 as a unit of UTF-16: refused |
 | `bare-empty.p12` | The encoder of the tests, from `openssl3-empty.p12`, with its MAC over no bytes of password | empty | The bare form of the empty password. OpenSSL 1.1.1w and 3.6.5 check it with a NULL password (`make.sh check-bare`) |
 
+Task 12 added these, which `./make.sh task12` writes again alone:
+
+| File | Written by | Password | For |
+| --- | --- | --- | --- |
+| `key.der`, `cert.der` | 3.6.5, `pkcs8 -topk8 -nocrypt` and `x509`, from `key.pem` and `cert.pem` | | The oracle: every file that opens gives this key and this certificate |
+| `openssl10-aes256.p12`, `openssl10-aes128.p12` | 1.0.2k, `-keypbe` and `-certpbe` of AES-256-CBC or AES-128-CBC | `secret` | PBES2 with HMAC-SHA-1, its PRF left out |
+| `openssl3-keybag.p12` | 3.6.5, `-keypbe NONE` | `secret` | A clear key bag |
+| `openssl3-nocertpbe.p12` | 3.6.5, `-certpbe NONE` | `secret` | Every safe in the clear |
+| `openssl3-key-rc2.p12` | 3.6.5, `-legacy -keypbe PBE-SHA1-RC2-40` | `secret` | A key under RC2-40: refused |
+| `openssl3-key-rc2-128.p12` | 3.6.5, `-legacy -keypbe PBE-SHA1-RC2-128` | `secret` | A key under a scheme outside the set: refused |
+| `openssl3-aes128.p12` | 3.6.5, `-keypbe` and `-certpbe` of AES-128-CBC | `secret` | AES-128 |
+| `openssl3-legacy-iter-100000.p12` | 3.6.5, `-legacy -iter 100000` | `secret` | 500,000 iterations in the clear: refused before any KDF |
+| `bare-pbes1.p12` | `write.c`, PKCS12_create of OpenSSL 3.6.5 with a NULL password | empty | PBES1 with the bare form of the empty password. OpenSSL opens it with `-passin pass:` |
+| `two-passwords.p12` | `write.c`: the safes under `secret`, the MAC under `other` | `other` for the MAC | A MAC that passes and a safe that does not decrypt. `write.c` makes the file again until the first encrypted safe fails its padding under `other`, so the reader refuses it as `Undecrypted` |
+
 To write them again:
 
 ```bash
