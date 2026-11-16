@@ -458,6 +458,18 @@ ciphers.
   11b. The rest come with tasks 12 and 13. `zeroize` is already in the workspace.
   `cms` is a dependency of the tests alone, for the encoder that writes the files that no exporter
   writes.
+- **The fuzz target `pkcs12_read`** (task 11c) opens any bytes as a whole file, with three
+  passwords: `secret`, the empty text, and `another-password`, which one seed takes. Its oracle
+  tells the phase of a refusal by what the reader says it reached, not by the refusal:
+  `open_noting`, hidden from the docs, says whether the preflight and the MAC passed (decision
+  668). Besides no panic, it holds the rule of the size, and that no refusal holds a password. The
+  preflight passes for all three or for none, with one refusal. The MAC alone gives `Refused`, at
+  most one password passes it, and a file that opens is refused with a byte more or less. The replay under `cargo test` runs with the bounds of a server. Its seeds are
+  files of OpenSSL 3 with `-iter 8`, which open within the bounds of a fuzz build, and what the
+  encoder of the tests makes of two of them. A file of exactly 64 KiB opens.
+  Its padding is an attribute of the bag of its key, so its bags stay those of OpenSSL. A file of
+  one byte more is a seed too, because libFuzzer bounds an input by its largest seed, and the rule
+  of the size needs an input past 64 KiB.
 
 **As built, task 12 (decision 649, the plan pass PK12-P-001 to PK12-P-009).**
 
@@ -1190,7 +1202,7 @@ brackets.
       stops. Tests: a write with the server stopped, and the refusal while it runs. A run as root
       over a state root of another user is refused, and a start after a write reads the new value.
       [about 200]
-- [ ] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms
+- [x] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms
       of the empty password, and the preflight of every value in the clear. Rules 1 to 4, with the
       count and the types of the safes. Rules 5 and 7 for the schemes of the encrypted safes. The
       budget of the KDFs by its calls, with the bounds of a fuzz build. The crates that it uses, at
@@ -1216,7 +1228,7 @@ brackets.
           refused
         - a salt or iterations past their bounds, and a budget that the safes pass: refused before
           the MAC
-  - [ ] 11c. `config`, `.github/workflows` and docs: the fuzz target `pkcs12_read` of the whole file,
+  - [x] 11c. `config`, `.github/workflows` and docs: the fuzz target `pkcs12_read` of the whole file,
         with the bounds of a fuzz build. Its seeds come from OpenSSL with `-iter 8`, and from the
         encoder: truncations, a length too long, trailing bytes, and a file of exactly 64 KiB. Its
         name goes in `ci.yml`, `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,

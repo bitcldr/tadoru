@@ -1,5 +1,7 @@
-//! Every input that ever failed the `setting_write`, `blocking_read`, `clients_read` and `list_import` fuzz
-//! targets, replayed under `cargo test`, and the seeds of the targets, written and replayed here.
+//! Every input that ever failed the `setting_write`, `blocking_read`, `clients_read`, `list_import`
+//! and `pkcs12_read` fuzz targets, replayed under `cargo test`, and the seeds of the targets,
+//! written and replayed here. The seeds of `pkcs12_read` are written by the encoder of the tests of
+//! `config::pkcs12` (`src/pkcs12/tests/seeds.rs`), and replayed here.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! input stating what it must do, and a replay of every file so a new crash file joins by being
@@ -28,6 +30,10 @@ mod clients_read;
 /// The input of the target `list_import` and what it holds the import to.
 #[path = "support/list_import.rs"]
 mod list_import;
+
+/// The input of the target `pkcs12_read` and what it holds the reader of a PKCS #12 file to.
+#[path = "support/pkcs12_read.rs"]
+mod pkcs12_read;
 
 fn fuzz_dir(kind: &str) -> PathBuf {
     target_dir(kind, "setting_write")
@@ -793,4 +799,53 @@ fn the_two_reads_of_names_part_past_the_bound() {
         config::list_import::with_distinct_names("", config::list_import::Which::Block, &read),
         Err(config::list_import::Untaken::TooMany { .. })
     ));
+}
+
+/// The seeds of `pkcs12_read` that open, each with the password that opens it. Every other seed is
+/// refused.
+const PKCS12_OPENS: &[(&str, pkcs12_read::Verdict)] = &[
+    ("bare-empty-iter-8", pkcs12_read::Verdict::Empty),
+    ("exactly-64-kib", pkcs12_read::Verdict::Password),
+    ("openssl3-clear-iter-8", pkcs12_read::Verdict::Password),
+    ("openssl3-empty-iter-8", pkcs12_read::Verdict::Empty),
+    ("openssl3-iter-8", pkcs12_read::Verdict::Password),
+    ("openssl3-keybag-iter-8", pkcs12_read::Verdict::Password),
+    ("openssl3-legacy-iter-8", pkcs12_read::Verdict::Password),
+    ("openssl3-nocertpbe-iter-8", pkcs12_read::Verdict::Password),
+    ("openssl3-other-iter-8", pkcs12_read::Verdict::Other),
+    ("openssl3-sha1-iter-8", pkcs12_read::Verdict::Password),
+];
+
+/// Every seed of `pkcs12_read` holds the rules of the target. The files of OpenSSL, the bare form of
+/// the empty password and the file of exactly 64 KiB open with their password, and the rest are
+/// refused: among them a file whose MAC matches no password, so that the rules of a MAC that fails
+/// run on a file that passes its preflight. So the rules that a file
+/// that opens must hold (a byte more or less is refused) run on every file that opens.
+#[test]
+fn pkcs12_seeds_hold() {
+    let found = inputs(&target_dir("seeds", "pkcs12_read"));
+    let mut opened = Vec::new();
+    for (name, bytes) in &found {
+        match pkcs12_read::check(bytes) {
+            pkcs12_read::Verdict::Refused(_) => {}
+            verdict => opened.push((name.as_str(), verdict)),
+        }
+    }
+    assert_eq!(opened, PKCS12_OPENS);
+    assert!(found.len() > PKCS12_OPENS.len(), "no refused seed");
+}
+
+/// Every file under `regressions/pkcs12_read/` holds the rules of the target. The target has found
+/// no crash, so the directory holds no input, and this says so rather than passing on nothing.
+#[test]
+fn every_pkcs12_regression_holds() {
+    let dir = target_dir("regressions", "pkcs12_read");
+    assert!(
+        inputs(&dir).is_empty(),
+        "flip this assertion with the first crash file"
+    );
+    for (name, bytes) in inputs(&dir) {
+        eprintln!("replaying {name}");
+        let _ = pkcs12_read::check(&bytes);
+    }
 }

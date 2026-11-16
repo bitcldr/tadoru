@@ -211,7 +211,7 @@ jobs:
           - crate: config
             targets: >-
               setting_write blocking_read clients_read
-              list_import
+              list_import pkcs12_read
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body

@@ -79,6 +79,7 @@ jobs:
           - { crate: config, target: blocking_read }
           - { crate: config, target: clients_read }
           - { crate: config, target: list_import }
+          - { crate: config, target: pkcs12_read }
           - { crate: api, target: settings_body }
           - { crate: api, target: dns_client_reply }
           - { crate: api, target: secret_body }
