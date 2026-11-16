@@ -421,7 +421,7 @@
           "about": "Encrypted, on port 443, over HTTP/2."
         },
         "h3": {
-          "label": "DNS over HTTPS over HTTP/3",
+          "label": "DNS over HTTPS on HTTP/3",
           "about": "Encrypted, on port 443, over QUIC."
         },
         "quic": {
@@ -520,7 +520,7 @@
       "forwarders": {
         "label": "Forwarders",
         "short": "The resolvers that get each question in the forward mode, one on each line.",
-        "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. \"Add a public forwarder\" fills the list from the services that Tadoru knows. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
+        "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An address after tcp://, such as tcp://192.0.2.1, gets its questions over TCP alone, with no encryption. An entry that starts with tls://, https://, quic:// or h3:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). An h3:// entry asks DNS over HTTPS on HTTP/3, which runs on UDP, and needs a path, as https:// does, such as h3://dns.example.net/dns-query (192.0.2.1). With more than one, the server asks the fastest most often. \"Add a public forwarder\" fills the list from the services that Tadoru knows. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
       },
       "forwarder_timeout_ms": {
         "label": "Wait for one forwarder",
@@ -740,7 +740,7 @@
       "rate_queries_per_minute": {
         "label": "Queries per minute",
         "short": "How many queries one client address can send in a minute, over UDP too by default.",
-        "help": "How many queries one client address can send in a minute, on average over \"Minutes in one count\". Past the limit, the server refuses the rest until the count ends. It drops a query over UDP with no answer. Over the other transports, it answers REFUSED and closes the connection. While \"UDP queries per minute\" is set, this limit holds only for the transports other than plain UDP. They are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTPS over HTTP/3. DNS over QUIC and HTTP/3 also run on UDP, but they keep this limit. The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off, and for UDP too while \"UDP queries per minute\" is not set. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
+        "help": "How many queries one client address can send in a minute, on average over \"Minutes in one count\". Past the limit, the server refuses the rest until the count ends. It drops a query over UDP with no answer. Over the other transports, it answers REFUSED and closes the connection. While \"UDP queries per minute\" is set, this limit holds only for the transports other than plain UDP. They are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTPS on HTTP/3. DNS over QUIC and HTTP/3 also run on UDP, but they keep this limit. The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off, and for UDP too while \"UDP queries per minute\" is not set. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
       },
       "rate_udp_queries_per_minute": {
         "label": "UDP queries per minute",
@@ -3265,7 +3265,7 @@
       },
       "to": {
         "label": "Servers",
-        "help": "One server on each line, such as 192.168.1.1 or 192.168.1.1:5353. A tls://, https:// or quic:// server works too. Up to 8 addresses."
+        "help": "One server on each line, such as 192.168.1.1 or 192.168.1.1:5353. A tcp:// server, such as tcp://192.168.1.1, gets its questions over TCP alone. A tls://, https://, quic:// or h3:// server works too. Up to 8 addresses."
       },
       "dnssec": {
         "label": "DNSSEC",

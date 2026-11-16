@@ -18,7 +18,8 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
       its field before a revision exists. Note: phase 04 built it as a follow-up, with no new
       button (ADR-036).
 - [ ] The forwarders field adds a public forwarder from a picker, over each transport that the
-      server speaks.
+      server speaks (needs catalog profiles that offer `tcp://`, `quic://` or `h3://`, and `h3` in
+      `ForwarderTransport`, server 11.05 task 21).
 - [x] The Blocklists page uploads a list file, adds an allow list, adds a known list from a
       picker, and shows the time of the next refresh. Note: tasks 5c, 6, 7a and 7b of
       `03-blocklists.md` give the upload, the accept of a smaller list, and the row of an
@@ -44,7 +45,7 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 2. `02-forwarders.md` - "Add a public forwarder" on the `forwarders` field, which the DNS page
    already edits. It opens a picker from the catalog of server feature 11.05. Each entry names its
    operator, what it filters and its transports. The picker fills the address in the form of the
-   transport, such as `tls://`, `https://` or `h3://`, and the user saves through the review list.
+   transport, such as `tls://` or `https://`, and the user saves through the review list.
    The same picker fills the `to` of a `[[forward]]` table.
 3. `03-blocklists.md` - the parity functions of server feature 11.02 on the Blocklists page.
    "Add a list" takes an address or an uploaded file, and the choice "Block these names" or
@@ -99,7 +100,7 @@ the other page.
 | Retries and a timeout of forwarders, concurrent forwarding                                         | DNS, Resolving tab                                     | 11.05        |
 | Parallel queries of recursion, and the EDNS (the extension of DNS for larger answers) payload size | DNS, Resolving tab                                     | 11.05, 11.06 |
 | A TTL for a denial without an SOA, and a fixed ECS (EDNS Client Subnet) network                    | DNS, Cache and DNSSEC tab                              | 11.05        |
-| `tcp://` forwarders, DoH forwarders over HTTP/3, public forwarders                                 | DNS, the forwarders field                              | 11.05        |
+| `tcp://` forwarders, DoH forwarders on HTTP/3, public forwarders                                   | DNS, the forwarders field                              | 11.05        |
 | Query limits by UDP and TCP, with a prefix length and a window                                     | DNS, Safety tab                                        | 11.06        |
 | TCP timeouts and backlog, UDP buffers, an interface or a VRF (a virtual routing table)             | This node, Listening tab                               | 11.06        |
 | Deny entries in `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust`       | This node, Listening and Disk and API tabs             | 11.06        |

@@ -365,6 +365,29 @@ The sections hold these settings:
 - "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
   zone and answers for it too.
 
+### The forms of a forwarder
+
+"Forwarders" holds one entry on each line. "Servers" of a forward by name takes the same forms. An
+entry has one of these forms:
+
+- A plain address, such as 192.0.2.1 or 192.0.2.1:5353. The server asks it over UDP, and over TCP
+  for a long answer. Without a port, the server uses port 53.
+- tcp:// and an address, such as tcp://192.0.2.1. The server asks it over TCP alone. Use it on a
+  network that blocks UDP to the forwarder. After the save, "Forwarders" shows the port too, such as
+  tcp://192.0.2.1:53.
+- An encrypted entry: tls://, https://, quic:// or h3://, then the name on the certificate of the
+  server, then its addresses in parentheses, such as tls://dns.example.net (192.0.2.1). These are
+  DNS over TLS, DNS over HTTPS, DNS over QUIC, and DNS over HTTPS on HTTP/3.
+
+An https:// or an h3:// entry also needs a path, such as h3://dns.example.net/dns-query
+(192.0.2.1). An h3:// entry asks over HTTP/3 alone, on UDP, and an https:// entry asks over HTTP/2
+alone. So a resolver that answers both is two entries. If a network blocks UDP to port 443, an h3://
+entry fails, and an https:// entry to the same resolver still answers.
+
+A plain entry and a tcp:// entry are not encrypted, so anybody on the path can read the question.
+One list can hold plain and tcp:// entries together. The server refuses a list that mixes them with
+encrypted entries. The check of the review shows the refusal under the field before the save.
+
 ### Add a public forwarder
 
 "Add a public forwarder" under "Forwarders" fills the field from a list of public DNS services that
@@ -619,7 +642,7 @@ fewer answers to somebody who did not ask. A query over TCP proves its address i
 The two limits use one count of each client. A query over UDP passes while the count is under
 "UDP queries per minute". A query over any other transport passes while the same count is under
 "Queries per minute". The other transports are TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and
-DNS over HTTPS over HTTP/3. DNS over QUIC and HTTP/3 run on UDP too, but they keep "Queries per
+DNS over HTTPS on HTTP/3. DNS over QUIC and HTTP/3 run on UDP too, but they keep "Queries per
 minute". For example, set 500 for UDP and 1000 for the rest. A client that sent 400 queries over TCP
 can then send 100 more over UDP, or 600 more over TCP.
 

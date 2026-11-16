@@ -478,7 +478,7 @@ rule, change in the task of that server change:
   minute, and the count runs over "Minutes in one count" (11.06 task 15). The help of
   `rate_queries_per_minute` says today "The server drops the rest until the minute ends", which
   becomes false. With "UDP queries per minute" set, `rate_queries_per_minute` is the bar of the
-  other transports alone, DoQ and DoH over HTTP/3 among them (11.06 task 17). Its short becomes
+  other transports alone, DoQ and DoH on HTTP/3 among them (11.06 task 17). Its short becomes
   "How many queries one client address can send in a minute, over UDP too by default.", because
   the old one is false for UDP while "UDP queries per minute" is set.
 - `stats_retention_days`: a node that keeps the query log in memory fits fewer days. On such a
