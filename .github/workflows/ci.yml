@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Nothing here writes to the repository. A job that needs more asks for it by name.
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,31 +20,67 @@ env:
 # burning runner minutes. This holds on `main` too: pushes come in batches, and
 # the newest run covers the commits of the batch (the maintainer, 2026-11-13).
 concurrency:
-  group: ci-${{ github.ref }}
+  # The event is in the name, so a manual run on `main` does not cancel the run
+  # of a push to `main`, and a push does not cancel a manual run.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
     name: test, clippy, fmt
-    runs-on: [self-hosted, Linux, X64]
+    # The expression sends a push to `main` to the self-hosted runner, and
+    # everything else to a hosted one. It does not keep pull request code off
+    # the self-hosted runner: a pull request runs its own copy of this file, and
+    # can change this line. What keeps it off is the repository setting that
+    # runs no workflow for a pull request from a fork. Keep that setting on.
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     env:
       # A warning that only shows up on a developer's machine is a warning
       # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
       # not control.
       RUSTFLAGS: -D warnings
+      # Less debug info, because the disk of a hosted runner is small. It
+      # changes no behavior. Both runners set it, because the cache key hashes
+      # it, and a pull request can then restore the cache of `main`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
-      # Pinned, because the runner's stable moves on its own. A new release
-      # adds lints and deprecations, and -D warnings then fails a commit that
-      # changed nothing. Move this version in a commit of its own, with the
-      # code that the new lints ask for.
+      # A hosted runner has about 14 GB free. The debug build, the release
+      # tests, the release check and the benchmark build together can pass
+      # that, so drop what this job never uses. The self-hosted runner keeps
+      # its disk as it is.
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      # `rust-toolchain.toml` pins the version, because the runner's stable
+      # moves on its own. A new release adds lints and deprecations, and
+      # -D warnings then fails a commit that changed nothing. Move the pin in a
+      # commit of its own, with the code that the new lints ask for.
+      # The self-hosted runner sets `RUSTUP_TOOLCHAIN`, and that variable wins
+      # over the file. So this step reads the channel from the file, installs
+      # it, makes it the toolchain of every later step, and fails if rustc is
+      # not that version. It names no version itself.
       - name: Install the toolchain
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
-          rustup default 1.100.0
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
+      # Only a push saves the cache. A pull request restores it, and does not
+      # fill the 10 GB of the repository with caches that `main` never reads.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       # Formatting first, because it is the fastest way to fail and an
       # unformatted diff makes every other failure harder to read.
@@ -65,6 +106,18 @@ jobs:
             sudo apt-get install -y --no-install-recommends dnsutils
           }
           dig -v
+
+      # The device tests run in a user namespace made with `unshare --user`.
+      # The hosted image (Ubuntu 24.04) denies that by default, and a test that
+      # cannot make the namespace fails here, because TADORU_REQUIRE_DEVICE_TESTS
+      # is set below. Hosted runners only: it is a setting of the kernel. A
+      # kernel without the key needs no change, so a miss is not an error.
+      - name: Allow user namespaces for the device tests
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       # Includes the regression tests, which replay every input the fuzzer has
       # ever crashed on. Two tests of the walk of the console files skip where they run as root,
@@ -100,14 +153,17 @@ jobs:
 
   smoke-fuzz:
     name: smoke fuzz ${{ matrix.crate }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     # One job per fuzz workspace: it builds the crate once and runs its
     # targets side by side. A job per target spent more time on the checkout,
     # the toolchain and the build than on the fuzzing (the maintainer,
     # 2026-11-13). `-max_total_time` bounds the search, not a single input,
     # so `-timeout` below bounds an input that hangs. The time limit covers a
     # cold cache: the install of cargo-fuzz and a sanitizer build of up to 17
-    # targets.
+    # targets. A pull request fuzzes each target for 10 seconds, not 60, so the
+    # same limit holds there: the longest crate, `dns-proto`, has 18 targets and
+    # runs them one at a time on a hosted runner, which is 3 minutes of search
+    # at 10 seconds and 18 at 60.
     timeout-minutes: 60
     strategy:
       # One crate failing is worth knowing about on its own, so let the rest
@@ -161,13 +217,21 @@ jobs:
               settings_body dns_client_reply secret_body
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
+      # The self-hosted runner sets `RUSTUP_TOOLCHAIN`, which wins over a
+      # `+nightly` that a command leaves out, as `cargo install` does. So
+      # nightly becomes the toolchain of every later step, and of the cache key.
       - name: Install nightly
-        run: rustup toolchain install nightly
+        run: |
+          rustup toolchain install nightly
+          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/${{ matrix.crate }}/fuzz
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
@@ -189,7 +253,7 @@ jobs:
           fi
           cargo +nightly fuzz build
 
-      # Sixty seconds is not a search. It checks that each target still builds,
+      # Ten or sixty seconds is not a search. It checks that each target still builds,
       # that the committed seeds and regressions still pass, and that nothing
       # obvious broke. The search is the run in `nightly-fuzz.yml`. The targets
       # run side by side: at most half as many at once as the host has cores,
@@ -199,9 +263,15 @@ jobs:
         working-directory: crates/${{ matrix.crate }}
         env:
           TARGETS: ${{ matrix.targets }}
+          # A push to `main` searches for 60 seconds a target. A pull request
+          # searches for 10: the repository is private, so hosted minutes are
+          # billed, and a pull request runs this job again on each push.
+          FUZZ_SECONDS: ${{ github.event_name == 'push' && '60' || '10' }}
         run: |
           set -euo pipefail
           # Every word of the value, on any line, as the build step reads it.
+          # tr maps the two characters on purpose.
+          # shellcheck disable=SC2020
           mapfile -t targets < <(tr -s ' \n' '\n\n' <<<"$TARGETS" | grep -v '^$')
           by_cores=$(( $(nproc) / 2 ))
           by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
@@ -215,6 +285,8 @@ jobs:
           # records its exit code in a file and always returns 0, so a fuzzer
           # that fails does not stop the others, and the report below reads
           # every code.
+          # xargs calls it through bash -c below, which shellcheck cannot see.
+          # shellcheck disable=SC2317,SC2329
           run_one() {
             local target=$1
             # The corpus directory comes first: libFuzzer writes to whichever
@@ -231,12 +303,14 @@ jobs:
             # for libFuzzer's default of 1200 seconds inside a 60 second budget.
             local code=0
             cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
-              -max_total_time=60 -timeout=25 >"fuzz/logs/$target.log" 2>&1 || code=$?
+              -max_total_time="$FUZZ_SECONDS" -timeout=25 >"fuzz/logs/$target.log" 2>&1 || code=$?
             echo "$code" >"fuzz/logs/$target.exit"
           }
           export -f run_one
           # xargs keeps `limit` fuzzers running, and starts the next target
           # as one ends.
+          # The single quotes keep $1 for the inner shell.
+          # shellcheck disable=SC2016
           printf '%s\n' "${targets[@]}" | xargs -P "$limit" -I '{}' bash -c 'run_one "$1"' _ '{}'
           failed=0
           for target in "${targets[@]}"; do
@@ -264,3 +338,59 @@ jobs:
           # `warn`, not `ignore`: a job can fail before it ever fuzzes, and a
           # silent upload of nothing looks the same as a broken path.
           if-no-files-found: warn
+
+  # A workflow with a typo still parses, and fails only when it runs. This job
+  # reads every workflow file, the release one too, with a pinned version of
+  # jactionlint, so its rules do not change under a commit. It is the fork of
+  # actionlint that knows the `queue` key of `concurrency`, which the release
+  # workflow uses and actionlint 1.7.12 rejects. 1.8.2 is the oldest release
+  # that has binaries and the key. The binary is checked against its published
+  # sha256 before it runs.
+  workflows:
+    name: workflow lint
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    env:
+      JACTIONLINT_VERSION: 1.8.2
+      JACTIONLINT_SHA256: 6533bd8047fc012a3f66238d84f65cacdac669da00b9f6cf042c1734c252bc93
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # The self-hosted runner is a machine of ours, so say at once which tool
+      # it lacks, rather than fail inside a pipe.
+      - name: Check the tools
+        run: |
+          for tool in curl jq sha256sum tar; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
+          done
+
+      - name: Install jactionlint
+        run: |
+          set -euo pipefail
+          archive="jactionlint_${JACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/jdx/jactionlint/releases/download/v${JACTIONLINT_VERSION}/$archive"
+          echo "$JACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" jactionlint
+
+      - name: jactionlint
+        run: '"$RUNNER_TEMP/jactionlint" -color .github/workflows/*.yml'
+
+  # The one status check that a branch rule needs. It runs when a job it needs
+  # fails or is skipped, and it fails then, because a skipped job is not a
+  # passed one. A matrix, or a rename of a job above, does not change the
+  # name that the rule waits for.
+  ci-passed:
+    name: ci passed
+    needs: [check, smoke-fuzz, workflows]
+    if: always()
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    steps:
+      - name: Check the tools
+        run: command -v jq >/dev/null || { echo "::error::jq is missing"; exit 1; }
+
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<<"$NEEDS"
