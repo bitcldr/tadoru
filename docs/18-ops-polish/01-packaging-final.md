@@ -242,7 +242,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
 - [x] 7. `xtask`: `run.rs`, G2, G3, G7. Tests: a `workflow_run` of a pull request, of a fork branch `main`, of a
       failure, of another path. A tag that moved, a tag off main. `GITHUB_SHA` and `head_sha` differ with
       different Cargo versions: the plan takes `head_sha`. [about 350]
-- [ ] 8. `xtask`: G5, G8, V5, V6. Tests: `ci passed` passed, failed, missing, of another commit. G8 at the same
+- [x] 8. `xtask`: G5, G8, V5, V6. Tests: `ci passed` passed, failed, missing, of another commit. G8 at the same
       commit, at an ancestor, at a descendant. V5: a dev build after its stable tag, a tag after many dev
       builds, a beta after `dev.60`. V6 per channel and with no release. [about 380]
 - [ ] 9. `xtask`: `plan.json`, the helper digest, `check-plan`. Tests: another commit, run or version, a payload

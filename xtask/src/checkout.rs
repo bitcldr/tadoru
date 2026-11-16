@@ -68,10 +68,6 @@ fn on_main(dir: &Path, sha: &Sha) -> Result<bool, Error> {
 /// G8, the git part: refuses a build of main from the commit of the tag `newest`, the newest dev
 /// release, or from an ancestor of it. It fetches that tag from origin first. A rerun of the run
 /// that made it, `own` at the same commit, goes on: publication completes it (C0).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a later commit of task 8 calls it")
-)]
 pub fn not_older(dir: &Path, sha: &Sha, newest: &str, own: &str) -> Result<(), Error> {
     fetch(dir, &[tag_spec(newest)]).map_err(|error| match error {
         Error::Fetch { stderr } => Error::DevTagMissing {
@@ -111,6 +107,33 @@ fn fetch(dir: &Path, specs: &[String]) -> Result<(), Error> {
 
 fn tag_spec(tag: &str) -> String {
     format!("+refs/tags/{tag}:refs/tags/{tag}")
+}
+
+/// The version that Cargo.toml of the checkout declares for the package `tadoru`. Run it after
+/// `confirm`, so it reads the source commit (G7).
+pub fn declared_version(dir: &Path) -> Result<String, Error> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+    }
+    let args = ["metadata", "--no-deps", "--format-version", "1"];
+    let text = run::output(dir, "cargo", &args)?;
+    let metadata: Metadata = serde_json::from_str(&text).map_err(|error| Error::CargoMetadata {
+        detail: error.to_string(),
+    })?;
+    metadata
+        .packages
+        .into_iter()
+        .find(|package| package.name == "tadoru")
+        .map(|package| package.version)
+        .ok_or_else(|| Error::CargoMetadata {
+            detail: "it lists no such package".to_owned(),
+        })
 }
 
 fn rev_parse(dir: &Path, name: &str) -> Result<String, Error> {
