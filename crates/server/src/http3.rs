@@ -231,7 +231,7 @@ async fn write(stream: &mut Stream, response: Response<Full<Bytes>>) {
             h3::error::StreamError::RemoteTerminate { .. } => "the client reset the stream",
             h3::error::StreamError::ConnectionError { .. } => "the connection ended",
             h3::error::StreamError::HeaderTooBig { .. } => "the head is too big",
-            h3::error::StreamError::RemoteClosing { .. } => "the client is closing the connection",
+            h3::error::StreamError::RemoteClosing => "the client is closing the connection",
             _ => "another error of the stream",
         };
         debug!(reason = kind, "an HTTP/3 response did not go out");

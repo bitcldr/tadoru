@@ -2198,6 +2198,8 @@ dependencies = [
  "criterion",
  "dns-proto",
  "h2",
+ "h3",
+ "h3-quinn",
  "http",
  "http-body-util",
  "hyper",

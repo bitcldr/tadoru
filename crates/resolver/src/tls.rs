@@ -16,6 +16,7 @@ use rustls::{ClientConfig, RootCertStore};
 /// | DoT      | `dot` | 1.2 and 1.3  | `ring`   |
 /// | DoH      | `h2`  | 1.2 and 1.3  | `ring`   |
 /// | DoQ      | `doq` | 1.3          | `ring`   |
+/// | DoH3     | `h3`  | 1.3          | `ring`   |
 ///
 /// Each keeps its own session cache, so a ticket of one protocol never resumes on another. Early
 /// data stays off, which is the rustls default: a replayed query tells an observer that a name was
@@ -27,22 +28,32 @@ pub struct TlsClients {
     doq: Arc<ClientConfig>,
     /// The DoQ client in the form quinn takes, checked once here.
     quic: Arc<QuicClientConfig>,
+    /// The client of DNS over HTTPS on HTTP/3, and the same in the form quinn takes.
+    http3: Arc<ClientConfig>,
+    quic_http3: Arc<QuicClientConfig>,
 }
 
 impl TlsClients {
-    /// The three clients, each trusting `roots`. rustls refuses only a provider without the
+    /// The four clients, each trusting `roots`. rustls refuses only a provider without the
     /// versions asked for, and `ring` has both. quinn refuses a client without the cipher suite
     /// of the QUIC initial packets, and `ring` has it.
     pub fn new(roots: RootCertStore) -> Result<Self, rustls::Error> {
         let roots = Arc::new(roots);
-        let doq = Arc::new(client(&roots, &[&rustls::version::TLS13], b"doq")?);
-        let quic = QuicClientConfig::try_from(Arc::clone(&doq))
-            .map_err(|error| rustls::Error::General(error.to_string()))?;
+        let over_quic = |alpn: &[u8]| -> Result<_, rustls::Error> {
+            let tls = Arc::new(client(&roots, &[&rustls::version::TLS13], alpn)?);
+            let quic = QuicClientConfig::try_from(Arc::clone(&tls))
+                .map_err(|error| rustls::Error::General(error.to_string()))?;
+            Ok((tls, Arc::new(quic)))
+        };
+        let (doq, quic) = over_quic(b"doq")?;
+        let (http3, quic_http3) = over_quic(b"h3")?;
         Ok(Self {
             dot: Arc::new(client(&roots, rustls::DEFAULT_VERSIONS, b"dot")?),
             doh: Arc::new(client(&roots, rustls::DEFAULT_VERSIONS, b"h2")?),
             doq,
-            quic: Arc::new(quic),
+            quic,
+            http3,
+            quic_http3,
         })
     }
 
@@ -65,6 +76,18 @@ impl TlsClients {
     pub(crate) fn quic(&self) -> &Arc<QuicClientConfig> {
         &self.quic
     }
+
+    /// The client of DNS over HTTPS on HTTP/3, on TLS 1.3 alone, as every client over QUIC.
+    pub fn http3(&self) -> &Arc<ClientConfig> {
+        &self.http3
+    }
+
+    /// The same client in the form quinn takes.
+    // The client of HTTP/3 of 11.05 task 17c is its first caller, and removes the allow.
+    #[allow(dead_code)]
+    pub(crate) fn quic_http3(&self) -> &Arc<QuicClientConfig> {
+        &self.quic_http3
+    }
 }
 
 impl std::fmt::Debug for TlsClients {
@@ -74,6 +97,7 @@ impl std::fmt::Debug for TlsClients {
             .field("dot", &self.dot)
             .field("doh", &self.doh)
             .field("doq", &self.doq)
+            .field("http3", &self.http3)
             .finish_non_exhaustive()
     }
 }
@@ -97,18 +121,21 @@ fn client(
 mod tests {
     use super::*;
 
-    /// Each client offers its one token, DoQ speaks TLS 1.3 alone, and none sends early data.
+    /// Each client offers its one token, DoQ and HTTP/3 speak TLS 1.3 alone, and none sends early
+    /// data.
     #[test]
     fn each_client_offers_its_token_and_its_versions() {
         let clients = TlsClients::new(RootCertStore::empty()).unwrap();
         assert_eq!(clients.dot().alpn_protocols, [b"dot".to_vec()]);
         assert_eq!(clients.doh().alpn_protocols, [b"h2".to_vec()]);
         assert_eq!(clients.doq().alpn_protocols, [b"doq".to_vec()]);
-        for client in [clients.dot(), clients.doh(), clients.doq()] {
+        assert_eq!(clients.http3().alpn_protocols, [b"h3".to_vec()]);
+        for client in [clients.dot(), clients.doh(), clients.doq(), clients.http3()] {
             assert!(!client.enable_early_data);
         }
-        // The configurations are three, so no session cache is shared.
+        // The configurations are four, so no session cache is shared.
         assert!(!Arc::ptr_eq(clients.dot(), clients.doh()));
         assert!(!Arc::ptr_eq(clients.doh(), clients.doq()));
+        assert!(!Arc::ptr_eq(clients.doq(), clients.http3()));
     }
 }
