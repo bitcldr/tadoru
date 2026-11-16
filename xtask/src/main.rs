@@ -36,7 +36,8 @@ enum Command {
 enum Release {
     /// Read the event of the run and decide which commit it releases. It reads GITHUB_EVENT_NAME,
     /// GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA and GITHUB_REPOSITORY, and refuses a run that may
-    /// not release. Run it in a full checkout of the source commit: git fetches main from origin.
+    /// not release. Run it in a full checkout of the source commit: git fetches main, and the
+    /// tag of a tag run, from origin.
     Plan,
 }
 

@@ -237,7 +237,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       the startup log show the release version. The archive keeps the Cargo version. [about 110]
 - [x] 6. `xtask`: the crate, `error.rs`, `release plan` with G1, G4, G6. Tests: each trigger, a run on another
       branch, an owner with capitals. [about 350]
-- [ ] 7. `xtask`: `run.rs`, G2, G3, G7. Tests: a `workflow_run` of a pull request, of a fork branch `main`, of a
+- [x] 7. `xtask`: `run.rs`, G2, G3, G7. Tests: a `workflow_run` of a pull request, of a fork branch `main`, of a
       failure, of another path. A tag that moved, a tag off main. `GITHUB_SHA` and `head_sha` differ with
       different Cargo versions: the plan takes `head_sha`. [about 350]
 - [ ] 8. `xtask`: G5, G8, V5, V6. Tests: `ci passed` passed, failed, missing, of another commit. G8 at the same

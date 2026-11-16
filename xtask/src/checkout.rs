@@ -1,6 +1,6 @@
 //! The gate rules that need git, run in the checkout of the plan job after `event::source`:
-//! G7 (the checkout is the source commit) and, for every trigger, that the source commit is on
-//! main of origin.
+//! G7 (the checkout is the source commit), the git part of G3 (the tag did not move), and, for
+//! every trigger, that the source commit is on main of origin.
 //!
 //! The checkout keeps no credential. git reaches GitHub through the credential helper of `gh`,
 //! set on the command line of the fetch alone, so `gh` reads `GH_TOKEN` and this crate reads no
@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use crate::error::Error;
-use crate::event::{Sha, Source};
+use crate::event::{Sha, Source, Trigger};
 use crate::run;
 
 /// What `gh auth setup-git` writes, for this one command: the empty helper drops any helper of
@@ -21,8 +21,8 @@ const CREDENTIALS: [&str; 4] = [
     "credential.https://github.com.helper=!gh auth git-credential",
 ];
 
-/// Refuses the source unless `dir` is a full checkout of it and it is on main of origin. It
-/// fetches main from origin first.
+/// Refuses the source unless `dir` is a full checkout of it, its tag (if any) still names it, and
+/// it is on main of origin. It fetches main, and the tag of a tag run, from origin first.
 pub fn confirm(dir: &Path, source: &Source) -> Result<(), Error> {
     let shallow = run::output(dir, "git", &["rev-parse", "--is-shallow-repository"])?;
     if shallow.trim_end() != "false" {
@@ -31,10 +31,20 @@ pub fn confirm(dir: &Path, source: &Source) -> Result<(), Error> {
     let mut fetch = CREDENTIALS.to_vec();
     fetch.extend(["fetch", "--quiet", "--force", "--no-tags", "origin"]);
     fetch.push("+refs/heads/main:refs/remotes/origin/main");
+    let tag_spec = match &source.trigger {
+        Trigger::Tag(tag) => Some(format!("+refs/tags/{tag}:refs/tags/{tag}")),
+        Trigger::Main => None,
+    };
+    fetch.extend(tag_spec.as_deref());
     run::output(dir, "git", &fetch).map_err(|error| match error {
         Error::Command { stderr, .. } => Error::Fetch { stderr },
         other => other,
     })?;
+    if let Trigger::Tag(tag) = &source.trigger {
+        let object = rev_parse(dir, &format!("refs/tags/{tag}"))?;
+        let commit = rev_parse(dir, &format!("refs/tags/{tag}^{{commit}}"))?;
+        tag_held(tag, &source.sha, &object, &commit)?;
+    }
     let head = rev_parse(dir, "HEAD^{commit}")?;
     if head != source.sha.as_str() {
         return Err(Error::HeadNotSource {
@@ -67,15 +77,55 @@ fn rev_parse(dir: &Path, name: &str) -> Result<String, Error> {
     Ok(found.trim_end().to_owned())
 }
 
+/// G3, the pure part: `object` and `commit` are what the tag names after the fetch, before and
+/// after it is peeled. They are the same for a lightweight tag.
+fn tag_held(tag: &str, planned: &Sha, object: &str, commit: &str) -> Result<(), Error> {
+    if commit == planned.as_str() {
+        Ok(())
+    } else if object == planned.as_str() {
+        Err(Error::TagObject {
+            tag: tag.to_owned(),
+            sha: object.to_owned(),
+        })
+    } else {
+        Err(Error::TagMoved {
+            tag: tag.to_owned(),
+            planned: planned.as_str().to_owned(),
+            now: commit.to_owned(),
+        })
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
+    const TAG_OBJECT: &str = "00112233445566778899aabbccddeeff00112233";
 
     fn planned() -> Sha {
         Sha::read("GITHUB_SHA", SHA).expect("sha")
+    }
+
+    #[test]
+    fn a_tag_that_still_names_the_commit_holds() {
+        assert!(tag_held("v1.0.0", &planned(), SHA, SHA).is_ok());
+        assert!(tag_held("v1.0.0", &planned(), TAG_OBJECT, SHA).is_ok());
+    }
+
+    #[test]
+    fn a_tag_that_moved_is_refused() {
+        let moved = tag_held("v1.0.0", &planned(), OTHER, OTHER);
+        assert!(matches!(moved, Err(Error::TagMoved { now, .. }) if now == OTHER));
+    }
+
+    #[test]
+    fn a_github_sha_that_names_the_tag_object_is_refused_as_such() {
+        let object = Sha::read("GITHUB_SHA", TAG_OBJECT).expect("sha");
+        let found = tag_held("v1.0.0", &object, TAG_OBJECT, SHA);
+        assert!(matches!(found, Err(Error::TagObject { sha, .. }) if sha == TAG_OBJECT));
     }
 
     #[test]

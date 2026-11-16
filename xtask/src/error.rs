@@ -49,6 +49,20 @@ pub enum Error {
     #[error("GITHUB_REF is {git_ref:?}; a tag run needs a tag named v and a version")]
     TagRef { git_ref: String },
 
+    #[error(
+        "the tag {tag} names {now} now, and the run started for {planned}; push a new tag rather than move one"
+    )]
+    TagMoved {
+        tag: String,
+        planned: String,
+        now: String,
+    },
+
+    #[error(
+        "GITHUB_SHA {sha} names the tag object of the annotated tag {tag}, not its commit; run the release from the commit"
+    )]
+    TagObject { tag: String, sha: String },
+
     #[error("this push deleted {git_ref}; a deleted tag never releases")]
     TagDeleted { git_ref: String },
 
