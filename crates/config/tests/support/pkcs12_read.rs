@@ -2,7 +2,8 @@
 //! The target and `tests/regressions.rs` share this file. The fuzz build reads with the bounds of a
 //! fuzz build, and the replay under `cargo test` with the bounds of a server, because `open` takes
 //! the bounds of its build. So a crash that hangs on the bounds of a fuzz build may not come back in
-//! the replay: its named test goes in `src/pkcs12/tests`, with `opened_within(.., Bounds::FUZZ)`.
+//! the replay: its named test goes in `src/pkcs12/tests`, and opens the input with
+//! `open_within(&input, &secret(..), Bounds::FUZZ)`, which runs the judge of the bags too.
 //!
 //! An input is the whole file, any bytes, as `tls_pkcs12_file` will name it. The target opens it
 //! with `config::pkcs12::open_noting` three times: with `secret`, the password of most seeds, with

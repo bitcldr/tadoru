@@ -9,4 +9,4 @@ there says what each input must now do. Nothing is here yet: the target has foun
 The replay runs with the bounds of a server, 100,000 iterations for each KDF and 400,000 in all,
 and the fuzzer with those of a fuzz build, 16 and 64. So a crash that hangs on the bounds of a fuzz
 build may take another path in the replay. Its named test goes in `src/pkcs12/tests`, and opens the
-input with `opened_within(.., Bounds::FUZZ)`.
+input with `open_within(&input, &secret(..), Bounds::FUZZ)`, which runs the judge of the bags too.
