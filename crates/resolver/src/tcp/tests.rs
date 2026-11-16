@@ -606,7 +606,7 @@ async fn a_tcp_query_spends_the_allowance_of_tcp_under_its_step() {
     let tcp = tcp();
     let budget = plenty();
     let spent = |slot: usize| {
-        let mut counts = [0; 5];
+        let mut counts = [0; crate::allowance::TRANSPORTS];
         counts[slot] = 3;
         Sends::within(Allowance::FULL.after(Used::from_counts(counts)))
     };

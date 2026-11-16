@@ -175,6 +175,7 @@ impl Doq {
                         self.pool.lost(&key, pooled.generation);
                         return Err(UpstreamError::Protocol {
                             address: target,
+                            protocol: "DNS over QUIC",
                             reason,
                         });
                     }
