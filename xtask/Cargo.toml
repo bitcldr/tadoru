@@ -11,10 +11,14 @@ description = "The release tasks of the repository, run as `cargo xtask release 
 # (`docs/00-project/01-architecture.md`).
 [dependencies]
 clap.workspace = true
+flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tadoru-core.workspace = true
+# Without its default feature xattr, which serves unpacking alone (with rustix), so the helper of
+# the publish job carries less code. Built alone, as `cargo xtask` builds it, nothing turns it on.
+tar = { version = "0.4", default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]
