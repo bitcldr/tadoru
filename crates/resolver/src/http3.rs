@@ -38,6 +38,7 @@ use crate::budget::SocketBudget;
 use crate::client::{SendPermit, Sends};
 use crate::connections::{Key, OpenConnection, Outbound, Pool, SWEEP_EVERY};
 use crate::doh::{Answer, MEDIA_TYPE, MOST_BODY, authority, head};
+use crate::http3_cut::{self, CutFrame};
 use crate::http3_quic::{self, Opened};
 use crate::quic::Endpoints;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
@@ -267,6 +268,7 @@ impl Http3 {
                 quic: connection,
                 state,
                 served: Arc::new(AtomicBool::new(false)),
+                broke: Arc::new(AtomicBool::new(false)),
                 _open: Arc::new(OpenConnection::new(UpstreamProtocol::Http3)),
             },
             local,
@@ -315,6 +317,11 @@ pub(crate) struct H3Connection {
     /// The connection delivered an answer. As with DoH, a peer that sends a bad answer wins one
     /// more send of a query at most.
     served: Arc<AtomicBool>,
+    /// This client closed the connection for a fault of the server that `h3` does not record: a
+    /// DATA frame cut by the end of its stream. Set before the close, so every other request on
+    /// the connection fails with no resend, whether or not the driver saw the close yet (review
+    /// HP-X-001).
+    broke: Arc<AtomicBool>,
     _open: Arc<OpenConnection>,
 }
 
@@ -414,28 +421,51 @@ impl H3Connection {
             .await
             .map_err(|error| self.refused(error, served, target))?;
         let age = head(response.status(), response.headers(), target).map_err(Refusal::Failed)?;
-        let mut answer = Body::default();
-        while let Some(mut chunk) = stream
-            .recv_data()
-            .await
-            .map_err(|error| self.refused(error, false, target))?
-        {
-            // The client stops reading past the bound, and the drop of the stream stops it.
-            answer
-                .take(&chunk.copy_to_bytes(chunk.remaining()))
-                .map_err(|TooLong| {
-                    Refusal::Failed(UpstreamError::Unparsable {
-                        address: target.clone(),
-                        source: ProtoError::MessageTooLong { len: MOST_BODY + 1 },
-                    })
-                })?;
-        }
-        // `None` ends the body, at the end of the stream or at trailers. The trailers pass the
-        // bound of a header section, and the stream must end after them (review H3C-P-004).
-        stream
-            .recv_trailers()
-            .await
-            .map_err(|error| self.refused(error, false, target))?;
+        // `h3` 0.0.8 panics in `recv_trailers` where it reads the end of the stream only after it
+        // handed out the last octets of a DATA frame that is cut short, so the reads of the body
+        // and the trailers run under the guard (decision 685, `http3_cut.rs`).
+        let read = http3_cut::guard(async {
+            let mut answer = Body::default();
+            while let Some(mut chunk) = stream
+                .recv_data()
+                .await
+                .map_err(|error| self.refused(error, false, target))?
+            {
+                // The client stops reading past the bound, and the drop of the stream stops it.
+                answer
+                    .take(&chunk.copy_to_bytes(chunk.remaining()))
+                    .map_err(|TooLong| {
+                        Refusal::Failed(UpstreamError::Unparsable {
+                            address: target.clone(),
+                            source: ProtoError::MessageTooLong { len: MOST_BODY + 1 },
+                        })
+                    })?;
+                #[cfg(test)]
+                tests::took(answer.0.len());
+            }
+            // `None` ends the body, at the end of the stream or at trailers. The trailers pass the
+            // bound of a header section, and the stream must end after them (review H3C-P-004).
+            stream
+                .recv_trailers()
+                .await
+                .map_err(|error| self.refused(error, false, target))?;
+            Ok(answer)
+        });
+        let answer = read.await.map_err(|CutFrame| {
+            // A frame cut by the clean end of its stream is a connection error of type
+            // `H3_FRAME_ERROR` (RFC 9114 section 7.1), as `h3` closes it where it read the end
+            // before it took the octets. The mark comes first, so the other requests on the
+            // connection fail with no resend. The pool then forgets the connection.
+            self.broke.store(true, Ordering::SeqCst);
+            let frame_error = quinn::VarInt::from_u64(Code::H3_FRAME_ERROR.value());
+            self.quic
+                .close(frame_error.unwrap_or(quinn::VarInt::MAX), b"");
+            Refusal::Failed(UpstreamError::Protocol {
+                address: target.clone(),
+                protocol: PROTOCOL,
+                reason: CutFrame::REASON,
+            })
+        })??;
         self.served.store(true, Ordering::Relaxed);
         Ok(Answer {
             bytes: answer.into_bytes(),
@@ -454,6 +484,11 @@ impl H3Connection {
                 reason,
             })
         };
+        // The close of a cut DATA frame reaches the other requests as a local close of quinn,
+        // which `h3` does not record as a fault (review HP-X-001).
+        if self.broke.load(Ordering::SeqCst) {
+            return broke("a connection that broke HTTP/3");
+        }
         match error {
             StreamError::HeaderTooBig { .. } => broke("a header section over 16 KiB"),
             StreamError::StreamError { .. } => broke("a request stream that broke HTTP/3"),

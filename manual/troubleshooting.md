@@ -5267,3 +5267,10 @@ loses the rest. The next message that is made says so first:
 ```
 [messages dropped before this one, because 9 were held at once: <count>]
 ```
+
+A panic message at `h3-0.0.8/src/frame.rs:57`, with `There is still data to read`, comes from a
+forwarder over `h3://` that ended a response inside a DATA frame. The server catches this panic.
+The attempt fails as `protocol`, with the reason `a DATA frame cut by the end of the stream`, the
+connection to that server closes, and the query is not sent to that server again. Other queries
+that wait for an answer on that connection fail as `protocol` too. Nothing needs a restart. Where
+the message repeats, the server of that forwarder is broken: take it out of `forwarders`.

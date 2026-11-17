@@ -14,6 +14,17 @@ use crate::http3_quic::tests::{
 };
 use crate::upstream::Upstream;
 
+tokio::task_local! {
+    /// The octets of the body that the query of a test took so far.
+    static TAKEN: watch::Sender<usize>;
+}
+
+/// The hook of the body loop of `H3Connection::ask`: the body holds `octets` now. Outside a scope
+/// of [`TAKEN`], it does nothing.
+pub(super) fn took(octets: usize) {
+    let _ = TAKEN.try_with(|taken| taken.send_replace(octets));
+}
+
 /// A count of its own for each query of a test, so no test spends from another's allowance.
 /// Leaked, because a query can outlive the statement that asked it, and a test is short.
 fn sent() -> &'static Sends {
@@ -897,6 +908,186 @@ async fn a_stream_past_its_bound_fails_with_no_resend() {
             "in the body: {in_the_body}"
         );
         assert_eq!(sends.left().total(), 1, "in the body: {in_the_body}");
+    }
+}
+
+/// A DATA frame that declares 100 octets and carries 10, on a connection that answered before. Where
+/// the server ends the stream only after the client took the 10 octets, `h3` 0.0.8 reads the end
+/// after it handed them out and panics in `recv_trailers`, and the guard makes the attempt fail as
+/// `protocol` (decision 685, review CH-A-001). In the control, the end leaves with the octets, so
+/// `h3` has read it when it takes them, and fails the stream itself. Both fail with no resend and
+/// one query counted, and close the connection with `H3_FRAME_ERROR` (RFC 9114 section 7.1).
+/// Break: read the body and the trailers outside `http3_cut::guard`, or leave out the close.
+#[tokio::test]
+async fn a_data_frame_cut_by_the_end_of_its_stream_fails_with_no_resend() {
+    for (later, reason) in [
+        (true, "a DATA frame cut by the end of the stream"),
+        (false, "a connection that broke HTTP/3"),
+    ] {
+        let mut server = raw(&[b"h3"], TransportConfig::default());
+        let client = http3(&server);
+        let address = address_of(&server);
+        let accepted = Arc::clone(&server.accepted);
+        let (end, ended) = oneshot::channel::<()>();
+        let (gone, closed) = oneshot::channel();
+        tokio::spawn(async move {
+            let connection = server.connections.recv().await.unwrap();
+            let mut control_stream = connection.open_uni().await.unwrap();
+            control_stream.write_all(&control()).await.unwrap();
+            let (mut send, _) = next_request(&connection).await;
+            answer(&mut send, b"served").await;
+            let (mut send, _) = next_request(&connection).await;
+            let mut octets = ok_headers();
+            octets.extend(varint(0x00));
+            octets.extend(varint(100));
+            octets.extend([0xab; 10]);
+            send.write_all(&octets).await.unwrap();
+            if later {
+                let _ = ended.await;
+            }
+            send.finish().unwrap();
+            let _ = gone.send(connection.closed().await);
+            drop(control_stream);
+        });
+        assert_eq!(
+            ask(&client, &address, b"one").await.unwrap().bytes,
+            b"served"
+        );
+        let sends = sent();
+        let (taken, mut taking) = watch::channel(0);
+        let budget = SocketBudget::default();
+        let asking = TAKEN.scope(taken, client.ask(&address, b"two", soon(), &budget, sends));
+        // The end leaves once the client took the 10 octets, so it comes in a later read.
+        let ending = async {
+            let _ = taking.wait_for(|octets| *octets == 10).await;
+            let _ = end.send(());
+        };
+        let (asked, ()) = tokio::time::timeout(LIMIT, async { tokio::join!(asking, ending) })
+            .await
+            .unwrap();
+        match &asked {
+            Err(UpstreamError::Protocol {
+                protocol,
+                reason: got,
+                ..
+            }) => assert_eq!((*protocol, *got), ("HTTP/3", reason), "later: {later}"),
+            other => panic!("later: {later}: {other:?}"),
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "later: {later}");
+        assert_eq!(sends.used().total(), 1, "later: {later}");
+        assert_eq!(sends.left().total(), 1, "later: {later}");
+        let closed = tokio::time::timeout(LIMIT, closed).await.unwrap().unwrap();
+        match closed {
+            quinn::ConnectionError::ApplicationClosed(close) => {
+                assert_eq!(close.error_code.into_inner(), 0x0106, "later: {later}");
+            }
+            other => panic!("later: {later}: {other:?}"),
+        }
+    }
+}
+
+/// Two requests wait on a connection that answered before. The server cuts the DATA frame of `A`
+/// after the client took its octets, and leaves `B` with no head. `B` is polled in the same pass as
+/// the end of `A`, before the driver of `h3` can see the close, so it meets a local close of quinn
+/// alone. It fails as `protocol` with no resend, and no new connection opens (review HP-X-001).
+/// Break: leave out the check of `broke` in `refused`.
+#[tokio::test]
+async fn a_cut_data_frame_fails_the_other_requests_with_no_resend() {
+    let mut server = raw(&[b"h3"], TransportConfig::default());
+    let client = http3(&server);
+    let address = address_of(&server);
+    let accepted = Arc::clone(&server.accepted);
+    let (end, ended) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let connection = server.connections.recv().await.unwrap();
+        let mut control_stream = connection.open_uni().await.unwrap();
+        control_stream.write_all(&control()).await.unwrap();
+        let (mut send, _) = next_request(&connection).await;
+        answer(&mut send, b"served").await;
+        let mut cut = None;
+        let mut held = None;
+        for _ in 0..2 {
+            let (send, mut recv) = tokio::time::timeout(LIMIT, connection.accept_bi())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = recv.read_to_end(4096).await.unwrap();
+            match request.windows(3).any(|octets| octets == b"cut") {
+                true => cut = Some(send),
+                false => held = Some(send),
+            }
+        }
+        let mut send = cut.unwrap();
+        let mut octets = ok_headers();
+        octets.extend(varint(0x00));
+        octets.extend(varint(100));
+        octets.extend([0xab; 10]);
+        send.write_all(&octets).await.unwrap();
+        let _ = ended.await;
+        send.finish().unwrap();
+        let _ = connection.closed().await;
+        drop((held, control_stream));
+    });
+    assert_eq!(
+        ask(&client, &address, b"one").await.unwrap().bytes,
+        b"served"
+    );
+    let (a_sends, b_sends) = (sent(), sent());
+    let budget = SocketBudget::default();
+    let (taken, mut taking) = watch::channel(0);
+    let mut a = pin!(TAKEN.scope(
+        taken,
+        client.ask(&address, b"cut", soon(), &budget, a_sends)
+    ));
+    let mut b = pin!(client.ask(&address, b"wait", soon(), &budget, b_sends));
+    let mut ending = pin!(async {
+        let _ = taking.wait_for(|octets| *octets == 10).await;
+        let _ = end.send(());
+    });
+    let (mut a_asked, mut b_asked, mut sent_end) = (None, None, false);
+    // `A` first, then `B`, in each pass of this one task, so `B` reads the close of `A` before any
+    // other task runs.
+    tokio::time::timeout(
+        LIMIT,
+        std::future::poll_fn(|cx| {
+            if a_asked.is_none()
+                && let std::task::Poll::Ready(asked) = a.as_mut().poll(cx)
+            {
+                a_asked = Some(asked);
+            }
+            if b_asked.is_none()
+                && let std::task::Poll::Ready(asked) = b.as_mut().poll(cx)
+            {
+                b_asked = Some(asked);
+            }
+            if !sent_end {
+                sent_end = ending.as_mut().poll(cx).is_ready();
+            }
+            match (&a_asked, &b_asked) {
+                (Some(_), Some(_)) => std::task::Poll::Ready(()),
+                _ => std::task::Poll::Pending,
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    for (name, asked, reason) in [
+        ("A", a_asked, "a DATA frame cut by the end of the stream"),
+        ("B", b_asked, "a connection that broke HTTP/3"),
+    ] {
+        match &asked {
+            Some(Err(UpstreamError::Protocol {
+                protocol,
+                reason: got,
+                ..
+            })) => assert_eq!((*protocol, *got), ("HTTP/3", reason), "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    for sends in [a_sends, b_sends] {
+        assert_eq!(sends.used().total(), 1);
+        assert_eq!(sends.left().total(), 1);
     }
 }
 

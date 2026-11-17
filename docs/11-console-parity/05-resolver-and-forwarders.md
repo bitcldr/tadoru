@@ -1798,6 +1798,22 @@ top. The estimate of each is in brackets.
       with its port, such as `9.9.9.9:53` and `[2620:fe::fe]:53`, so the console's add of a service
       that is in use does not add it twice (decision 654). Test: each plain entry equals the shown
       form of its parsed value, and `in_use` holds for the shown and the bare form. [about 80]
+- [x] 26. `resolver`, a fix of task 17: a server of HTTP/3 that ends its stream inside a DATA frame
+      makes `h3` 0.0.8 panic in `recv_trailers`, in a release build too, where `h3` reads the end
+      only after it handed out the last octets of the frame (review CH-A-001 of task 21). As built
+      (decision 685): `http3_cut::guard` runs the reads of the body and of the trailers under
+      `catch_unwind`, and gives `CutFrame` where a poll panics at that assert. Any other panic
+      unwinds on (review HP-A-001). The forwarder fails the attempt as `protocol`, with the reason
+      "a DATA frame cut by the end of the stream" and no resend, and closes the connection with
+      `H3_FRAME_ERROR`, as `h3` does where it read the end before it took the octets (RFC 9114
+      section 7.1). The connection is marked broken before the close, so each other request on it
+      fails as `protocol` with no resend, also before the driver sees the close (review HP-X-001).
+      The DNS client of task 21 is to take the same guard. The panic message still reaches standard
+      error, through the panic hook of the binary, and `manual/troubleshooting.md` says what it
+      means. Drop the guard once a version of `h3` fails such a stream with an error. Tests: a DATA
+      frame that declares 100 octets and carries 10, with the end after the client took them, and
+      the control with the end sent with the octets; a second request that waits for its head on the
+      same connection; a panic of another message. [about 80]
 
 Notes for Zeus:
 

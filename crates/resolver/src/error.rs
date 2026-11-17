@@ -172,7 +172,8 @@ pub enum UpstreamError {
     /// An upstream broke the protocol of its transport. Over DoQ: an end before a whole answer, an
     /// octet after it, or an ID other than 0 (RFC 9250 section 4.3.3), and the connection closed
     /// with `DOQ_PROTOCOL_ERROR`. Over HTTP/3: a header section over 16 KiB, a frame where none may
-    /// stand, or a stream past its bound of octets (`http3.rs`). `protocol` names the transport.
+    /// stand, a DATA frame cut by the end of its stream (`http3_cut.rs`), a connection that broke
+    /// HTTP/3, or a stream past its bound of octets (`http3.rs`). `protocol` names the transport.
     #[error("{address} broke {protocol}: {reason}")]
     Protocol {
         address: Destination,
