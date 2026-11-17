@@ -1121,8 +1121,12 @@ As built (task 16c, review SR-P-007, Zeus decision 665):
     (`VmRSS` of `/proc/self/status`) and interrupts a statement whose growth of it passes a quarter
     of the room. A reader counts from its open, and the writer from each of its passes. The measure
     is of the whole process, so a growth elsewhere, such as a busy cache, can interrupt a read of
-    telemetry. That fails safe, and only telemetry pays (Zeus decision 665). A step of a migration
-    that the guard stops fails, and telemetry is off for that start with every row kept;
+    telemetry. That fails safe, and only telemetry pays (Zeus decision 665). The guard stops writes
+    too (decision 724): the insert of a piece of rows, a step of the prune and a fold of the
+    writer. The rows of a stopped piece are dropped and counted as `write_failed`, so a store in
+    memory can lose rows under memory pressure, also from a burst of long rows in its own queue.
+    A stopped step of the prune waits for the next pass. A step of a migration that the guard
+    stops fails, and telemetry is off for that start with every row kept;
   - at most four readers at once, the routes, the fold and the recount together. A fifth waits 2
     seconds, then gets an error of the store, and a reader that ends wakes one that waits.
   - A baseline that does not read is taken at the first check, and a size that does not read
@@ -1951,6 +1955,11 @@ top. The estimate of each is in brackets.
       stop during the reset, before the marker and after the removals, a crash at each point of the
       reset, side files with no main file, a file of the store with a second name, and a marker
       that does not go [about 500]
+- [ ] 16f. `state`: move the end of a pass of the writer, what `write_rows` does after its batch
+      (the record of drops, the prune where it is due, the scrub and the checkpoint of a stall),
+      into one function that `write_rows` and the test helper `Turns` of `admit_tests.rs` both
+      call, so the tests that drive the writer on their own thread cannot drift from its order
+      (review PF-A-003)
 - [x] 17. `state`: a change of the place, by the eight steps, with the pending record of
       `telemetry.place`. The server never deletes the old copy, and reports its absolute
       directory, its files and their room until it is gone, with no command (decisions 702 and
