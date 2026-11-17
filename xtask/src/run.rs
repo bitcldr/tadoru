@@ -2,6 +2,7 @@
 //! return. Nothing here reads a token: `gh` reads `GH_TOKEN` itself. A program never waits at a
 //! prompt for a password: git fails at once where it has no credential.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -26,17 +27,46 @@ pub fn gh_api<T: DeserializeOwned>(endpoint: &str, jq: &str) -> Result<Vec<T>, E
 /// Runs a program in `dir` and returns what it wrote to standard output. Any exit status but 0 is
 /// an error.
 pub fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String, Error> {
-    let done = start(dir, program, args)?;
+    output_with(dir, program, args, Vars::Add(&[]))
+}
+
+/// As `output`, with the variables `vars`.
+pub fn output_with(
+    dir: &Path,
+    program: &str,
+    args: &[&str],
+    vars: Vars<'_>,
+) -> Result<String, Error> {
+    let done = bytes_with(dir, program, args, vars)?;
+    Ok(String::from_utf8_lossy(&done).into_owned())
+}
+
+/// As `output`, and the bytes as they came, such as a file that git prints.
+pub fn bytes(dir: &Path, program: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
+    bytes_with(dir, program, args, Vars::Add(&[]))
+}
+
+fn bytes_with(dir: &Path, program: &str, args: &[&str], vars: Vars<'_>) -> Result<Vec<u8>, Error> {
+    let done = start(dir, program, args, vars)?;
     if !done.status.success() {
         return Err(failed(program, args, &done));
     }
-    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    Ok(done.stdout)
+}
+
+/// The variables a program starts with.
+#[derive(Clone, Copy)]
+pub enum Vars<'a> {
+    /// The variables of the helper, with these added.
+    Add(&'a [(&'a str, &'a str)]),
+    /// These alone. Nothing of the environment of the helper reaches the program.
+    Only(&'a [(&'static str, OsString)]),
 }
 
 /// Runs a program in `dir` that answers with its exit status: 0 is yes and 1 is no. Any other
 /// status, or a signal, is an error, so a crash is never read as a no.
 pub fn answer(dir: &Path, program: &str, args: &[&str]) -> Result<bool, Error> {
-    let done = start(dir, program, args)?;
+    let done = start(dir, program, args, Vars::Add(&[]))?;
     match done.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -62,15 +92,53 @@ const GIT_REPOSITORY_VARIABLES: [&str; 13] = [
     "GIT_CONFIG_COUNT",
 ];
 
-fn start(dir: &Path, program: &str, args: &[&str]) -> Result<Output, Error> {
-    let mut command = Command::new(program);
-    for name in GIT_REPOSITORY_VARIABLES {
-        command.env_remove(name);
+/// Runs a program in `dir` with its output on the terminal, for a long step such as a build,
+/// with the variables `vars` alone. Any exit status but 0 is an error.
+#[expect(dead_code, reason = "a later commit of task 10 calls it")]
+pub fn inherit(
+    dir: &Path,
+    program: &str,
+    args: &[&str],
+    vars: &[(&'static str, OsString)],
+) -> Result<(), Error> {
+    let mut command = command(dir, program, args, Vars::Only(vars));
+    let status = command.status().map_err(|source| Error::Start {
+        program: program.to_owned(),
+        source,
+    })?;
+    if status.success() {
+        return Ok(());
     }
+    Err(Error::Command {
+        command: format!("{program} {}", args.join(" ")),
+        status: status.to_string(),
+        stderr: "its output is above".to_owned(),
+    })
+}
+
+fn command(dir: &Path, program: &str, args: &[&str], vars: Vars<'_>) -> Command {
+    let mut command = Command::new(program);
+    match vars {
+        Vars::Add(added) => {
+            for name in GIT_REPOSITORY_VARIABLES {
+                command.env_remove(name);
+            }
+            command
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .envs(added.iter().copied());
+        }
+        Vars::Only(only) => {
+            command
+                .env_clear()
+                .envs(only.iter().map(|(name, value)| (name, value)));
+        }
+    }
+    command.args(args).current_dir(dir);
     command
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
+}
+
+fn start(dir: &Path, program: &str, args: &[&str], vars: Vars<'_>) -> Result<Output, Error> {
+    command(dir, program, args, vars)
         .output()
         .map_err(|source| Error::Start {
             program: program.to_owned(),

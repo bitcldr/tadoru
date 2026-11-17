@@ -12,6 +12,8 @@ mod event;
 mod gate;
 mod plan;
 mod run;
+#[expect(dead_code, reason = "a later commit of task 10 calls it")]
+mod tools;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

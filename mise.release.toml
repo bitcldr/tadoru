@@ -1,0 +1,10 @@
+# The tools of a release build, read on top of mise.toml where MISE_ENV=release:
+# `just release-build` sets it. `cargo xtask release build` cross-compiles the server for Linux
+# against glibc 2.31 with them (ADR-359). cargo-zigbuild 0.24.0 runs its CI against zig 0.17.0,
+# so the two move together. `release build` reads both pins and refuses another version.
+# mise.release.lock holds the SHA-256 of each download. `just release-build` installs with
+# MISE_LOCKED, so mise refuses a download that the lock lacks or that differs from it. Refresh it
+# with `MISE_ENV=release mise lock -p linux-x64,macos-arm64 zig aqua:rust-cross/cargo-zigbuild`.
+[tools]
+zig = "0.17.0"
+"aqua:rust-cross/cargo-zigbuild" = "0.24.0"

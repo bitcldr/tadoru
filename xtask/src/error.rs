@@ -273,6 +273,37 @@ pub enum Error {
     #[error("the copy {path} of the plan differs from the plan; the payload is not of this plan")]
     PlanCopyDiffers { path: PathBuf },
 
+    #[error("the build cannot read or write {path}: {source}")]
+    BuildFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error(
+        "cargo would read {path}, a configuration file outside the repository that can change a release; move it away on this machine"
+    )]
+    CargoConfig { path: PathBuf },
+
+    #[error("{file} at the planned commit names no {key}; the build takes that pin from it")]
+    MissingPin {
+        file: &'static str,
+        key: &'static str,
+    },
+
+    #[error(
+        "{program} reports {found:?}, and the release needs {pinned}; run `MISE_ENV=release mise install` and install the channel of rust-toolchain.toml"
+    )]
+    ToolVersion {
+        program: String,
+        found: String,
+        pinned: String,
+    },
+
+    #[error(
+        "the path {path} holds a space, and RUSTFLAGS splits at spaces; build where the checkout, CARGO_HOME and RUSTUP_HOME have none"
+    )]
+    SpaceInPath { path: PathBuf },
+
     #[error("cannot write {name} into the archive: {source}")]
     ArchiveEntry {
         name: String,
