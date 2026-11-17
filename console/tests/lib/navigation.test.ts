@@ -4,6 +4,7 @@ import { test } from "node:test"
 
 import {
   canOpen,
+  DNS_CLIENT_PATH,
   findPage,
   isCurrentItem,
   isCurrentPage,
@@ -62,7 +63,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the page map, in order", () => {
   const rows = pageMapRows()
-  assert.equal(rows.length, 14)
+  assert.equal(rows.length, 15)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -90,8 +91,22 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
   }
-  assert.equal(paths("operator").length, 13)
+  assert.equal(paths("operator").length, 14)
   assert.equal(paths("viewer").length, 12)
+})
+
+// The route of the DNS client takes an operator and an administrator alone
+// (docs/07-parity/04-tools.md).
+test("visibleNavigation and canOpen give the DNS client to an operator and an administrator only", () => {
+  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  assert.equal(DNS_CLIENT_PATH, "/tools/dns-client/")
+  assert.ok(paths("admin").includes(DNS_CLIENT_PATH))
+  assert.ok(paths("operator").includes(DNS_CLIENT_PATH))
+  assert.ok(!paths("viewer").includes(DNS_CLIENT_PATH))
+  assert.equal(canOpen("viewer", DNS_CLIENT_PATH), false)
+  assert.equal(canOpen("viewer", "/tools/dns-client"), false)
+  assert.equal(canOpen("operator", DNS_CLIENT_PATH), true)
+  assert.equal(canOpen("admin", DNS_CLIENT_PATH), true)
 })
 
 // A line of the log can name an account, the address of a device and the path of a file

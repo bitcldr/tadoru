@@ -51,3 +51,11 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener("abort", done, { once: true })
   })
 }
+
+// The words of the server about the limit of the minute, as one sentence, then the note of the
+// page. The server writes its detail with no final period.
+export function withNote(detail: string | undefined, note: string): string {
+  const words = detail?.trim() ?? ""
+  if (words === "") return note
+  return `${/[.!?]$/.test(words) ? words : `${words}.`} ${note}`
+}

@@ -5,13 +5,14 @@
 
 import type { Role } from "./session/store.ts"
 
-// The paths of the pages that are not in the sidebar, and of Accounts and
-// the Server log, which their pages check.
+// The paths of the pages that are not in the sidebar, and of Accounts, the
+// Server log and the DNS client, which their pages check.
 export const LOGIN_PATH = "/login/"
 export const SETUP_PATH = "/setup/"
 export const ACCOUNT_PATH = "/account/"
 export const ACCOUNTS_PATH = "/settings/accounts/"
 export const SERVER_LOG_PATH = "/logs/"
+export const DNS_CLIENT_PATH = "/tools/dns-client/"
 
 export type NavigationItem<Path extends string = string> = {
   label: string
@@ -56,7 +57,11 @@ export const navigation = [
   },
   {
     label: "nav.tools",
-    items: [{ label: "nav.searchLists", path: "/tools/search-lists/" }],
+    items: [
+      { label: "nav.searchLists", path: "/tools/search-lists/" },
+      // The route takes an operator and an administrator alone (docs/07-parity/04-tools.md).
+      { label: "nav.dnsClient", path: DNS_CLIENT_PATH, roles: ["operator", "admin"] },
+    ],
   },
   {
     label: "nav.settings",

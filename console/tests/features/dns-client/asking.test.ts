@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { askWithRetry, isClientBusy } from "../../../features/dns-client/asking.ts"
+import { askWithRetry, isClientBusy, withNote } from "../../../features/dns-client/asking.ts"
 import type { Result } from "../../../lib/api/client.ts"
 import type { DnsClientReply } from "../../../lib/api/dns-client.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
@@ -108,4 +108,11 @@ test("a signal that aborted before the call asks once and does not wait", async 
   assert.deepEqual(result, BUSY)
   assert.equal(asks, 1)
   assert.ok(Date.now() - started < 900, "the wait did not end at once")
+})
+
+test("withNote ends the words of the server with a period before the note", () => {
+  assert.equal(withNote("Ask again in 42 seconds", "The limit counts."), "Ask again in 42 seconds. The limit counts.")
+  assert.equal(withNote("Ask again later.", "The limit counts."), "Ask again later. The limit counts.")
+  assert.equal(withNote(undefined, "The limit counts."), "The limit counts.")
+  assert.equal(withNote("  ", "The limit counts."), "The limit counts.")
 })

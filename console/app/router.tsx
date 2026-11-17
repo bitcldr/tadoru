@@ -14,6 +14,7 @@ import { History } from "@/features/history/page"
 import { Rules } from "@/features/rules/page"
 import { LoginPage } from "@/features/session/login-page"
 import { SetupPage } from "@/features/session/setup-page"
+import { DnsClientPage } from "@/features/dns-client/page"
 import { SearchLists } from "@/features/search-lists/page"
 import { ServerLogPage } from "@/features/server-log/page"
 import { searchParams } from "@/features/search-lists/ask"
@@ -103,6 +104,9 @@ const searchLists = createRoute({
   validateSearch: searchParams,
   component: SearchLists,
 })
+// The DNS client keeps nothing in the address, because the text of a server can hold a token
+// (ADR-079).
+const dnsClient = createRoute({ ...inFrame, path: "tools/dns-client", component: DnsClientPage })
 
 // The page of one zone. A saved link of the old form, /zones/zone/?id=<id>, opens /zones/<id>/ in its
 // place, and Back does not return to it (ADR-047). The route declares id for that link only.
@@ -158,6 +162,7 @@ const routeTree = rootRoute.addChildren({
     zones,
     zone,
     searchLists,
+    dnsClient,
     dns,
     node,
     blocking,

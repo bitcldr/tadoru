@@ -1,0 +1,87 @@
+# The DNS Client
+
+> This page is a first draft. The page and this text can change after the review of the design.
+
+The DNS client asks one DNS server one question, and shows what the server answered and how long it
+took. Use it to see what a forwarder answers, or why a name answers what it does at its source. To
+open the page, click "DNS client" in the Tools group of the sidebar.
+
+Only an operator and an administrator see the page. A viewer who opens its address sees "Only an
+operator or an administrator can ask a DNS server.".
+
+The page keeps nothing. The form and the answer go when you leave the page, reload it or log out.
+The address of the page never holds the server, and the browser keeps no list of what you typed in
+"Server". A DoH server can carry a token in its path, so the page treats the server as you treat a
+password.
+
+## Ask a server
+
+1. In "Server", type the server. The forms are the forms of the forwarders on the DNS page:
+   - `192.0.2.53` or `192.0.2.53:5353` asks over UDP.
+   - `tcp://192.0.2.53` asks over TCP.
+   - `tls://dns.quad9.net (9.9.9.9)` asks over DNS over TLS. The server must hold a certificate
+     for the name before the parentheses.
+   - `https://dns.example/dns-query (192.0.2.53)` asks over DNS over HTTPS, `h3://` over DNS over
+     HTTPS on HTTP/3, and `quic://` over DNS over QUIC.
+   - A host name with no address, such as `dns.google` or `tls://dns.quad9.net`. The server of
+     this console looks the name up first.
+2. Optional: in "Transport", pick a transport. "From the server" takes the transport of the
+   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP.
+3. In "Name", type the name, for example `example.com`.
+4. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
+   means `A`.
+5. Click "Ask", or press Enter.
+
+A name with letters outside ASCII, such as `bücher.example`, goes in the form that DNS uses, such
+as `xn--bcher-kva.example`. Any other name goes as you typed it, with its capitals.
+
+While the query runs, the button says "Asking", and the page says "Asking the server. A query ends
+within 15 seconds.".
+
+## The answer
+
+The top line says how the query ended. "Answered in 23 ms" and the response code, such as
+`NOERROR`, mean that the server answered. Rest the pointer on the code, or click it, to read what
+it means. An answer with `NXDOMAIN` or `SERVFAIL` is still an answer.
+
+Every other outcome shows its title in red, and what to do under it:
+
+| Title                                       | What to do                                                                        |
+| ------------------------------------------- | --------------------------------------------------------------------------------- |
+| No answer in time                           | Make sure that the server listens on that port                                    |
+| The server cannot be reached                | Look at the address and the port                                                  |
+| The DNS client does not ask these addresses | The host name gave only addresses such as loopback. The words below name each     |
+| The TLS handshake failed                    | Look at the name before the parentheses in "Server"                               |
+| The DoH server did not answer with DNS      | The attempt shows the HTTP status and the content type                            |
+| The reply does not read                     | The words of the server say why                                                   |
+| The query did not start                     | Ask again, and read the Server log                                                |
+| The host name gave no address               | Write the address in parentheses, such as `tls://dns.home.example (192.168.1.53)` |
+| The reply is too large to show              | Only its header and its counts show                                               |
+
+Under the top line, the path of the query runs from top to bottom:
+
+- "Server": the host name and the addresses that its lookup gave, the address and the port that
+  the query went to, the name that the certificate must hold, and the path of a DoH server.
+- One stop for each attempt, such as "Attempt 1, DNS over TLS (DoT)", with its outcome and its
+  time. The lines under it give the time of the handshake, the size of the reply, and for DoH the
+  HTTP status, the content type and the `Age` header. A query has two attempts where a UDP reply
+  came back cut short and the query asked again over TCP.
+- "Reply": the response code and what it means, or "No message came back.".
+
+A red dot marks an attempt or a query that failed. A green dot on "Reply" marks an answer.
+
+## When the server refuses
+
+- An empty server or name sends nothing. The error shows under the field: "Type a server.",
+  "Type a name." or "This is not a DNS name. Type a name such as example.com.".
+- The server checks the rest. Its words show under the field that they name.
+- The DNS client of the server does not ask a loopback, link-local, multicast or broadcast
+  address, apart from a DNS listener of the server itself. If you write such an address in
+  "Server", its words show under "Server", and the query does not count in the limit.
+- The server runs one query of the DNS client at a time, for every account. The page waits one
+  second and asks once more. If the server is still busy, the page says "Another query of the DNS
+  client is running on the server. Try again in a moment.". Click "Try again".
+- The server takes 60 queries of the DNS client in any minute, for every account. The page then
+  shows the words of the server, with the seconds to wait. Click "Try again" after them.
+- "The server cannot ask now." means that nothing answers the DNS client on the server, or the
+  query failed there. The words of the server follow. Click "Try again".

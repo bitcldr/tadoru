@@ -3566,6 +3566,7 @@
     "noClient": "clients.toml has no device {{client}} now. Pick another device."
   },
   "dnsClient": {
+    "closed": "Only an operator or an administrator can ask a DNS server.",
     "title": "DNS client",
     "intro": "Ask a DNS server one question, and see what it answers.",
     "server": "Server",
@@ -3613,7 +3614,7 @@
       "answered": "Answered in {{time}}",
       "timeout": {
         "title": "No answer in time",
-        "help": "Nothing that answers came back in time. Make sure that the server listens on that port, or give each attempt more time in Options."
+        "help": "Nothing that answers came back in time. Make sure that the server listens on that port."
       },
       "unreachable": {
         "title": "The server cannot be reached",
