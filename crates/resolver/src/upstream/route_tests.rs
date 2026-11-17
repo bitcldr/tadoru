@@ -13,6 +13,30 @@ fn entry(text: &str) -> Forwarder {
     Forwarder::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
+/// The entry of `Addresses::ByProxy` of `protocol` for `host`, at the port of the transport, as
+/// the cross-file check of task 14 makes it.
+fn named_entry(protocol: tadoru_core::Encryption, host: &str) -> Forwarder {
+    let Some(tadoru_core::PeerName::Host(host)) = tadoru_core::PeerName::parse(host) else {
+        panic!("{host} is no host name");
+    };
+    Forwarder::Encrypted(tadoru_core::EncryptedForwarder::by_proxy(protocol, host, None).unwrap())
+}
+
+fn dns_query() -> tadoru_core::UrlPath {
+    tadoru_core::UrlPath::parse("/dns-query").unwrap()
+}
+
+/// Routes through an HTTP proxy for the forwarders.
+fn http_proxy() -> Routes {
+    Routes::new(
+        Some(Proxy::new(ProxyKind::Http, "127.0.0.1:3128".parse().unwrap()).unwrap()),
+        vec![RequestKind::Forwarders],
+        Vec::new(),
+        None,
+    )
+    .unwrap()
+}
+
 fn proxy() -> Proxy {
     Proxy::new(ProxyKind::Socks5, "127.0.0.1:9050".parse().unwrap()).unwrap()
 }
@@ -145,6 +169,99 @@ fn an_entry_with_no_route_that_its_transport_takes_makes_no_upstream() {
     assert_eq!(routes_of(&onion, &socks(&[], None)), [through(None)]);
 }
 
+/// An entry of `Addresses::ByProxy` through a SOCKS5 proxy is one upstream with one address, whose
+/// peer is its name at the port of its transport, with the name of its certificate, its path and
+/// the route of the proxy, with a user or with none (ADR-346, decision 336). Break: build it from
+/// `entry.sockets()`, which gives none.
+#[test]
+fn a_named_entry_through_socks5_is_one_upstream_with_its_name() {
+    for user in [None, Some("user")] {
+        for (entry, protocol, port, path) in [
+            (
+                named_entry(tadoru_core::Encryption::Tls, "dns.proxied.invalid"),
+                UpstreamProtocol::Tls,
+                853,
+                None,
+            ),
+            (
+                named_entry(
+                    tadoru_core::Encryption::Https { path: dns_query() },
+                    "dns.proxied.invalid",
+                ),
+                UpstreamProtocol::Https,
+                443,
+                Some("/dns-query"),
+            ),
+        ] {
+            let upstreams = Upstream::routed(&entry, &socks(&[], user));
+            assert_eq!(upstreams.len(), 1, "{entry}");
+            assert_eq!(upstreams[0].protocol(), protocol, "{entry}");
+            let addresses = upstreams[0].addresses();
+            assert_eq!(addresses.len(), 1, "{entry}");
+            let address = &addresses[0];
+            assert_eq!(
+                address.peer(),
+                &crate::upstream::named("dns.proxied.invalid", port),
+                "{entry}"
+            );
+            assert_eq!(
+                address.peer().to_string(),
+                format!("dns.proxied.invalid:{port}")
+            );
+            assert_eq!(
+                address.server_name(),
+                Some(&ServerName::try_from("dns.proxied.invalid").unwrap()),
+                "{entry}"
+            );
+            assert_eq!(address.path(), path, "{entry}");
+            assert!(!address.reused(), "{entry}");
+            assert_eq!(address.route(), &through(user), "{entry}");
+        }
+    }
+}
+
+/// An entry of `Addresses::ByProxy` takes no route but a SOCKS5 proxy. Direct routes, an HTTP
+/// proxy, `forwarders` out of the kinds, the name in the bypass list, and a direct onion name each
+/// make no upstream, because each needs a lookup of this machine or lets an HTTP proxy resolve the
+/// name. QUIC and HTTP/3 of the named form make none through SOCKS5 either, because a proxy carries
+/// TCP alone. Break: take an HTTP proxy in `named_peer`.
+#[test]
+fn a_named_entry_with_no_socks5_route_makes_no_upstream() {
+    let tls = named_entry(tadoru_core::Encryption::Tls, "dns.proxied.invalid");
+    let blocklists = Routes::new(
+        Some(proxy()),
+        vec![RequestKind::Blocklists],
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    for (routes, case) in [
+        (Routes::direct(), "direct"),
+        (http_proxy(), "an HTTP proxy"),
+        (blocklists, "forwarders out of the kinds"),
+        (socks(&["invalid"], None), "the name in the bypass list"),
+    ] {
+        assert!(Upstream::routed(&tls, &routes).is_empty(), "{case}");
+    }
+    let onion = named_entry(tadoru_core::Encryption::Tls, "resolver.onion");
+    assert!(Upstream::routed(&onion, &Routes::direct()).is_empty());
+    assert_eq!(Upstream::routed(&onion, &socks(&[], None)).len(), 1);
+    for protocol in [
+        tadoru_core::Encryption::Quic,
+        tadoru_core::Encryption::Http3 { path: dns_query() },
+    ] {
+        let entry = named_entry(protocol, "dns.proxied.invalid");
+        assert!(
+            Upstream::routed(&entry, &socks(&[], None)).is_empty(),
+            "{entry}"
+        );
+        assert!(
+            Upstream::routed(&entry, &Routes::direct()).is_empty(),
+            "{entry}"
+        );
+    }
+}
+
 /// Every constructor but `routed` makes a direct address, over each protocol, so the walk, the
 /// stub zones and NOTIFY never take a proxy.
 #[test]
@@ -224,6 +341,28 @@ fn random_entry(draw: &mut impl Rng) -> String {
     }
 }
 
+/// One random entry of `Addresses::ByProxy`: TLS, HTTPS, QUIC or HTTP/3, at a name of the pool of
+/// [`random_entry`] or under `.invalid`, at the port of its transport or another.
+fn random_named(draw: &mut impl Rng) -> Forwarder {
+    let name = [
+        "dns.lan",
+        "dns.test",
+        "resolver.onion",
+        "dns.proxied.invalid",
+    ][draw.random_range(0..4)];
+    let protocol = match draw.random_range(0..4) {
+        0 => tadoru_core::Encryption::Tls,
+        1 => tadoru_core::Encryption::Https { path: dns_query() },
+        2 => tadoru_core::Encryption::Quic,
+        _ => tadoru_core::Encryption::Http3 { path: dns_query() },
+    };
+    let port = draw.random_bool(0.3).then(|| draw.random_range(1000..2000));
+    let Some(tadoru_core::PeerName::Host(host)) = tadoru_core::PeerName::parse(name) else {
+        panic!("{name} is no host name");
+    };
+    Forwarder::Encrypted(tadoru_core::EncryptedForwarder::by_proxy(protocol, host, port).unwrap())
+}
+
 /// Random routes: a proxy of either kind or none, `forwarders` in the kinds or not, a user or
 /// not, and bypass entries drawn from the names and the networks of the entries.
 fn random_routes(draw: &mut impl Rng) -> Routes {
@@ -257,10 +396,12 @@ fn random_routes(draw: &mut impl Rng) -> Routes {
 /// `TADORU_ROUTE_SWEEP=<count>`): each address of `routed` carries the one route that `select`
 /// gives the whole target of its entry, and its peer is the raw socket of the entry. Where
 /// `select` refuses a split, or the route is a proxy for QUIC, there is no upstream at all. A
-/// direct onion name goes direct until task 14 (review PR-A-011). The sweep
-/// counts each outcome and asserts that each one came up, so a sweep that never reaches a case
-/// fails. Break: select on the target of each address alone (a suffix entry then sends an address
-/// through the proxy where the whole entry goes direct).
+/// direct onion name goes direct until task 14 (review PR-A-011). An entry of `Addresses::ByProxy`
+/// is one upstream at its name where `select` gives a SOCKS5 proxy and its transport is TCP, and
+/// none on every other route (task 12). The sweep counts each outcome, those of the named form
+/// apart, and asserts that each one came up, so a sweep that never reaches a case fails. Break:
+/// select on the target of each address alone (a suffix entry then sends an address through the
+/// proxy where the whole entry goes direct).
 #[test]
 fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
     let count = std::env::var("TADORU_ROUTE_SWEEP")
@@ -269,9 +410,19 @@ fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
         .unwrap_or(2_000_usize);
     let mut draw = rand::rngs::StdRng::seed_from_u64(0x5eed_0675);
     let (mut direct, mut proxied, mut none) = (0, 0, 0);
+    let (mut named, mut named_none) = (0, 0);
     for _ in 0..count {
-        let text = random_entry(&mut draw);
-        let entry = entry(&text);
+        let (text, entry) = match draw.random_bool(0.2) {
+            true => {
+                let entry = random_named(&mut draw);
+                (entry.to_string(), entry)
+            }
+            false => {
+                let text = random_entry(&mut draw);
+                let entry = entry(&text);
+                (text, entry)
+            }
+        };
         let routes = random_routes(&mut draw);
         let upstreams = Upstream::routed(&entry, &routes);
         // A direct onion name is asked at its addresses until task 14 (review PR-A-011).
@@ -279,7 +430,35 @@ fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
             Err(tadoru_core::RouteProblem::OnionDirect(_)) => Ok(Route::Direct),
             selected => selected,
         };
-        let quic = text.starts_with("quic://");
+        let quic = text.starts_with("quic://") || text.starts_with("h3://");
+        // The named form: one upstream at the name through a SOCKS5 proxy, for TLS and HTTPS
+        // alone, and none on every other route.
+        if let Forwarder::Encrypted(encrypted) = &entry
+            && *encrypted.addresses() == tadoru_core::Addresses::ByProxy
+        {
+            match selected {
+                Ok(Route::Proxy { ref proxy, .. })
+                    if proxy.kind() == ProxyKind::Socks5 && !quic =>
+                {
+                    let route = selected.clone().unwrap();
+                    assert_eq!(upstreams.len(), 1, "{text} {routes:?}");
+                    let addresses = upstreams[0].addresses();
+                    assert_eq!(addresses.len(), 1, "{text}");
+                    assert_eq!(
+                        addresses[0].peer(),
+                        &Destination::of(encrypted.name(), encrypted.port()),
+                        "{text}"
+                    );
+                    assert_eq!(addresses[0].route(), &route, "{text} {routes:?}");
+                    named += 1;
+                }
+                _ => {
+                    assert!(upstreams.is_empty(), "{text} {routes:?}");
+                    named_none += 1;
+                }
+            }
+            continue;
+        }
         match selected {
             Ok(Route::Proxy { .. }) if quic => {
                 assert!(upstreams.is_empty(), "{text} {routes:?}");
@@ -318,7 +497,7 @@ fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
         }
     }
     assert!(
-        direct > 0 && proxied > 0 && none > 0,
-        "{direct} {proxied} {none}"
+        direct > 0 && proxied > 0 && none > 0 && named > 0 && named_none > 0,
+        "{direct} {proxied} {none} {named} {named_none}"
     );
 }

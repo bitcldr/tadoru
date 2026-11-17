@@ -137,6 +137,22 @@ impl UpstreamAddress {
         }
     }
 
+    /// An address of an encrypted protocol at `peer`, whose certificate holds `name`, with the path
+    /// of DoH. Direct until [`Upstream::routed`] gives it the route of its entry.
+    fn encrypted(
+        peer: Destination,
+        name: ServerName<'static>,
+        path: Option<tadoru_core::UrlPath>,
+    ) -> Self {
+        Self {
+            peer,
+            server_name: Some(name),
+            path,
+            reused: false,
+            route: Route::Direct,
+        }
+    }
+
     /// Whether a TCP query to this address goes on the pooled connection of a `tcp://` upstream.
     pub fn reused(&self) -> bool {
         self.reused
@@ -297,6 +313,12 @@ impl Upstream {
     ///   are `tcp` and no datagram leaves;
     /// - an entry of QUIC or HTTP/3 makes no upstream, because a proxy carries TCP alone.
     ///
+    /// An encrypted entry with no address, `Addresses::ByProxy`, is one upstream whose peer is its
+    /// name at its port, on a route through a SOCKS5 proxy alone, which resolves the name
+    /// (ADR-346).
+    /// This machine never looks the name up. On a direct route or through an HTTP proxy it makes no
+    /// upstream, with an error line, and the check of a revision refuses it first (task 14).
+    ///
     /// A split entry makes no upstream either. The check of a revision refuses it first (task 14),
     /// so here it fails closed with an error line: nothing is asked and nothing goes direct.
     ///
@@ -334,19 +356,25 @@ impl Upstream {
                     tracing::error!(%entry, "a forwarder name is not one TLS can check, so it is not asked");
                     return Vec::new();
                 };
-                entry
-                    .sockets()
-                    .map(|socket| match entry.protocol() {
-                        tadoru_core::Encryption::Tls => Self::tls(name.clone(), [socket]),
-                        tadoru_core::Encryption::Https { path } => {
-                            Self::https(name.clone(), path.clone(), [socket])
+                match entry.addresses() {
+                    tadoru_core::Addresses::Listed(_) => entry
+                        .sockets()
+                        .map(|socket| {
+                            Self::encrypted_at(entry, &name, Destination::Address(socket))
+                        })
+                        .collect(),
+                    tadoru_core::Addresses::ByProxy => match Self::named_peer(entry, &route) {
+                        Ok(peer) => vec![Self::encrypted_at(entry, &name, peer)],
+                        Err(cause) => {
+                            tracing::error!(
+                                %entry,
+                                "a forwarder that names no address goes through a SOCKS5 proxy \
+                                 alone, and {cause}, so it is not asked"
+                            );
+                            return Vec::new();
                         }
-                        tadoru_core::Encryption::Quic => Self::quic(name.clone(), [socket]),
-                        tadoru_core::Encryption::Http3 { path } => {
-                            Self::http3(name.clone(), path.clone(), [socket])
-                        }
-                    })
-                    .collect()
+                    },
+                }
             }
         };
         upstreams
@@ -361,6 +389,52 @@ impl Upstream {
             address.route = route.clone();
         }
         self
+    }
+
+    /// The peer of an entry of `Addresses::ByProxy` under `route`: its name at its port, which a
+    /// SOCKS5 proxy resolves (ADR-346, decision 336). Only a route through a SOCKS5 proxy carries
+    /// it. A direct route needs a lookup on this machine, and an HTTP proxy resolves the name
+    /// itself, so for a name under `onion` it can ask the public DNS (decision 581). The cause of a
+    /// refusal ends the error line of [`Upstream::routed`].
+    fn named_peer(
+        entry: &tadoru_core::EncryptedForwarder,
+        route: &Route,
+    ) -> Result<Destination, &'static str> {
+        match route {
+            Route::Proxy { proxy, .. } if proxy.kind() == tadoru_core::ProxyKind::Socks5 => {}
+            Route::Proxy { .. } => return Err("its route is an HTTP proxy"),
+            Route::Direct => return Err("its route is direct"),
+        }
+        match entry.name() {
+            tadoru_core::PeerName::Host(host) => Ok(Destination::Name {
+                host: host.clone(),
+                port: entry.port(),
+            }),
+            // `EncryptedForwarder::by_proxy` takes a host name alone.
+            tadoru_core::PeerName::Address(_) => Err("its name is an address"),
+        }
+    }
+
+    /// The one upstream of the encrypted entry `entry` at `peer`, whose certificate holds `name`.
+    fn encrypted_at(
+        entry: &tadoru_core::EncryptedForwarder,
+        name: &ServerName<'static>,
+        peer: Destination,
+    ) -> Self {
+        let (protocol, path) = match entry.protocol() {
+            tadoru_core::Encryption::Tls => (UpstreamProtocol::Tls, None),
+            tadoru_core::Encryption::Https { path } => {
+                (UpstreamProtocol::Https, Some(path.clone()))
+            }
+            tadoru_core::Encryption::Quic => (UpstreamProtocol::Quic, None),
+            tadoru_core::Encryption::Http3 { path } => {
+                (UpstreamProtocol::Http3, Some(path.clone()))
+            }
+        };
+        Self {
+            protocol,
+            addresses: vec![UpstreamAddress::encrypted(peer, name.clone(), path)],
+        }
     }
 
     /// The same upstream with `route` on every address, whatever its peer, for a test that needs a
@@ -380,20 +454,21 @@ impl Upstream {
             protocol,
             addresses: addresses
                 .into_iter()
-                .map(|socket| UpstreamAddress {
-                    peer: Destination::Address(socket),
-                    server_name: Some(name.clone()),
-                    path: path.clone(),
-                    reused: false,
-                    route: Route::Direct,
+                .map(|socket| {
+                    UpstreamAddress::encrypted(
+                        Destination::Address(socket),
+                        name.clone(),
+                        path.clone(),
+                    )
                 })
                 .collect(),
         }
     }
 
-    /// An upstream of `protocol` whose one address is the name `host` at `port`, as task 12 makes
-    /// from an entry that a SOCKS5 proxy reaches by its name, for a test of failing closed. A
-    /// plain protocol takes no name of a certificate, and HTTPS takes `/dns-query`.
+    /// An upstream of `protocol` whose one address is the name `host` at `port`, direct, for a
+    /// test that gives it a route of its own. [`Upstream::routed`] makes such an address from an
+    /// entry of `Addresses::ByProxy`, for TLS and HTTPS alone. This helper also makes one of a
+    /// plain protocol, which takes no name of a certificate. HTTPS takes `/dns-query`.
     #[cfg(test)]
     pub(crate) fn named(protocol: UpstreamProtocol, host: &str, port: u16) -> Self {
         let encrypted = protocol.is_encrypted();

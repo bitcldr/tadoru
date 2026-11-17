@@ -185,9 +185,10 @@ impl fmt::Debug for Way {
     }
 }
 
-#[cfg(test)]
+// The tests of `pipeline` use the same fakes, through `resolver::testing::proxy`.
+#[cfg(any(test, feature = "test-signing"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-pub(crate) mod fake;
+pub mod fake;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

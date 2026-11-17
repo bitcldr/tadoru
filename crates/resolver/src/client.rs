@@ -1559,7 +1559,7 @@ impl UpstreamClient {
         // route through a proxy for a transport that a proxy does not carry, fail here, before the
         // allowance, the budget, a socket or a pool slot is taken, so they charge nothing and the
         // next upstream is asked (`08-outbound-proxy.md`).
-        if let Err(error) = routable(address, protocol) {
+        if let Err(error) = routable(request, address, protocol) {
             return Attempted::unsent(error);
         }
         let way = Way::of(address, &self.password);
@@ -2561,18 +2561,40 @@ pub(crate) mod dialed {
 /// the pooled TCP of a `tcp://` upstream, to an address or to a name that the proxy resolves.
 /// Every other protocol on such a route fails with [`UpstreamError::Unrouted`], and so does the
 /// TCP of one query, which `Upstream::routed` never makes for a proxy.
-fn routable(address: &UpstreamAddress, protocol: UpstreamProtocol) -> Result<(), UpstreamError> {
+///
+/// A name on a route through an HTTP proxy fails too: only a SOCKS5 proxy takes a name.
+///
+/// A request with a client subnet fails on such a route too. The walk alone sends the option, and
+/// every address of the walk is direct, so no caller meets this today. The option names the network
+/// of the clients, which a route through a proxy, such as Tor, is there to hide
+/// (`08-outbound-proxy.md`, "What fails, and how").
+fn routable(
+    request: &Request<'_>,
+    address: &UpstreamAddress,
+    protocol: UpstreamProtocol,
+) -> Result<(), UpstreamError> {
+    let unrouted = || UpstreamError::Unrouted {
+        address: address.peer().clone(),
+    };
     match address.route() {
         tadoru_core::Route::Direct => direct(address).map(drop),
+        tadoru_core::Route::Proxy { .. } if request.client_subnet.is_some() => Err(unrouted()),
+        // A name goes through SOCKS5 alone, which `Upstream::routed` holds already. An HTTP proxy
+        // resolves a name itself, and for a name under `onion` it can ask the public DNS
+        // (decision 581).
+        tadoru_core::Route::Proxy { proxy, .. }
+            if matches!(address.peer(), Destination::Name { .. })
+                && proxy.kind() != tadoru_core::ProxyKind::Socks5 =>
+        {
+            Err(unrouted())
+        }
         tadoru_core::Route::Proxy { .. } => match protocol {
             UpstreamProtocol::Tls | UpstreamProtocol::Https => Ok(()),
             UpstreamProtocol::Tcp if address.reused() => Ok(()),
             UpstreamProtocol::Udp
             | UpstreamProtocol::Tcp
             | UpstreamProtocol::Quic
-            | UpstreamProtocol::Http3 => Err(UpstreamError::Unrouted {
-                address: address.peer().clone(),
-            }),
+            | UpstreamProtocol::Http3 => Err(unrouted()),
         },
     }
 }
