@@ -45,10 +45,11 @@ use tokio_rustls::TlsConnector;
 use crate::UpstreamError;
 use crate::allowance::BoundStep;
 use crate::budget::SocketBudget;
+use crate::client::socket_error;
 use crate::client::{SendPermit, Sends};
-use crate::client::{connect, socket_error};
 use crate::connections::{
-    Budgeted, CONNECT_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
+    Budgeted, CONNECT_LIMIT, Connectors, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY,
+    handshake_error, open_stream,
 };
 use crate::proxy::Way;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
@@ -72,7 +73,7 @@ pub(crate) struct Answer {
 /// DNS over TLS to every upstream: the TLS client, and the pool of its connections.
 #[derive(Clone)]
 pub(crate) struct Dot {
-    tls: TlsConnector,
+    tls: Connectors,
     streams: Streams,
 }
 
@@ -86,7 +87,7 @@ impl Dot {
         let streams = Streams::default();
         streams.pool.sweep_every(SWEEP_EVERY);
         Self {
-            tls: TlsConnector::from(client),
+            tls: Connectors::new(client),
             streams,
         }
     }
@@ -102,6 +103,16 @@ impl Dot {
     /// Whether this and `other` share one pool of connections.
     pub(crate) fn same_as(&self, other: &Self) -> bool {
         self.streams.pool.same_as(&other.streams.pool)
+    }
+
+    /// Whether the open connection of `address` on `way` closed, for a test that waits for the
+    /// close before its next query. `None` where the slot holds no open connection.
+    #[cfg(test)]
+    pub(crate) fn closed_for_tests(&self, address: &UpstreamAddress, way: &Way) -> Option<bool> {
+        self.streams
+            .pool
+            .open_of(&Key::of(UpstreamProtocol::Tls, address, way))
+            .map(|connection| connection.is_closed())
     }
 
     /// Whether `address` has an open connection on `way`, so a query to it takes no new socket.
@@ -131,7 +142,6 @@ impl Dot {
         budget: &SocketBudget,
         sends: &Sends,
     ) -> Result<Answer, UpstreamError> {
-        let target = crate::client::direct(address)?;
         let Some(name) = address.server_name() else {
             // `Upstream::tls` takes a name, so no TLS address lacks one.
             return Err(UpstreamError::no_transport(UpstreamProtocol::Tls));
@@ -149,8 +159,8 @@ impl Dot {
                 // this function under its lock, so a read here would wait on itself.
                 |until| {
                     open(
-                        self.tls.clone(),
-                        target,
+                        self.tls.of(way).clone(),
+                        way.clone(),
                         name.clone(),
                         self.streams.pool.clone(),
                         budget.clone(),
@@ -350,26 +360,24 @@ pub(crate) async fn released_first(releasing: &Releasing, key: &Key) {
     }
 }
 
-/// Connect to `target`, make the TLS handshake for `name`, and start the two tasks of the stream,
-/// all before `_until`, the deadline of the setup that the pool took. The socket binds under the
-/// outbound rules of `pool`, which the pool checks again once this ends.
+/// Connect to the peer of `key` by `way`, make the TLS handshake for `name`, and start the two
+/// tasks of the stream, all before `until`, the deadline of the setup that the pool took. The
+/// socket binds under the outbound rules of `pool`, which the pool checks again once this ends.
 async fn open(
     tls: TlsConnector,
-    target: SocketAddr,
+    way: Way,
     name: ServerName<'static>,
     pool: Pool<StreamConnection>,
     budget: SocketBudget,
     (releasing, key): (Releasing, Key),
-    _until: Instant,
+    until: Instant,
 ) -> Result<(StreamConnection, SocketAddr), UpstreamError> {
     // A connection of this key that an ask closed as drained gives its socket back first.
     released_first(&releasing, &key).await;
     // The connection holds this place in the budget for as long as its socket lives.
     let permit = budget.acquire()?;
     let rules = pool.rules();
-    let stream = connect(target, rules.local())
-        .await
-        .map_err(|error| socket_error(&key.peer, error))?;
+    let stream = open_stream(&way, &key.peer, &rules, until).await?;
     let local = stream
         .local_addr()
         .map_err(|error| socket_error(&key.peer, error))?;

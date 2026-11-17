@@ -1555,18 +1555,21 @@ impl UpstreamClient {
             exchange,
             carried: leg.edns,
         };
-        // A peer goes out only by a route that its transport takes. A name on a direct route, and
-        // any route through a proxy, fail here, before the allowance, the budget, a socket or a
-        // pool slot is taken, so they charge nothing and the next upstream is asked
-        // (`08-outbound-proxy.md`).
-        // Until the transports take a proxy, every route through one fails here too.
-        let at = match direct(address) {
-            Ok(at) => at,
-            Err(error) => return Attempted::unsent(error),
-        };
+        // A peer goes out only by a route that its transport takes. A name on a direct route, and a
+        // route through a proxy for a transport that a proxy does not carry, fail here, before the
+        // allowance, the budget, a socket or a pool slot is taken, so they charge nothing and the
+        // next upstream is asked (`08-outbound-proxy.md`).
+        if let Err(error) = routable(address, protocol) {
+            return Attempted::unsent(error);
+        }
         let way = Way::of(address, &self.password);
         match protocol {
             UpstreamProtocol::Udp => {
+                // UDP goes direct alone, which `routable` checked.
+                let at = match direct(address) {
+                    Ok(at) => at,
+                    Err(error) => return Attempted::unsent(error),
+                };
                 let mut permit = match sends.take(protocol, step) {
                     Ok(permit) => permit,
                     Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
@@ -2202,6 +2205,8 @@ pub(crate) async fn bind_ephemeral(
     local: Local<'_>,
 ) -> Result<UdpSocket, UpstreamError> {
     let peer = Destination::Address(target);
+    #[cfg(test)]
+    dialed::note(target);
     let source = pick_source(target, local.sources);
     let Some(ports) = local.ports else {
         return match UdpSocket::bind(SocketAddr::new(source, 0)).await {
@@ -2281,6 +2286,8 @@ pub(crate) async fn bind_exact(
 
 /// A stream to `target`, bound the way [`bind_ephemeral`] binds a datagram socket.
 pub(crate) async fn connect(target: SocketAddr, local: Local<'_>) -> std::io::Result<TcpStream> {
+    #[cfg(test)]
+    dialed::note(target);
     let mut source = pick_source(target, local.sources);
     if local.ports.is_none() && source.is_unspecified() {
         return TcpStream::connect(target).await;
@@ -2520,6 +2527,53 @@ pub(crate) fn direct(address: &UpstreamAddress) -> Result<SocketAddr, UpstreamEr
         | (tadoru_core::Route::Proxy { .. }, _) => Err(UpstreamError::Unrouted {
             address: address.peer().clone(),
         }),
+    }
+}
+
+/// Every target that a socket of this process was opened for, by [`connect`] and
+/// [`bind_ephemeral`], for the tests that a route through a proxy opens no direct socket (plan
+/// review PR-P-004). Each test reads the count of its own targets.
+#[cfg(test)]
+pub(crate) mod dialed {
+    use std::net::SocketAddr;
+    use std::sync::{Mutex, MutexGuard};
+
+    static TARGETS: Mutex<Vec<SocketAddr>> = Mutex::new(Vec::new());
+
+    fn targets() -> MutexGuard<'static, Vec<SocketAddr>> {
+        TARGETS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn note(target: SocketAddr) {
+        targets().push(target);
+    }
+
+    /// How many sockets were opened for `target`.
+    pub(crate) fn count(target: SocketAddr) -> usize {
+        targets().iter().filter(|seen| **seen == target).count()
+    }
+}
+
+/// Whether an attempt over `protocol` can take the route of `address`, checked before anything is
+/// taken. A direct route needs an address. A route through a proxy carries TCP alone: DoT, DoH and
+/// the pooled TCP of a `tcp://` upstream, to an address or to a name that the proxy resolves.
+/// Every other protocol on such a route fails with [`UpstreamError::Unrouted`], and so does the
+/// TCP of one query, which `Upstream::routed` never makes for a proxy.
+fn routable(address: &UpstreamAddress, protocol: UpstreamProtocol) -> Result<(), UpstreamError> {
+    match address.route() {
+        tadoru_core::Route::Direct => direct(address).map(drop),
+        tadoru_core::Route::Proxy { .. } => match protocol {
+            UpstreamProtocol::Tls | UpstreamProtocol::Https => Ok(()),
+            UpstreamProtocol::Tcp if address.reused() => Ok(()),
+            UpstreamProtocol::Udp
+            | UpstreamProtocol::Tcp
+            | UpstreamProtocol::Quic
+            | UpstreamProtocol::Http3 => Err(UpstreamError::Unrouted {
+                address: address.peer().clone(),
+            }),
+        },
     }
 }
 

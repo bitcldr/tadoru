@@ -543,6 +543,43 @@ seconds for its setup (`CONNECT_LIMIT`): TCP, TLS and HTTP/2. A key that fails r
   through a proxy. Until task 11b, the top of `attempt` refuses every route through a proxy with
   `Unrouted`, before anything is taken. The text of `Unrouted` now covers both causes.
 
+**As built (task 11b, decision 705).**
+
+- **One way to open a stream.** DoT, DoH and `tcp://` open their stream with
+  `connections::open_stream`, which calls `outbound::connect` with the route and the password of
+  the way, and with `client::connect` as its `open`. So the socket to the proxy, or to a direct
+  address, binds a source of `outbound_addresses` and a port that `exclude_ports` leaves, and the
+  pool checks its local address against the rules, as before. The permit of the socket budget is
+  taken before, and the stream holds it for its life.
+- **What goes to the proxy.** The raw peer of the address: an address as an address, and a name as
+  a name. TLS carries the name of the entry. This machine looks up nothing. `outbound` writes an
+  IPv4-mapped address in its IPv4 form on both wires, the form that the selection reads, and the
+  key keeps the raw peer (Q7 of the plan taken as B, decision 709).
+- **No session crosses a way (review PR-A-001).** DoT and DoH keep two TLS connectors: the client
+  of the run, with its store of sessions, for a direct connection, and a copy with resumption off
+  for a connection through a proxy. A ticket goes in clear in the hello of TLS, so a tunnel that
+  resumed a session of a direct connection, or of another password, would link the two. Each
+  tunnel is a full handshake, as each attempt of the DNS client is (decision 516).
+- **The top of `attempt`.** On a route through a proxy, DoT, DoH and the pooled TCP of a `tcp://`
+  upstream go through, to an address or to a name. UDP, the TCP of one query, DoQ and HTTP/3 fail
+  with `Unrouted` before anything is taken, and `client::direct` refuses them again below.
+- **The errors.** A refusal of the proxy is `UpstreamError::Proxy`, label `proxy`, whose text is the
+  text of the `Refusal`: the destination, the proxy and the reason. The health records it as an
+  attempt that got no answer, the path of the query shows it as a step (review PR-A-002), and the
+  pool rests the key for 5 seconds. The pool writes one warning for each key, "an upstream could
+  not be reached through the proxy", until a connect succeeds, in a set apart from the warnings of
+  a refused certificate, with the same bound (review PR-A-010). A socket to the proxy that this
+  machine cannot bind, with no port left or a source gone, is `Socket`, as on a direct route, and no
+  fault of the proxy (review PR-A-003). A setup past its deadline is `TimedOut` at every stage, in
+  the connector and after it (review PR-P-007). A direct failure keeps the error of today: the kind
+  and the code of the system as `Socket`, with the same text.
+- **The binary** passes `Routes::direct()` to `Upstream::routed` for the global list. Task 15 hands
+  the routes of the revision there, gives each client the `ProxyPassword` of the run with
+  `with_password`, and calls `set` at each write and clear of the secret. Task 12 moves the
+  `[[forward]]` of `pipeline` to `routed`, and its `keep` must then compare the routes too.
+- **The words for an operator** wait for task 15 (decision 675): the label `proxy` of
+  `dns_upstream_failures_total` and of the failures of forwarding, and the warning.
+
 ### A peer with a name (decision 336)
 
 Today every upstream in `resolver` has a `SocketAddr`. An upstream of the named form has a name and
@@ -953,7 +990,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         text, and `UpstreamError::Unrouted` joins them. Each caller passes the address of today.
   - [x] 10c. `UpstreamAddress`, the key of a pool and the keys of one resolution hold the peer.
         `UpstreamError::Unrouted` fails a name before anything is taken.
-- [ ] 11. `resolver`: the route and the generation in the key of a pool. The connections of DoT, DoH
+- [x] 11. `resolver`: the route and the generation in the key of a pool. The connections of DoT, DoH
       and `tcp://` through `outbound`, with the bound socket of today and its permit. The connect
       limit of 30 seconds of a proxied connection, and a plain forwarder over TCP alone through a
       proxy. Needs the pool of `tcp://` of feature 05 (its task 14). The binary passes `Routes` with
@@ -977,7 +1014,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         the password in the key of a pool, `ProxyPassword` and its namespace, and one deadline of
         setup: 30 seconds through a proxy, 5 direct. Every route through a proxy fails with
         `Unrouted` before anything is taken.
-  - [ ] 11b. DoT, DoH and `tcp://` through `outbound`, with the bound socket and its permit,
+  - [x] 11b. DoT, DoH and `tcp://` through `outbound`, with the bound socket and its permit,
         `UpstreamError::Proxy`, the warning of a refusal, and the binary's `Routes::direct()`.
 - [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
       `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::of` makes

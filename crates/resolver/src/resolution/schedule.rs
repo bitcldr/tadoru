@@ -618,7 +618,9 @@ impl<'a> Schedule<'a> {
             //
             // So does each error of the peer of an encrypted upstream: a failed handshake, a
             // refused certificate, a lost connection, a key still down after a failed connect,
-            // a broken DoQ stream and an HTTP failure. Without a sample, an upstream with a bad
+            // a broken DoQ stream and an HTTP failure. So does a refusal of the proxy of its route,
+            // which the pool rests for 5 seconds as it rests a failed connect
+            // (`11-console-parity/08-outbound-proxy.md`). Without a sample, an upstream with a bad
             // certificate keeps none, and `choose` puts it first in every resolution
             // (`08-encrypted-transports/04-encrypted-forwarders.md`). `Busy` and
             // `NoSocketsLeft` are shortages on this machine, and they record nothing.
@@ -629,6 +631,7 @@ impl<'a> Schedule<'a> {
                 | UpstreamError::Certificate { .. }
                 | UpstreamError::ConnectionLost { .. }
                 | UpstreamError::Down { .. }
+                | UpstreamError::Proxy { .. }
                 | UpstreamError::Protocol { .. }
                 | UpstreamError::Http { .. }
                 | UpstreamError::Unwalkable { .. },

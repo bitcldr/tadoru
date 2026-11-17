@@ -111,11 +111,13 @@ impl fmt::Debug for ProxyPassword {
 }
 
 /// How the connections of one attempt go: the route of its address and, where the route sends a
-/// user, the stamp of the password of now.
+/// user, the password of now with its stamp. The two come from one set, so a tunnel opened under
+/// a key of one stamp sends the password of that stamp.
 #[derive(Clone)]
 pub(crate) struct Way {
     route: Route,
     stamp: Option<Stamp>,
+    held: Option<Arc<Held>>,
 }
 
 impl Way {
@@ -125,11 +127,14 @@ impl Way {
     /// tunnel that does not use it.
     pub(crate) fn of(address: &UpstreamAddress, password: &ProxyPassword) -> Self {
         let route = address.route().clone();
-        let stamp = match &route {
-            Route::Proxy { user: Some(_), .. } => Some(password.now().0),
-            Route::Proxy { user: None, .. } | Route::Direct => None,
+        let (stamp, held) = match &route {
+            Route::Proxy { user: Some(_), .. } => {
+                let (stamp, held) = password.now();
+                (Some(stamp), Some(held))
+            }
+            Route::Proxy { user: None, .. } | Route::Direct => (None, None),
         };
-        Self { route, stamp }
+        Self { route, stamp, held }
     }
 
     /// The way of `address` with no password read: for DoQ and HTTP/3, whose route is always
@@ -138,6 +143,7 @@ impl Way {
         Self {
             route: address.route().clone(),
             stamp: None,
+            held: None,
         }
     }
 
@@ -147,6 +153,7 @@ impl Way {
         static DIRECT: Way = Way {
             route: Route::Direct,
             stamp: None,
+            held: None,
         };
         &DIRECT
     }
@@ -160,6 +167,12 @@ impl Way {
     pub(crate) fn stamp(&self) -> Option<Stamp> {
         self.stamp
     }
+
+    /// The password of the stamp, where the route sends a user and the store holds one. `None`
+    /// where it holds none, and for a route with no user, which reads no password.
+    pub(crate) fn credential(&self) -> Option<&Credential> {
+        self.held.as_ref().and_then(|held| held.credential.as_ref())
+    }
 }
 
 /// The route, which prints no user, and the stamp.
@@ -171,6 +184,10 @@ impl fmt::Debug for Way {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+pub(crate) mod fake;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

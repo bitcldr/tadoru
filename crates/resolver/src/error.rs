@@ -156,6 +156,18 @@ pub enum UpstreamError {
     #[error("the connection to {address} has no room for another query")]
     Busy { address: Destination },
 
+    /// The proxy of the route did not carry the connection: it was down, refused the login or the
+    /// tunnel, answered in a way that the client cannot read, or the credential could not be sent.
+    /// Nothing went direct in its place. The refusal names the proxy, the destination and the
+    /// reason, and nothing of the user or the password (`11-console-parity/08-outbound-proxy.md`).
+    /// Boxed, because a refusal holds the proxy and the destination, and every result of a query
+    /// carries this error.
+    #[error("{refusal}")]
+    Proxy {
+        address: Destination,
+        refusal: Box<outbound::Refusal>,
+    },
+
     /// The last connect to this upstream failed a short time ago, so this query did not try again.
     #[error("{address} is down after a failed connect: {reason}")]
     Down {
@@ -256,6 +268,7 @@ impl UpstreamError {
         match self {
             Self::TimedOut { .. } => "timeout",
             Self::Socket { .. } => "socket",
+            Self::Proxy { .. } => "proxy",
             Self::Unparsable { .. } => "unparsable",
             Self::TruncatedOverStream { .. } => "truncated_over_stream",
             Self::CaseMismatch { .. } => "case_mismatch",
@@ -364,6 +377,10 @@ impl UpstreamError {
             },
             Self::Busy { address } => Self::Busy {
                 address: address.clone(),
+            },
+            Self::Proxy { address, refusal } => Self::Proxy {
+                address: address.clone(),
+                refusal: refusal.clone(),
             },
             Self::Down { address, reason } => Self::Down {
                 address: address.clone(),

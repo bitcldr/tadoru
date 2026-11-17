@@ -22,8 +22,8 @@ use tokio::time::Instant;
 use crate::UpstreamError;
 use crate::allowance::BoundStep;
 use crate::budget::SocketBudget;
-use crate::client::{Sends, connect, socket_error};
-use crate::connections::{Budgeted, Key, Outbound, Pool, SWEEP_EVERY};
+use crate::client::{Sends, socket_error};
+use crate::connections::{Budgeted, Key, Outbound, Pool, SWEEP_EVERY, open_stream};
 use crate::dot::{Answer, Releasing, StreamConnection, Streams, released_first};
 use crate::proxy::Way;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
@@ -112,7 +112,6 @@ impl Tcp {
         self.sweeping
             .call_once(|| self.streams.pool.sweep_every(SWEEP_EVERY));
         let key = Key::of(UpstreamProtocol::Tcp, address, way);
-        let target = crate::client::direct(address)?;
         self.streams
             .ask(
                 &key,
@@ -125,7 +124,7 @@ impl Tcp {
                 // this function under its lock, so a read here would wait on itself.
                 |until| {
                     open(
-                        target,
+                        way.clone(),
                         self.streams.pool.clone(),
                         budget.clone(),
                         (Arc::clone(&self.streams.releasing), key.clone()),
@@ -137,23 +136,22 @@ impl Tcp {
     }
 }
 
-/// Connect to `target` and start the two tasks of the stream. The socket binds under the outbound
-/// rules of `pool`, which the pool checks again once this ends.
+/// Connect to the peer of `key` by `way` and start the two tasks of the stream, before `until`,
+/// the deadline of the setup that the pool took. The socket binds under the outbound rules of
+/// `pool`, which the pool checks again once this ends.
 async fn open(
-    target: SocketAddr,
+    way: Way,
     pool: Pool<StreamConnection>,
     budget: SocketBudget,
     (releasing, key): (Releasing, Key),
-    _until: Instant,
+    until: Instant,
 ) -> Result<(StreamConnection, SocketAddr), UpstreamError> {
     // A connection of this key that an ask closed as drained gives its socket back first.
     released_first(&releasing, &key).await;
     // The connection holds this place in the budget for as long as its socket lives.
     let permit = budget.acquire()?;
     let rules = pool.rules();
-    let stream = connect(target, rules.local())
-        .await
-        .map_err(|error| socket_error(&key.peer, error))?;
+    let stream = open_stream(&way, &key.peer, &rules, until).await?;
     let local = stream
         .local_addr()
         .map_err(|error| socket_error(&key.peer, error))?;

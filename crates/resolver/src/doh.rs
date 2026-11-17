@@ -30,10 +30,11 @@ use tokio_rustls::TlsConnector;
 use crate::UpstreamError;
 use crate::allowance::BoundStep;
 use crate::budget::SocketBudget;
+use crate::client::socket_error;
 use crate::client::{SendPermit, Sends};
-use crate::client::{connect, socket_error};
 use crate::connections::{
-    Budgeted, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
+    Budgeted, Connectors, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
+    open_stream,
 };
 use crate::proxy::Way;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
@@ -55,7 +56,7 @@ pub(crate) struct Answer {
 /// DNS over HTTPS to every upstream: the TLS client, and the pool of its connections.
 #[derive(Clone)]
 pub(crate) struct Doh {
-    tls: TlsConnector,
+    tls: Connectors,
     pool: Pool<DohConnection>,
 }
 
@@ -66,7 +67,7 @@ impl Doh {
         let pool = Pool::default();
         pool.sweep_every(SWEEP_EVERY);
         Self {
-            tls: TlsConnector::from(client),
+            tls: Connectors::new(client),
             pool,
         }
     }
@@ -111,7 +112,6 @@ impl Doh {
             // `Upstream::https` takes a name and a path, so no HTTPS address lacks one.
             return Err(UpstreamError::no_transport(UpstreamProtocol::Https));
         };
-        let at = crate::client::direct(address)?;
         if query.len() > MOST_BODY {
             return Err(UpstreamError::Unparsable {
                 address: target.clone(),
@@ -149,8 +149,8 @@ impl Doh {
                     // calls this function under its lock, so a read here would wait on itself.
                     .get(&key, deadline, |until| {
                         open(
-                            self.tls.clone(),
-                            (at, target.clone()),
+                            self.tls.of(way).clone(),
+                            (way.clone(), target.clone()),
                             name.clone(),
                             self.pool.clone(),
                             budget.clone(),
@@ -254,23 +254,22 @@ pub(crate) fn authority(name: &ServerName<'_>, port: u16) -> String {
     }
 }
 
-/// Connect to the socket of `target`, make the TLS handshake for `name`, check that the server
-/// chose `h2`, and start HTTP/2 on the stream. Its errors name the peer of `target`. The socket binds under the outbound rules of `pool`, which the
+/// Connect to `target` by `way`, make the TLS handshake for `name`, check that the server chose
+/// `h2`, and start HTTP/2 on the stream, all before `until`, the deadline of the setup that the pool
+/// took. Its errors name `target`. The socket binds under the outbound rules of `pool`, which the
 /// pool checks again once this ends.
 async fn open(
     tls: TlsConnector,
-    (at, target): (SocketAddr, Destination),
+    (way, target): (Way, Destination),
     name: ServerName<'static>,
     pool: Pool<DohConnection>,
     budget: SocketBudget,
-    _until: Instant,
+    until: Instant,
 ) -> Result<(DohConnection, SocketAddr), UpstreamError> {
     // The connection holds this place in the budget for as long as its socket lives.
     let permit = budget.acquire()?;
     let rules = pool.rules();
-    let stream = connect(at, rules.local())
-        .await
-        .map_err(|error| socket_error(&target, error))?;
+    let stream = open_stream(&way, &target, &rules, until).await?;
     let local = stream
         .local_addr()
         .map_err(|error| socket_error(&target, error))?;
