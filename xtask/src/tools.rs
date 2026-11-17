@@ -204,7 +204,16 @@ fn pin(dir: &Path, name: &'static str, table: &str, key: &'static str) -> Result
 
 /// A file as the commit at `HEAD` holds it, not as the work tree does after a build step ran.
 pub fn file_at_head(dir: &Path, path: &str) -> Result<Vec<u8>, Error> {
-    run::bytes(dir, "git", &["cat-file", "blob", &format!("HEAD:{path}")])
+    file_at(dir, "HEAD", path)
+}
+
+/// A file as the commit `commit` holds it.
+pub fn file_at(dir: &Path, commit: &str, path: &str) -> Result<Vec<u8>, Error> {
+    run::bytes(
+        dir,
+        "git",
+        &["cat-file", "blob", &format!("{commit}:{path}")],
+    )
 }
 
 /// The quoted value of `key = "..."` in `table`, such as `[toolchain]`, of a TOML file that

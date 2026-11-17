@@ -401,6 +401,20 @@ pub enum Error {
     #[error("SHA256SUMS of the payload is not the list of the sums of its two archives")]
     PayloadSums,
 
+    #[error(
+        "SHA256SUMS of the payload has the SHA-256 {found}, and the build job gave {expected}; the payload is not the one that the build wrote"
+    )]
+    PayloadSumsDigest { found: String, expected: String },
+
+    #[error(
+        "{name} in the {arch} archive differs from {path} of the planned commit; the payload is not the one that the build wrote"
+    )]
+    ArchiveFileChanged {
+        arch: &'static str,
+        name: &'static str,
+        path: String,
+    },
+
     #[error("cannot read the archive {archive}: {source}")]
     ArchiveRead {
         archive: String,
