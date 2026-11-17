@@ -50,6 +50,7 @@ use crate::client::{connect, socket_error};
 use crate::connections::{
     Budgeted, CONNECT_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
 };
+use crate::proxy::Way;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -103,11 +104,11 @@ impl Dot {
         self.streams.pool.same_as(&other.streams.pool)
     }
 
-    /// Whether `address` has an open connection, so a query to it takes no new socket.
-    pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
+    /// Whether `address` has an open connection on `way`, so a query to it takes no new socket.
+    pub(crate) fn is_open(&self, address: &UpstreamAddress, way: &Way) -> bool {
         self.streams
             .pool
-            .is_open(&Key::of(UpstreamProtocol::Tls, address))
+            .is_open(&Key::of(UpstreamProtocol::Tls, address, way))
     }
 
     /// Send `query`, a whole DNS message, to `address`, and wait for its answer until `deadline`.
@@ -117,11 +118,13 @@ impl Dot {
     /// connection, because the pool outlives a revision that changes it.
     ///
     /// The moves and the resend follow [`Streams::ask`], over TLS: the first query under
-    /// [`BoundStep::Initial`]. An address with no name fails before anything is taken.
+    /// [`BoundStep::Initial`]. An address with no name fails before anything is taken. The
+    /// connection goes by `way`, the route of the address and the stamp of its password.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn ask(
         &self,
         address: &UpstreamAddress,
+        way: &Way,
         query: &[u8],
         deadline: Instant,
         write_limit: Duration,
@@ -133,7 +136,7 @@ impl Dot {
             // `Upstream::tls` takes a name, so no TLS address lacks one.
             return Err(UpstreamError::no_transport(UpstreamProtocol::Tls));
         };
-        let key = Key::of(UpstreamProtocol::Tls, address);
+        let key = Key::of(UpstreamProtocol::Tls, address, way);
         self.streams
             .ask(
                 &key,
@@ -144,7 +147,7 @@ impl Dot {
                 sends,
                 // `open` reads the rules of the pool once it runs, in its own task. The pool calls
                 // this function under its lock, so a read here would wait on itself.
-                || {
+                |until| {
                     open(
                         self.tls.clone(),
                         target,
@@ -152,6 +155,7 @@ impl Dot {
                         self.streams.pool.clone(),
                         budget.clone(),
                         (Arc::clone(&self.streams.releasing), key.clone()),
+                        until,
                     )
                 },
             )
@@ -198,7 +202,7 @@ impl Streams {
         open: F,
     ) -> Result<Answer, UpstreamError>
     where
-        F: Fn() -> Fut,
+        F: Fn(Instant) -> Fut,
         Fut: std::future::Future<Output = Result<(StreamConnection, SocketAddr), UpstreamError>>
             + Send
             + 'static,
@@ -346,8 +350,9 @@ pub(crate) async fn released_first(releasing: &Releasing, key: &Key) {
     }
 }
 
-/// Connect to `target`, make the TLS handshake for `name`, and start the two tasks of the stream.
-/// The socket binds under the outbound rules of `pool`, which the pool checks again once this ends.
+/// Connect to `target`, make the TLS handshake for `name`, and start the two tasks of the stream,
+/// all before `_until`, the deadline of the setup that the pool took. The socket binds under the
+/// outbound rules of `pool`, which the pool checks again once this ends.
 async fn open(
     tls: TlsConnector,
     target: SocketAddr,
@@ -355,6 +360,7 @@ async fn open(
     pool: Pool<StreamConnection>,
     budget: SocketBudget,
     (releasing, key): (Releasing, Key),
+    _until: Instant,
 ) -> Result<(StreamConnection, SocketAddr), UpstreamError> {
     // A connection of this key that an ask closed as drained gives its socket back first.
     released_first(&releasing, &key).await;
@@ -1136,6 +1142,8 @@ pub(crate) mod tests {
             peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: None,
+            route: tadoru_core::Route::Direct,
+            stamp: None,
         }
     }
 
@@ -1314,8 +1322,16 @@ pub(crate) mod tests {
             asking.spawn(async move {
                 let query = query(n);
                 (
-                    dot.ask(&address, &query, soon(), LIMIT, &PLENTY, sent())
-                        .await,
+                    dot.ask(
+                        &address,
+                        Way::direct(),
+                        &query,
+                        soon(),
+                        LIMIT,
+                        &PLENTY,
+                        sent(),
+                    )
+                    .await,
                     query,
                 )
             });
@@ -1358,7 +1374,15 @@ pub(crate) mod tests {
         let client = Arc::clone(TlsClients::new(peer.roots.clone()).unwrap().dot());
         for dot in [Dot::new(Arc::clone(&client)), Dot::new(client)] {
             let query = query(1);
-            let asking = dot.ask(&peer.address, &query, soon(), LIMIT, &PLENTY, sent());
+            let asking = dot.ask(
+                &peer.address,
+                Way::direct(),
+                &query,
+                soon(),
+                LIMIT,
+                &PLENTY,
+                sent(),
+            );
             let serving = async {
                 let mut stream = peer.streams.recv().await.unwrap();
                 let frame = read_frame(&mut stream).await.unwrap();
@@ -1391,12 +1415,28 @@ pub(crate) mod tests {
         let mut peer = peer("other.example.test").await;
         let dot = dot(peer.roots.clone());
         let error = dot
-            .ask(&peer.address, &query(1), soon(), LIMIT, &PLENTY, sent())
+            .ask(
+                &peer.address,
+                Way::direct(),
+                &query(1),
+                soon(),
+                LIMIT,
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.label(), "certificate", "{error}");
         let error = dot
-            .ask(&peer.address, &query(2), soon(), LIMIT, &PLENTY, sent())
+            .ask(
+                &peer.address,
+                Way::direct(),
+                &query(2),
+                soon(),
+                LIMIT,
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.label(), "down", "{error}");
@@ -1421,7 +1461,15 @@ pub(crate) mod tests {
         let first = query(1);
         let (answer, mut stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &first,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 serving
             )
         })
@@ -1434,7 +1482,7 @@ pub(crate) mod tests {
         let connection = dot
             .streams
             .pool
-            .get(&key(&peer.address), soon(), || async {
+            .get(&key(&peer.address), soon(), |_| async {
                 unreachable!("the connection is in the pool")
             })
             .await
@@ -1457,7 +1505,15 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &second,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 serving
             )
         })
@@ -1479,7 +1535,15 @@ pub(crate) mod tests {
         let first = query(1);
         let (answer, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &first,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 serving
             )
         })
@@ -1503,7 +1567,15 @@ pub(crate) mod tests {
         let shortly = Instant::now() + Duration::from_millis(500);
         let (answer, (mut stream, frame)) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, shortly, LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &first,
+                    shortly,
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 serving
             )
         })
@@ -1513,7 +1585,7 @@ pub(crate) mod tests {
         let connection = dot
             .streams
             .pool
-            .get(&key(&peer.address), soon(), || async {
+            .get(&key(&peer.address), soon(), |_| async {
                 unreachable!("the connection is in the pool")
             })
             .await
@@ -1548,7 +1620,15 @@ pub(crate) mod tests {
         };
         let (answer, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &second,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 serving
             )
         })
@@ -1566,8 +1646,16 @@ pub(crate) mod tests {
             let dot = dot.clone();
             let address = peer.address.clone();
             asking.spawn(async move {
-                dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent())
-                    .await
+                dot.ask(
+                    &address,
+                    Way::direct(),
+                    &query(1),
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent(),
+                )
+                .await
             });
         }
         let mut stream = within(peer.streams.recv()).await.unwrap();
@@ -1575,7 +1663,15 @@ pub(crate) mod tests {
             read_frame(&mut stream).await.unwrap();
         }
         let error = dot
-            .ask(&peer.address, &query(2), soon(), LIMIT, &PLENTY, sent())
+            .ask(
+                &peer.address,
+                Way::direct(),
+                &query(2),
+                soon(),
+                LIMIT,
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.label(), "busy", "{error}");
@@ -1777,7 +1873,15 @@ pub(crate) mod tests {
         };
         let (answer, mut stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &first,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 serving
             )
         })
@@ -1794,7 +1898,15 @@ pub(crate) mod tests {
         let second = query(2);
         let (lost, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, &sends),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &second,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    &sends
+                ),
                 closing
             )
         })
@@ -2048,7 +2160,7 @@ pub(crate) mod tests {
         let old = dot
             .streams
             .pool
-            .local_of(&Key::of(UpstreamProtocol::Tls, address))
+            .local_of(&Key::of(UpstreamProtocol::Tls, address, Way::direct()))
             .expect("an open connection");
         dot.set_rules(crate::connections::Outbound {
             ports: crate::ports::PortSet::excluding(std::slice::from_ref(
@@ -2067,18 +2179,34 @@ pub(crate) mod tests {
         let (peer, upstream) = answering().await;
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent()))
-            .await
-            .unwrap();
+        within(dot.ask(
+            &address,
+            Way::direct(),
+            &query(1),
+            soon(),
+            LIMIT,
+            &PLENTY,
+            sent(),
+        ))
+        .await
+        .unwrap();
         let old = without_port_of(&dot, &address);
-        within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY, sent()))
-            .await
-            .unwrap();
+        within(dot.ask(
+            &address,
+            Way::direct(),
+            &query(2),
+            soon(),
+            LIMIT,
+            &PLENTY,
+            sent(),
+        ))
+        .await
+        .unwrap();
         assert_eq!(peer.accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
         let new = dot
             .streams
             .pool
-            .local_of(&Key::of(UpstreamProtocol::Tls, &address))
+            .local_of(&Key::of(UpstreamProtocol::Tls, &address, Way::direct()))
             .unwrap();
         assert_ne!(new.port(), old);
     }
@@ -2096,8 +2224,16 @@ pub(crate) mod tests {
             let (dot, address, budget, first) =
                 (dot.clone(), address.clone(), budget.clone(), first.clone());
             async move {
-                dot.ask(&address, &first, soon(), LIMIT, &budget, sent())
-                    .await
+                dot.ask(
+                    &address,
+                    Way::direct(),
+                    &first,
+                    soon(),
+                    LIMIT,
+                    &budget,
+                    sent(),
+                )
+                .await
             }
         });
         let mut stream = within(peer.streams.recv()).await.unwrap();
@@ -2105,7 +2241,15 @@ pub(crate) mod tests {
         without_port_of(&dot, &address);
 
         let refused = dot
-            .ask(&address, &query(2), soon(), LIMIT, &budget, sent())
+            .ask(
+                &address,
+                Way::direct(),
+                &query(2),
+                soon(),
+                LIMIT,
+                &budget,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert_eq!(refused.label(), "no_sockets_left", "{refused}");
@@ -2127,7 +2271,15 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&address, &third, soon(), LIMIT, &budget, sent()),
+                dot.ask(
+                    &address,
+                    Way::direct(),
+                    &third,
+                    soon(),
+                    LIMIT,
+                    &budget,
+                    sent()
+                ),
                 serving
             )
         })
@@ -2157,9 +2309,17 @@ pub(crate) mod tests {
         let (peer, upstream) = answering().await;
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent()))
-            .await
-            .unwrap();
+        within(dot.ask(
+            &address,
+            Way::direct(),
+            &query(1),
+            soon(),
+            LIMIT,
+            &PLENTY,
+            sent(),
+        ))
+        .await
+        .unwrap();
         assert_eq!(open().as_deref(), Some("1"));
         without_port_of(&dot, &address);
         assert_eq!(open().as_deref(), Some("0"));
@@ -2406,7 +2566,15 @@ pub(crate) mod tests {
         for n in 0..u8::try_from(DRAIN_AT).unwrap() {
             let sends = Sends::default();
             let nth = query(n);
-            let asked = dot.ask(&peer.address, &nth, soon(), limit, &budget, &sends);
+            let asked = dot.ask(
+                &peer.address,
+                Way::direct(),
+                &nth,
+                soon(),
+                limit,
+                &budget,
+                &sends,
+            );
             tokio::pin!(asked);
             let reading = async {
                 let stream = match silent.as_mut() {
@@ -2436,7 +2604,15 @@ pub(crate) mod tests {
         };
         let (answer, _second) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &last, soon(), LIMIT, &budget, sent()),
+                dot.ask(
+                    &peer.address,
+                    Way::direct(),
+                    &last,
+                    soon(),
+                    LIMIT,
+                    &budget,
+                    sent()
+                ),
                 serving
             )
         })
@@ -2664,7 +2840,15 @@ pub(crate) mod tests {
             tokio::spawn(async move {
                 let query = query(1);
                 let answer = dot
-                    .ask(&address, &query, soon(), LIMIT, &PLENTY, sent())
+                    .ask(
+                        &address,
+                        Way::direct(),
+                        &query,
+                        soon(),
+                        LIMIT,
+                        &PLENTY,
+                        sent(),
+                    )
                     .await;
                 (query, answer)
             })
@@ -2717,6 +2901,8 @@ pub(crate) mod tests {
             peer: tadoru_core::Destination::Address(SocketAddr::from(([127, 0, 0, 1], 853))),
             name: None,
             path: None,
+            route: tadoru_core::Route::Direct,
+            stamp: None,
         };
         let noted = || releasing.lock().unwrap().contains_key(&key);
 
@@ -3210,16 +3396,32 @@ pub(crate) mod tests {
             crate::client::Sends::within(Allowance::FULL.after(Used::from_counts(counts)))
         };
         let no_tcp = spent(1);
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, &no_tcp))
-            .await
-            .unwrap();
+        within(dot.ask(
+            &address,
+            Way::direct(),
+            &query(1),
+            soon(),
+            LIMIT,
+            &PLENTY,
+            &no_tcp,
+        ))
+        .await
+        .unwrap();
         assert_eq!(no_tcp.used().on(UpstreamProtocol::Tls), 1);
         assert_eq!(no_tcp.used().on(UpstreamProtocol::Tcp), 0);
         let accepted = peer.accepted.load(std::sync::atomic::Ordering::SeqCst);
         let no_tls = spent(2);
-        let refused = within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY, &no_tls))
-            .await
-            .unwrap_err();
+        let refused = within(dot.ask(
+            &address,
+            Way::direct(),
+            &query(2),
+            soon(),
+            LIMIT,
+            &PLENTY,
+            &no_tls,
+        ))
+        .await
+        .unwrap_err();
         assert_eq!(refused.label(), "bounded", "{refused}");
         assert_eq!(no_tls.count(), 0);
         assert_eq!(
@@ -3245,7 +3447,15 @@ pub(crate) mod tests {
         };
         let (answer, mut stream) = within(async {
             tokio::join!(
-                dot.ask(&address, &first, soon(), LIMIT, &PLENTY, sent()),
+                dot.ask(
+                    &address,
+                    Way::direct(),
+                    &first,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    sent()
+                ),
                 warm
             )
         })
@@ -3263,7 +3473,15 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&address, &second, soon(), LIMIT, &PLENTY, &sends),
+                dot.ask(
+                    &address,
+                    Way::direct(),
+                    &second,
+                    soon(),
+                    LIMIT,
+                    &PLENTY,
+                    &sends
+                ),
                 serving
             )
         })
@@ -3283,7 +3501,15 @@ pub(crate) mod tests {
         let sends = crate::client::Sends::default();
         let plain = UpstreamAddress::plain(peer.address.socket());
         let refused = dot
-            .ask(&plain, &query(1), soon(), LIMIT, &budget, &sends)
+            .ask(
+                &plain,
+                Way::direct(),
+                &query(1),
+                soon(),
+                LIMIT,
+                &budget,
+                &sends,
+            )
             .await
             .unwrap_err();
         assert_eq!(refused.label(), "no_transport", "{refused}");

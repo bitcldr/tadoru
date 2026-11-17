@@ -506,6 +506,43 @@ seconds for its setup (`CONNECT_LIMIT`): TCP, TLS and HTTP/2. A key that fails r
   leaves it running, and the next query takes the connection once it is open. The manual says that
   the first query after a cold start of Tor can fail, and the next ones are quick.
 
+**As built (task 11a, decision 705).**
+
+- **The route comes from the entry.** `Upstream::routed(entry, &routes)` calls `Routes::select` once,
+  with the kind `forwarders`, on `Target::forwarder(entry)`, and every address of the entry carries
+  the result. No code selects for one address, and no code builds a route from a peer or a key.
+  `Upstream::of` is `routed` with no proxy, for the `[[forward]]` of `pipeline` until task 12.
+  Every other constructor makes a direct address, so the walk, the stub zones and NOTIFY never
+  take a proxy.
+- **What `routed` makes.** Through a proxy, a plain entry is a `tcp://` upstream: protocol `Tcp`, on
+  the pool of `tcp://`, with the label `tcp`. A `quic://` or `h3://` entry through a proxy and a
+  split entry make no upstream, with an error line. The check of a revision refuses each first
+  (task 14), so this fails closed. A name under `onion` with listed addresses, whose route is
+  direct, is still asked at its addresses, as before this task, until task 14 refuses it at the
+  check (review PR-A-011). The route is a part of the `Eq` of an address, so a change of route
+  makes another upstream, with a latency history of its own.
+- **The key.** `Key` holds the route of the address and, where the route sends a user, a `Stamp`:
+  the identity of the `ProxyPassword` handle and the count of its sets. `Key::of` takes both from
+  the `Way` of the query, the route of the address and the stamp, and the connect of the slot reads
+  the route from the same way (review PR-A-007). Each handle takes its own
+  identity from a counter of the process, and its clones share it, so two clients with handles of
+  their own never share a tunnel on one `Encrypted` (review PR-P-001). A set moves the count. With
+  no user the handle is never read, and a set closes no tunnel that does not use it.
+  `UpstreamClient::with_password` gives a client its handle. The default holds none.
+- **One deadline of setup (review PR-P-002).** `Pool::get` takes the deadline once, before it calls
+  the connect of the transport, and hands it to the connect. The task of the slot runs under it, and
+  a setup that ends at or after it opens no slot: the key goes down with `TimedOut`, and the
+  connection drops, with its socket and its permit. A setup that fails at or after it is
+  `TimedOut` too, whatever its error (review PR-X-002). This holds for a direct setup too, at 5
+  seconds.
+- **The warnings.** The set of keys whose refused certificate already warned holds 1,024 keys at
+  most. Past that it empties, and a key warns again once, because new routes and new passwords make
+  new keys for the whole run (review PR-A-010).
+- **Fail closed.** `client::direct` gives a socket only for a direct route to an address. UDP, the
+  TCP of one query, DoQ and HTTP/3 read their socket there, so none of them goes direct on a route
+  through a proxy. Until task 11b, the top of `attempt` refuses every route through a proxy with
+  `Unrouted`, before anything is taken. The text of `Unrouted` now covers both causes.
+
 ### A peer with a name (decision 336)
 
 Today every upstream in `resolver` has a `SocketAddr`. An upstream of the named form has a name and
@@ -934,6 +971,14 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - a fake SOCKS5 proxy that answers after 8 seconds: the connection opens in its slot, and
         serves the next query
       - the source address of `outbound_addresses` holds for the socket to the proxy [about 400]
+
+      Two commits (decision 623), with the plan pass PR-P-001 to PR-P-008 (decision 705):
+  - [x] 11a. The route of each address of an entry (`Upstream::routed`), the route and the stamp of
+        the password in the key of a pool, `ProxyPassword` and its namespace, and one deadline of
+        setup: 30 seconds through a proxy, 5 direct. Every route through a proxy fails with
+        `Unrouted` before anything is taken.
+  - [ ] 11b. DoT, DoH and `tcp://` through `outbound`, with the bound socket and its permit,
+        `UpstreamError::Proxy`, the warning of a refusal, and the binary's `Routes::direct()`.
 - [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
       `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::of` makes
       one upstream with `Destination::Name` from an `Addresses::ByProxy` entry; until this task it

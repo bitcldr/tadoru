@@ -25,6 +25,7 @@ use crate::budget::SocketBudget;
 use crate::client::{Sends, connect, socket_error};
 use crate::connections::{Budgeted, Key, Outbound, Pool, SWEEP_EVERY};
 use crate::dot::{Answer, Releasing, StreamConnection, Streams, released_first};
+use crate::proxy::Way;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
 /// The connections of one client to its `tcp://` upstreams. A clone is another handle of the
@@ -65,7 +66,7 @@ impl Tcp {
     /// the far end lives.
     #[cfg(test)]
     pub(crate) async fn hold_open(&self, address: &UpstreamAddress) -> tokio::io::DuplexStream {
-        let key = Key::of(UpstreamProtocol::Tcp, address);
+        let key = Key::of(UpstreamProtocol::Tcp, address, &Way::unstamped(address));
         let (near, far) = tokio::io::duplex(1024);
         let local = SocketAddr::from(([127, 0, 0, 1], 1));
         self.streams
@@ -73,7 +74,7 @@ impl Tcp {
             .get(
                 &key,
                 Instant::now() + Duration::from_secs(1),
-                move || async move {
+                move |_| async move {
                     Ok((
                         StreamConnection::start(near, None, UpstreamProtocol::Tcp),
                         local,
@@ -85,11 +86,11 @@ impl Tcp {
         far
     }
 
-    /// Whether `address` has an open connection, so a query to it takes no new socket.
-    pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
+    /// Whether `address` has an open connection on `way`, so a query to it takes no new socket.
+    pub(crate) fn is_open(&self, address: &UpstreamAddress, way: &Way) -> bool {
         self.streams
             .pool
-            .is_open(&Key::of(UpstreamProtocol::Tcp, address))
+            .is_open(&Key::of(UpstreamProtocol::Tcp, address, way))
     }
 
     /// Send `query`, a whole DNS message, to `address`, and wait for its answer until `deadline`.
@@ -100,6 +101,7 @@ impl Tcp {
     pub(crate) async fn ask(
         &self,
         address: &UpstreamAddress,
+        way: &Way,
         query: &[u8],
         deadline: Instant,
         write_limit: Duration,
@@ -109,7 +111,7 @@ impl Tcp {
     ) -> Result<Answer, UpstreamError> {
         self.sweeping
             .call_once(|| self.streams.pool.sweep_every(SWEEP_EVERY));
-        let key = Key::of(UpstreamProtocol::Tcp, address);
+        let key = Key::of(UpstreamProtocol::Tcp, address, way);
         let target = crate::client::direct(address)?;
         self.streams
             .ask(
@@ -121,12 +123,13 @@ impl Tcp {
                 sends,
                 // `open` reads the rules of the pool once it runs, in its own task. The pool calls
                 // this function under its lock, so a read here would wait on itself.
-                || {
+                |until| {
                     open(
                         target,
                         self.streams.pool.clone(),
                         budget.clone(),
                         (Arc::clone(&self.streams.releasing), key.clone()),
+                        until,
                     )
                 },
             )
@@ -141,6 +144,7 @@ async fn open(
     pool: Pool<StreamConnection>,
     budget: SocketBudget,
     (releasing, key): (Releasing, Key),
+    _until: Instant,
 ) -> Result<(StreamConnection, SocketAddr), UpstreamError> {
     // A connection of this key that an ask closed as drained gives its socket back first.
     released_first(&releasing, &key).await;

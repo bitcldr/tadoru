@@ -1,10 +1,13 @@
 //! The pool of connections to the encrypted upstreams and to the `tcp://` ones: one per key,
 //! shared by every query.
 //!
-//! A key is the protocol, the peer, the name and, for HTTPS, the path. The peer is the socket
+//! A key is the protocol, the peer, the name, for HTTPS the path, and the route of the connection
+//! with, through a proxy with a user, the stamp of its password. The peer is the socket
 //! address of the upstream as it was built, or the name and port of one that a proxy reaches by its
 //! name, so the slot, the quiet of a refused certificate (`warned`) and the drain of a replaced
-//! stream (`dot::Releasing`) are each the peer's own. A slot is a
+//! stream (`dot::Releasing`) are each the peer's own. A query looks up the key of its own route,
+//! so it never takes a connection of another route or of an old password
+//! (`11-console-parity/08-outbound-proxy.md`, "The pools keep each route apart"). A slot is a
 //! handshake that every query for the key waits on, an open connection, or a key that is down for
 //! a while after a failed connect. The pool holds a `std::sync::Mutex` around a map, and no lock is
 //! held across an `await` (`08-encrypted-transports/04-encrypted-forwarders.md`).
@@ -21,7 +24,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tadoru_core::Destination;
+use tadoru_core::{Destination, Route};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -32,11 +35,18 @@ use crate::UpstreamError;
 use crate::budget::Permit;
 use crate::client::Local;
 use crate::ports::PortSet;
+use crate::proxy::{Stamp, Way};
 use crate::telemetry::UPSTREAM_CONNECTIONS_OPEN;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
-/// How long a connect can take: the TCP connect, the TLS handshake and the setup of HTTP/2 or QUIC.
+/// How long a direct connect can take: the TCP connect, the TLS handshake and the setup of HTTP/2
+/// or QUIC.
 pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long a connect through a proxy can take: the connect to the proxy, its handshake, the tunnel,
+/// TLS and HTTP/2. A connection to an onion service through Tor fetches a descriptor and meets the
+/// service through a rendezvous first, which often takes past 5 seconds (decision 338).
+pub(crate) const PROXIED_CONNECT_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long a key stays down after a failed connect. A query for it fails at once in that time,
 /// so a dead upstream costs no handshake per query.
@@ -50,25 +60,45 @@ pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(30);
 /// closes between 30 and 35 seconds after its last query.
 pub(crate) const SWEEP_EVERY: Duration = Duration::from_secs(5);
 
-/// What a connection is for: the protocol, the peer, the name its certificate holds and, for
-/// HTTPS, the path.
+/// What a connection is for: the protocol, the peer, the name its certificate holds, for HTTPS the
+/// path, and how it goes.
+///
+/// The `Debug` of a route prints no user, and the stamp holds no password.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
     pub(crate) protocol: UpstreamProtocol,
     pub(crate) peer: Destination,
     pub(crate) name: Option<ServerName<'static>>,
     pub(crate) path: Option<String>,
+    /// The route that the address carries, as its entry chose it.
+    pub(crate) route: Route,
+    /// The handle and the count of the password, where the route sends a user.
+    pub(crate) stamp: Option<Stamp>,
 }
 
 impl Key {
-    /// The key of `address` under `protocol`. Every transport makes its key here, so a query and
-    /// a check for an open connection name the same slot.
-    pub(crate) fn of(protocol: UpstreamProtocol, address: &UpstreamAddress) -> Self {
+    /// The key of `address` under `protocol`, going by `way`. Every transport makes its key here,
+    /// so a query and a check for an open connection name the same slot. The route and the stamp
+    /// come from the way, which the connect of the slot reads too, so the key and the socket never
+    /// name two routes (review PR-A-007). The way is the address's own: no code builds a route
+    /// again from the peer.
+    pub(crate) fn of(protocol: UpstreamProtocol, address: &UpstreamAddress, way: &Way) -> Self {
+        debug_assert_eq!(way.route(), address.route(), "a way of another address");
         Self {
             protocol,
             peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: address.path().map(str::to_owned),
+            route: way.route().clone(),
+            stamp: way.stamp(),
+        }
+    }
+
+    /// How long the setup of a connection of this key can take: 30 seconds through a proxy, else 5.
+    pub(crate) fn limit(&self) -> Duration {
+        match self.route {
+            Route::Direct => CONNECT_LIMIT,
+            Route::Proxy { .. } => PROXIED_CONNECT_LIMIT,
         }
     }
 }
@@ -272,7 +302,10 @@ struct Slots<C> {
     rules: Outbound,
     next: u64,
     /// The keys whose certificate failure already logged a warning, since their last connect
-    /// that succeeded. A broken upstream then writes one warning, and not one per query.
+    /// that succeeded. A broken upstream then writes one warning, and not one per query. The set
+    /// holds [`WARNED_MOST`] keys at most: past that it empties, and a broken key warns again
+    /// once. A new route or a new password makes new keys, so without a bound the set grew for the
+    /// run (review PR-A-010).
     warned: HashSet<Key>,
 }
 
@@ -359,11 +392,15 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
 
     /// The open connection for `key`, or the one a handshake makes, under `deadline`.
     ///
-    /// The first query for a key starts `connect` in a task of its own, under [`CONNECT_LIMIT`].
-    /// Every query for the key waits on that one handshake, each under its own deadline. A
-    /// handshake that ends after the first deadline still serves the next query. `connect` answers
-    /// the connection with the local address of its socket, which the pool checks against the
-    /// outbound rules before the slot opens.
+    /// The first query for a key starts `connect` in a task of its own, under the limit of the key
+    /// ([`Key::limit`]). The pool takes the deadline of the setup once, before it calls `connect`,
+    /// hands it to `connect`, and runs the task under it. A setup that ends at or after it opens
+    /// no slot, whichever step was ready last, and fails with the timeout (plan review PR-P-002).
+    /// Every query
+    /// for the key waits on that one handshake, each under its own deadline. A handshake that ends
+    /// after the first deadline still serves the next query. `connect` answers the connection with
+    /// the local address of its socket, which the pool checks against the outbound rules before the
+    /// slot opens.
     pub(crate) async fn get<F, Fut>(
         &self,
         key: &Key,
@@ -371,7 +408,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
         connect: F,
     ) -> Result<Pooled<C>, PoolError>
     where
-        F: FnOnce() -> Fut,
+        F: FnOnce(Instant) -> Fut,
         Fut: Future<Output = Result<(C, SocketAddr), UpstreamError>> + Send + 'static,
     {
         let mut done = {
@@ -407,10 +444,13 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                     );
                     let pool = self.clone();
                     let key = key.clone();
-                    let running = connect();
+                    // One absolute deadline for the whole setup, taken here, before the setup
+                    // waits for the release of an old socket, so no step starts it again.
+                    let until = now + key.limit();
+                    let running = connect(until);
                     tokio::spawn(async move {
-                        let result = tokio::time::timeout(CONNECT_LIMIT, running).await;
-                        let outcome = pool.settle(&key, id, result);
+                        let result = tokio::time::timeout_at(until, running).await;
+                        let outcome = pool.settle(&key, id, until, result);
                         let _ = sender.send(Some(outcome));
                     });
                     done
@@ -432,13 +472,26 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
         waited.unwrap_or(Err(PoolError::Timeout))
     }
 
-    /// Put the result of handshake `id` in the slot of `key`, and answer what its waiters get.
+    /// Put the result of handshake `id` in the slot of `key`, and answer what its waiters get. A
+    /// setup that ends at or after `until` counts as one that ran out of time. Tokio polls the
+    /// setup before its timer, so a setup can be ready at the deadline and still come here as done.
     fn settle(
         &self,
         key: &Key,
         id: u64,
+        until: Instant,
         result: Result<Result<(C, SocketAddr), UpstreamError>, tokio::time::error::Elapsed>,
     ) -> Result<Pooled<C>, PoolError> {
+        // Taken before the lock, so the wait for the lock never makes a setup late. A setup that
+        // ends at or after its deadline ran out of time, whatever it ended with: a connection, which
+        // drops here and closes, so its socket gives its permit back, or an error, which counts as
+        // the timeout (plan review PR-X-002).
+        let late = Instant::now() >= until;
+        let result = match result {
+            Ok(_) if late => Err(()),
+            Ok(done) => Ok(done),
+            Err(_elapsed) => Err(()),
+        };
         let mut slots = self.lock();
         // A slot that moved on, such as one the pool forgot, keeps its new state. The connection,
         // if any, drops here and closes.
@@ -491,7 +544,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 }
                 Err(down(&mut slots, key, current, now, error))
             }
-            Err(_elapsed) => {
+            Err(()) => {
                 let error = UpstreamError::TimedOut {
                     address: key.peer.clone(),
                 };
@@ -641,6 +694,18 @@ pub(crate) fn alert_category(alert: u8) -> &'static str {
     }
 }
 
+/// How many keys a set of the warnings that were written holds at most.
+pub(crate) const WARNED_MOST: usize = 1024;
+
+/// Whether `key` warns now: the first time since its last connect that succeeded. A set at its
+/// bound empties first.
+fn first_warning(warned: &mut HashSet<Key>, key: &Key) -> bool {
+    if warned.len() >= WARNED_MOST && !warned.contains(key) {
+        warned.clear();
+    }
+    warned.insert(key.clone())
+}
+
 /// Log a refused certificate of `key`: a warning for the first since the last connect that
 /// succeeded, and a debug line for the rest. The warning names the entry and the category of the
 /// refusal that the error stored, never the text of rustls (task 8s, kind K10).
@@ -650,7 +715,7 @@ fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
         .as_ref()
         .map(|name| name.to_str().into_owned())
         .unwrap_or_default();
-    if warned.insert(key.clone()) {
+    if first_warning(warned, key) {
         tracing::warn!(
             protocol = key.protocol.label(),
             address = %key.peer,
@@ -690,6 +755,10 @@ fn down<C>(
     }
     PoolError::Failed(reason)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod route_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -740,6 +809,8 @@ mod tests {
             peer: tadoru_core::Destination::Address("192.0.2.1:853".parse().unwrap()),
             name: Some(ServerName::try_from("dns.example.test").unwrap()),
             path: None,
+            route: Route::Direct,
+            stamp: None,
         }
     }
 
@@ -750,10 +821,10 @@ mod tests {
         after: Duration,
         count: &Arc<AtomicUsize>,
         closed: &Arc<AtomicBool>,
-    ) -> impl FnOnce() -> Connect {
+    ) -> impl FnOnce(Instant) -> Connect {
         let count = Arc::clone(count);
         let closed = Arc::clone(closed);
-        move || {
+        move |_| {
             count.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 tokio::time::sleep(after).await;
@@ -763,9 +834,12 @@ mod tests {
     }
 
     /// A connect that fails with `error` at once, and counts itself.
-    fn failing(error: fn() -> UpstreamError, count: &Arc<AtomicUsize>) -> impl FnOnce() -> Connect {
+    fn failing(
+        error: fn() -> UpstreamError,
+        count: &Arc<AtomicUsize>,
+    ) -> impl FnOnce(Instant) -> Connect {
         let count = Arc::clone(count);
-        move || {
+        move |_| {
             count.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Err(error()) })
         }
@@ -944,7 +1018,7 @@ mod tests {
         let probe = Arc::clone(&closed);
         let counted = Arc::clone(&count);
         let key = key();
-        let query = pool.get(&key, in_secs(4), move || {
+        let query = pool.get(&key, in_secs(4), move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
             async move {
                 let _ = wait.await;
@@ -1414,7 +1488,13 @@ mod tests {
         ];
         let keys: Vec<Key> = upstreams
             .iter()
-            .map(|upstream| Key::of(UpstreamProtocol::Tls, &upstream.addresses()[0]))
+            .map(|upstream| {
+                Key::of(
+                    UpstreamProtocol::Tls,
+                    &upstream.addresses()[0],
+                    Way::direct(),
+                )
+            })
             .collect();
         for key in &keys[..3] {
             assert_eq!((&key.name, &key.path), (&keys[0].name, &keys[0].path));

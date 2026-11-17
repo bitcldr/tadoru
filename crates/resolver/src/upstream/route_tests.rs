@@ -1,0 +1,324 @@
+//! The route of each upstream of an entry: [`Upstream::routed`] selects once, on the whole target
+//! of the entry, and each address carries the result (`11-console-parity/08-outbound-proxy.md`,
+//! decision 675).
+
+use std::net::SocketAddr;
+
+use rand::{Rng, SeedableRng};
+use tadoru_core::{Bypass, Forwarder, Proxy, ProxyKind, RequestKind, Route, Routes, Target};
+
+use super::*;
+
+fn entry(text: &str) -> Forwarder {
+    Forwarder::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+}
+
+fn proxy() -> Proxy {
+    Proxy::new(ProxyKind::Socks5, "127.0.0.1:9050".parse().unwrap()).unwrap()
+}
+
+/// Routes through the SOCKS5 proxy for the forwarders, with `bypass` and `user`.
+fn socks(bypass: &[&str], user: Option<&str>) -> Routes {
+    Routes::new(
+        Some(proxy()),
+        vec![RequestKind::Forwarders],
+        bypass
+            .iter()
+            .map(|text| Bypass::parse(text).unwrap())
+            .collect(),
+        user.map(str::to_owned),
+    )
+    .unwrap()
+}
+
+fn through(user: Option<&str>) -> Route {
+    Route::Proxy {
+        proxy: proxy(),
+        user: user.map(str::to_owned),
+    }
+}
+
+/// The route of every address of every upstream of `entry`, in order.
+fn routes_of(entry: &Forwarder, routes: &Routes) -> Vec<Route> {
+    Upstream::routed(entry, routes)
+        .iter()
+        .flat_map(|upstream| upstream.addresses().iter().map(|a| a.route().clone()))
+        .collect()
+}
+
+/// `tls://dns.lan (192.0.2.1, 198.51.100.1)` with `lan` in the bypass list goes direct on both
+/// addresses, where a choice for each address alone takes the proxy, because a suffix entry tests
+/// the identity alone. Its control, with no bypass entry, takes the proxy on both. Break: select on
+/// `Target::host` of each socket in `routed` (the first case gets the proxy).
+#[test]
+fn each_address_takes_the_route_of_its_whole_entry() {
+    let lan = entry("tls://dns.lan (192.0.2.1, 198.51.100.1)");
+    assert_eq!(
+        routes_of(&lan, &socks(&["lan"], None)),
+        [Route::Direct, Route::Direct]
+    );
+    assert_eq!(
+        routes_of(&lan, &socks(&[], None)),
+        [through(None), through(None)]
+    );
+}
+
+/// A mapped address in the bypass list as its IPv4 subnet: the canonical target goes direct, and
+/// the peer stays the raw socket that the entry wrote, which is the key of today. Its control,
+/// with no bypass entry, takes the proxy with the same raw peer. Break: build the peer from
+/// `Target::forwarder`, which writes the IPv4 form.
+#[test]
+fn a_mapped_address_is_selected_canonical_and_kept_raw() {
+    let mapped = entry("tls://dns.test (::ffff:192.0.2.1)");
+    let raw: SocketAddr = "[::ffff:192.0.2.1]:853".parse().unwrap();
+    for (routes, route) in [
+        (socks(&["192.0.2.0/24"], None), Route::Direct),
+        (socks(&[], None), through(None)),
+    ] {
+        let upstreams = Upstream::routed(&mapped, &routes);
+        assert_eq!(upstreams.len(), 1);
+        let address = &upstreams[0].addresses()[0];
+        assert_eq!(address.peer(), &Destination::Address(raw));
+        assert_eq!(address.route(), &route);
+    }
+}
+
+/// Through a proxy a plain entry is one `tcp://` upstream: protocol `Tcp`, label `tcp`, and an
+/// address that reuses its pooled connection. Its control, direct, is UDP. A `tcp://` entry keeps
+/// its form and carries the route. Break: keep `Udp` for a proxied plain entry.
+#[test]
+fn a_plain_entry_through_a_proxy_asks_over_tcp_alone() {
+    let plain = entry("192.0.2.1");
+    let proxied = Upstream::routed(&plain, &socks(&[], None));
+    assert_eq!(proxied.len(), 1);
+    assert_eq!(proxied[0].protocol(), UpstreamProtocol::Tcp);
+    assert_eq!(proxied[0].protocol().label(), "tcp");
+    assert!(proxied[0].addresses()[0].reused());
+    assert_eq!(proxied[0].addresses()[0].route(), &through(None));
+
+    let direct = Upstream::routed(&plain, &Routes::direct());
+    assert_eq!(direct[0].protocol(), UpstreamProtocol::Udp);
+    assert!(!direct[0].addresses()[0].reused());
+    assert_eq!(direct[0].addresses()[0].route(), &Route::Direct);
+
+    let tcp = Upstream::routed(&entry("tcp://192.0.2.1:5353"), &socks(&[], Some("user")));
+    assert_eq!(tcp[0].protocol(), UpstreamProtocol::Tcp);
+    assert!(tcp[0].addresses()[0].reused());
+    assert_eq!(tcp[0].addresses()[0].route(), &through(Some("user")));
+}
+
+/// What `routed` makes no upstream for, each with its control (review PR-P-006):
+///
+/// - `quic://` and `h3://` through a proxy, which carries TCP alone; each makes its upstream with
+///   no proxy;
+/// - a split entry, whose control with no proxy makes its upstreams.
+///
+/// An onion name with a listed address, whose route is direct, is asked at its address as before
+/// this task, until task 14 refuses it at the check of a revision (review PR-A-011). Through a
+/// SOCKS5 proxy it takes the proxy.
+///
+/// Break: keep the upstream of a QUIC entry with its route through the proxy, or make no upstream
+/// for a direct onion name.
+#[test]
+fn an_entry_with_no_route_that_its_transport_takes_makes_no_upstream() {
+    for text in [
+        "quic://dns.test (192.0.2.1)",
+        "h3://dns.test/dns-query (192.0.2.1)",
+    ] {
+        let quic = entry(text);
+        assert!(
+            Upstream::routed(&quic, &socks(&[], None)).is_empty(),
+            "{text}"
+        );
+        assert_eq!(
+            Upstream::routed(&quic, &Routes::direct()).len(),
+            1,
+            "{text}"
+        );
+    }
+    let split = entry("tls://dns.test (192.0.2.1, 198.51.100.1)");
+    assert!(Upstream::routed(&split, &socks(&["192.0.2.0/24"], None)).is_empty());
+    assert_eq!(Upstream::routed(&split, &Routes::direct()).len(), 2);
+
+    let onion = entry("tls://resolver.onion (192.0.2.1)");
+    assert_eq!(routes_of(&onion, &Routes::direct()), [Route::Direct]);
+    assert_eq!(routes_of(&onion, &socks(&[], None)), [through(None)]);
+}
+
+/// Every constructor but `routed` makes a direct address, over each protocol, so the walk, the
+/// stub zones and NOTIFY never take a proxy.
+#[test]
+fn every_other_constructor_goes_direct() {
+    let socket: SocketAddr = "192.0.2.1:853".parse().unwrap();
+    let name = ServerName::try_from("dns.test").unwrap();
+    let path = tadoru_core::UrlPath::parse("/dns-query").unwrap();
+    let upstreams = [
+        Upstream::udp([socket]),
+        Upstream::tcp([socket]),
+        Upstream::tls(name.clone(), [socket]),
+        Upstream::https(name.clone(), path.clone(), [socket]),
+        Upstream::quic(name.clone(), [socket]),
+        Upstream::http3(name, path, [socket]),
+    ]
+    .into_iter()
+    .chain(Upstream::of(&entry("tls://dns.test (192.0.2.1)")))
+    .chain(Upstream::of(&entry("192.0.2.1")))
+    .collect::<Vec<_>>();
+    assert_eq!(upstreams.len(), 8);
+    for upstream in upstreams {
+        assert_eq!(UpstreamAddress::plain(socket).route(), &Route::Direct);
+        for address in upstream.addresses() {
+            assert_eq!(address.route(), &Route::Direct, "{upstream:?}");
+        }
+    }
+}
+
+/// A real selection on an entry outside loopback that changes its route: under SOCKS5 routes it
+/// takes the proxy, and with its network in the bypass list it goes direct. The two upstreams have
+/// the same peer, name and path, and two keys of the pool (review PR-P-003). Break: leave the route
+/// out of `Key::of`.
+#[test]
+fn a_change_of_route_makes_another_key() {
+    let dot = entry("tls://dns.test (192.0.2.1)");
+    let proxied = Upstream::routed(&dot, &socks(&[], None));
+    let direct = Upstream::routed(&dot, &socks(&["192.0.2.0/24"], None));
+    let (proxied, direct) = (&proxied[0].addresses()[0], &direct[0].addresses()[0]);
+    assert_eq!(proxied.route(), &through(None));
+    assert_eq!(direct.route(), &Route::Direct);
+    assert_eq!(proxied.peer(), direct.peer());
+    let none = crate::ProxyPassword::default();
+    let keys = [proxied, direct].map(|address| {
+        let way = crate::proxy::Way::of(address, &none);
+        crate::connections::Key::of(UpstreamProtocol::Tls, address, &way)
+    });
+    assert_ne!(keys[0], keys[1]);
+    assert_ne!(proxied, direct, "the route is a part of the address");
+}
+
+/// One random entry of the sweep: plain, `tcp://`, `tls://`, `https://` or `quic://`, with one to
+/// eight addresses of both families, mapped ones too.
+fn random_entry(draw: &mut impl Rng) -> String {
+    let count = draw.random_range(1..=8);
+    let mut sockets = Vec::new();
+    while sockets.len() < count {
+        let address = match draw.random_range(0..4) {
+            0 => format!("192.0.2.{}", draw.random_range(1..=254)),
+            1 => format!("198.51.100.{}", draw.random_range(1..=254)),
+            2 => format!("::ffff:192.0.2.{}", draw.random_range(1..=254)),
+            _ => format!("2001:db8::{:x}", draw.random_range(1..=0xffff_u32)),
+        };
+        if !sockets.contains(&address) {
+            sockets.push(address);
+        }
+    }
+    let name = ["dns.lan", "nas.lan", "dns.test", "resolver.onion"][draw.random_range(0..4)];
+    match draw.random_range(0..5) {
+        0 => sockets[0].clone(),
+        1 => match sockets[0].contains(':') {
+            true => format!("tcp://[{}]:53", sockets[0]),
+            false => format!("tcp://{}:53", sockets[0]),
+        },
+        2 => format!("tls://{name} ({})", sockets.join(", ")),
+        3 => format!("https://{name}/dns-query ({})", sockets.join(", ")),
+        _ => format!("quic://{name} ({})", sockets.join(", ")),
+    }
+}
+
+/// Random routes: a proxy of either kind or none, `forwarders` in the kinds or not, a user or
+/// not, and bypass entries drawn from the names and the networks of the entries.
+fn random_routes(draw: &mut impl Rng) -> Routes {
+    let kind = [ProxyKind::Socks5, ProxyKind::Http][draw.random_range(0..2)];
+    let proxy = draw
+        .random_bool(0.8)
+        .then(|| Proxy::new(kind, "127.0.0.1:3128".parse().unwrap()).unwrap());
+    let kinds = match draw.random_bool(0.8) {
+        true => vec![RequestKind::Forwarders],
+        false => vec![RequestKind::Blocklists],
+    };
+    let pool = [
+        "lan",
+        "test",
+        "192.0.2.0/24",
+        "198.51.100.0/25",
+        "2001:db8::/33",
+        "dns.test",
+    ];
+    let mut bypass = Vec::new();
+    for text in pool {
+        if draw.random_bool(0.3) {
+            bypass.push(Bypass::parse(text).unwrap());
+        }
+    }
+    let user = draw.random_bool(0.5).then(|| String::from("user"));
+    Routes::new(proxy, kinds, bypass, user).unwrap()
+}
+
+/// The sweep of decision 675 over 2,000 random entries and routes (more with
+/// `TADORU_ROUTE_SWEEP=<count>`): each address of `routed` carries the one route that `select`
+/// gives the whole target of its entry, and its peer is the raw socket of the entry. Where
+/// `select` refuses a split, or the route is a proxy for QUIC, there is no upstream at all. A
+/// direct onion name goes direct until task 14 (review PR-A-011). The sweep
+/// counts each outcome and asserts that each one came up, so a sweep that never reaches a case
+/// fails. Break: select on the target of each address alone (a suffix entry then sends an address
+/// through the proxy where the whole entry goes direct).
+#[test]
+fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
+    let count = std::env::var("TADORU_ROUTE_SWEEP")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(2_000_usize);
+    let mut draw = rand::rngs::StdRng::seed_from_u64(0x5eed_0675);
+    let (mut direct, mut proxied, mut none) = (0, 0, 0);
+    for _ in 0..count {
+        let text = random_entry(&mut draw);
+        let entry = entry(&text);
+        let routes = random_routes(&mut draw);
+        let upstreams = Upstream::routed(&entry, &routes);
+        // A direct onion name is asked at its addresses until task 14 (review PR-A-011).
+        let selected = match routes.select(RequestKind::Forwarders, &Target::forwarder(&entry)) {
+            Err(tadoru_core::RouteProblem::OnionDirect(_)) => Ok(Route::Direct),
+            selected => selected,
+        };
+        let quic = text.starts_with("quic://");
+        match selected {
+            Ok(Route::Proxy { .. }) if quic => {
+                assert!(upstreams.is_empty(), "{text} {routes:?}");
+                none += 1;
+            }
+            Err(_) => {
+                assert!(upstreams.is_empty(), "{text} {routes:?}");
+                none += 1;
+            }
+            Ok(route) => {
+                match route {
+                    Route::Direct => direct += 1,
+                    Route::Proxy { .. } => proxied += 1,
+                }
+                let raw: Vec<Destination> = match &entry {
+                    Forwarder::Plain(socket) | Forwarder::Tcp(socket) => {
+                        vec![Destination::Address(*socket)]
+                    }
+                    Forwarder::Encrypted(entry) => {
+                        entry.sockets().map(Destination::Address).collect()
+                    }
+                };
+                let addresses: Vec<&UpstreamAddress> = upstreams
+                    .iter()
+                    .flat_map(|upstream| upstream.addresses())
+                    .collect();
+                let peers: Vec<Destination> = addresses
+                    .iter()
+                    .map(|address| address.peer().clone())
+                    .collect();
+                assert_eq!(peers, raw, "{text}");
+                for address in addresses {
+                    assert_eq!(address.route(), &route, "{text} {routes:?}");
+                }
+            }
+        }
+    }
+    assert!(
+        direct > 0 && proxied > 0 && none > 0,
+        "{direct} {proxied} {none}"
+    );
+}
