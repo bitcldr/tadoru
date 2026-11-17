@@ -643,6 +643,71 @@ mod tests {
         assert!(!says_json("text/json"));
     }
 
+    /// The dry run of a change whose record of its revision passes the bound of the ledger is a 422
+    /// of an invalid configuration, as `application/problem+json`, that names the directory of the
+    /// generations, the setting `generation` and the bound (task 10e of
+    /// `11-console-parity/02-allow-and-block-lists.md`, review FL-P-006). 200 files under names
+    /// that TOML escapes need such a record. Break: the refusal of the record as a fault of the
+    /// store, and the answer is a 500.
+    #[test]
+    fn a_record_past_the_bound_of_the_ledger_is_an_invalid_configuration() {
+        let (_dir, _state, manager, _token) = crate::testing::fresh();
+        let path = |at: usize| -> std::path::PathBuf {
+            // Four parts, each of 245 control characters and a five-digit number.
+            let part = |n: usize| {
+                let mut text: String = std::iter::repeat_n('\u{1}', 245).collect();
+                text.push_str(&format!("{n:05}"));
+                text
+            };
+            [part(0), part(1), part(2), part(at)].iter().collect()
+        };
+        let command = config::Command {
+            id: config::CommandId::new("long-names").unwrap(),
+            origin: config::ChangeOrigin::Api {
+                user: "operator".into(),
+            },
+            revision: None,
+            payload: config::Payload::Batch(
+                (0..200)
+                    .map(|at| config::Payload::CreateFile {
+                        path: path(at),
+                        content: "x\n".into(),
+                    })
+                    .collect(),
+            ),
+        };
+        let refused = manager
+            .check(&command, false, 200)
+            .outcome
+            .expect_err("the record does not fit");
+        let problem = Problem::from(&refused);
+        assert_eq!(problem.status, 422);
+        assert_eq!(problem.kind, "/problems/invalid-configuration");
+        assert!(
+            problem
+                .file
+                .as_deref()
+                .is_some_and(|file| file.ends_with("state/generations")),
+            "{:?}",
+            problem.file
+        );
+        assert_eq!(problem.setting.as_deref(), Some("generation"));
+        assert!(
+            problem.detail.starts_with("would need a record of up to ")
+                && problem
+                    .detail
+                    .contains("and the ledger records 1048576 for one revision at most"),
+            "{}",
+            problem.detail
+        );
+        let answer = problem.into_response();
+        assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            answer.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/problem+json"
+        );
+    }
+
     /// A body with the right type and the wrong shape is 400 or 422, not 415.
     #[test]
     fn a_type_that_says_json_gets_past_the_check() {

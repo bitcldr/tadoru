@@ -54,6 +54,8 @@ use std::path::Path;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use blocking::without_list_path_refusals;
 #[cfg(all(debug_assertions, feature = "test-support"))]
+pub use command::admit_any_count_for_tests;
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::crash_next_stage_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_journal_step_for_tests;

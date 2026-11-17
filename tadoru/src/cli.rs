@@ -4134,14 +4134,33 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // The generation that the restore makes active gets the whole check, and each other one the
     // check of a generation of the history, which a rollback completes against the zones served
     // at its time (`config::check_set_of_history`).
-    let active = config::Generations::new(&staged.directory.path().join("state"))
+    let active_revision = config::Generations::new(&staged.directory.path().join("state"))
         .current()
-        .map_err(|error| refuse(error.to_string()))?
-        .map(|revision| Path::new("generations").join(revision.to_string()));
+        .map_err(|error| refuse(error.to_string()))?;
+    let active =
+        active_revision.map(|revision| Path::new("generations").join(revision.to_string()));
+    // What the ledger of the archive records for the generation that it makes active, for the
+    // count and the moves of the adoption (`config::command::admit_restored`), read once and held
+    // to that generation below. An archive with no ledger has no record, and the count of a new
+    // set holds. By the entry of the manifest, which is what the restore puts in place (E4-001).
+    let active_record = match carries_ledger(&staged.manifest) {
+        true => Some(staged_record(&staged.directory.path().join("state"))?),
+        false => None,
+    };
     for generation in generations_in(&staged.directory.path().join("state"))? {
         let files = config::command::read_set(&generation.path)
             .map_err(|error| refuse(error.to_string()))?;
         let history = active.as_ref() != Some(&generation.name);
+        // The generation that the restore makes active is a new set: the count of a new
+        // configuration, or of one that its own record holds, and the record of the adoption that
+        // follows, before the mark and before anything is replaced. A refusal after the
+        // replacement left the mark behind. A generation of the history keeps the count of a set
+        // already recorded, and a rollback to it meets the room of a command (task 10e, decisions
+        // 682 and 696, reviews FL-P-002 and FL-X-001).
+        if !history {
+            config::command::admit_restored(&generation.name, &files, active_record.as_ref())
+                .map_err(|error| refuse(error.to_string()))?;
+        }
         let mut pairs: Vec<(&str, &str)> = Vec::new();
         for (inside, (bytes, _)) in files.iter() {
             // Where the path sits, first, and for every file whatever is in it. This is the
@@ -4246,13 +4265,15 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             )
         })?;
         // And the generation the archive points at has to match what the archive's own
-        // command log recorded for it. Checking the files parse is not the same check: a
-        // start verifies the generation against its record and refuses when they differ
-        // (`03-generations.md`), so an archive that fails that check replaces a working
-        // installation with one that cannot start, and the mark stays behind. This is the
-        // same check, run on the staged copy while nothing has been written. Found by
+        // command log recorded for it, the record read above. Checking the files parse is not
+        // the same check: a start verifies the generation against its record and refuses when
+        // they differ (`03-generations.md`), so an archive that fails that check replaces a
+        // working installation with one that cannot start, and the mark stays behind. This is
+        // the same check, run on the staged copy while nothing has been written. Found by
         // review.
-        verifiable(&state_root)?;
+        if let Some(record) = &active_record {
+            verifiable(&state_root, record)?;
+        }
     }
     // A sealed credentials database is ciphertext, so opening it says it is not a
     // database. What happened is that no passphrase was given, and the restore leaves
@@ -4458,11 +4479,15 @@ fn generations_in(state_root: &Path) -> Result<Vec<StagedGeneration>, String> {
         .collect())
 }
 
-/// Whether the generation a staged archive points at matches its own record.
+/// The record that the ledger of a staged archive holds for the generation that its pointer names,
+/// where the archive carries a ledger. The revision that it names must be the pointer's.
 ///
-/// The archive carries the generation store, the pointer and the command log, so it
-/// carries everything this needs. A start does the same thing to the real state root.
-fn verifiable(staged_state: &Path) -> Result<(), String> {
+/// `usable` reads the record once, here, and judges by it both the room of a larger set and the
+/// moves that the adoption carries (`config::command::admit_restored`), and then holds the
+/// generation to the same record ([`verifiable`]). So a read that fails is a refusal, never a
+/// record that is not there (review FL-Y-002), and a record of another revision under the row of the
+/// pointer is refused before it can give room or verify another directory (review FL-Y-001).
+fn staged_record(staged_state: &Path) -> Result<config::ConfigGeneration, String> {
     let generations = config::Generations::new(staged_state);
     let Some(revision) = generations
         .current()
@@ -4473,11 +4498,16 @@ fn verifiable(staged_state: &Path) -> Result<(), String> {
              serve after it replaced this state root. Nothing was written",
         ));
     };
-    let control = state::ControlStore::open(staged_state)
-        .map_err(|error| format!("this archive's command log cannot be read: {error}"))?;
+    let unread = |error: String| format!("this archive's command log cannot be read: {error}");
+    #[cfg(test)]
+    if LEDGER_READ_FAILS.with(|fails| fails.replace(false)) {
+        return Err(unread(String::from("a test failed the read")));
+    }
+    let control =
+        state::ControlStore::open(staged_state).map_err(|error| unread(error.to_string()))?;
     let recorded = control
         .by_revision(revision)
-        .map_err(|error| format!("this archive's command log cannot be read: {error}"))?
+        .map_err(|error| unread(error.to_string()))?
         .and_then(|row| row.generation);
     let Some(bytes) = recorded else {
         return Err(format!(
@@ -4489,13 +4519,37 @@ fn verifiable(staged_state: &Path) -> Result<(), String> {
     let generation = config::ConfigGeneration::from_bytes(&bytes).map_err(|error| {
         format!("this archive's record of revision {revision} is not readable: {error}")
     })?;
-    generations.verify(&generation).map_err(|error| {
-        format!(
-            "this archive's revision {revision} does not match what its own command log \
-             recorded for it, so a server restored from it would refuse to start: \
-             {error}. Nothing was written"
-        )
-    })
+    if generation.revision != revision {
+        return Err(format!(
+            "this archive points at revision {revision} and its command log records revision {} \
+             in its place, so a server restored from it could not verify what it serves. Nothing \
+             was written",
+            generation.revision
+        ));
+    }
+    Ok(generation)
+}
+
+/// Whether the generation a staged archive points at matches its own record, the one that
+/// [`staged_record`] read. A start does the same thing to the real state root.
+fn verifiable(staged_state: &Path, record: &config::ConfigGeneration) -> Result<(), String> {
+    config::Generations::new(staged_state)
+        .verify(record)
+        .map_err(|error| {
+            format!(
+                "this archive's revision {} does not match what its own command log \
+                 recorded for it, so a server restored from it would refuse to start: \
+                 {error}. Nothing was written",
+                record.revision
+            )
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next read of the record of a staged archive on this thread fails, as a read of
+    /// the ledger that fails once and then works (review FL-Y-002).
+    static LEDGER_READ_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The passphrase from a file, with the whitespace at the ends taken off.
@@ -13956,6 +14010,473 @@ mod tests {
                 "Revision {earlier} cannot run again. Choose another revision, or change path to \
                  blocklists/home.txt in a new revision"
             )),
+            "{refused}"
+        );
+    }
+
+    /// Each file under `root`, by its path, with its bytes: what a refused restore leaves as it was.
+    #[cfg(debug_assertions)]
+    fn files_under(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut waiting = vec![root.to_path_buf()];
+        while let Some(directory) = waiting.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    waiting.push(path);
+                } else {
+                    found.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    /// Make the running set of `roots` hold `total` files with list files that no source names, as
+    /// a build before task 10e could, and give its revision.
+    #[cfg(debug_assertions)]
+    fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
+        let manager = open(roots).unwrap();
+        let running = manager.generations().current().unwrap().unwrap();
+        let have = manager.files_of(running).unwrap().len();
+        let notes = (have..total)
+            .map(|at| Payload::CreateFile {
+                path: PathBuf::from(format!("blocklists/{prefix}{at:05}.txt")),
+                content: String::from("x\n"),
+            })
+            .collect();
+        config::admit_any_count_for_tests(true);
+        let applied = manager.submit(
+            config::Command {
+                id: config::CommandId::new(format!("{prefix}-older")).unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: Payload::Batch(notes),
+            },
+            150,
+        );
+        config::admit_any_count_for_tests(false);
+        let revision = applied.unwrap().revision;
+        assert_eq!(manager.files_of(revision).unwrap().len(), total);
+        revision
+    }
+
+    /// An archive of `roots` with no `control.sqlite`, as `restore_era::archive_with_no_ledger` makes
+    /// one, at the revision that runs.
+    #[cfg(debug_assertions)]
+    fn archive_without_a_ledger(roots: &Roots, archive: &Path) {
+        let revision = open(roots)
+            .unwrap()
+            .generations()
+            .current()
+            .unwrap()
+            .unwrap();
+        let carried = roots.state.path.join("carried");
+        std::fs::create_dir_all(&carried).unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(roots.state.path.join("generations"))
+            .arg(carried.join("generations"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: carried.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision,
+            version: String::from("0.1.0"),
+            witness: false,
+        };
+        state::backup::write(&what, archive).unwrap();
+        std::fs::remove_dir_all(&carried).unwrap();
+    }
+
+    /// The config root and the generations of `roots`, file by file, which a refused restore
+    /// leaves as they were.
+    #[cfg(debug_assertions)]
+    fn installation_of(
+        roots: &Roots,
+    ) -> (
+        std::collections::BTreeMap<PathBuf, Vec<u8>>,
+        std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    ) {
+        (
+            files_under(&roots.config.path),
+            files_under(&roots.state.path.join("generations")),
+        )
+    }
+
+    /// A restore refuses an archive whose active configuration holds more files than a new one
+    /// holds and whose ledger does not record them, in its preview and in its run, before its mark
+    /// and before it replaces anything (task 10e, review FL-P-002). Break: no `admit_restored` in
+    /// `usable`, and the run restores it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_refuses_an_active_set_past_the_count_before_its_mark() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        older_set_of(&roots, config::command::MAX_FILES + 1, "n");
+        archive_without_a_ledger(&roots, &archive);
+
+        let other = adopted();
+        let before = installation_of(&other.1);
+        let words = "holds 2001 files, and a restored configuration holds 2000 at most where the \
+                     ledger of the archive does not record them";
+        for yes in [false, true] {
+            let refused = restore(&other.1, &archive, None, yes, "0.1.0")
+                .expect_err("an active set past the count");
+            assert!(
+                refused.contains(words) && refused.contains("nothing was replaced"),
+                "{refused}"
+            );
+            assert!(!state::backup::unfinished(&other.1.state.path), "a mark");
+        }
+        assert_eq!(
+            open(&other.1).unwrap().generations().current().unwrap(),
+            Some(1),
+            "the revision that ran before the restore"
+        );
+        assert!(
+            before == installation_of(&other.1),
+            "the files of the installation changed"
+        );
+    }
+
+    /// Decision 696 (review FL-A-001). A server that an older build left with 2,500 files restores
+    /// its own backup on this build: the record of the archive holds the set. A stop after the
+    /// mark, then the same archive again, ends with no mark. A change that grows the set is still
+    /// refused. Break: the count of a new set on a set that the record holds, and the restore is
+    /// refused.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        older_set_of(&roots, 2_500, "b");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+        let other = adopted();
+        restore(&other.1, &archive, None, true, "0.1.0").expect("its own backup");
+        assert!(!state::backup::unfinished(&other.1.state.path));
+        let manager = open(&other.1).unwrap();
+        let running = manager.generations().current().unwrap().unwrap();
+        assert_eq!(manager.files_of(running).unwrap().len(), 2_500);
+        let grown = manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("grow").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: Payload::CreateFile {
+                        path: PathBuf::from("blocklists/grown.txt"),
+                        content: String::from("x\n"),
+                    },
+                },
+                400,
+            )
+            .expect_err("a set that grows");
+        assert!(
+            grown.to_string().contains("would hold 2501 files"),
+            "{grown}"
+        );
+        drop(manager);
+
+        let again = adopted();
+        RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
+        let stopped = restore(&again.1, &archive, None, true, "0.1.0");
+        RESTORE_STOPS_AT.with(|at| at.set(None));
+        assert!(stopped.unwrap_err().contains("after the mark"));
+        assert!(
+            state::backup::unfinished(&again.1.state.path),
+            "the mark of the stop"
+        );
+        restore(&again.1, &archive, None, true, "0.1.0").expect("the same archive again");
+        assert!(!state::backup::unfinished(&again.1.state.path));
+    }
+
+    /// FL-X-001 and FL-A-002. The adoption of a restore carries the moves of the record of the
+    /// archive that no projection here landed. An archive whose record holds that many moves that
+    /// it is near the bound of the ledger, with five zones, is refused before the mark, in the
+    /// preview and the run, and the installation stays as it was. Break: the moves of the record
+    /// left out of the bound, and the restore replaces the files and then fails with its mark.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_refuses_a_record_of_many_moves_before_its_mark() {
+        let (_dir, archive) = an_archive_of_many_moves();
+        let other = adopted();
+        let before = installation_of(&other.1);
+        for yes in [false, true] {
+            let refused = restore(&other.1, &archive, None, yes, "0.1.0")
+                .expect_err("a record of many moves");
+            assert!(
+                refused.contains("setting generation: would need a record of up to")
+                    && refused.contains("nothing was replaced"),
+                "{refused}"
+            );
+            assert!(!state::backup::unfinished(&other.1.state.path), "a mark");
+        }
+        assert!(
+            before == installation_of(&other.1),
+            "the files of the installation changed"
+        );
+    }
+
+    /// FL-Y-002. Where the read of the record of the archive fails once, the restore refuses
+    /// before the replace, in the preview and in the run, rather than judge the archive with no
+    /// record: the fixture of many moves would then pass and fail after its files were in place.
+    /// Break: a failed read taken as no record, and the preview passes.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_refuses_where_the_read_of_its_record_fails() {
+        let (_dir, archive) = an_archive_of_many_moves();
+        let other = adopted();
+        let before = installation_of(&other.1);
+        for yes in [false, true] {
+            LEDGER_READ_FAILS.with(|fails| fails.set(true));
+            let refused = restore(&other.1, &archive, None, yes, "0.1.0");
+            LEDGER_READ_FAILS.with(|fails| fails.set(false));
+            let refused = refused.expect_err("a read of the record that fails");
+            assert!(
+                refused.contains("command log cannot be read: a test failed the read"),
+                "{refused}"
+            );
+            assert!(!state::backup::unfinished(&other.1.state.path), "a mark");
+        }
+        assert!(
+            before == installation_of(&other.1),
+            "the files of the installation changed"
+        );
+    }
+
+    /// An archive of five zones whose record of the running revision holds moves until it is within
+    /// 1,000 bytes of the bound of the ledger, and the directory that holds it.
+    #[cfg(debug_assertions)]
+    fn an_archive_of_many_moves() -> (tempfile::TempDir, PathBuf) {
+        let (dir, roots) = adopted();
+        for at in 0..5 {
+            let file = zone_file(&dir, &format!("z{at}.zone"), ZONE);
+            import_zone(
+                &roots,
+                &format!("z{at}"),
+                Some(&format!("z{at}.arpa")),
+                &file,
+            )
+            .unwrap();
+        }
+        let revision = open(&roots)
+            .unwrap()
+            .generations()
+            .current()
+            .unwrap()
+            .unwrap();
+        {
+            let control = state::ControlStore::open(&roots.state.path).unwrap();
+            let bytes = control
+                .by_revision(revision)
+                .unwrap()
+                .unwrap()
+                .generation
+                .unwrap();
+            let mut record = config::ConfigGeneration::from_bytes(&bytes).unwrap();
+            let mut serial = 0u32;
+            loop {
+                record.moves.push(config::generation::MoveRecord {
+                    zone: format!("z{}", serial % 5),
+                    serial_before: serial,
+                    serial_after: serial + 1,
+                    replaced: [u8::MAX; 32],
+                });
+                if record.to_bytes().unwrap().len() > state::MAX_GENERATION_BYTES - 1_000 {
+                    break;
+                }
+                serial += 1;
+            }
+            let bytes = record.to_bytes().unwrap();
+            assert!(bytes.len() <= state::MAX_GENERATION_BYTES);
+            let written = control
+                .lock_for_tests()
+                .execute(
+                    "UPDATE commands SET generation = ?1 WHERE revision = ?2",
+                    (bytes.as_slice(), i64::try_from(revision).unwrap()),
+                )
+                .unwrap();
+            assert_eq!(written, 1);
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        (dir, archive)
+    }
+
+    /// FL-Y-001. An archive whose row of the revision that its pointer names holds the record of
+    /// another revision is refused before the replace, in the preview and the run: the record of
+    /// the other revision would verify the other directory and give its room. Break: no check of
+    /// the revision of the record, and the preview passes.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
+        let (dir, roots) = adopted();
+        let first = open(&roots)
+            .unwrap()
+            .generations()
+            .current()
+            .unwrap()
+            .unwrap();
+        let second = open(&roots)
+            .unwrap()
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("second").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: Payload::CreateFile {
+                        path: PathBuf::from("notes/second.txt"),
+                        content: String::from("x\n"),
+                    },
+                },
+                200,
+            )
+            .unwrap()
+            .revision;
+        // A server refuses to back up a generation that its record does not name, so the archive
+        // is made by hand from a copy of the state root, as a crafted one is.
+        let carried = dir.path().join("carried");
+        std::fs::create_dir_all(&carried).unwrap();
+        for name in ["generations", state::control::FILE] {
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .arg(roots.state.path.join(name))
+                .arg(carried.join(name))
+                .status()
+                .unwrap();
+            assert!(copied.success());
+        }
+        {
+            let control = state::ControlStore::open(&carried).unwrap();
+            let other = control
+                .by_revision(first)
+                .unwrap()
+                .unwrap()
+                .generation
+                .unwrap();
+            let written = control
+                .lock_for_tests()
+                .execute(
+                    "UPDATE commands SET generation = ?1 WHERE revision = ?2",
+                    (other.as_slice(), i64::try_from(second).unwrap()),
+                )
+                .unwrap();
+            assert_eq!(written, 1);
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: carried.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: second,
+            version: String::from("0.1.0"),
+            witness: false,
+        };
+        state::backup::write(&what, &archive).unwrap();
+
+        let other = adopted();
+        let before = installation_of(&other.1);
+        for yes in [false, true] {
+            let refused = restore(&other.1, &archive, None, yes, "0.1.0")
+                .expect_err("the record of another revision");
+            assert!(
+                refused.contains(&format!(
+                    "points at revision {second} and its command log records revision {first} in \
+                     its place"
+                )),
+                "{refused}"
+            );
+            assert!(!state::backup::unfinished(&other.1.state.path), "a mark");
+        }
+        assert!(
+            before == installation_of(&other.1),
+            "the files of the installation changed"
+        );
+    }
+
+    /// A restore takes an archive whose history holds a generation past the count, where the active
+    /// one is within it, and a rollback to that generation is then refused (task 10e, review
+    /// FL-P-002, decision 696: the rollback grows the set). Break: the count of a new set on each
+    /// generation of the archive, and the restore is refused.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let larger = older_set_of(&roots, 2_500, "h");
+        {
+            let manager = open(&roots).unwrap();
+            let down = (0..600)
+                .map(|at| Payload::DeleteFile {
+                    path: PathBuf::from(format!("blocklists/h{:05}.txt", 2_500 - 1 - at)),
+                })
+                .collect();
+            let applied = manager
+                .submit(
+                    config::Command {
+                        id: config::CommandId::new("down").unwrap(),
+                        origin: config::ChangeOrigin::Filesystem,
+                        revision: None,
+                        payload: Payload::Batch(down),
+                    },
+                    200,
+                )
+                .unwrap();
+            assert_eq!(manager.files_of(applied.revision).unwrap().len(), 1_900);
+        }
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").expect("the history travels");
+        let refused = rollback(&roots, larger).expect_err("the rollback to the larger set");
+        assert!(
+            refused.contains(&format!(
+                "revision {larger} holds 2500 files, more than the files that run now, and a \
+                 configuration holds 2000 at most, so a rollback cannot put it back"
+            )),
+            "{refused}"
+        );
+    }
+
+    /// A restore refuses an archive whose active configuration is within the count, and whose
+    /// record of the adoption that follows can pass the bound of the ledger: 200 files under names
+    /// of control characters, which TOML writes six bytes to each (task 10e, review FL-P-002). The
+    /// preview and the run meet the same `usable`, which the test above holds to the mark. Break:
+    /// no record in `admit_restored`, and `usable` takes it.
+    #[test]
+    fn a_restore_refuses_an_active_set_whose_record_cannot_fit() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let generation = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1");
+        // Four parts, each of 245 control characters and a five-digit number.
+        let part = |n: usize| {
+            let mut text: String = std::iter::repeat_n('\u{1}', 245).collect();
+            text.push_str(&format!("{n:05}"));
+            text
+        };
+        for at in 0..200 {
+            let directory = generation.join(part(0)).join(part(1)).join(part(2));
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join(part(at)), "x\n").unwrap();
+        }
+        let refused = usable(&staged).expect_err("a record past the bound");
+        assert!(
+            refused.contains("generations/1, setting generation: would need a record of up to")
+                && refused.contains("nothing was replaced"),
             "{refused}"
         );
     }
