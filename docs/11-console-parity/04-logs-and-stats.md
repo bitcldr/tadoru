@@ -1199,7 +1199,18 @@ As built (tasks 16d1 to 16d4, reviews LG-C-003, SR-P-001 to SR-P-003 and SR-P-00
   same checks (review SR-X-002), and does not wait for room.
 - `SQLITE_FULL` in memory rolls the piece back, counts its rows as `store_full`, and gives
   `Full::Sqlite` until the next measure finds the room. The disk counts `write_failed`, as before.
-- A migration and a redaction measure their room as before until task 16e.
+
+As built (task 16e1, reviews SR-P-006 and SR-A-009):
+
+- In memory, the measure of a step of a migration and of a redaction is the smaller of the free
+  room of the mount and the room less what the store takes now, its pending growth included. A
+  measure that fails refuses: the step does not run, telemetry is off with `Off::Unmeasured`, and
+  every row stays. A redaction is refused. The disk keeps its rule, where a failed measure lets
+  the step run. Until task 16e2, a step that has too little room keeps telemetry off and every
+  row, as on the disk.
+- The guard of the writer's memory counts each step of a migration from the start of that step,
+  not from the open, while the rest of the server comes up, and a step that it stops gives a reason
+  that says so (review SR-A-009).
 
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
@@ -1850,7 +1861,7 @@ top. The estimate of each is in brackets.
       that keeps up with its rows with a pass of the prune after each turn (review SR-K-004), a
       room cut below the cut of its oldest hour, a checkpoint that fails, a step that moves no
       page, and a busy hour at the bound of the least room [about 590]
-- [ ] 16e1. `state`: the measure of a migration and of a redaction in memory, 8 of 9: the smaller
+- [x] 16e1. `state`: the measure of a migration and of a redaction in memory, 8 of 9: the smaller
       of the mount and the room left, and a measure that fails refuses the step and keeps every row
       (`Off::Unmeasured`). The guard of the writer counts each step of a migration from its start.
       Tests: a measure that fails before a migration, and the room of a step [about 200]

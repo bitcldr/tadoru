@@ -417,6 +417,54 @@ pub(crate) fn measure(
     })
 }
 
+/// The free room of a store in memory for a step of its migration or a redaction: the smaller of
+/// the free room of the mount at `path` and the room less what the store takes now, its pending
+/// growth included. On a large shared `/run` the mount alone would let a copy pass the room.
+pub(crate) fn free_for_a_step(
+    connection: &Connection,
+    path: &std::path::Path,
+    room: Room,
+    mount_free: Option<u64>,
+) -> Result<u64, Unmeasured> {
+    let failed = |call: &'static str, problem: String| Unmeasured { call, problem };
+    let directory = path.parent().unwrap_or(path);
+    hook::fail("statat", directory)?;
+    let mut taken: u64 = 0;
+    let mut main_size: u64 = 0;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        match std::fs::symlink_metadata(&name) {
+            Ok(metadata) => {
+                use std::os::unix::fs::MetadataExt as _;
+                taken = taken.saturating_add(metadata.blocks().saturating_mul(512));
+                if suffix.is_empty() {
+                    main_size = metadata.len();
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed("statat", error.to_string())),
+        }
+    }
+    hook::fail("page_count", directory)?;
+    let number = |name: &str| {
+        connection
+            .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
+            .map(i64::unsigned_abs)
+            .map_err(|error| failed("page_count", error.to_string()))
+    };
+    let logical = number("page_count")?.saturating_mul(number("page_size")?);
+    taken = taken.saturating_add(logical.saturating_sub(main_size));
+    hook::fail("fstatvfs", directory)?;
+    let mount_free = mount_free.ok_or_else(|| {
+        failed(
+            "fstatvfs",
+            String::from("the free room of the mount does not read"),
+        )
+    })?;
+    Ok(mount_free.min(room.bytes().saturating_sub(taken)))
+}
+
 /// Whether a write of `kind` with this `bound` fits, as `measure` found the store.
 pub(crate) fn admit(measure: Measure, bound: u64, kind: Kind, room: Room) -> Admission {
     let kept = match kind {
@@ -456,12 +504,31 @@ pub(crate) mod writer {
 
     use super::{Budget, Room};
 
+    use std::cell::RefCell;
+
+    use super::Unmeasured;
+
     thread_local! {
         static ROOM: Cell<Option<Room>> = const { Cell::new(None) };
+        static UNMEASURED: RefCell<Option<Unmeasured>> = const { RefCell::new(None) };
     }
 
     pub(crate) fn set(room: Room) {
         ROOM.with(|slot| slot.set(Some(room)));
+    }
+
+    /// The room of this thread's writer, where its store is in memory.
+    pub(crate) fn room() -> Option<Room> {
+        ROOM.with(Cell::get)
+    }
+
+    /// Keep that a measure of a step of a migration failed, for the reason of the start.
+    pub(crate) fn note_unmeasured(unmeasured: Unmeasured) {
+        UNMEASURED.with(|slot| *slot.borrow_mut() = Some(unmeasured));
+    }
+
+    pub(crate) fn take_unmeasured() -> Option<Unmeasured> {
+        UNMEASURED.with(|slot| slot.borrow_mut().take())
     }
 
     /// The budget of this thread's writer: that of its room in memory, or that of the disk.
@@ -564,7 +631,7 @@ pub(crate) mod hook {
             .retain(|(armed, _)| armed != directory);
     }
 
-    pub(super) fn fail(call: &'static str, directory: &Path) -> Result<(), Unmeasured> {
+    pub(crate) fn fail(call: &'static str, directory: &Path) -> Result<(), Unmeasured> {
         let failed = FAILED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -619,7 +686,7 @@ pub(crate) mod hook {
 
 /// Outside the tests nothing fails a measure.
 #[cfg(not(test))]
-mod hook {
+pub(crate) mod hook {
     use std::path::Path;
 
     use super::Unmeasured;
@@ -628,7 +695,7 @@ mod hook {
         clippy::unnecessary_wraps,
         reason = "the same shape as the hook of the tests, which can fail"
     )]
-    pub(super) fn fail(_: &'static str, _: &Path) -> Result<(), Unmeasured> {
+    pub(crate) fn fail(_: &'static str, _: &Path) -> Result<(), Unmeasured> {
         Ok(())
     }
 

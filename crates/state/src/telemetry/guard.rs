@@ -60,6 +60,7 @@ impl Guard {
         Watch {
             limit: self.limit,
             baseline: Arc::new(AtomicU64::new(resident().unwrap_or(UNKNOWN))),
+            fired: Arc::default(),
         }
     }
 }
@@ -73,6 +74,8 @@ const UNKNOWN: u64 = u64::MAX;
 pub(crate) struct Watch {
     limit: u64,
     baseline: Arc<AtomicU64>,
+    /// Whether the guard stopped a statement of this connection.
+    fired: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Watch {
@@ -102,6 +105,7 @@ impl Watch {
         let grown = now.saturating_sub(baseline);
         let passed = grown > self.limit;
         if passed {
+            self.fired.store(true, Ordering::Relaxed);
             tracing::warn!(
                 grown,
                 limit = self.limit,
@@ -109,6 +113,11 @@ impl Watch {
             );
         }
         passed
+    }
+
+    /// Whether the guard stopped a statement of this connection.
+    pub(crate) fn fired(&self) -> bool {
+        self.fired.load(Ordering::Relaxed)
     }
 
     /// Put the guard on `connection` as its progress handler.

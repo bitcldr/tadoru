@@ -140,6 +140,8 @@ mod redact_fold_tests;
 mod redact_room_tests;
 #[cfg(test)]
 mod redact_walk_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod reset_tests;
 mod room;
 mod scrub;
 #[cfg(test)]
@@ -2867,7 +2869,14 @@ fn open_in_thread(
     let began = Instant::now();
     let commit_step =
         |commit: &dyn Fn() -> rusqlite::Result<()>| stage.commit_unless_given_up(path, commit);
+    // In memory the writer's connection has its guard, from the open on: the migrations sort too.
+    // It counts each step of a migration from the start of that step, not from the open, while
+    // the rest of the server comes up (review SR-A-009).
+    let watch = file.guard().map(guard::Guard::watch);
     let prepare_step = |connection: &Connection, version: u32| {
+        if let Some(watch) = &watch {
+            watch.rebase();
+        }
         room::prepare(connection, path, version, &|| {
             stage.cancelled.load(Ordering::Relaxed)
         })
@@ -2878,8 +2887,6 @@ fn open_in_thread(
     };
     // Whether the check right after the open of SQLite refused the file that it found.
     let elsewhere = std::cell::Cell::new(false);
-    // In memory the writer's connection has its guard, from the open on: the migrations sort too.
-    let watch = file.guard().map(guard::Guard::watch);
     let within = |held: &mount::Held, connection: &Connection| {
         held.holds_file().map_err(|problem| {
             elsewhere.set(true);
@@ -2944,6 +2951,25 @@ fn open_in_thread(
                 // SQLite found a file that is not the one of the held directory, or the open met
                 // another directory.
                 turned_off(stage, moved());
+            } else if watch.as_ref().is_some_and(guard::Watch::fired) {
+                // The guard of the memory stopped a step of the upgrade (review SR-A-009).
+                turned_off(
+                    stage,
+                    Off::Unopenable {
+                        problem: format!(
+                            "the guard of the memory of the query log stopped a step of its \
+                             upgrade: {error}"
+                        ),
+                    },
+                );
+            } else if let Some(unmeasured) = admit::writer::take_unmeasured() {
+                // In memory a measure that fails refuses the step, and deletes nothing.
+                turned_off(
+                    stage,
+                    Off::Unmeasured {
+                        problem: unmeasured.to_string(),
+                    },
+                );
             } else {
                 tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
                 stage.turn_off(Off::Unopenable {
