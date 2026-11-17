@@ -1,0 +1,320 @@
+name: Release
+
+# The release of one commit: docs/18-ops-polish/01-packaging-final.md and ADR-358. `plan` decides
+# whether this run may release and which commit and version, and builds the helper. `build` makes
+# the payload of both targets and the image on the self-hosted runner. The test and publish jobs
+# come with later tasks of that file.
+on:
+  # A CI run of a push to main that passed. The run is in the context of the default branch, and
+  # its commit is `workflow_run.head_sha`, never `github.sha` (G2).
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+  # A run by hand on main (G4).
+  workflow_dispatch:
+
+# No job gets a permission that it does not name.
+permissions: {}
+
+# One run per ref, and the default queue: a newer build of main replaces a waiting older one, and
+# a running one finishes. A run joins its group when it starts, before any job decides to skip.
+# So the condition of `plan` is here too, word for word: a run that cannot release, such as one
+# for a red CI run, takes a group of its own, and never cancels a release that waits.
+# tadoru/tests/packaging.rs holds the two copies equal.
+concurrency:
+  group: >-
+    ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    || (vars.RELEASES_ENABLED == 'true'
+        && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+            || (github.event_name == 'workflow_run'
+                && github.event.workflow_run.event == 'push'
+                && github.event.workflow_run.conclusion == 'success'))))
+    && format('release-{0}', github.ref)
+    || format('release-skip-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    # A run by hand runs on main alone, whether releases are enabled or not. A tag push, and a CI
+    # run of a push that passed, run once the maintainer sets RELEASES_ENABLED. A CI run that
+    # failed, or that is not of a push, is skipped here rather than refused by the helper, so a red
+    # CI run does not also make a red release run. The helper checks G2 and G4 itself. The group
+    # of the workflow repeats this condition.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      || (vars.RELEASES_ENABLED == 'true'
+          && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+              || (github.event_name == 'workflow_run'
+                  && github.event.workflow_run.event == 'push'
+                  && github.event.workflow_run.conclusion == 'success')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      image: ${{ steps.plan.outputs.image }}
+      channel: ${{ steps.toolchain.outputs.channel }}
+      plan-artifact-id: ${{ steps.upload-plan.outputs.artifact-id }}
+      helper-artifact-id: ${{ steps.upload-helper.outputs.artifact-id }}
+    steps:
+      # The full history: the helper refuses a shallow checkout, and reads the ancestry of main.
+      # It fetches through `gh` with GH_TOKEN, so the checkout keeps no credentials.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # R3: the channel of rust-toolchain.toml, whatever the runner sets. `build` takes it from
+      # here, so it can select the toolchain before it reads a file of its checkout.
+      - name: Install the toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
+
+      # The helper of every later job. `plan` records the digest of the binary that runs it, so
+      # this is the very file that `build` and `publish` run (W2).
+      - name: Build the helper
+        run: cargo build --release --locked -p xtask
+
+      - name: Plan the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release-plan"
+          target/release/xtask release plan --out "$RUNNER_TEMP/release-plan/plan.json" \
+            | tee "$RUNNER_TEMP/plan.out"
+          grep -E '^(sha|kind|tag|image|version|notes_from)=' "$RUNNER_TEMP/plan.out" >> "$GITHUB_OUTPUT"
+
+      # W1: the later jobs take each file by the ID of its artifact, kept 30 days for a re-run.
+      - name: Upload the plan
+        id: upload-plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan/plan.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload the helper
+        id: upload-helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-helper
+          path: target/release/xtask
+          retention-days: 30
+          if-no-files-found: error
+
+  build:
+    name: build
+    needs: plan
+    # R1: the self-hosted runner, with a read-only token. The build of both targets runs here,
+    # with no emulation (ADR-359).
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # mise reads the configuration of the checkout, which it trusts in this directory alone.
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      # The Rust channel that `plan` read at the planned commit.
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      IMAGE: ${{ needs.plan.outputs.image }}
+      # The BuildKit of the image export, the version that made the fixtures of xtask/tests/oci,
+      # pinned by the digest of its index. Only a commit moves it.
+      BUILDKIT_IMAGE: moby/buildkit:v0.34.0@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c
+    outputs:
+      sums: ${{ steps.check.outputs.sums }}
+      image-digest: ${{ steps.check.outputs.image_digest }}
+      payload-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The self-hosted runner is a machine of ours, so say at once which tool it lacks. The
+      # binary check needs GNU readelf: the parse reads its text.
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          for tool in docker git mise readelf sha256sum tar; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
+          done
+          first=$(readelf --version | sed -n 1p)
+          echo "$first"
+          case "$first" in
+            "GNU readelf"*) ;;
+            *) echo "::error::readelf is not GNU readelf"; exit 1 ;;
+          esac
+          docker buildx version
+
+      # The files of this job go in the temporary directory of the runner. The runner empties it
+      # at the start and the end of each job, and this step makes that explicit.
+      - name: Name the files
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release-plan" "$RUNNER_TEMP/release-helper" "$RUNNER_TEMP/release-payload" \
+            "$RUNNER_TEMP/release-mise"
+          # A new directory that holds nothing: the configuration files of mise that it names are
+          # missing.
+          mkdir "$RUNNER_TEMP/release-mise"
+          {
+            echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
+            echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
+            echo "PAYLOAD=$RUNNER_TEMP/release-payload"
+          } >> "$GITHUB_ENV"
+
+      # `merge-multiple` puts the files of the artifact in `path` itself, not in a directory named
+      # after it.
+      - name: Download the plan
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
+          path: ${{ runner.temp }}/release-plan
+          merge-multiple: true
+
+      - name: Download the helper
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
+          path: ${{ runner.temp }}/release-helper
+          merge-multiple: true
+
+      # W2: the helper runs only with the digest that plan.json records. Plain shell, because the
+      # runner has no jq: the plan is pretty JSON with one field on each line.
+      - name: Check the helper
+        run: |
+          set -euo pipefail
+          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
+          echo "$want  $HELPER" | sha256sum --check --strict
+          chmod 0755 "$HELPER"
+
+      # R3, with the two targets of the release. The channel is the one that `plan` read at the
+      # planned commit, so this step reads no file of the checkout. It comes before check-plan,
+      # whose `cargo metadata` would otherwise run the toolchain that the runner names. The helper
+      # checks later that rustc is the channel of rust-toolchain.toml.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          [[ "$CHANNEL" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad channel '$CHANNEL'"; exit 1; }
+          rustup toolchain install "$CHANNEL" --profile minimal
+          rustup target add --toolchain "$CHANNEL" x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$CHANNEL rustc --version | tee /dev/stderr | grep -qF "rustc $CHANNEL "
+
+      # G7: the checkout is the planned commit, clean, before anything reads a file of it.
+      - name: Check the plan
+        run: '"$HELPER" release check-plan --plan "$PLAN" --checkout .'
+
+      - name: Install the tools of the build
+        run: |
+          set -euo pipefail
+          # mise reads the configuration of the checkout alone, as the helper's own calls of mise
+          # do: no global or system file, no configuration directory, and nothing above the
+          # checkout. A global pin of Rust there could replace the planned toolchain.
+          ceiling=$(dirname "$GITHUB_WORKSPACE")
+          export MISE_GLOBAL_CONFIG_FILE="$RUNNER_TEMP/release-mise/global.toml"
+          export MISE_SYSTEM_CONFIG_FILE="$RUNNER_TEMP/release-mise/system.toml"
+          export MISE_CONFIG_DIR="$RUNNER_TEMP/release-mise/config"
+          export MISE_CEILING_PATHS="$ceiling"
+          export RUSTUP_TOOLCHAIN="$CHANNEL"
+          MISE_ENV=release MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
+          mise install
+
+      # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, SHA256SUMS
+      # and the copy of the plan. As `just release-build` runs it.
+      - name: Build the payload
+        run: |
+          set -euo pipefail
+          # mise reads the configuration of the checkout alone, as the helper's own calls of mise
+          # do: no global or system file, no configuration directory, and nothing above the
+          # checkout. A global pin of Rust there could replace the planned toolchain.
+          ceiling=$(dirname "$GITHUB_WORKSPACE")
+          export MISE_GLOBAL_CONFIG_FILE="$RUNNER_TEMP/release-mise/global.toml"
+          export MISE_SYSTEM_CONFIG_FILE="$RUNNER_TEMP/release-mise/system.toml"
+          export MISE_CONFIG_DIR="$RUNNER_TEMP/release-mise/config"
+          export MISE_CEILING_PATHS="$ceiling"
+          export RUSTUP_TOOLCHAIN="$CHANNEL"
+          rm -rf "$PAYLOAD"
+          mise exec -- "$HELPER" release build --plan "$PLAN" --out "$PAYLOAD"
+
+      # Step 5: the image of both platforms from the binaries of the archives. A builder of the
+      # driver docker-container is the one that exports an OCI archive. It is this run's own, so
+      # no other build shares its cache.
+      - name: Build the image
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/release-image"
+          rm -rf "$context"
+          mkdir -p "$context"
+          for arch in amd64 arm64; do
+            mkdir "$context/$arch"
+            tar -xzf "$PAYLOAD/tadoru-$VERSION-linux-$arch.tar.gz" -C "$context/$arch" tadoru
+            mv "$context/$arch/tadoru" "$context/tadoru-$arch"
+            rmdir "$context/$arch"
+          done
+          # The commit time, as the helper reads it, for the times of the layers.
+          epoch=$(git log -1 --no-show-signature --format=%ct HEAD)
+          [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "::error::bad commit time '$epoch'"; exit 1; }
+          builder="tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker buildx create --name "$builder" --driver docker-container \
+            --driver-opt "image=$BUILDKIT_IMAGE" >/dev/null
+          docker buildx build --builder "$builder" --pull \
+            --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+            --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+            -f packaging/release/Release.Dockerfile \
+            --output "type=oci,dest=$PAYLOAD/tadoru-$VERSION-image.tar,name=$IMAGE:$VERSION,compression=gzip,rewrite-timestamp=true" \
+            "$context"
+
+      - name: Remove the builder
+        if: always()
+        run: docker buildx rm --force "tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || true
+
+      # Step 6, and the two digests that `publish` holds the payload to.
+      - name: Check the payload
+        id: check
+        run: |
+          set -euo pipefail
+          "$HELPER" release check-payload --plan "$PLAN" --payload "$PAYLOAD" --checkout . \
+            | tee "$RUNNER_TEMP/check.out"
+          digest=$(sed -n 's/^image_digest=\(sha256:[0-9a-f]\{64\}\)$/\1/p' "$RUNNER_TEMP/check.out")
+          [ -n "$digest" ] || { echo "::error::check-payload printed no image digest"; exit 1; }
+          sums=$(sha256sum "$PAYLOAD/SHA256SUMS" | cut -d ' ' -f 1)
+          echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "sums=$sums" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release $VERSION"
+            echo "- SHA-256 of SHA256SUMS: \`$sums\`"
+            echo "- image $IMAGE:$VERSION: \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The archives are gzip and the image layers too, so the upload does not compress again.
+      - name: Upload the payload
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-payload
+          path: ${{ runner.temp }}/release-payload/
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error

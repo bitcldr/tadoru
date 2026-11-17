@@ -475,6 +475,169 @@ fn the_release_image_runs_nothing_on_its_platform_and_copies_the_binary_last() {
     );
 }
 
+/// The release workflow, as text.
+fn release_workflow() -> String {
+    let path = root().join(".github/workflows/release.yml");
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The lines of `text` after the line `start`, up to the first line indented `indent` spaces or
+/// less, joined with single spaces.
+fn block_after(text: &str, start: &str, indent: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == start)
+        .unwrap_or_else(|| panic!("release.yml has no line `{start}`"));
+    let body: Vec<&str> = lines[at + 1..]
+        .iter()
+        .take_while(|line| line.len() - line.trim_start().len() > indent)
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    body.join(" ")
+}
+
+/// The workflow builds the release image with the flags that check-payload counts on, in the
+/// command itself rather than anywhere in the file.
+#[test]
+fn the_release_workflow_builds_the_image_for_check_payload() {
+    let workflow = release_workflow();
+    let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("docker buildx build "))
+        .expect("release.yml builds the image with buildx");
+    let mut command = Vec::new();
+    for line in &lines[at..] {
+        command.push(line.trim_end_matches('\\').trim_end());
+        if !line.ends_with('\\') {
+            break;
+        }
+    }
+    let command = command.join(" ");
+    for flag in [
+        "--platform linux/amd64,linux/arm64",
+        "--provenance=false",
+        "--sbom=false",
+        "-f packaging/release/Release.Dockerfile",
+        "--output \"type=oci,",
+        ",compression=gzip,",
+    ] {
+        assert!(
+            command.contains(flag),
+            "the image build lacks {flag}: {command}"
+        );
+    }
+}
+
+/// A run joins the group of the workflow before `plan` decides to skip. So the group repeats the
+/// condition of `plan`, and a run that cannot release never cancels a release that waits.
+#[test]
+fn the_release_group_takes_the_condition_of_plan() {
+    let workflow = release_workflow();
+    let condition = block_after(&workflow, "    if: >-", 4);
+    let group = block_after(&workflow, "  group: >-", 2);
+    assert_eq!(
+        group,
+        format!(
+            "${{{{ ({condition}) && format('release-{{0}}', github.ref) \
+             || format('release-skip-{{0}}', github.run_id) }}}}"
+        ),
+        "the group of release.yml does not repeat the condition of plan"
+    );
+}
+
+/// `build` selects the toolchain that `plan` read before check-plan runs `cargo metadata`, so the
+/// toolchain that the runner names never reads the checkout.
+#[test]
+fn the_release_build_selects_its_toolchain_before_check_plan() {
+    let workflow = release_workflow();
+    let build = workflow
+        .find("\n  build:\n")
+        .expect("release.yml has a job build");
+    let job = &workflow[build..];
+    let selected = job
+        .find("RUSTUP_TOOLCHAIN=$CHANNEL\" >> \"$GITHUB_ENV\"")
+        .expect("build selects the channel of plan");
+    let checked = job
+        .find("release check-plan")
+        .expect("build runs check-plan");
+    assert!(
+        selected < checked,
+        "build runs check-plan before it selects its toolchain"
+    );
+}
+
+/// A run by hand releases main alone, whether releases are enabled or not: each clause of the
+/// event of a run by hand also names the ref of main, and no clause admits an event by negation.
+#[test]
+fn a_run_by_hand_of_the_release_is_of_main_alone() {
+    let workflow = release_workflow();
+    let clause = "github.event_name == 'workflow_dispatch'";
+    let found: Vec<&str> = workflow
+        .match_indices(clause)
+        .map(|(at, _)| &workflow[at..])
+        .collect();
+    assert_eq!(
+        found.len(),
+        2,
+        "the condition and the group each name a run by hand once"
+    );
+    for rest in found {
+        assert!(
+            rest[clause.len()..].starts_with(" && github.ref == 'refs/heads/main')"),
+            "a run by hand is admitted off main: {}",
+            rest.lines().next().unwrap_or_default()
+        );
+    }
+    assert!(
+        !workflow.contains("github.event_name !="),
+        "a condition admits every event but one"
+    );
+}
+
+/// Every call of mise in `build` reads the configuration of the checkout alone and keeps the
+/// planned toolchain, as the helper's own calls of mise do: a global pin of Rust would otherwise
+/// replace the channel before check-plan runs `cargo metadata` again.
+#[test]
+fn the_release_build_isolates_each_call_of_mise() {
+    let workflow = release_workflow();
+    let build = workflow
+        .find("\n  build:\n")
+        .expect("release.yml has a job build");
+    let job = &workflow[build..];
+    let steps: Vec<&str> = job.split("\n      - ").skip(1).collect();
+    let calls = |line: &str| {
+        let line = line.trim();
+        !line.starts_with('#') && (line.contains("mise install") || line.contains("mise exec"))
+    };
+    let isolation = [
+        "ceiling=$(dirname \"$GITHUB_WORKSPACE\")",
+        "export MISE_GLOBAL_CONFIG_FILE=\"$RUNNER_TEMP/release-mise/global.toml\"",
+        "export MISE_SYSTEM_CONFIG_FILE=\"$RUNNER_TEMP/release-mise/system.toml\"",
+        "export MISE_CONFIG_DIR=\"$RUNNER_TEMP/release-mise/config\"",
+        "export MISE_CEILING_PATHS=\"$ceiling\"",
+        "export RUSTUP_TOOLCHAIN=\"$CHANNEL\"",
+    ];
+    let mut checked = 0;
+    for step in steps {
+        let lines: Vec<&str> = step.lines().map(str::trim).collect();
+        let Some(first) = lines.iter().position(|line| calls(line)) else {
+            continue;
+        };
+        for line in isolation {
+            let set = lines.iter().position(|found| *found == line);
+            assert!(
+                set.is_some_and(|set| set < first),
+                "a step calls mise before `{line}`: {}",
+                lines[0]
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 2, "build calls mise in two steps");
+}
+
 /// The instructions of the final stage of a Dockerfile that set how the container runs.
 fn runtime(name: &str) -> Vec<String> {
     let all = instructions(&packaged(name));
