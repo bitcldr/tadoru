@@ -1528,7 +1528,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             listeners: listeners.dns_listeners(),
             transports,
         };
-        runtime.spawn(dns_client_route::answer(asking, dns_client_asks));
+        runtime.spawn(dns_client_route::answer(
+            asking,
+            service.clone(),
+            dns_client_asks,
+        ));
     }
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.

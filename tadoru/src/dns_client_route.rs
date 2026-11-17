@@ -12,6 +12,9 @@
 //! until the network part has ended and no socket of the query is open ("The path of the permit",
 //! decision 518).
 //!
+//! A server named by its host name is looked up after the acceptance, inside the deadline, and
+//! pinned to the first address that the rule takes ([`named`], task 15).
+//!
 //! The task writes the line of each query, and counts its attempts in
 //! `dns_client_attempts_total`, because the handler can be gone before the query ends. A line holds
 //! no text from outside the code that no check bounded: the problems of an attempt go through
@@ -19,6 +22,7 @@
 
 use std::borrow::Cow;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,17 +30,20 @@ use api::dns_client::{
     Accepted, DnsClientActor, DnsClientAsk, DnsClientAttempt, DnsClientAttemptOutcome,
     DnsClientRequest, DnsClientServer, Expired, RefusedAddress, Unanswered, Unconverted,
 };
-use dns_proto::IpNet;
+use dns_proto::{IpNet, Name, RecordType};
+use pipeline::{DnsService, Lookup};
 use resolver::Recursion;
 use resolver::dns_client::{
     AfterTruncation, Attempt, AttemptOutcome, Broken, ClientEdns, ClientProtocol, ClientQuery,
     ClientReply, ClientServer, Gate, Lingering, Local, Timeout, Transports,
 };
 use tadoru_core::destination::{self, DnsListener};
-use tadoru_core::{ClientTarget, ClientTransport, Transport};
+use tadoru_core::{ClientTarget, ClientTransport, NamedTarget, Transport};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+
+mod named;
 
 /// The part of the deadline of a query that is kept for the conversion of its reply (review
 /// DC-C-003). The network part ends this long before the deadline.
@@ -45,9 +52,6 @@ const CONVERSION: Duration = Duration::from_secs(1);
 /// How long past the deadline a socket of a query can stay open before the task says so. The
 /// permit stays taken after the line too.
 const DRAIN_WARNING: Duration = Duration::from_secs(10);
-
-/// The problem of a host name, which task 15 looks up.
-const NOT_LOOKED_UP: &str = "this server does not look a host name up yet";
 
 /// The problem of a query whose network part did not end by its deadline.
 const NOT_ENDED: &str = "the query did not end by its deadline";
@@ -74,28 +78,56 @@ pub(crate) struct Network {
     until: Instant,
 }
 
-/// Answer each ask of the DNS client until the API's end of the channel is gone.
-pub(crate) async fn answer(asking: Asking, asks: mpsc::Receiver<DnsClientAsk>) {
-    answer_with(asking, asks, |network: Network| async move {
-        let gate = Gate::Route {
-            listeners: &network.listeners,
-            nat64: &network.nat64,
-        };
-        resolver::dns_client::ask(
-            &network.query,
-            gate,
-            &network.transports,
-            &network.lingering,
-            network.until,
-        )
-        .await
-    })
-    .await;
+/// Answer each ask of the DNS client until the API's end of the channel is gone. A host name is
+/// looked up through `service`, as the server itself ([`DnsService::flatten_lookup`]).
+pub(crate) async fn answer(
+    asking: Asking,
+    service: DnsService,
+    asks: mpsc::Receiver<DnsClientAsk>,
+) {
+    answer_with(asking, asks, looking_up(service), asked).await;
 }
 
-/// The same, with the network part given, so a test can make it panic or wait.
-async fn answer_with<F, Fut>(asking: Asking, mut asks: mpsc::Receiver<DnsClientAsk>, network: F)
-where
+/// The lookup of a host name through `service`, as the server itself.
+fn looking_up(
+    service: DnsService,
+) -> impl Fn(Name<'static>, RecordType) -> std::pin::Pin<Box<dyn Future<Output = Lookup> + Send>>
++ Clone
++ Send
++ Sync
++ 'static {
+    move |name: Name<'static>, qtype: RecordType| {
+        let service = service.clone();
+        Box::pin(async move { service.flatten_lookup(&name, qtype).await })
+    }
+}
+
+/// The network part of production: `ask`, with the gate of the route.
+async fn asked(network: Network) -> ClientReply {
+    let gate = Gate::Route {
+        listeners: &network.listeners,
+        nat64: &network.nat64,
+    };
+    resolver::dns_client::ask(
+        &network.query,
+        gate,
+        &network.transports,
+        &network.lingering,
+        network.until,
+    )
+    .await
+}
+
+/// The same, with the lookup and the network part given, so a test can make either panic or
+/// wait.
+async fn answer_with<L, LFut, F, Fut>(
+    asking: Asking,
+    mut asks: mpsc::Receiver<DnsClientAsk>,
+    lookup: L,
+    network: F,
+) where
+    L: Fn(Name<'static>, RecordType) -> LFut + Clone + Send + Sync + 'static,
+    LFut: Future<Output = Lookup> + Send + 'static,
     F: Fn(Network) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = ClientReply> + Send + 'static,
 {
@@ -105,7 +137,7 @@ where
         tokio::select! {
             ask = asks.recv() => match ask {
                 Some(ask) => {
-                    tasks.spawn(one(ask, Arc::clone(&asking), network.clone()));
+                    tasks.spawn(one(ask, Arc::clone(&asking), lookup.clone(), network.clone()));
                 }
                 None => break,
             },
@@ -131,31 +163,49 @@ fn failed(error: &tokio::task::JoinError) {
 enum Decided {
     /// The first address that the rule takes, with the server pinned to it.
     Pinned(ClientServer),
-    /// A host name, which task 15 looks up.
-    Named,
+    /// A host name, which the task looks up after the acceptance.
+    Named(NamedTarget),
     /// No address passes.
     Refused(Vec<RefusedAddress>),
 }
 
 /// Step 5 of the admission: the rule of the target on the addresses of `target`, for the transport
-/// of its first attempt, against the listeners that serve at this moment.
+/// of its first attempt, against the listeners that serve at this moment. A host name names no
+/// address yet, so its rule runs after its lookup.
 fn decide(
     target: &ClientTarget,
     listeners: &watch::Receiver<Arc<[DnsListener]>>,
     nat64: &[IpNet],
 ) -> Decided {
-    if let ClientTarget::Named(_) = target {
-        return Decided::Named;
+    if let ClientTarget::Named(named) = target {
+        return Decided::Named(named.clone());
     }
+    match first_allowed(target, target.addresses(), listeners, nat64) {
+        Ok(server) => Decided::Pinned(server),
+        Err(refused) => Decided::Refused(refused),
+    }
+}
+
+/// The rule of the target on each of `addresses` in turn, for the transport of the first attempt
+/// of `target` and against the listeners that serve at this moment, and the server pinned to the
+/// first address that passes. Where none passes, each address with its rule. The addresses of the
+/// request and those of a lookup meet this one rule.
+fn first_allowed(
+    target: &ClientTarget,
+    addresses: impl IntoIterator<Item = IpAddr>,
+    listeners: &watch::Receiver<Arc<[DnsListener]>>,
+    nat64: &[IpNet],
+) -> Result<ClientServer, Vec<RefusedAddress>> {
     let bound = Arc::clone(&listeners.borrow());
     let (port, transport) = (target.port(), target.transport());
     let mut refused = Vec::new();
-    for address in target.addresses() {
+    for address in addresses {
         match destination::client_allowed(address, port, transport, &bound, nat64) {
             Ok(()) => match ClientServer::pinned(target, address) {
-                Ok(server) => return Decided::Pinned(server),
+                Ok(server) => return Ok(server),
                 Err(unlisted) => {
-                    // An address of the target is always listed. Refused, never asked.
+                    // An address of the target is always listed, and a host name takes any.
+                    // Refused, never asked.
                     tracing::error!(
                         address = %unlisted.address(),
                         "an address of the target of the DNS client did not pin"
@@ -166,12 +216,14 @@ fn decide(
             Err(refusal) => refused.push(RefusedAddress { address, refusal }),
         }
     }
-    Decided::Refused(refused)
+    Err(refused)
 }
 
 /// One ask, from its decision to the moment that no socket of its query is open.
-async fn one<F, Fut>(ask: DnsClientAsk, asking: Arc<Asking>, network: F)
+async fn one<L, LFut, F, Fut>(ask: DnsClientAsk, asking: Arc<Asking>, lookup: L, network: F)
 where
+    L: Fn(Name<'static>, RecordType) -> LFut + Send + Sync + 'static,
+    LFut: Future<Output = Lookup> + Send + 'static,
     F: Fn(Network) -> Fut + Send + 'static,
     Fut: Future<Output = ClientReply> + Send + 'static,
 {
@@ -180,8 +232,8 @@ where
     #[cfg(test)]
     trip(Trip::BeforeAccept, ask.request());
     let server = match decide(&ask.request().target, &asking.listeners, nat64) {
-        Decided::Pinned(server) => Some(server),
-        Decided::Named => None,
+        Decided::Pinned(server) => Server::Pinned(server),
+        Decided::Named(named) => Server::Named(named),
         Decided::Refused(refused) => {
             log_refused(&asking.live, ask.request(), ask.actor(), &refused);
             ask.refuse(refused);
@@ -206,28 +258,9 @@ where
     #[cfg(test)]
     trip(Trip::AfterAccept, &request);
     let started = Instant::now();
-    let Some(server) = server else {
-        // No socket opens, so the permit can go when this returns.
-        let shown = named_server(&request.target);
-        let ended = Ended {
-            server: &shown,
-            outcome: "unresolved",
-            attempts: &[],
-            elapsed: started.elapsed(),
-        };
-        reply.send(Unconverted::unanswered(
-            shown.clone(),
-            Vec::new(),
-            Unanswered::Unresolved,
-            Some(NOT_LOOKED_UP.to_owned()),
-        ));
-        log_ended(&asking.live, &request, &actor, &ended);
-        return;
-    };
     let lingering = Lingering::default();
     let node = &snapshot.node;
-    let part = Network {
-        query: client_query(&request, server),
+    let base = Base {
         listeners: asking.listeners.clone(),
         nat64: nat64.to_vec(),
         transports: asking
@@ -240,11 +273,21 @@ where
     };
     let live = Arc::clone(&asking.live);
     let running = tokio::spawn(async move {
-        let server = part.query.server.clone();
-        let shown = server_of(&server);
-        match tokio::time::timeout_at(deadline, network(part)).await {
-            Ok(asked) => {
-                reply.send(unconverted(&server, &asked));
+        // The server of the backstop: as the request named it, with no address for a host name.
+        let fallback = match &server {
+            Server::Pinned(pinned) => server_of(pinned),
+            Server::Named(_) => named_server(&request.target, &[]),
+        };
+        let ran =
+            tokio::time::timeout_at(deadline, run(&request, server, base, &lookup, network)).await;
+        match ran {
+            Ok(Ok(Asked {
+                server,
+                resolved,
+                reply: asked,
+            })) => {
+                let shown = shown_server(&server, &request.target, resolved.as_deref());
+                reply.send(unconverted(shown.clone(), &asked));
                 let attempts: Vec<&Attempt> = asked.attempts().collect();
                 for attempt in &attempts {
                     count(attempt);
@@ -253,24 +296,50 @@ where
                     server: &shown,
                     outcome: asked.outcome().label(),
                     attempts: &attempts,
+                    refused: None,
+                    elapsed: started.elapsed(),
+                };
+                log_ended(&live, &request, &actor, &ended);
+            }
+            Ok(Err(Unasked {
+                resolved,
+                outcome,
+                problem,
+                refused,
+            })) => {
+                // No socket opened, so the permit can go when this returns.
+                let shown = named_server(&request.target, &resolved);
+                reply.send(Unconverted::unanswered(
+                    shown.clone(),
+                    Vec::new(),
+                    outcome,
+                    Some(problem),
+                ));
+                let ended = Ended {
+                    server: &shown,
+                    outcome: unasked_label(outcome),
+                    attempts: &[],
+                    refused: refused.as_deref(),
                     elapsed: started.elapsed(),
                 };
                 log_ended(&live, &request, &actor, &ended);
             }
             Err(_) => {
-                // `ask` ends by its own deadline, so this is a fault of the code. The attempts are
-                // cancelled, and their sockets stay in the register until they close.
+                // The lookup and `ask` each end by their own deadline, so this is a fault of the
+                // code. The attempts are cancelled, and their sockets stay in the register until
+                // they close.
                 tracing::error!("a query of the DNS client did not end by its deadline");
                 reply.send(Unconverted::unanswered(
-                    shown.clone(),
+                    fallback.clone(),
                     Vec::new(),
                     Unanswered::Timeout,
                     Some(NOT_ENDED.to_owned()),
                 ));
                 let ended = Ended {
-                    server: &shown,
+                    server: &fallback,
                     outcome: "timeout",
                     attempts: &[],
+                    refused: None,
                     elapsed: started.elapsed(),
                 };
                 log_ended(&live, &request, &actor, &ended);
@@ -282,6 +351,149 @@ where
     }
     drained(&lingering, deadline + DRAIN_WARNING).await;
     drop(permit);
+}
+
+/// The server of an accepted query: pinned already, or a host name that waits for its lookup.
+enum Server {
+    Pinned(ClientServer),
+    Named(NamedTarget),
+}
+
+/// What the network part of one query shares before its server is pinned.
+struct Base {
+    listeners: watch::Receiver<Arc<[DnsListener]>>,
+    nat64: Vec<IpNet>,
+    transports: Transports,
+    lingering: Lingering,
+    until: Instant,
+}
+
+/// A query that went to `server`. `resolved` holds every address of a lookup, where there was one.
+struct Asked {
+    server: ClientServer,
+    resolved: Option<Vec<IpAddr>>,
+    reply: ClientReply,
+}
+
+/// A host name whose lookup gave no address that the rule takes, so no query left.
+struct Unasked {
+    resolved: Vec<IpAddr>,
+    outcome: Unanswered,
+    problem: String,
+    /// Each refused address and its rule, as the line of the log shows them.
+    refused: Option<String>,
+}
+
+/// The network part: the lookup of a host name with its rule and its pin, then the attempts.
+async fn run<L, LFut, F, Fut>(
+    request: &DnsClientRequest,
+    server: Server,
+    base: Base,
+    lookup: &L,
+    network: F,
+) -> Result<Asked, Unasked>
+where
+    L: Fn(Name<'static>, RecordType) -> LFut,
+    LFut: Future<Output = Lookup>,
+    F: Fn(Network) -> Fut,
+    Fut: Future<Output = ClientReply>,
+{
+    let (server, resolved) = match server {
+        Server::Pinned(server) => (server, None),
+        Server::Named(named) => match resolve(request, &named, &base, lookup).await {
+            Ok((server, resolved)) => (server, Some(resolved)),
+            Err(unasked) => return Err(unasked),
+        },
+    };
+    let part = Network {
+        query: client_query(request, server.clone()),
+        listeners: base.listeners,
+        nat64: base.nat64,
+        transports: base.transports,
+        lingering: base.lingering,
+        until: base.until,
+    };
+    let reply = network(part).await;
+    Ok(Asked {
+        server,
+        resolved,
+        reply,
+    })
+}
+
+/// Look the host name of `named` up, within the time of one attempt and by the end of the network
+/// part, and pin the first address that the rule takes. The rule reads the listeners as they are
+/// after the lookup. Every address meets it, so a bound of what is shown never hides an address
+/// that passes (review CN-P-003).
+async fn resolve<L, LFut>(
+    request: &DnsClientRequest,
+    named: &NamedTarget,
+    base: &Base,
+    lookup: &L,
+) -> Result<(ClientServer, Vec<IpAddr>), Unasked>
+where
+    L: Fn(Name<'static>, RecordType) -> LFut,
+    LFut: Future<Output = Lookup>,
+{
+    let unasked = |resolved, outcome, problem: String, refused| Unasked {
+        resolved,
+        outcome,
+        problem,
+        refused,
+    };
+    let Some(name) = Name::from_text(named.name().as_str()) else {
+        // A host name is letters, digits and hyphens of 253 octets at most, so this is a fault.
+        return Err(unasked(
+            Vec::new(),
+            Unanswered::Unresolved,
+            "the host name does not read as a DNS name".to_owned(),
+            None,
+        ));
+    };
+    let allowance = request.attempt_time.value();
+    let until = (Instant::now() + allowance).min(base.until);
+    let looked = named::look_up(lookup, &name, until).await;
+    let addresses = looked.addresses();
+    if addresses.is_empty() {
+        let outcome = match looked.cut() {
+            true => Unanswered::Timeout,
+            false => Unanswered::Unresolved,
+        };
+        return Err(unasked(
+            Vec::new(),
+            outcome,
+            looked.problem(allowance),
+            None,
+        ));
+    }
+    match first_allowed(
+        &request.target,
+        addresses.iter().copied(),
+        &base.listeners,
+        &base.nat64,
+    ) {
+        Ok(server) => Ok((server, addresses)),
+        Err(refused) => Err(unasked(
+            addresses,
+            Unanswered::Refused,
+            named::refused_problem(&refused),
+            Some(named::shown(&refused)),
+        )),
+    }
+}
+
+/// The word of a query that no attempt asked, in the line of the log.
+fn unasked_label(outcome: Unanswered) -> &'static str {
+    match outcome {
+        Unanswered::Timeout => "timeout",
+        Unanswered::Unreachable => "unreachable",
+        Unanswered::Refused => "refused",
+        Unanswered::Tls => "tls",
+        Unanswered::Http => "http",
+        Unanswered::Malformed => "malformed",
+        Unanswered::Local => "local",
+        Unanswered::Unresolved => "unresolved",
+    }
 }
 
 /// Wait until no socket of the query is open. Past `warn_at`, say once that a socket is still
@@ -339,9 +551,26 @@ fn server_of(server: &ClientServer) -> DnsClientServer {
     }
 }
 
-/// The server of the answer to a host name that was not looked up: no address, and the name,
-/// the port and the path that the request named.
-fn named_server(target: &ClientTarget) -> DnsClientServer {
+/// The server of the answer of a pinned query, with the host name of the target and every
+/// address of its lookup where the target named a host name. At most [`named::SHOWN`] addresses
+/// are shown.
+fn shown_server(
+    server: &ClientServer,
+    target: &ClientTarget,
+    resolved: Option<&[IpAddr]>,
+) -> DnsClientServer {
+    let mut shown = server_of(server);
+    if let (Some(resolved), ClientTarget::Named(named)) = (resolved, target) {
+        shown.host_name = Some(named.name().as_str().to_owned());
+        shown.resolved = resolved.iter().take(named::SHOWN).copied().collect();
+    }
+    shown
+}
+
+/// The server of the answer to a host name that no query went to: no address, the name, the port
+/// and the path that the request named, and at most [`named::SHOWN`] of the addresses of its
+/// lookup.
+fn named_server(target: &ClientTarget, resolved: &[IpAddr]) -> DnsClientServer {
     let (host_name, certificate_name) = match target {
         ClientTarget::Named(named) => {
             let name = named.name().as_str().to_owned();
@@ -359,13 +588,12 @@ fn named_server(target: &ClientTarget) -> DnsClientServer {
         certificate_name,
         path: target.path().map(|path| path.as_str().to_owned()),
         host_name,
-        resolved: Vec::new(),
+        resolved: resolved.iter().take(named::SHOWN).copied().collect(),
     }
 }
 
-/// What the attempts gave, as the handler converts it.
-fn unconverted(server: &ClientServer, reply: &ClientReply) -> Unconverted {
-    let shown = server_of(server);
+/// What the attempts gave, as the handler converts it, with `shown` as its server.
+fn unconverted(shown: DnsClientServer, reply: &ClientReply) -> Unconverted {
     let attempts = reply.attempts().map(attempt_of).collect();
     if let Some(answer) = reply.message() {
         return Unconverted::answered(shown, attempts, answer.octets().to_vec());
@@ -460,12 +688,15 @@ struct Ended<'a> {
     /// `malformed` or `timeout` after it.
     outcome: &'static str,
     attempts: &'a [&'a Attempt],
+    /// Each address of a host name that the rule refused, with its rule, where it refused each.
+    refused: Option<&'a str>,
     elapsed: Duration,
 }
 
 /// The line of the end of a query, at `info`. The name of the question, the host name of the target
 /// and the problems of the attempts come only while `store_names` is on, as the snapshot that runs
-/// says at this moment.
+/// says at this moment. The refused addresses of a host name come with their rules, from the typed
+/// refusals and never from the text of a problem.
 fn log_ended(
     live: &config::Live,
     request: &DnsClientRequest,
@@ -514,6 +745,7 @@ fn log_ended(
             outcome = ended.outcome,
             %attempts,
             elapsed_ms,
+            refused = ended.refused,
             name = %question.name(),
             host,
             %problems,
@@ -529,6 +761,7 @@ fn log_ended(
             outcome = ended.outcome,
             %attempts,
             elapsed_ms,
+            refused = ended.refused,
             "a query of the DNS client ended"
         );
     }

@@ -541,7 +541,7 @@ The outcomes of the query, beside those of its attempts:
 
 | Outcome      | Means                                                                            |
 | ------------ | -------------------------------------------------------------------------------- |
-| `unresolved` | The host name of `server` gave no address: a response code other than NOERROR, no A or AAAA, or `Lookup::Skipped`, where the server had no room for the lookup |
+| `unresolved` | The host name of `server` gave no address: a response code other than NOERROR, no A or AAAA, or `Lookup::Skipped`, where the server had no room for the lookup. A lookup that did not end in its time is `timeout` instead (task 15) |
 | `refused`    | The host name gave addresses, and the rule refused each of them                  |
 | `too-large`  | The reply passed the bounds of the conversion                                    |
 
@@ -890,8 +890,8 @@ task of each ask into a `JoinSet`, and a task that panics or is cancelled gives 
 the DNS client failed" with its id alone, never the message of the panic (review CT-P-004). The
 task reads the snapshot that runs, and runs the rule of the target on the addresses of the request,
 for the transport of the first attempt, against the list of the leases. It refuses, or it pins the
-first address that passes, and accepts. A host name is accepted and answers `unresolved` with no
-attempt and no address, and keeps its name and its port, until task 15 looks it up. The network
+first address that passes, and accepts. A host name is accepted with no rule yet, and task 15
+looks it up in the network part. The network
 part runs in a task of its own, with the query, the gate of the route, the `Transports` of the run
 with the outbound rules of the snapshot, a new `Lingering`, and the deadline less the second of the
 conversion. The `Transports` of the run hold the socket budget of the forwarders and their TLS
@@ -912,7 +912,8 @@ arm (review CT-P-001). The reason of TLS, the type of an HTTP reply, the text of
 rule of HTTP/2 and the reason of an unsent query get a fixed text, and the answer of the route
 keeps them whole. The outcome of the line is that of the network part, because the conversion runs
 in the handler, which can be gone. `dns_client_attempts_total` counts each attempt that came back,
-by `transport` and `outcome`. A refused target, the backstop and a host name count nothing.
+by `transport` and `outcome`. A refused target, the backstop and a host name that no query went to
+count nothing.
 
 **As built in task 15a.** In `pipeline`, a line of a refusal of the rebinding check names its
 question only where `store_names` was on as the resolution started and is on in the settings in
@@ -925,6 +926,64 @@ query too, and the second for the lookups of ANAME and DNS-01 too, whose lines o
 longer name their target. There is one exception, which `12-privacy-levels.md` names. With names
 off, the refusal of an alias that points into this network keeps its target, a name of the
 operator's network that the hostile answer chose, and leaves out the question.
+
+**As built in task 15.** A host name is looked up in the network part, after the acceptance, so
+the window is charged first and the backstop holds the lookup and the attempts together
+(`tadoru/src/dns_client_route/named.rs`). The task asks this server through `flatten_lookup` for
+AAAA and A at the same time. Each is cut at the time of one attempt, `timeout_ms`, or at the end of
+the network part, whichever comes first. Only a NOERROR answer gives addresses. Of it, only the
+records of the type asked that are owned by the end of the chain from the name count, as the
+flattening task of an ANAME reads them, so a record of another owner is never an address of the
+target. Each address is made canonical, so an IPv4 address mapped into IPv6 is that IPv4 address,
+and none comes twice. IPv6 addresses come first, then IPv4, each in the order of its answer.
+
+The rule of the target runs on every address in that order, against the list of the listeners as
+it is after the lookup, and the first that passes is pinned. One function holds the rule for the
+addresses of a request and for those of a lookup. Once the `ClientServer` is pinned, nothing looks
+the name up again, so an answer that changes after the lookup moves nothing. The retry over TCP goes
+to the same address, through the gate for TCP. The answer shows the host name, at most 32 of the
+addresses in `resolved`, and the address taken. The bound holds what is shown alone, and the rule
+reads every address (review CN-P-003).
+
+Where no address passes, no query leaves. The outcome of the query is `refused`, and the problem
+names each address with its rule, at most 32, with the count of the rest. The line of the log is
+the one `info` line, with outcome `refused` and a field `refused` built from each typed refusal,
+never from the text of a problem. Where no address came, the outcome is `timeout` if either lookup
+was cut, and `unresolved` otherwise: a response code other than NOERROR, no address of the type, or
+`Lookup::Skipped`. The problem says what each type gave. Where either answered SERVFAIL, it adds
+that the rebinding check of this server can be the cause, and that the address itself in `server`
+is the way through. Where one type gave an address and the other was cut, the query asks that
+address. No problem holds the host name.
+
+The cut ends the wait of the route, not the resolution under it (review CN-P-001, Zeus decision
+704). A resolution that the lookup starts runs in a task of its own, which other questions can wait
+on too. So it runs to the deadline of the resolver, fills the cache, and answers its other
+subscribers. The work that outlives a query is bounded by three things. It takes a place under half
+of `max_concurrent_resolutions`, or the lookup is `Skipped`. It ends by the deadline of the
+resolver. And each query that can start it is charged in the window, 60 a minute. The permit of
+the query does not cover it.
+
+The lookup asks as the server itself, as the ANAME and DNS-01 lookups do: no blocking list, no
+client group and no recursion list apply to it, and it writes no row of the query log. A host name
+under a zone that the server holds as special, such as `test`, `invalid`, `local`, `onion` or
+`home.arpa`, is `unresolved` unless an operator zone holds it, because the built-in zone answers
+NXDOMAIN and asks nobody (RFC 6761).
+
+The lines that a lookup can write, and what each does with names (reviews CN-P-002, CN-A-001,
+CN-A-003 and CN-X-001):
+
+- The line of the route at the end of the query, "a query of the DNS client ended", reads
+  `store_names` from the snapshot that runs as it is written (task 14d).
+- The line of a refusal of the rebinding check, for an address and for an alias, names the
+  question only where names were on as the resolution started and are on as the line is written
+  (task 15a).
+- The two lines of the resolver that can name a question, the warning of a reply in another case
+  and the debug line of a shortened name that failed, never name it for a lookup of the server
+  (task 15a). The resolver reads its setting once, as a resolution starts, so this is what keeps a
+  reload during a lookup from meeting a name there.
+- The line of the routing of each question, at `trace`, names it whatever the setting, for a
+  client's query and a lookup alike. It is older than this feature, and the level `trace` is for
+  debugging alone. This task does not change it.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -976,9 +1035,10 @@ route reads nothing of it but its status code and its content type.
 - Where some addresses pass the rule and others do not, the first that passes is taken. Where none
   passes, no query leaves. The lookup came after the admission. So this is the outcome `refused` of
   the query, with each address and its rule, and not a `422`.
-- A name that gives no address is `unresolved`, with the response code, and no query leaves.
-- The reply names the host name, every address that the lookup gave, and the address that the query
-  used.
+- A name that gives no address is `unresolved`, with the response code, and no query leaves. A
+  lookup that does not end in its time is `timeout` (task 15).
+- The reply names the host name, the addresses that the lookup gave, at most 32, and the address
+  that the query used.
 
 `forwarders` refuses a name, because the forwarder is the resolver that looks the name up. The DNS
 client is not that resolver. It can ask this server.
@@ -990,7 +1050,7 @@ client is not that resolver. It can ask this server.
 
 - `server`: the address and the port that the query went to, the name of the certificate for an
   encrypted transport, and the path for DoH. Where the request named a host name, also that name,
-  the addresses that it gave, and the address taken.
+  the addresses that it gave, at most 32, and the address taken.
 - `outcome`: the outcome of the query, `answered` where an attempt answered.
 - `attempts`: for each attempt, `transport`, `outcome`, `problem` (a text, for an outcome other than
   `answered`), `handshake_us`, `elapsed_us`, `size` (the octets of the reply), `status` and
@@ -1495,14 +1555,14 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a name with refused addresses alone: `refused`, and no query leaves
       - a name that does not resolve, a name that the rebinding check stops, and `Lookup::Skipped`:
         `unresolved`
-      - a slow lookup that leaves no time for the attempt: `timeout`
+      - a lookup that does not end in `timeout_ms`: `timeout`, with no attempt
       - a `tcp://` host name, and an `h3://` host name: each looked up, pinned, and asked over its
         transport alone (11.05 task 21, decision 679)
       - [x] 15a. `pipeline`: a line of a refusal of the rebinding check names its question only
             where names were on as the resolution started and are on as the line is written, for
             every caller, and a lookup of the server names no question in a line of the resolver
             (reviews CN-P-002, CN-A-001 and CN-X-001, Zeus decisions 704 and 706)
-      - [ ] 15b1. `tadoru`: the lookup of AAAA and A, the rule on every address, the pin, the bound
+      - [x] 15b1. `tadoru`: the lookup of AAAA and A, the rule on every address, the pin, the bound
             of what is shown, and their tests
       - [ ] 15b2. `tadoru` and `pipeline`: the cut of the lookup before the deadline of a
             resolution (`DnsService::lookup_deadline`), the reads of the clock around it, and an
