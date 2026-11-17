@@ -580,3 +580,409 @@ fn cut(data: &[u8]) -> Vec<u8> {
         .unwrap_or_default()
         .to_vec()
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// A header block and the data after it.
+    pub(crate) type Raw = ([u8; BLOCK], Vec<u8>);
+
+    pub(crate) type Entries = Vec<Raw>;
+
+    /// A header block of `name` written as it stands, ustar or of the old format.
+    pub(crate) fn header(
+        name: &[u8],
+        kind: u8,
+        size: usize,
+        mode: u32,
+        uid: u64,
+        ustar: bool,
+    ) -> [u8; BLOCK] {
+        let mut header = if ustar {
+            tar::Header::new_ustar()
+        } else {
+            tar::Header::new_old()
+        };
+        let field = header
+            .as_old_mut()
+            .name
+            .get_mut(..name.len())
+            .expect("name");
+        field.copy_from_slice(name);
+        header.set_entry_type(tar::EntryType::new(kind));
+        header.set_size(size as u64);
+        header.set_mode(mode);
+        header.set_uid(uid);
+        header.set_gid(0);
+        header.set_mtime(0);
+        header.set_cksum();
+        *header.as_bytes()
+    }
+
+    /// An entry of a ustar header and its data.
+    pub(crate) fn entry(name: &str, kind: u8, mode: u32, data: &[u8]) -> Raw {
+        let block = header(name.as_bytes(), kind, data.len(), mode, 0, true);
+        (block, data.to_vec())
+    }
+
+    /// The data of a PAX header of `records`.
+    pub(crate) fn pax(records: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for (key, value) in records {
+            let rest = key.len() + value.len() + 3;
+            let mut length = rest + 1;
+            while length.to_string().len() + rest != length {
+                length += 1;
+            }
+            data.extend(format!("{length} {key}=").into_bytes());
+            data.extend(*value);
+            data.push(b'\n');
+        }
+        data
+    }
+
+    /// The tar of `entries`, each padded to its block, and the two zero blocks of its end.
+    pub(crate) fn tar_of(entries: &Entries) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (block, data) in entries {
+            out.extend(block);
+            out.extend(data);
+            out.resize(out.len().next_multiple_of(BLOCK), 0);
+        }
+        out.resize(out.len() + 2 * BLOCK, 0);
+        out
+    }
+
+    fn lower(entries: &Entries) -> Result<String, Error> {
+        read(Arch::Amd64, 0, false, &tar_of(entries), Role::Lower)
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(bytes).expect("write");
+        encoder.finish().expect("gzip")
+    }
+
+    #[test]
+    fn headers_that_go_reads_otherwise_are_refused() {
+        let file = || entry("etc/x", b'0', 0o644, b"x");
+        let two_paths = pax(&[("path", b"etc/a"), ("path", b"usr/bin")]);
+        let oversized = pax(&[("comment", &[b'a'; 64 << 10])]);
+        let cases: [(Entries, &str); 6] = [
+            (
+                vec![entry("pax", b'x', 0, &two_paths), file()],
+                "the key path twice",
+            ),
+            (
+                vec![entry("pax", b'x', 0, &pax(&[("size", b"1")])), file()],
+                "the key size",
+            ),
+            (
+                vec![entry("pax", b'x', 0, &oversized), file()],
+                "above 65536",
+            ),
+            (
+                vec![entry("g", b'g', 0, &pax(&[("path", b"usr")])), file()],
+                "XGlobalHeader",
+            ),
+            (
+                vec![entry("pax", b'x', 0, b"9 path\n"), file()],
+                "malformed",
+            ),
+            (
+                vec![entry("pax", b'x', 0, &pax(&[("path", b"etc/a")]))],
+                "ends the archive",
+            ),
+        ];
+        for (entries, why) in cases {
+            let refused = lower(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageTar { why: text, .. }) if text.contains(why)),
+                "{why}: {refused:?}"
+            );
+        }
+        let mut bad = file();
+        bad.0[148] ^= 1;
+        let mut star = tar::Header::new_ustar();
+        star.as_mut_bytes()[508..].copy_from_slice(b"tar\0");
+        star.set_cksum();
+        let star = (*star.as_bytes(), Vec::new());
+        for (entries, why) in [(vec![bad], "checksum"), (vec![star], "star")] {
+            let refused = lower(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageTar { why: text, .. }) if text.contains(why)),
+                "{why}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_that_go_reads_otherwise_is_refused() {
+        let file = || entry("etc/x", b'0', 0o644, b"x");
+        let x = |records: &[(&str, &[u8])]| entry("pax", b'x', 0, &pax(records));
+        let mut zero_first = vec![0; BLOCK];
+        zero_first.extend(tar_of(&vec![file()]));
+        let whole = tar_of(&vec![file()]);
+        let mut short_extension = header(b"pax", b'x', 100, 0, 0, true).to_vec();
+        short_extension.extend(b"10 a=1234\n");
+        let cases: [(Vec<u8>, &str); 7] = [
+            (zero_first, "a zero block is followed by a header"),
+            (whole[..100].to_vec(), "ends inside a header"),
+            (whole[..BLOCK].to_vec(), "ends inside an entry"),
+            (short_extension, "ends inside an entry"),
+            (
+                tar_of(&vec![x(&[("a", b"1")]), x(&[("b", b"1")]), file()]),
+                "two extension headers",
+            ),
+            (
+                tar_of(&vec![x(&[("GNU.sparse.name", b"usr/bin")]), file()]),
+                "GNU.sparse.name",
+            ),
+            (
+                tar_of(&vec![x(&[("path", b"usr\0bin")]), file()]),
+                "malformed",
+            ),
+        ];
+        for (bytes, why) in cases {
+            let refused = read(Arch::Amd64, 0, false, &bytes, Role::Lower);
+            assert!(
+                matches!(&refused, Err(Error::ImageTar { why: text, .. }) if text.contains(why)),
+                "{why}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lower_layer_keeps_the_directories_above_the_binary() {
+        let allowed = vec![
+            entry("usr/", b'5', 0o755, b""),
+            entry("usr/bin/tadoru", b'0', 0o755, b"old"),
+            entry("usr/bin/.wh.sh", b'0', 0o644, b""),
+            entry("bin", b'2', 0o777, b""),
+        ];
+        assert!(lower(&allowed).is_ok());
+        let refused = [
+            vec![entry("usr/bin", b'2', 0o777, b"")],
+            vec![entry("usr//bin/", b'2', 0o777, b"")],
+            vec![entry("./usr", b'0', 0o644, b"")],
+            vec![entry("usr/.wh.bin", b'0', 0o644, b"")],
+            vec![entry("usr/bin/.wh..wh..opq", b'0', 0o644, b"")],
+            vec![entry("usr/../../etc/x", b'0', 0o644, b"")],
+            // Extension headers without the ustar magic apply, as Go applies them.
+            vec![
+                (
+                    header(b"pax", b'x', 16, 0, 0, false),
+                    pax(&[("path", b"usr/bin")]),
+                ),
+                entry("innocent", b'2', 0o777, b""),
+            ],
+            vec![
+                (header(b"long", b'L', 8, 0, 0, false), b"usr/bin\0".to_vec()),
+                entry("innocent", b'2', 0o777, b""),
+            ],
+        ];
+        for entries in refused {
+            let checked = lower(&entries);
+            assert!(
+                matches!(&checked, Err(Error::ImageLayerEntry { .. })),
+                "{checked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gzip_layer_ends_with_its_trailer_and_the_inflated_bytes_are_capped() {
+        let plain = tar_of(&vec![entry("etc/x", b'0', 0o644, b"x")]);
+        let packed = gzip(&plain);
+        let id = format!("sha256:{:x}", Sha256::digest(&plain));
+        assert_eq!(
+            read(Arch::Amd64, 0, true, &packed, Role::Lower).ok(),
+            Some(id)
+        );
+        let mut crc = packed.clone();
+        let at = crc.len() - 8;
+        crc[at] ^= 1;
+        let cut = packed[..packed.len() - 4].to_vec();
+        let twice = [packed.clone(), packed.clone()].concat();
+        let trailing = [packed.clone(), b"x".to_vec()].concat();
+        for (bytes, read_error) in [(crc, true), (cut, true), (twice, false), (trailing, false)] {
+            let checked = read(Arch::Amd64, 0, true, &bytes, Role::Lower);
+            let expected = match &checked {
+                Err(Error::ImageRead { .. }) => read_error,
+                Err(Error::ImageTar { why, .. }) => !read_error && why.contains("follow"),
+                _ => false,
+            };
+            assert!(expected, "{checked:?}");
+        }
+        let mut capped = Counted::new(&[0_u8; 11][..], 10);
+        assert!(io::copy(&mut capped, &mut io::sink()).is_err());
+        assert!(Counted::new(&[0_u8; 10][..], 10).finish().is_ok());
+    }
+
+    /// `block` with `change` made, and its checksum written again.
+    pub(crate) fn sealed(
+        mut block: [u8; BLOCK],
+        change: impl FnOnce(&mut [u8; BLOCK]),
+    ) -> [u8; BLOCK] {
+        change(&mut block);
+        let mut header = tar::Header::new_old();
+        *header.as_mut_bytes() = block;
+        header.set_cksum();
+        *header.as_bytes()
+    }
+
+    /// A directory of 1024 bytes, whose data is a GNU long name that this check would skip and Go
+    /// reads.
+    pub(crate) fn hiding_dir(name: &str) -> Raw {
+        let mut hidden = header(b"././@LongLink", b'L', 18, 0, 0, false).to_vec();
+        hidden.extend(b"usr/bin/elsewhere\0");
+        hidden.resize(1024, 0);
+        (header(name.as_bytes(), b'5', 1024, 0o755, 0, true), hidden)
+    }
+
+    /// A lower entry with a PAX name and a GNU long name.
+    pub(crate) fn mixed_names() -> Entries {
+        vec![
+            entry("pax", b'x', 0, &pax(&[("path", b"etc/innocent")])),
+            entry("long", b'L', 0, b"usr/bin\0"),
+            entry("x", b'0', 0o644, b""),
+        ]
+    }
+
+    #[test]
+    fn every_number_of_a_header_parses_as_go_parses_it() {
+        let (file, data) = entry("etc/x", b'0', 0o644, b"x");
+        let refused = |block: [u8; BLOCK], what: &str| {
+            let checked = lower(&vec![(block, data.clone())]);
+            assert!(
+                matches!(&checked, Err(Error::ImageTar { why, .. }) if why.contains(what)),
+                "{what}: {checked:?}"
+            );
+        };
+        let fields = [
+            (100, "mode"),
+            (108, "uid"),
+            (116, "gid"),
+            (124, "size"),
+            (136, "mtime"),
+            (329, "device major"),
+            (337, "device minor"),
+        ];
+        for (at, what) in fields {
+            refused(sealed(file, |block| block[at] = b'9'), what);
+        }
+        refused(sealed(file, |block| block[100] = b'+'), "mode");
+        let mut unsealed = file;
+        unsealed[148] = b'9';
+        refused(unsealed, "checksum");
+        let base256 = sealed(file, |block| {
+            block[124..136].fill(0);
+            block[124] = 0x80;
+            block[135] = 1;
+        });
+        assert!(lower(&vec![(base256, data.clone())]).is_ok());
+        refused(
+            sealed(file, |block| block[124..136].fill(0xff)),
+            "negative size",
+        );
+        let old = header(b"etc/x", b'0', 1, 0o644, 0, false);
+        let gnu = |time: u8| {
+            sealed(old, |block| {
+                block[257..265].copy_from_slice(b"ustar  \0");
+                block[345] = time;
+            })
+        };
+        assert!(lower(&vec![(gnu(0), data.clone())]).is_ok());
+        refused(gnu(b'9'), "GNU time");
+        // A ustar magic with another version: Go applies the prefix all the same.
+        let prefixed = sealed(header(b"bin", b'2', 0, 0o777, 0, true), |block| {
+            block[263..265].copy_from_slice(b"xx");
+            block[345..348].copy_from_slice(b"usr");
+        });
+        let checked = lower(&vec![(prefixed, Vec::new())]);
+        assert!(
+            matches!(&checked, Err(Error::ImageLayerEntry { name, .. }) if name == "usr/bin"),
+            "{checked:?}"
+        );
+    }
+
+    #[test]
+    fn pax_values_parse_as_go_parses_them() {
+        let file = || entry("etc/x", b'0', 0o644, b"x");
+        let checked =
+            |records: &[(&str, &[u8])]| lower(&vec![entry("pax", b'x', 0, &pax(records)), file()]);
+        let bad: [(&str, &[u8]); 8] = [
+            ("uid", b"invalid"),
+            ("gid", b"1x"),
+            ("mtime", b"1.5x"),
+            ("atime", b".5"),
+            ("ctime", b"x"),
+            ("uname", b"a\0b"),
+            ("linkpath", b"a\0"),
+            ("a\0b", b"1"),
+        ];
+        for record in bad {
+            let refused = checked(&[record]);
+            assert!(
+                matches!(&refused, Err(Error::ImageTar { why, .. }) if why.contains("malformed")),
+                "{record:?}: {refused:?}"
+            );
+        }
+        for record in [
+            ("uid", &b"1000"[..]),
+            ("mtime", b"1750000000.123"),
+            ("gid", b""),
+        ] {
+            assert!(checked(&[record]).is_ok(), "{record:?}");
+        }
+    }
+
+    #[test]
+    fn a_header_only_entry_or_a_whiteout_with_a_size_is_refused() {
+        let cases = [
+            vec![hiding_dir("usr/bin/")],
+            vec![entry("etc/link", b'2', 0o777, b"x")],
+            vec![entry("etc/hard", b'1', 0o644, b"x")],
+            vec![entry("etc/.wh.x", b'0', 0o644, b"x")],
+        ];
+        for entries in cases {
+            let refused = lower(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageTar { why, .. }) if why.contains("has a size")),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pax_name_and_a_gnu_long_name_together_are_refused() {
+        let link = vec![
+            entry("pax", b'x', 0, &pax(&[("linkpath", b"etc/a")])),
+            entry("long", b'K', 0, b"usr/bin\0"),
+            entry("x", b'1', 0o644, b""),
+        ];
+        for entries in [mixed_names(), link] {
+            let refused = lower(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageTar { why, .. }) if why.contains("both")),
+                "{refused:?}"
+            );
+        }
+        // An empty GNU long name does not rename the entry either.
+        let empty_long = vec![
+            entry("long", b'L', 0, b"\0"),
+            entry("usr/bin/x", b'0', 0o644, b""),
+        ];
+        assert!(lower(&empty_long).is_ok());
+        // An empty PAX path does not rename the entry, as in Go: it keeps its header name.
+        let empty = vec![
+            entry("pax", b'x', 0, &pax(&[("path", b"")])),
+            entry("etc/x", b'0', 0o644, b""),
+        ];
+        assert!(lower(&empty).is_ok());
+    }
+}
