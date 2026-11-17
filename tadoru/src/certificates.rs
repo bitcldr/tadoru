@@ -56,11 +56,12 @@ const PKCS12_SETTING: &str = "tls_pkcs12_file";
 const PASSWORD_HINT: &str = ". Set the password with PUT /api/node/secrets/tls_pkcs12_password, or \
                              with the server stopped, with tadoru secret set tls_pkcs12_password";
 
-/// The hint of [`PASSWORD_HINT`] for a refusal of the reader that the password can cause: the MAC,
-/// or a safe or a key under a second password. Nothing for the other refusals.
+/// The hint of [`PASSWORD_HINT`] for a refusal of the MAC, which another password can fix.
+/// Nothing for the other refusals: where the MAC matched and a safe did not decrypt, the file holds
+/// a second password, and another password fails the MAC (review PS-A-007).
 fn password_hint(unopened: &Unopened) -> &'static str {
     match unopened {
-        Unopened::Refused | Unopened::Undecrypted => PASSWORD_HINT,
+        Unopened::Refused => PASSWORD_HINT,
         _ => "",
     }
 }
@@ -400,7 +401,7 @@ pub(crate) struct Seen {
     pub(crate) loaded: Result<Loaded, Refusal>,
     /// The generation of the password that the read of a PKCS #12 file took, from the book that
     /// it held. `None` for the PEM files, which read no secret.
-    pub(crate) secret: Option<u64>,
+    pub(crate) password_generation: Option<u64>,
     /// The number of this read among the reads of a source, which the listeners give, so an older
     /// result never writes over a newer one. 0 until they give it.
     pub(crate) attempt: u64,
@@ -420,7 +421,7 @@ pub(crate) fn see(files: &TlsFiles) -> Seen {
     Seen {
         observed,
         loaded,
-        secret: None,
+        password_generation: None,
         attempt: 0,
     }
 }
@@ -434,7 +435,7 @@ pub(crate) fn see_source(source: Source<'_>, book: &Book) -> Seen {
         Source::Pkcs12(file) => {
             let entry = book.entry(NodeSecret::TlsPkcs12Password);
             let mut seen = see_pkcs12(file, Password::of(&entry.held));
-            seen.secret = Some(entry.generation);
+            seen.password_generation = Some(entry.generation);
             seen
         }
     }
@@ -564,7 +565,7 @@ pub(crate) fn see_pkcs12(path: &Path, password: Password<'_>) -> Seen {
     Seen {
         observed,
         loaded,
-        secret: None,
+        password_generation: None,
         attempt: 0,
     }
 }
@@ -1724,6 +1725,32 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(!ber.contains("Set the password"), "{ber}");
+        // The MAC passes with `other`, and a safe is under `secret`: another password fails the MAC,
+        // so the hint would send the operator the wrong way (review PS-A-007).
+        let two = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/config/testdata/pkcs12/two-passwords.p12"
+        ))
+        .unwrap();
+        let placed_two = placed(dir.path(), "two.p12", &two, 0o600);
+        let other = Secret::new("other");
+        let undecrypted = see_pkcs12(&placed_two, Password::Set(&other))
+            .loaded
+            .unwrap_err();
+        assert!(
+            matches!(
+                undecrypted,
+                Refusal::Pkcs12Unopened {
+                    unopened: Unopened::Undecrypted,
+                    ..
+                }
+            ),
+            "{undecrypted}"
+        );
+        assert!(
+            !undecrypted.to_string().contains("Set the password"),
+            "{undecrypted}"
+        );
     }
 
     /// No refusal and no `Debug` of a read holds a byte of the password.

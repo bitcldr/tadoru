@@ -2392,7 +2392,7 @@ A change that is in place answers 200 with `reload`. For `tls_pkcs12_password` w
 | `served`                       | The file opened with the new value, and its certificate serves the next handshake                   |
 | `failed`, `does_not_open`      | The file changed after the try, and the new value does not open it. The old certificate serves      |
 | `failed`, `refused`            | The file changed after the try, and cannot serve. The health report names the cause                 |
-| `failed`, `moved`              | A revision landed during the change. The server reads the file again with the new value at once, and the health report says so until that read |
+| `failed`, `moved`              | A revision landed during the change. Where the revision of now still names a PKCS #12 file, the server reads it again with the new value at once, and the health report says so until that read. Where it names PEM files or ACME, nothing reads the value |
 | `none`                         | No source of the running revision reads the secret                                                  |
 
 The value is in place in each case. Fix the file, and the watch serves it at its next look.

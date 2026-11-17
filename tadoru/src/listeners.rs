@@ -159,7 +159,7 @@ enum Certificate {
     /// Review found that `Same` there cleared a refused read of the files that nothing had
     /// repeated.
     Unread,
-    /// The preflight read the files of the revision. `read` is what it saw, and `prepared` what
+    /// The preflight read the files of the revision. `read` is what it saw, and `ready` what
     /// it built of them. The commit decides under its locks whether to install `ready`
     /// (`11-console-parity/07-web-service.md`, "The commit of a revision"): not where the password
     /// of a PKCS #12 file moved since the read, nor where a newer read of the same source wrote
@@ -351,7 +351,7 @@ struct Served {
     /// The PKCS #12 file whose first certificate waits for a read with the password of now,
     /// because the password moved before the commit of its revision and nothing served before.
     /// The watch reads it, and its store makes the first `Current`.
-    awaiting: Option<std::path::PathBuf>,
+    awaiting: Option<watch::Awaiting>,
 }
 
 /// The certificate that serves.
@@ -696,6 +696,15 @@ pub struct Listeners {
     /// Told by a commit that kept what serves because the password moved, so the watch reads the
     /// file at once with the password of now.
     read_now: tokio::sync::Notify,
+    /// The revision that the last commit that asked for a read put in force. The watch waits for
+    /// it before it reads, so it reads the revision that asked (review PS-A-004).
+    read_after: std::sync::atomic::AtomicU64,
+    /// What a test runs in the reload of a password between its read and its store.
+    #[cfg(test)]
+    after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What a test runs where a read of the watch waits for the revision that asked for it.
+    #[cfg(test)]
+    before_wait: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How many times a PKCS #12 file was read, for a test of the watch.
     #[cfg(test)]
     pkcs12_reads: std::sync::atomic::AtomicUsize,
@@ -742,6 +751,11 @@ impl Listeners {
                 pkcs12: gate::Gate::new(gate::PRIORITY),
                 attempts: std::sync::atomic::AtomicU64::new(1),
                 read_now: tokio::sync::Notify::new(),
+                read_after: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(test)]
+                after_read: Mutex::new(None),
+                #[cfg(test)]
+                before_wait: Mutex::new(None),
                 #[cfg(test)]
                 pkcs12_reads: std::sync::atomic::AtomicUsize::new(0),
             }),
@@ -992,7 +1006,7 @@ impl Listeners {
         let Some(certificates::Seen {
             observed,
             loaded,
-            secret,
+            password_generation,
             attempt,
         }) = seen
         else {
@@ -1003,7 +1017,7 @@ impl Listeners {
             observed,
             content: loaded.content,
             attempt,
-            secret,
+            password_generation,
         };
         Ok(Certificate::Read {
             read,
@@ -1068,6 +1082,9 @@ impl Listeners {
         let file =
             certificates::Source::of(&snapshot.node).map(|source| source.file().to_path_buf());
         let source = SourceKey::of(&snapshot.node);
+        // The revision that a read at once of this commit must see (review PS-A-004).
+        self.read_after
+            .store(snapshot.revision, std::sync::atomic::Ordering::Release);
         // A due watch has nothing to wait for once no PKCS #12 file is the source.
         if !matches!(source, Some(SourceKey::Pkcs12 { .. })) {
             self.pkcs12.forget_due();
@@ -1425,30 +1442,25 @@ impl Listeners {
             }
             (Certificate::Unread, Some(_)) => {}
             (Certificate::Read { read, ready }, Some(file)) => {
-                // Under the slots, then the read lock of the book, as every publish takes them.
-                let now = self
-                    .secrets
-                    .load()
-                    .entry(tadoru_core::NodeSecret::TlsPkcs12Password)
-                    .generation;
-                let moved = read.secret.is_some_and(|secret| secret != now);
-                // A read of the same source with the password of now wrote since the preflight,
-                // such as the reload after the write of the password: it stays (step 2).
-                let taken = same_source
-                    && served
-                        .as_ref()
-                        .and_then(|served| served.current.as_ref())
-                        .is_some_and(|current| current.watch.secret() == Some(now));
-                if moved && taken {
-                    if let Some(current) =
-                        served.as_mut().and_then(|served| served.current.as_mut())
-                    {
-                        current.file = file;
-                    }
-                } else if moved {
-                    self.keep_for_password(served, file);
-                } else {
+                let Some(generation) = read.password_generation else {
                     install_read(served, read, *ready, file, same_source);
+                    self.report_on(served.as_ref());
+                    return served.as_ref().map(|served| served.lives.clone());
+                };
+                // A PKCS #12 file: the check of the generation of its password and the install
+                // run under the read lock of the book, after the publishing lock and the slots,
+                // so no write of the password commits between them (ADR-343 point 7).
+                let installed = self.secrets.while_current(
+                    tadoru_core::NodeSecret::TlsPkcs12Password,
+                    generation,
+                    |_| {
+                        #[cfg(test)]
+                        watch::tests::held(watch::tests::Hold::InCommit);
+                        install_read(served, read, *ready, file.clone(), same_source);
+                    },
+                );
+                if installed.is_none() {
+                    self.keep_or_wait(served, file, same_source);
                 }
             }
         }
@@ -1528,7 +1540,7 @@ impl Listeners {
             return Reload::Failed(ReloadFailure::Moved);
         };
         let seen = self.read_source(source, Some(self.pkcs12.enter()));
-        if seen.secret != Some(generation) {
+        if seen.password_generation != Some(generation) {
             // The book moved past the commit that this reload follows.
             return Reload::Failed(ReloadFailure::Moved);
         }
@@ -1537,11 +1549,46 @@ impl Listeners {
             Err(refused) if refused.by_password() => Some(ReloadFailure::DoesNotOpen),
             Err(_) => Some(ReloadFailure::Refused),
         };
-        let reading = watch::Reading::of(snapshot.revision, under.generation, seen);
+        #[cfg(test)]
+        if let Some(hook) = self
+            .after_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            hook();
+        }
+        let reading = watch::Reading::of(snapshot.revision, under.generation, source, seen);
         match (self.store_certificate(live, reading), failure) {
             (watch::Watched::Served | watch::Watched::Same, None) => Reload::Served,
-            (watch::Watched::Refused { .. }, Some(failure)) => Reload::Failed(failure),
+            (watch::Watched::Refused { .. } | watch::Watched::Unserved { .. }, Some(failure)) => {
+                Reload::Failed(failure)
+            }
+            // A revision landed, or a newer read wrote, after the check of the revision above. The
+            // moved branch decides under all its locks: `served` where a read with this password
+            // serves, else a read is pending and the health says why (review PS-A-002).
+            (watch::Watched::Stale | watch::Watched::Superseded, _) => {
+                self.password_moved(live, generation)
+            }
             _ => Reload::Failed(ReloadFailure::Moved),
+        }
+    }
+
+    /// Wait until the revision of the last commit that asked for a read is in force. A commit asks
+    /// inside its activation, under the publishing lock, so one wait for that lock is enough.
+    pub(super) fn wait_for_asked(&self, live: &config::Live) {
+        let asked = self.read_after.load(std::sync::atomic::Ordering::Acquire);
+        if live.revision() < asked {
+            #[cfg(test)]
+            if let Some(hook) = self
+                .before_wait
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                hook();
+            }
+            live.while_current(|_| ());
         }
     }
 
@@ -1568,7 +1615,7 @@ impl Listeners {
                     |_| {
                         let served = slots.served.as_mut()?;
                         let current = served.current.as_mut()?;
-                        if current.watch.secret() == Some(generation) {
+                        if current.watch.password_generation() == Some(generation) {
                             return Some(match current.problem {
                                 None => Reload::Served,
                                 Some(_) => moved,
@@ -1584,6 +1631,30 @@ impl Listeners {
                 .flatten()
                 .unwrap_or(moved)
         })
+    }
+
+    /// The commit of a revision whose preflight read its PKCS #12 file with a password that moved
+    /// since. A read of the same source with the password of now that wrote since the preflight,
+    /// such as the reload after the write of the password, stays (step 2). Otherwise step 1.
+    fn keep_or_wait(
+        &self,
+        served: &mut Option<Served>,
+        file: std::path::PathBuf,
+        same_source: bool,
+    ) {
+        let now = self
+            .secrets
+            .load()
+            .entry(tadoru_core::NodeSecret::TlsPkcs12Password)
+            .generation;
+        let taken = served
+            .as_mut()
+            .and_then(|served| served.current.as_mut())
+            .filter(|current| same_source && current.watch.password_generation() == Some(now));
+        match taken {
+            Some(current) => current.file = file,
+            None => self.keep_for_password(served, file),
+        }
     }
 
     /// Step 1 of the commit of a revision that read a PKCS #12 file: the password moved since the
@@ -1604,7 +1675,7 @@ impl Listeners {
                 current.watch.ask_read();
                 current.problem = Some(String::from(PASSWORD_MOVED));
             }
-            None => target.awaiting = Some(file),
+            None => target.awaiting = Some(watch::Awaiting::new(file)),
         }
         self.read_now.notify_one();
     }
@@ -1633,7 +1704,19 @@ impl Listeners {
                 validity: Some(current.validity),
                 problem: current.problem.clone(),
             }),
-            (None, None) => None,
+            // A slot that waits for the first read of its PKCS #12 file, with the refusal of that
+            // read, so the health names the file while every handshake fails (PS-A-006).
+            (None, None) => {
+                served
+                    .awaiting
+                    .as_ref()
+                    .map(|awaiting| tadoru_core::CertificateReport {
+                        origin: tadoru_core::CertificateOrigin::Files,
+                        file: awaiting.file.clone(),
+                        validity: None,
+                        problem: awaiting.problem.clone(),
+                    })
+            }
         });
         if let Some(validity) = report.as_ref().and_then(|report| report.validity) {
             let seconds = validity
@@ -2351,13 +2434,14 @@ impl Listeners {
     }
 }
 
-/// The address of each entry of a DNS listen list, which keys its listener (decision 317).
 /// Steps 2 to 4 of the commit of a revision whose preflight read its files, with the password of
 /// now where they are a PKCS #12 file (`11-console-parity/07-web-service.md`, "The commit of a
 /// revision"), under the publishing lock and the slots:
 ///
 /// 2. A newer read of the same source wrote since the preflight: what it wrote stays, the
-///    certificate and its health. Only the file of the report follows the revision.
+///    certificate and its health, or the refusal of a slot that waits for its first certificate,
+///    with its health and the state of its next read (PS-Y-001). Only the file of the report
+///    follows the revision.
 /// 3. The content that serves is the one that the preflight read: nothing is installed, so the
 ///    sessions and ticket keys stay. The watch state becomes that of the read.
 /// 4. Otherwise `ready` serves: a new source, a first certificate, or a preflight whose read
@@ -2386,6 +2470,16 @@ fn install_read(
             return;
         }
     }
+    let awaiting = served
+        .as_mut()
+        .filter(|served| same_source && served.acme.is_none() && served.current.is_none())
+        .and_then(|served| served.awaiting.as_mut());
+    if let Some(awaiting) = awaiting
+        && !read.newer_than(&awaiting.watch)
+    {
+        awaiting.file = file;
+        return;
+    }
     certificates::log_notes(&file, &ready.notes);
     // A store rather than a new pointer, so the listeners that run keep reading it and the next
     // handshake meets the new certificate.
@@ -2404,6 +2498,7 @@ fn install_read(
     });
 }
 
+/// The address of each entry of a DNS listen list, which keys its listener (decision 317).
 fn addresses(entries: &[tadoru_core::ListenEntry]) -> impl Iterator<Item = SocketAddr> + '_ {
     entries.iter().map(tadoru_core::ListenEntry::address)
 }
@@ -2472,7 +2567,7 @@ pub(crate) mod tests {
                     .map(certificates::Observed::of_source)
                     .unwrap_or_default(),
                 loaded: Ok(loaded),
-                secret: None,
+                password_generation: None,
                 attempt: self
                     .attempts
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed),

@@ -1109,6 +1109,16 @@ impl Node {
                 ("api_listen", &api_listen),
             ],
         )?;
+        // The setting of the refusal is tls_pkcs12_file, as beside a PEM file, so the console puts
+        // the words under that input.
+        if tls_pkcs12_file.is_some() && !acme_settings.names.is_empty() {
+            return Err(ConfigError::invalid(
+                file,
+                "tls_pkcs12_file",
+                "names a PKCS #12 file, and acme_names names a certificate to order. One \
+                 certificate serves every name, so name tls_pkcs12_file or acme_names, not both",
+            ));
+        }
         let acme = crate::certificate::active(
             file,
             &acme_settings,
@@ -3024,11 +3034,11 @@ mod tests {
              acme_terms_agreed = true\nacme_challenge = \"dns-01\""
         ))
         .unwrap_err();
-        assert_eq!(refused.setting.as_deref(), Some("acme_names"));
+        assert_eq!(refused.setting.as_deref(), Some("tls_pkcs12_file"));
         assert!(
             refused
                 .to_string()
-                .contains("tls_pkcs12_file names one to read"),
+                .contains("name tls_pkcs12_file or acme_names"),
             "{refused}"
         );
         let missing = parse(r#"tls_listen = ["192.168.1.2"]"#).unwrap_err();

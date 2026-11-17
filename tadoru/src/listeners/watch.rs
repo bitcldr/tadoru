@@ -52,6 +52,9 @@ pub(super) enum Watched {
     /// Nothing was stored: a newer read of the same source wrote the certificate or the health
     /// since this read began.
     Superseded,
+    /// The first certificate of a PKCS #12 file, which a slot waits for, was refused, so no
+    /// certificate serves yet. `first` says that this is the first refusal of what this read saw.
+    Unserved { refusal: String, first: bool },
     /// No file was read: a read of the PKCS #12 file held the gate. The watch is due, and reads at
     /// once when the gate is free.
     Busy,
@@ -79,7 +82,7 @@ pub(super) struct Watch {
     /// certificate of ACME, so every read of files is newer.
     attempt: u64,
     /// The generation of the password that that read took, for a PKCS #12 file.
-    secret: Option<u64>,
+    password_generation: Option<u64>,
 }
 
 impl Watch {
@@ -90,7 +93,7 @@ impl Watch {
             pending: false,
             warned: None,
             attempt: read.attempt,
-            secret: read.secret,
+            password_generation: read.password_generation,
         }
     }
 
@@ -100,8 +103,8 @@ impl Watch {
     }
 
     /// The generation of the password that the last result took, `None` for the PEM files.
-    pub(super) fn secret(&self) -> Option<u64> {
-        self.secret
+    pub(super) fn password_generation(&self) -> Option<u64> {
+        self.password_generation
     }
 }
 
@@ -112,7 +115,7 @@ pub(super) struct FilesRead {
     pub(super) observed: certificates::Observed,
     pub(super) content: [u8; 32],
     pub(super) attempt: u64,
-    pub(super) secret: Option<u64>,
+    pub(super) password_generation: Option<u64>,
 }
 
 impl FilesRead {
@@ -127,20 +130,50 @@ fn newer(attempt: u64, current: &Current) -> bool {
     attempt > current.watch.attempt
 }
 
-/// What one read of the watch found, with the revision and the source generation it read under.
+/// What one read of the watch found, with the revision and the source generation it read under,
+/// and the file that the health names once it serves.
 pub(super) struct Reading {
     revision: u64,
     generation: u64,
+    file: std::path::PathBuf,
     seen: certificates::Seen,
 }
 
 impl Reading {
-    /// What a read under `revision` and the source generation `generation` saw.
-    pub(super) fn of(revision: u64, generation: u64, seen: certificates::Seen) -> Self {
+    /// What a read of `source` under `revision` and the source generation `generation` saw.
+    pub(super) fn of(
+        revision: u64,
+        generation: u64,
+        source: certificates::Source<'_>,
+        seen: certificates::Seen,
+    ) -> Self {
         Self {
             revision,
             generation,
+            file: source.file().to_path_buf(),
             seen,
+        }
+    }
+}
+
+/// A slot that waits for the first read of its PKCS #12 file, because the password moved before
+/// the commit of its revision and nothing served before. It keeps the order of its reads and its
+/// refusal apart from a certificate, which it does not have yet (review PS-X-002).
+#[derive(Debug)]
+pub(super) struct Awaiting {
+    pub(super) file: std::path::PathBuf,
+    /// The order and the refusal state of the reads of the slot, which a commit compares with the
+    /// read of its preflight.
+    pub(super) watch: Watch,
+    pub(super) problem: Option<String>,
+}
+
+impl Awaiting {
+    pub(super) fn new(file: std::path::PathBuf) -> Self {
+        Self {
+            file,
+            watch: Watch::default(),
+            problem: None,
         }
     }
 }
@@ -179,17 +212,22 @@ impl Listeners {
             return Ok(None);
         };
         if look == Look::Metadata && !self.moved(source) {
+            // A watch that does not read is due no more, so no reader waits for it (PS-A-005).
+            if source.is_pkcs12() {
+                self.pkcs12.forget_due();
+            }
             return Ok(None);
         }
         let entered = match source.is_pkcs12() {
             true => Some(self.pkcs12.try_enter_watch().ok_or(Busy)?),
             false => None,
         };
-        Ok(Some(Reading {
-            revision: snapshot.revision,
+        Ok(Some(Reading::of(
+            snapshot.revision,
             generation,
-            seen: self.read_source(source, entered),
-        }))
+            source,
+            self.read_source(source, entered),
+        )))
     }
 
     /// Whether the files need a read: a certificate from files serves, and a read is pending or
@@ -220,11 +258,12 @@ impl Listeners {
         let Reading {
             revision,
             generation,
+            file,
             seen:
                 certificates::Seen {
                     observed,
                     loaded,
-                    secret,
+                    password_generation,
                     attempt,
                 },
         } = reading;
@@ -247,22 +286,28 @@ impl Listeners {
                 // A newer read of this source wrote since this one began (`attempt`).
                 Some(current) if !newer(attempt, current) => return Watched::Superseded,
                 Some(_) => {}
-                None if target.awaiting.is_some() => {}
-                None => return Watched::Stale,
+                None => match target.awaiting.as_ref() {
+                    Some(awaiting) if attempt <= awaiting.watch.attempt => {
+                        return Watched::Superseded;
+                    }
+                    Some(_) => {}
+                    None => return Watched::Stale,
+                },
             }
             let read = Read {
+                file,
                 observed,
                 loaded,
                 attempt,
-                secret,
+                password_generation,
             };
             #[cfg(test)]
             tests::held(tests::Hold::BeforeBook);
-            let Some(secret) = secret else {
+            let Some(password_generation) = password_generation else {
                 return self.store_read(target, read);
             };
             self.secrets
-                .while_current(NodeSecret::TlsPkcs12Password, secret, |_| {
+                .while_current(NodeSecret::TlsPkcs12Password, password_generation, |_| {
                     self.store_read(target, read)
                 })
                 .unwrap_or(Watched::Stale)
@@ -275,23 +320,22 @@ impl Listeners {
     fn store_read(&self, target: &mut super::Served, read: Read) -> Watched {
         #[cfg(test)]
         tests::held(tests::Hold::InStore);
+        let Some(content) = target.current.as_ref().map(|current| current.content) else {
+            return first_read(target, read, self);
+        };
         let Read {
+            file,
             observed,
             loaded,
             attempt,
-            secret,
+            password_generation,
         } = read;
-        let Some(content) = target.current.as_ref().map(|current| current.content) else {
-            return first_read(target, observed, loaded, attempt, secret, self);
-        };
         let outcome = match loaded {
             Err(refused) => Err(refused.to_string()),
             Ok(loaded) if loaded.content == content => Ok(Watched::Same),
             Ok(loaded) => {
                 let leaf = loaded.leaf();
-                if let Some(current) = target.current.as_ref() {
-                    certificates::log_notes(&current.file, &loaded.notes);
-                }
+                certificates::log_notes(&file, &loaded.notes);
                 Configurations::of(loaded.key).map(|configurations| {
                     target.store(configurations);
                     if let Some(current) = target.current.as_mut() {
@@ -310,10 +354,12 @@ impl Listeners {
             watch.observed = observed;
             watch.pending = outcome.is_err();
             watch.attempt = attempt;
-            watch.secret = secret;
+            watch.password_generation = password_generation;
             watched = match outcome {
                 Ok(watched) => {
                     watch.warned = None;
+                    // After a switch of source, the file of the new source now serves (PS-A-003).
+                    current.file = file;
                     watched
                 }
                 Err(refusal) => {
@@ -330,63 +376,75 @@ impl Listeners {
 
 /// What one read found, which [`Listeners::store_read`] stores.
 struct Read {
+    file: std::path::PathBuf,
     observed: certificates::Observed,
     loaded: Result<certificates::Loaded, certificates::Refusal>,
     attempt: u64,
-    secret: Option<u64>,
+    password_generation: Option<u64>,
 }
 
 /// The first certificate of a slot that waits for the read of its PKCS #12 file, because the
-/// password moved before the commit of its revision. A read that serves makes `current`. A
-/// refusal leaves the slot waiting, and the watch reads again at its next period.
-fn first_read(
-    target: &mut super::Served,
-    observed: certificates::Observed,
-    loaded: Result<certificates::Loaded, certificates::Refusal>,
-    attempt: u64,
-    secret: Option<u64>,
-    listeners: &Listeners,
-) -> Watched {
-    let Some(file) = target.awaiting.clone() else {
+/// password moved before the commit of its revision. A read that serves makes `current`. A refusal
+/// leaves the slot waiting, with its problem in the health and its read number, so an older read
+/// that serves after it is superseded. The watch reads again at its next period.
+fn first_read(target: &mut super::Served, read: Read, listeners: &Listeners) -> Watched {
+    let Read {
+        file,
+        observed,
+        loaded,
+        attempt,
+        password_generation,
+    } = read;
+    let Some(awaiting) = target.awaiting.as_mut() else {
         return Watched::Stale;
     };
-    let loaded = match loaded {
-        Ok(loaded) => loaded,
-        Err(refused) => {
-            return Watched::Refused {
-                refusal: refused.to_string(),
-                first: true,
-            };
+    awaiting.watch.attempt = attempt;
+    awaiting.watch.observed = observed;
+    awaiting.watch.password_generation = password_generation;
+    let outcome = loaded
+        .map_err(|refused| refused.to_string())
+        .and_then(|loaded| {
+            let leaf = loaded.leaf();
+            Configurations::of(loaded.key).map(|configurations| {
+                (
+                    loaded.content,
+                    loaded.validity,
+                    leaf,
+                    loaded.notes,
+                    configurations,
+                )
+            })
+        });
+    let watched = match outcome {
+        Ok((content, validity, leaf, notes, configurations)) => {
+            certificates::log_notes(&file, &notes);
+            target.store(configurations);
+            target.awaiting = None;
+            target.current = Some(Current {
+                content,
+                file,
+                validity,
+                leaf,
+                problem: None,
+                watch: Watch {
+                    observed,
+                    pending: false,
+                    warned: None,
+                    attempt,
+                    password_generation,
+                },
+            });
+            Watched::Served
+        }
+        Err(refusal) => {
+            let first = awaiting.watch.warned != Some(observed);
+            awaiting.watch.warned = Some(observed);
+            awaiting.problem = Some(refusal.clone());
+            Watched::Unserved { refusal, first }
         }
     };
-    let leaf = loaded.leaf();
-    certificates::log_notes(&file, &loaded.notes);
-    let outcome = Configurations::of(loaded.key).map(|configurations| {
-        target.store(configurations);
-        target.awaiting = None;
-        target.current = Some(Current {
-            content: loaded.content,
-            file,
-            validity: loaded.validity,
-            leaf,
-            problem: None,
-            watch: Watch {
-                observed,
-                pending: false,
-                warned: None,
-                attempt,
-                secret,
-            },
-        });
-    });
     listeners.report_on(Some(target));
-    match outcome {
-        Ok(()) => Watched::Served,
-        Err(refusal) => Watched::Refused {
-            refusal,
-            first: true,
-        },
-    }
+    watched
 }
 
 /// What the period that ends at `now` reads, and when the content was last read after it, where
@@ -477,8 +535,11 @@ pub(crate) fn watch_certificates(
             };
             let reading = Arc::clone(&listeners);
             let live = Arc::clone(&live);
-            let watched =
-                tokio::task::spawn_blocking(move || reading.watch_certificate(&live, look)).await;
+            let watched = tokio::task::spawn_blocking(move || {
+                reading.wait_for_asked(&live);
+                reading.watch_certificate(&live, look)
+            })
+            .await;
             match &watched {
                 Ok(Watched::Served) => {
                     tracing::info!("the TLS certificate changed, and the next handshake serves it")
@@ -495,6 +556,18 @@ pub(crate) fn watch_certificates(
                     refusal,
                     first: false,
                 }) => tracing::debug!(%refusal, "the TLS certificate files are still refused"),
+                Ok(Watched::Unserved {
+                    refusal,
+                    first: true,
+                }) => tracing::warn!(
+                    %refusal,
+                    "the PKCS #12 file did not load, so no TLS certificate serves yet. The \
+                     server reads it again every 30 seconds"
+                ),
+                Ok(Watched::Unserved {
+                    refusal,
+                    first: false,
+                }) => tracing::debug!(%refusal, "the PKCS #12 file is still refused"),
                 Ok(
                     Watched::Quiet
                     | Watched::Same
@@ -512,4 +585,4 @@ pub(crate) fn watch_certificates(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
