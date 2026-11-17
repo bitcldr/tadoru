@@ -34,6 +34,7 @@ use crate::error::UpstreamError;
 use crate::offer::Offer;
 use crate::payload_marks::PayloadMarks;
 use crate::ports::{PortSet, TRIES};
+use crate::proxy::{ProxyPassword, Way};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry::{
     CASE_MISMATCHES, EDNS_FALLBACKS, EDNS_MARKS, PAYLOAD_FALLBACKS, PAYLOAD_MARKS, TCP_FALLBACKS,
@@ -632,6 +633,10 @@ pub struct UpstreamClient {
     /// keeps no such memory. The pipeline gives the forwarding clients and the walk's client one
     /// table for the life of its service (`11-console-parity/06-transport-settings.md`, task 9f).
     payload_marks: Option<std::sync::Arc<PayloadMarks>>,
+    /// The password of the outbound proxy, which a connection through a proxy with a user sends.
+    /// The binary gives the client of each revision a clone of one handle for the run
+    /// (`11-console-parity/08-outbound-proxy.md`). The default holds none.
+    password: ProxyPassword,
     /// A gate for tests alone, which each stream after a truncated datagram waits at once it holds
     /// its permit and its socket, and before it connects (review WG2-07).
     #[cfg(test)]
@@ -766,6 +771,7 @@ impl UpstreamClient {
             tcp: crate::tcp::Tcp::new(crate::connections::Outbound::default()),
             edns_marks: None,
             payload_marks: None,
+            password: ProxyPassword::default(),
             #[cfg(test)]
             stream_gate: None,
             #[cfg(test)]
@@ -942,6 +948,14 @@ impl UpstreamClient {
         self.with_own_tcp()
     }
 
+    /// Send `password` on each new connection through a proxy with a user. A set of the handle
+    /// reaches this client at its next connection, which opens a new tunnel.
+    #[must_use]
+    pub fn with_password(mut self, password: ProxyPassword) -> Self {
+        self.password = password;
+        self
+    }
+
     /// The encrypted transports this client sends on, where it has them.
     pub fn encrypted(&self) -> Option<&Encrypted> {
         self.encrypted.as_ref()
@@ -969,14 +983,15 @@ impl UpstreamClient {
             return false;
         };
         let encrypted = self.encrypted.as_ref();
+        let way = Way::of(address, &self.password);
         match upstream.protocol() {
             UpstreamProtocol::Udp => false,
-            UpstreamProtocol::Tcp => address.reused() && self.tcp.is_open(address),
+            UpstreamProtocol::Tcp => address.reused() && self.tcp.is_open(address, &way),
             UpstreamProtocol::Tls => {
-                encrypted.is_some_and(|encrypted| encrypted.dot.is_open(address))
+                encrypted.is_some_and(|encrypted| encrypted.dot.is_open(address, &way))
             }
             UpstreamProtocol::Https => {
-                encrypted.is_some_and(|encrypted| encrypted.doh.is_open(address))
+                encrypted.is_some_and(|encrypted| encrypted.doh.is_open(address, &way))
             }
             UpstreamProtocol::Quic => {
                 encrypted.is_some_and(|encrypted| encrypted.doq.is_open(address))
@@ -1540,13 +1555,16 @@ impl UpstreamClient {
             exchange,
             carried: leg.edns,
         };
-        // A peer that is a name fails here, before the allowance, the budget, a socket or a pool
-        // slot is taken, so it charges nothing and the next upstream is asked. No transport of
-        // this client reaches a name: only a SOCKS5 proxy does (`08-outbound-proxy.md`).
+        // A peer goes out only by a route that its transport takes. A name on a direct route, and
+        // any route through a proxy, fail here, before the allowance, the budget, a socket or a
+        // pool slot is taken, so they charge nothing and the next upstream is asked
+        // (`08-outbound-proxy.md`).
+        // Until the transports take a proxy, every route through one fails here too.
         let at = match direct(address) {
             Ok(at) => at,
             Err(error) => return Attempted::unsent(error),
         };
+        let way = Way::of(address, &self.password);
         match protocol {
             UpstreamProtocol::Udp => {
                 let mut permit = match sends.take(protocol, step) {
@@ -1673,7 +1691,9 @@ impl UpstreamClient {
                 let before = sends.count();
                 let stream = self.marked(sending, request, protocol, address.peer());
                 let reply = self
-                    .query_tcp_pooled(request, address, deadline, stream, randomise, sends, step)
+                    .query_tcp_pooled(
+                        request, address, &way, deadline, stream, randomise, sends, step,
+                    )
                     .await;
                 sends.hear(&reply);
                 carrying(Exchange::sent(reply, sends, before), stream)
@@ -1699,6 +1719,7 @@ impl UpstreamClient {
                             &encrypted.dot,
                             request,
                             address,
+                            &way,
                             deadline,
                             sending,
                             randomise,
@@ -1718,6 +1739,7 @@ impl UpstreamClient {
                             &encrypted.doh,
                             request,
                             address,
+                            &way,
                             deadline,
                             sending,
                             randomise,
@@ -1947,6 +1969,7 @@ impl UpstreamClient {
         &self,
         request: &Request<'_>,
         address: &UpstreamAddress,
+        way: &Way,
         deadline: Instant,
         sending: Sending,
         randomise: bool,
@@ -1967,6 +1990,7 @@ impl UpstreamClient {
             .tcp
             .ask(
                 address,
+                way,
                 &body,
                 deadline,
                 self.timeout,
@@ -1993,6 +2017,7 @@ impl UpstreamClient {
         dot: &Dot,
         request: &Request<'_>,
         address: &UpstreamAddress,
+        way: &Way,
         deadline: Instant,
         sending: Sending,
         randomise: bool,
@@ -2002,7 +2027,15 @@ impl UpstreamClient {
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = dot
-            .ask(address, &body, deadline, self.timeout, &self.sockets, sends)
+            .ask(
+                address,
+                way,
+                &body,
+                deadline,
+                self.timeout,
+                &self.sockets,
+                sends,
+            )
             .await?;
         stream_reply(
             answer.bytes,
@@ -2025,6 +2058,7 @@ impl UpstreamClient {
         doh: &Doh,
         request: &Request<'_>,
         address: &UpstreamAddress,
+        way: &Way,
         deadline: Instant,
         sending: Sending,
         randomise: bool,
@@ -2034,7 +2068,7 @@ impl UpstreamClient {
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doh
-            .ask(address, &body, deadline, &self.sockets, sends)
+            .ask(address, way, &body, deadline, &self.sockets, sends)
             .await?;
         let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
         aged(&mut reply, answer.age);
@@ -2475,13 +2509,15 @@ pub(crate) fn socket_error(address: &Destination, source: std::io::Error) -> Ups
 }
 
 /// The socket address to connect to directly, or [`UpstreamError::Unrouted`] for a peer that is
-/// a name, which only a SOCKS5 proxy reaches. The one place that reads a socket out of a peer for a
-/// connect, so no transport opens a socket to a name or looks one up
-/// (`11-console-parity/08-outbound-proxy.md`).
+/// a name, which only a SOCKS5 proxy reaches, and for an address whose route is a proxy. The one
+/// place that reads a socket out of a peer for a direct connect, so no transport opens a socket to
+/// a name or looks one up, and none goes direct where its route says a proxy: UDP, the TCP of one
+/// query, DoQ and HTTP/3 read their socket here (`11-console-parity/08-outbound-proxy.md`).
 pub(crate) fn direct(address: &UpstreamAddress) -> Result<SocketAddr, UpstreamError> {
-    match address.peer() {
-        Destination::Address(socket) => Ok(*socket),
-        Destination::Name { .. } => Err(UpstreamError::Unrouted {
+    match (address.route(), address.peer()) {
+        (tadoru_core::Route::Direct, Destination::Address(socket)) => Ok(*socket),
+        (tadoru_core::Route::Direct, Destination::Name { .. })
+        | (tadoru_core::Route::Proxy { .. }, _) => Err(UpstreamError::Unrouted {
             address: address.peer().clone(),
         }),
     }
@@ -2494,6 +2530,10 @@ mod fallback;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod memory;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proxied;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

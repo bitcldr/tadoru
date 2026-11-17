@@ -2206,6 +2206,7 @@ dependencies = [
  "hyper-util",
  "metrics",
  "metrics-exporter-prometheus",
+ "outbound",
  "quinn",
  "rand 0.9.5",
  "rcgen",

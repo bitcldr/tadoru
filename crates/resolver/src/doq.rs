@@ -30,6 +30,7 @@ use crate::allowance::BoundStep;
 use crate::budget::SocketBudget;
 use crate::client::{SendPermit, Sends};
 use crate::connections::{IDLE_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY};
+use crate::proxy::Way;
 use crate::quic::Endpoints;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
@@ -104,7 +105,11 @@ impl Doq {
 
     /// Whether `address` has an open connection, so a query to it takes no new socket.
     pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
-        self.pool.is_open(&Key::of(UpstreamProtocol::Quic, address))
+        self.pool.is_open(&Key::of(
+            UpstreamProtocol::Quic,
+            address,
+            &Way::unstamped(address),
+        ))
     }
 
     /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
@@ -137,7 +142,7 @@ impl Doq {
         let mut frame = Vec::with_capacity(query.len() + 2);
         frame.extend_from_slice(&length.to_be_bytes());
         frame.extend_from_slice(query);
-        let key = Key::of(UpstreamProtocol::Quic, address);
+        let key = Key::of(UpstreamProtocol::Quic, address, &Way::unstamped(address));
         // Taken before anything is set up, so a connection that fails holds the query until the
         // attempt ends, and an exchange dropped while it waits, such as the loser of a hedge, gives
         // it back. The allowance of the address can have none left, and then nothing is asked
@@ -161,7 +166,7 @@ impl Doq {
                     .pool
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
-                    .get(&key, deadline, || {
+                    .get(&key, deadline, |_| {
                         self.clone().open(at, name.clone(), budget.clone())
                     })
                     .await
@@ -776,10 +781,12 @@ pub(crate) mod tests {
             peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: None,
+            route: tadoru_core::Route::Direct,
+            stamp: None,
         };
         let pooled = doq
             .pool
-            .get(&key, soon(), || async {
+            .get(&key, soon(), |_| async {
                 unreachable!("the connection is in the pool")
             })
             .await
@@ -1026,10 +1033,12 @@ pub(crate) mod tests {
             peer: address.peer().clone(),
             name: address.server_name().cloned(),
             path: None,
+            route: tadoru_core::Route::Direct,
+            stamp: None,
         };
         let pooled = doq
             .pool
-            .get(&key, soon(), || async {
+            .get(&key, soon(), |_| async {
                 unreachable!("the connection is in the pool")
             })
             .await
@@ -1089,10 +1098,10 @@ pub(crate) mod tests {
 
     /// The handle of the open connection of `address` in the pool of `doq`.
     async fn pooled(doq: &Doq, address: &UpstreamAddress) -> Connection {
-        let key = Key::of(UpstreamProtocol::Quic, address);
+        let key = Key::of(UpstreamProtocol::Quic, address, &Way::unstamped(address));
         let pooled = doq
             .pool
-            .get(&key, soon(), || async {
+            .get(&key, soon(), |_| async {
                 unreachable!("the connection is in the pool")
             })
             .await

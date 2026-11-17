@@ -125,6 +125,7 @@ async fn ask(
     let sends = Sends::default();
     tcp.ask(
         address,
+        Way::direct(),
         query,
         soon(),
         LIMIT,
@@ -139,7 +140,7 @@ async fn ask(
 fn connection(tcp: &Tcp, address: &UpstreamAddress) -> StreamConnection {
     tcp.streams
         .pool
-        .open_of(&Key::of(UpstreamProtocol::Tcp, address))
+        .open_of(&Key::of(UpstreamProtocol::Tcp, address, Way::direct()))
         .expect("an open connection")
 }
 
@@ -229,6 +230,7 @@ async fn settled_losers_keep_the_connection_and_abandoned_ones_drain_it() {
                 let task = tokio::spawn(async move {
                     tcp.ask(
                         &address,
+                        Way::direct(),
                         &query(n),
                         soon(),
                         LIMIT,
@@ -292,6 +294,7 @@ async fn a_new_connection_that_breaks_fails_its_query_and_the_next_reconnects() 
         async move {
             tcp.ask(
                 &address,
+                Way::direct(),
                 &query(1),
                 soon(),
                 LIMIT,
@@ -339,6 +342,7 @@ async fn a_warm_connection_that_closes_sends_its_query_again_once() {
     let address = server.address.clone();
     let asking = tcp.ask(
         &address,
+        Way::direct(),
         &second,
         soon(),
         LIMIT,
@@ -379,6 +383,7 @@ async fn a_connection_that_the_server_closed_is_opened_again() {
     let address = server.address.clone();
     let asking = tcp.ask(
         &address,
+        Way::direct(),
         &next,
         soon(),
         LIMIT,
@@ -413,10 +418,16 @@ async fn an_idle_connection_closes_at_its_limit_and_not_before() {
     tokio::time::pause();
     tokio::time::advance(IDLE_LIMIT - Duration::from_secs(1)).await;
     tcp.streams.pool.sweep();
-    assert!(tcp.is_open(&server.address), "closed before its limit");
+    assert!(
+        tcp.is_open(&server.address, Way::direct()),
+        "closed before its limit"
+    );
     tokio::time::advance(Duration::from_secs(1)).await;
     tcp.streams.pool.sweep();
-    assert!(!tcp.is_open(&server.address), "open past its limit");
+    assert!(
+        !tcp.is_open(&server.address, Way::direct()),
+        "open past its limit"
+    );
     tokio::time::resume();
     let mut rest = [0u8; 1];
     assert_eq!(within(stream.read(&mut rest)).await.unwrap(), 0);
@@ -613,6 +624,7 @@ async fn a_tcp_query_spends_the_allowance_of_tcp_under_its_step() {
     let no_tls = spent(2);
     within(tcp.ask(
         &server.address,
+        Way::direct(),
         &query(1),
         soon(),
         LIMIT,
@@ -627,6 +639,7 @@ async fn a_tcp_query_spends_the_allowance_of_tcp_under_its_step() {
     let no_tcp = spent(1);
     let refused = within(tcp.ask(
         &server.address,
+        Way::direct(),
         &query(2),
         soon(),
         LIMIT,
@@ -658,6 +671,7 @@ async fn a_query_longer_than_a_frame_takes_nothing() {
     let refused = tcp
         .ask(
             &server.address,
+            Way::direct(),
             &vec![0; 70_000],
             soon(),
             LIMIT,

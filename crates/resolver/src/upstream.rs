@@ -16,7 +16,7 @@
 use std::net::SocketAddr;
 
 use rustls::pki_types::ServerName;
-use tadoru_core::Destination;
+use tadoru_core::{Destination, RequestKind, Route, Routes, Target};
 
 /// How to speak to an upstream.
 ///
@@ -98,7 +98,9 @@ impl UpstreamProtocol {
 /// The peer is the identity of the address in every key and every output: the marks, the pool,
 /// the allowances of a resolution, the labels, the path and the errors. It is the socket address
 /// as the entry wrote it, never a canonical form, so an IPv4-mapped address keeps a key of its
-/// own. The route of a connection comes from the `tadoru_core::Target` of its entry instead.
+/// own. The route of a connection comes from the `tadoru_core::Target` of its entry instead:
+/// [`Upstream::routed`] selects once for the whole entry, and each address carries the result.
+/// Every other constructor makes a `Direct` address.
 ///
 /// The fields are private, and the constructors of [`Upstream`] are the way to make one for an
 /// encrypted protocol. So a TLS, HTTPS or QUIC address always carries the name its certificate
@@ -117,6 +119,10 @@ pub struct UpstreamAddress {
     /// to such an address, the stream after a truncated datagram or a query of the walk, opens a
     /// connection of its own.
     reused: bool,
+    /// How a connection to this address goes: the route of the whole entry, which
+    /// [`Upstream::routed`] chose once. `Direct` for an address of any other constructor, so the
+    /// walk, the stub zones and NOTIFY never take a proxy.
+    route: Route,
 }
 
 impl UpstreamAddress {
@@ -127,6 +133,7 @@ impl UpstreamAddress {
             server_name: None,
             path: None,
             reused: false,
+            route: Route::Direct,
         }
     }
 
@@ -158,6 +165,12 @@ impl UpstreamAddress {
     /// The URL path of a DoH upstream, or `None` for every other protocol.
     pub fn path(&self) -> Option<&str> {
         self.path.as_ref().map(tadoru_core::UrlPath::as_str)
+    }
+
+    /// How a connection to this address goes: direct, or through the proxy of the route of its
+    /// entry.
+    pub fn route(&self) -> &Route {
+        &self.route
     }
 }
 
@@ -262,15 +275,59 @@ impl Upstream {
     }
 
     /// The upstreams of one checked destination, an entry of `forwarders` or of the `to` of a
+    /// `[[forward]]`, each going direct: [`Upstream::routed`] with no proxy. The pipeline makes the
+    /// upstreams of each `[[forward]]` here until task 12 of `11-console-parity/08-outbound-proxy.md`
+    /// hands it the routes.
+    #[must_use]
+    pub fn of(forwarder: &tadoru_core::Forwarder) -> Vec<Self> {
+        Self::routed(forwarder, &Routes::direct())
+    }
+
+    /// The upstreams of one checked destination, an entry of `forwarders` or of the `to` of a
     /// `[[forward]]`: one per address, of the entry's protocol, so the latency choice works on each
     /// address (`08-encrypted-transports/04-encrypted-forwarders.md`). The upstreams of an
     /// encrypted entry share its name, its port and, for HTTPS, its path.
+    ///
+    /// The route is chosen once, for the whole entry: `routes.select` of the kind `forwarders` on
+    /// `Target::forwarder(entry)`. Every address takes it, and no address is selected alone, so
+    /// `tls://dns.lan (192.0.2.1)` with `lan` in the bypass list goes direct
+    /// (`11-console-parity/08-outbound-proxy.md`, decision 675). Through a proxy:
+    ///
+    /// - a plain entry asks over TCP alone, on the pool of `tcp://`, so its protocol and its label
+    ///   are `tcp` and no datagram leaves;
+    /// - an entry of QUIC or HTTP/3 makes no upstream, because a proxy carries TCP alone.
+    ///
+    /// A split entry makes no upstream either. The check of a revision refuses it first (task 14),
+    /// so here it fails closed with an error line: nothing is asked and nothing goes direct.
+    ///
+    /// A name under `onion` with listed addresses, whose route is direct, is asked at its addresses
+    /// as before this task (review PR-A-011). Task 14 refuses it at the check of a revision, and
+    /// then the selector's refusal can make no upstream here too.
     #[must_use]
-    pub fn of(forwarder: &tadoru_core::Forwarder) -> Vec<Self> {
-        match forwarder {
+    pub fn routed(forwarder: &tadoru_core::Forwarder, routes: &Routes) -> Vec<Self> {
+        let route = match routes.select(RequestKind::Forwarders, &Target::forwarder(forwarder)) {
+            Ok(route) => route,
+            Err(tadoru_core::RouteProblem::OnionDirect(_)) => Route::Direct,
+            Err(problem) => {
+                tracing::error!(entry = %forwarder, %problem, "a forwarder has no route, so it is not asked");
+                return Vec::new();
+            }
+        };
+        let proxied = matches!(route, Route::Proxy { .. });
+        let upstreams = match forwarder {
+            // Through a proxy, a plain entry is a `tcp://` one: the proxy carries TCP alone.
+            tadoru_core::Forwarder::Plain(address) if proxied => vec![Self::tcp([*address])],
             tadoru_core::Forwarder::Plain(address) => vec![Self::udp([*address])],
             tadoru_core::Forwarder::Tcp(address) => vec![Self::tcp([*address])],
             tadoru_core::Forwarder::Encrypted(entry) => {
+                let carried = matches!(
+                    entry.protocol(),
+                    tadoru_core::Encryption::Tls | tadoru_core::Encryption::Https { .. }
+                );
+                if proxied && !carried {
+                    tracing::error!(entry = %forwarder, "a forwarder of QUIC or HTTP/3 has a route through a proxy, which carries TCP alone, so it is not asked");
+                    return Vec::new();
+                }
                 // `PeerName` holds a host name or an IP address, and both parse. Should one ever
                 // not, the entry is said, rather than left out without a word.
                 let Ok(name) = ServerName::try_from(entry.name().to_string()) else {
@@ -291,7 +348,26 @@ impl Upstream {
                     })
                     .collect()
             }
+        };
+        upstreams
+            .into_iter()
+            .map(|upstream| upstream.with_route(&route))
+            .collect()
+    }
+
+    /// The same upstream with `route` on every address.
+    fn with_route(mut self, route: &Route) -> Self {
+        for address in &mut self.addresses {
+            address.route = route.clone();
         }
+        self
+    }
+
+    /// The same upstream with `route` on every address, whatever its peer, for a test that needs a
+    /// proxied route to a peer on loopback, which the selector always sends direct.
+    #[cfg(test)]
+    pub(crate) fn routed_for_tests(self, route: &Route) -> Self {
+        self.with_route(route)
     }
 
     fn encrypted(
@@ -309,6 +385,7 @@ impl Upstream {
                     server_name: Some(name.clone()),
                     path: path.clone(),
                     reused: false,
+                    route: Route::Direct,
                 })
                 .collect(),
         }
@@ -331,6 +408,7 @@ impl Upstream {
                 }),
                 path,
                 reused: protocol == UpstreamProtocol::Tcp,
+                route: Route::Direct,
             }],
         }
     }
@@ -373,6 +451,10 @@ pub(crate) fn named(host: &str, port: u16) -> tadoru_core::Destination {
         _ => panic!("{host} is no host name"),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod route_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -639,8 +721,16 @@ mod tests {
             let (left, right) = (&left.addresses()[0], &right.addresses()[0]);
             assert_ne!(left.peer(), right.peer(), "{one} and {other}");
             assert_ne!(
-                crate::connections::Key::of(UpstreamProtocol::Tls, left),
-                crate::connections::Key::of(UpstreamProtocol::Tls, right),
+                crate::connections::Key::of(
+                    UpstreamProtocol::Tls,
+                    left,
+                    crate::proxy::Way::direct()
+                ),
+                crate::connections::Key::of(
+                    UpstreamProtocol::Tls,
+                    right,
+                    crate::proxy::Way::direct()
+                ),
                 "{one} and {other}"
             );
             marks.mark(left.peer(), UpstreamProtocol::Tls, now);

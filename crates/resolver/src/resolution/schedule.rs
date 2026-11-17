@@ -642,9 +642,10 @@ impl<'a> Schedule<'a> {
             Err(UpstreamError::Socket { .. }) if exchange.used.total() > 0 => {
                 health.record_unanswered(chosen, address, target, protocol.label(), timeout);
             }
-            // A peer that is a name, which no transport of this client reaches: nothing was sent,
-            // so there is no sample and no rest, but the attempt is counted against its upstream,
-            // so the refusal shows in `dns_upstream_chosen_total` (`08-outbound-proxy.md`).
+            // A route that this transport does not take: a name on a direct route, or a route
+            // through a proxy for UDP, the TCP of one query, DoQ or HTTP/3. Nothing was sent, so
+            // there is no sample and no rest, but the attempt is counted against its upstream, so
+            // the refusal shows in `dns_upstream_chosen_total` (`08-outbound-proxy.md`).
             Err(UpstreamError::Unrouted { .. }) => health.count(target, protocol.label()),
             // Everything else says nothing about how fast this upstream is.
             Err(_) => {}

@@ -40,6 +40,7 @@ use crate::connections::{Key, OpenConnection, Outbound, Pool, SWEEP_EVERY};
 use crate::doh::{Answer, MEDIA_TYPE, MOST_BODY, authority, head};
 use crate::http3_cut::{self, CutFrame};
 use crate::http3_quic::{self, Opened};
+use crate::proxy::Way;
 use crate::quic::Endpoints;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
@@ -84,8 +85,11 @@ impl Http3 {
 
     /// Whether `address` has an open connection, so a query to it takes no new socket.
     pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
-        self.pool
-            .is_open(&Key::of(UpstreamProtocol::Http3, address))
+        self.pool.is_open(&Key::of(
+            UpstreamProtocol::Http3,
+            address,
+            &Way::unstamped(address),
+        ))
     }
 
     /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
@@ -117,7 +121,7 @@ impl Http3 {
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         }
-        let key = Key::of(UpstreamProtocol::Http3, address);
+        let key = Key::of(UpstreamProtocol::Http3, address, &Way::unstamped(address));
         let uri = format!(
             "https://{}{path}",
             authority(name, crate::upstream::port_of(target))
@@ -138,7 +142,7 @@ impl Http3 {
             loop {
                 let pooled = self
                     .pool
-                    .get(&key, deadline, || {
+                    .get(&key, deadline, |_| {
                         self.clone().open(at, name.clone(), budget.clone())
                     })
                     .await
@@ -278,8 +282,11 @@ impl Http3 {
     /// The open connection of `address`, for a test that watches it.
     #[cfg(test)]
     pub(crate) fn pooled(&self, address: &UpstreamAddress) -> Option<H3Connection> {
-        self.pool
-            .open_of(&Key::of(UpstreamProtocol::Http3, address))
+        self.pool.open_of(&Key::of(
+            UpstreamProtocol::Http3,
+            address,
+            &Way::unstamped(address),
+        ))
     }
 }
 

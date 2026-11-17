@@ -35,6 +35,7 @@ use crate::client::{connect, socket_error};
 use crate::connections::{
     Budgeted, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
 };
+use crate::proxy::Way;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -84,9 +85,9 @@ impl Doh {
     }
 
     /// Whether `address` has an open connection, so a query to it takes no new socket.
-    pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
+    pub(crate) fn is_open(&self, address: &UpstreamAddress, way: &Way) -> bool {
         self.pool
-            .is_open(&Key::of(UpstreamProtocol::Https, address))
+            .is_open(&Key::of(UpstreamProtocol::Https, address, way))
     }
 
     /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
@@ -99,6 +100,7 @@ impl Doh {
     pub(crate) async fn ask(
         &self,
         address: &UpstreamAddress,
+        way: &Way,
         query: &[u8],
         deadline: Instant,
         budget: &SocketBudget,
@@ -116,7 +118,7 @@ impl Doh {
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         }
-        let key = Key::of(UpstreamProtocol::Https, address);
+        let key = Key::of(UpstreamProtocol::Https, address, way);
         let uri = format!(
             "https://{}{path}",
             authority(name, crate::upstream::port_of(target))
@@ -145,13 +147,14 @@ impl Doh {
                     .pool
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
-                    .get(&key, deadline, || {
+                    .get(&key, deadline, |until| {
                         open(
                             self.tls.clone(),
                             (at, target.clone()),
                             name.clone(),
                             self.pool.clone(),
                             budget.clone(),
+                            until,
                         )
                     })
                     .await
@@ -260,6 +263,7 @@ async fn open(
     name: ServerName<'static>,
     pool: Pool<DohConnection>,
     budget: SocketBudget,
+    _until: Instant,
 ) -> Result<(DohConnection, SocketAddr), UpstreamError> {
     // The connection holds this place in the budget for as long as its socket lives.
     let permit = budget.acquire()?;
@@ -713,7 +717,14 @@ pub(crate) mod tests {
     async fn a_query_goes_as_a_post_and_its_answer_comes_back() {
         let mut server = server(&[b"h2"], echo(), Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent())
+            .ask(
+                &server.address,
+                Way::direct(),
+                &query(),
+                soon(),
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap();
         assert_eq!(answer.bytes, query());
@@ -743,7 +754,14 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], failing, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent())
+            .ask(
+                &server.address,
+                Way::direct(),
+                &query(),
+                soon(),
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -763,7 +781,14 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], html, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent())
+            .ask(
+                &server.address,
+                Way::direct(),
+                &query(),
+                soon(),
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -785,7 +810,14 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], aged, Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent())
+            .ask(
+                &server.address,
+                Way::direct(),
+                &query(),
+                soon(),
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap();
         assert_eq!(answer.age, 100);
@@ -802,7 +834,14 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], long, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent())
+            .ask(
+                &server.address,
+                Way::direct(),
+                &query(),
+                soon(),
+                &PLENTY,
+                sent(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.label(), "unparsable", "{error}");
@@ -824,7 +863,14 @@ pub(crate) mod tests {
             let mut client = (**TlsClients::new(server.roots.clone()).unwrap().doh()).clone();
             client.alpn_protocols = offered;
             let error = Doh::new(Arc::new(client))
-                .ask(&server.address, &query(), soon(), &PLENTY, sent())
+                .ask(
+                    &server.address,
+                    Way::direct(),
+                    &query(),
+                    soon(),
+                    &PLENTY,
+                    sent(),
+                )
                 .await
                 .unwrap_err();
             assert_eq!(error.label(), "handshake", "{alpn:?}: {error}");
@@ -847,7 +893,14 @@ pub(crate) mod tests {
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
             let answer = doh
-                .ask(&server.address, &query(), soon(), &PLENTY, sent())
+                .ask(
+                    &server.address,
+                    Way::direct(),
+                    &query(),
+                    soon(),
+                    &PLENTY,
+                    sent(),
+                )
                 .await
                 .unwrap();
             assert_eq!(answer.bytes, query());
@@ -863,7 +916,14 @@ pub(crate) mod tests {
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
             let answer = doh
-                .ask(&server.address, &query(), soon(), &PLENTY, sent())
+                .ask(
+                    &server.address,
+                    Way::direct(),
+                    &query(),
+                    soon(),
+                    &PLENTY,
+                    sent(),
+                )
                 .await
                 .unwrap();
             assert_eq!(answer.bytes, query());
