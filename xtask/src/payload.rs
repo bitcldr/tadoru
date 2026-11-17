@@ -3,8 +3,8 @@
 //! and the plan, each as `release build` writes it, and no other file. That much is the shape of
 //! the payload alone: a payload made again with other files and new sums passes it. The digest of
 //! `SHA256SUMS` that the build job hands on, and the files of the planned commit, tie it to the
-//! build. The image of task 12 joins the list of names and is checked against the binaries of the
-//! archives that this check returns.
+//! build. The image is the fifth file, and `check_image` holds it to the binaries of the archives
+//! that this check gives.
 
 use std::io::Read;
 use std::path::Path;
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::archive::{self, Entry};
 use crate::build::{self, Arch};
 use crate::error::Error;
+use crate::image;
 use crate::plan::{self, PAYLOAD_COPY};
 
 /// The name of the file of the sums.
@@ -29,8 +30,9 @@ pub fn check(
     sums_sha256: Option<&str>,
 ) -> Result<Vec<(Arch, Vec<Entry>)>, Error> {
     let archive_names = Arch::ALL.map(|arch| arch.archive(version));
+    let image_name = image::file(version);
     let mut expected: Vec<&str> = archive_names.iter().map(String::as_str).collect();
-    expected.extend([SUMS, PAYLOAD_COPY]);
+    expected.extend([SUMS, PAYLOAD_COPY, &image_name]);
     let read_dir = std::fs::read_dir(dir).map_err(|error| file_error(dir, error))?;
     let mut found = Vec::new();
     for entry in read_dir {
@@ -50,16 +52,7 @@ pub fn check(
         extra.sort_unstable();
         return Err(Error::PayloadFiles { missing, extra });
     }
-    let read = |name: &str| {
-        let path = dir.join(name);
-        let meta = std::fs::symlink_metadata(&path).map_err(|error| file_error(&path, error))?;
-        if !meta.is_file() {
-            return Err(Error::PayloadNotFile {
-                name: name.to_owned(),
-            });
-        }
-        std::fs::read(&path).map_err(|error| file_error(&path, error))
-    };
+    let read = |name: &str| read_file(dir, name);
     let mut archives = Vec::new();
     for name in archive_names {
         let bytes = read(&name)?;
@@ -83,6 +76,48 @@ pub fn check(
         .zip(archives)
         .map(|(arch, (name, bytes))| Ok((arch, check_archive(&name, &bytes)?)))
         .collect()
+}
+
+/// The image of the payload in `dir` holds the binary of each archive of `archives`, and carries the
+/// capability. Its digest, the digest of the image index, is `expected` where the build job handed
+/// it on. It gives that digest, which GHCR must report for the image.
+pub fn check_image(
+    dir: &Path,
+    version: &str,
+    archives: &[(Arch, Vec<Entry>)],
+    expected: Option<&str>,
+) -> Result<String, Error> {
+    let bytes = read_file(dir, &image::file(version))?;
+    let mut binaries = Vec::new();
+    for (arch, entries) in archives {
+        let binary = entries.iter().find(|entry| entry.name == build::BINARY);
+        let binary = binary.ok_or_else(|| Error::ArchiveFiles {
+            archive: arch.archive(version),
+            found: "no binary".to_owned(),
+            expected: build::BINARY.to_owned(),
+        })?;
+        binaries.push((*arch, binary.bytes.as_slice()));
+    }
+    let found = image::check(&bytes, &binaries)?;
+    if let Some(expected) = expected.filter(|expected| *expected != found) {
+        return Err(Error::ImageDigest {
+            found,
+            expected: expected.to_owned(),
+        });
+    }
+    Ok(found)
+}
+
+/// The bytes of the plain file `name` of the payload in `dir`.
+fn read_file(dir: &Path, name: &str) -> Result<Vec<u8>, Error> {
+    let path = dir.join(name);
+    let meta = std::fs::symlink_metadata(&path).map_err(|error| file_error(&path, error))?;
+    if !meta.is_file() {
+        return Err(Error::PayloadNotFile {
+            name: name.to_owned(),
+        });
+    }
+    std::fs::read(&path).map_err(|error| file_error(&path, error))
 }
 
 /// Each file of the archives but the binary is the file that `source` gives for its path in the
@@ -224,6 +259,8 @@ mod tests {
         }
         std::fs::write(out.join(SUMS), archive::sums(&named)).expect("sums");
         std::fs::write(out.join(PAYLOAD_COPY), PLAN).expect("copy");
+        // The archive part reads no byte of the image; `image.rs` tests it.
+        std::fs::write(out.join(image::file(VERSION)), b"").expect("image");
         let plan = dir.path().join("plan.json");
         std::fs::write(&plan, PLAN).expect("plan");
         (dir, out, plan)
@@ -369,6 +406,7 @@ mod tests {
             "tadoru-1.0.0-dev.42-linux-arm64.tar.gz",
             SUMS,
             PAYLOAD_COPY,
+            "tadoru-1.0.0-dev.42-image.tar",
         ];
         for name in names {
             let (_dir, out, plan) = payload(written());
