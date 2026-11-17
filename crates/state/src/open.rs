@@ -141,6 +141,19 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
 /// Whether this process holds open the file of `identity` (its device and its inode), as
 /// `/proc/self/fd` lists the open files. Linux, as the server is.
 pub(crate) fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
+    holders(identity, true).map(|found| !found.is_empty())
+}
+
+/// The numbers of the descriptors of this process that hold open the file of `identity`, as
+/// `/proc/self/fd` lists them. For `tadoru secret`, which proves with it that the connection of
+/// the lock that it took is a new descriptor of the lock file of the state root that it checked,
+/// and not one that it held before.
+pub fn descriptors_of(identity: (u64, u64)) -> Result<Vec<u32>, String> {
+    holders(identity, false)
+}
+
+/// The descriptors of `identity`, or the first one alone with `first`.
+fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
     use rustix::fs::{AtFlags, Mode, OFlags};
 
     let listed = |error: rustix::io::Errno| {
@@ -152,10 +165,24 @@ pub(crate) fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
         Mode::empty(),
     )
     .map_err(listed)?;
+    let mut found = Vec::new();
     for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
         let entry = entry.map_err(listed)?;
         match rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty()) {
-            Ok(open) if crate::telemetry::mount::identity_of(&open) == identity => return Ok(true),
+            Ok(open) if crate::telemetry::mount::identity_of(&open) == identity => {
+                // `.` and `..` are no descriptors, and they are no file of `identity` either.
+                if let Some(number) = entry
+                    .file_name()
+                    .to_str()
+                    .ok()
+                    .and_then(|name| name.parse().ok())
+                {
+                    found.push(number);
+                }
+                if first {
+                    return Ok(found);
+                }
+            }
             Ok(_) => {}
             // A descriptor that another thread closed between the listing and the look. Any other
             // refusal means that the list is not complete, and "not held" would be a guess
@@ -164,7 +191,7 @@ pub(crate) fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
             Err(error) => return Err(listed(error)),
         }
     }
-    Ok(false)
+    Ok(found)
 }
 
 /// Open a database, set it up, and bring it to the newest schema, with what its deletes leave as

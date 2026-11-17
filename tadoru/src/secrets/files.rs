@@ -156,15 +156,34 @@ enum Found {
 /// The files of the secrets of one state root.
 #[derive(Clone)]
 pub(crate) struct Files {
-    state_root: PathBuf,
+    root: Root,
     #[cfg(test)]
     pub(crate) faults: std::sync::Arc<tests::Faults>,
 }
 
+/// How an operation finds the state root.
+#[derive(Clone)]
+enum Root {
+    /// By its path, at each operation: the server, which holds the state root by its owner lock.
+    Path(PathBuf),
+    /// Through a descriptor that the caller opened and checked once: `tadoru secret` with the
+    /// server stopped, so a path that names another directory later sends nothing there.
+    Opened(std::sync::Arc<OwnedFd>),
+}
+
 impl Files {
     pub(crate) fn new(state_root: PathBuf) -> Self {
+        Self::of(Root::Path(state_root))
+    }
+
+    /// The files of the state root that `root` is a descriptor of, whatever its path names later.
+    pub(crate) fn at(root: OwnedFd) -> Self {
+        Self::of(Root::Opened(std::sync::Arc::new(root)))
+    }
+
+    fn of(root: Root) -> Self {
         Self {
-            state_root,
+            root,
             #[cfg(test)]
             faults: std::sync::Arc::default(),
         }
@@ -333,11 +352,12 @@ impl Files {
     /// directory has its mode changed or is removed here.
     fn walk(&self, create: bool) -> Result<Found, Failed> {
         self.before(Step::OpenRoot)?;
-        let root = rustix::fs::open(
-            &self.state_root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let root = match &self.root {
+            Root::Path(path) => rustix::fs::open(path, flags, Mode::empty()),
+            // A descriptor of its own, of the same directory, so the walk owns what it holds.
+            Root::Opened(root) => rustix::fs::openat(root.as_ref(), ".", flags, Mode::empty()),
+        }
         .map_err(|errno| Failed::system(Step::OpenRoot, errno))?;
         let Some(secrets) = self.directory(&root, "secrets", create)? else {
             return Ok(Found::Missing);

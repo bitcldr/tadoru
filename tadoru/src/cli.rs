@@ -21,10 +21,12 @@ use config::list_import::{self, Pattern};
 use config::{ConfigManager, Owner, Payload, Roots};
 
 pub use rewrite::{RewriteStore, rewrite};
+pub use secret::{SecretCommand, secret};
 
 mod blocklist_import;
 mod restore_witness;
 mod rewrite;
+mod secret;
 mod witness;
 mod zone_change;
 mod zone_merge;
