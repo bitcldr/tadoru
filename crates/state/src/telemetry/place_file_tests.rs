@@ -329,26 +329,6 @@ fn a_new_that_is_a_link_goes_and_its_target_stays() {
     assert_eq!(read(dir.path()), PlaceFile::Read(plain()));
 }
 
-/// The boot that a cleanup recorded guards a deletion: an equal identity in another boot, or in a
-/// boot that is not known, deletes nothing (Zeus decision 672). Break: compare the identity alone.
-#[test]
-fn an_equal_identity_in_another_boot_deletes_nothing() {
-    let cleanup = Cleanup {
-        place: Place::new(Root::Runtime, ID),
-        identity: (40, 7),
-        boot: Some(BOOT),
-    };
-    assert!(cleanup.may_delete_in((40, 7), Some(BOOT)));
-    assert!(!cleanup.may_delete_in((40, 7), Some(BootId::from_bytes([0x13; 16]))));
-    assert!(!cleanup.may_delete_in((40, 7), None));
-    assert!(!cleanup.may_delete_in((40, 8), Some(BOOT)));
-    let unknown = Cleanup {
-        boot: None,
-        ..cleanup
-    };
-    assert!(!unknown.may_delete_in((40, 7), None));
-}
-
 /// The boot of the kernel reads as the one text that the file writes. Break: accept uppercase.
 #[test]
 fn a_boot_reads_in_its_one_form() {

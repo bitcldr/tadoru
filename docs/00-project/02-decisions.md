@@ -10421,6 +10421,10 @@ LG-A-023, LG-C-001 to LG-C-006 and A339-001 to A339-012. The landing fixes the n
   9. In a container, memory mode needs a `tmpfs` at `/run/tadoru` that is private to the container:
      `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. The mount must be writable
      by uid 65532.
+
+**Point 7 is superseded by ADR-363**: the server never deletes the old copy. After a change it
+reports the copy, and the pending record ends once the copy is gone. Kept as written, because this log is append-only.
+
 - **What it changes of ADR-330:** point 1, because in memory mode the rewrite opens the telemetry
   store under the held directory of its effective place, not under the state root. Point 2, because
   the copy and its room are on that mount. Point 8, because the promise holds at that place. A
@@ -11725,3 +11729,61 @@ Decided 2026-11-16 by the maintainer (decision 678, review H3-A-001 of task 17 o
   - A dashboard or a report that reads `transport="https"` counts less from the upgrade on, and
     adds `h3` to keep its sum. The manual says so.
   - A query log of version 19 is from the future for a build of 18.
+
+## ADR-363: The server never deletes the old copy of the telemetry store (supersedes point 7 of ADR-340, and Zeus decision 672 for the deletion)
+
+Decided 2026-11-17 by the maintainer (decisions 702 and 707), with Zeus decisions 701 and 703, for
+task 17 of `11-console-parity/04-logs-and-stats.md`. The reviews are the two plan passes of task
+17, PC-P-001 to PC-P-009 and PC-Q-001 to PC-Q-009, and the reviews of its code, PC-X-001 to
+PC-X-009 and PC-A-001 to PC-A-012. The landing fixes the number.
+
+- **Context:**
+  - Point 7 of ADR-340 had the start delete the copy at the old place after a change of
+    `telemetry_storage`, under checks of owner and identity. Zeus decision 672 kept the boot beside
+    the identity, so an equal identity after a reboot deleted nothing.
+  - Two plan passes found that no check of the server shows that a directory is the copy that it
+    left. A copy of a state root carries its id, the identities of its directories and its boot.
+    Each proof that the plans added opened a new way to delete a file that was not the old copy:
+    the owner of the state root, a marker of the store in memory, a claim against a backup, and the
+    recovery of a rewrite.
+- **Decision:**
+  1. The server never deletes, renames or writes a file at the old place of the store. It reads it
+     with no link followed. The start sweeps the leftovers of a rewrite of the query log at its
+     effective place alone.
+  2. After a change, the start says where the old copy is: its absolute directory, its files and
+     their room. It gives no command (decision 707). The manual tells a person how to delete the
+     copy by hand after a check, and that no backup runs meanwhile. It never reports an old place
+     that is, holds, or sits inside the state root or the directory of the store that runs.
+  3. `telemetry.place` keeps the pending record of the old place until the copy is gone. The server
+     looks at each start, and once a minute while it runs. Once the copy is gone, it ends the
+     record, and tries again where that write fails. A place that does not read, and a runtime
+     root that is missing or moved in the same boot, keep the record. The health gives the report
+     until then.
+  4. An old copy in the state root is judged by the state root of the start, with no recorded
+     identity or boot: the boot proves nothing about a disk directory (Zeus decision 701). An old
+     copy in the runtime root is judged by the identity and the boot that the record keeps. It was
+     on a checked tmpfs, so another boot took it.
+- **What it changes of older rules:** point 7 of ADR-340, which this supersedes, and the part of
+  Zeus decision 672 that guarded a deletion with the boot. The boot stays in `telemetry.place`, for
+  the reboot of a store in memory. Every other point of ADR-340 stands.
+- **Rejected:**
+  - The deletion of plan v1, by the recorded identity and boot: a copied state root deletes the
+    live store of its original (PC-P-001).
+  - A command that deletes the copy, in the report: a path that the log escapes or that is
+    relative, or a directory that holds the state root, turns the command against the wrong files
+    (PC-X-001 to PC-X-003, decision 707). A scan of the open files of other processes, which
+    the command needed: it has no bound, and it misses a process that is not dumpable (PC-X-007,
+    PC-A-002 and PC-A-003).
+  - The proofs of plan v2: the owner, a marker with a token bound to the state root, a claim
+    against a backup, and the sweep of a rewrite before the deletion. A state root restored in the
+    place of another can carry its numbers and its token, the sweep can put a foreign file back
+    under the name that the deletion then removes, and a private name of a removal loses what it
+    held (PC-Q-001 to PC-Q-003).
+- **Consequences:**
+  - The disk or the mount keeps the room of the old copy until a person deletes it, or, for a copy
+    in memory, until a reboot.
+  - A copy that a person keeps keeps its rows, and a change back takes them again.
+  - A state root copied while its store was in memory still names the directory of its original,
+    so the two share one store, and the report of the copy can name the store of the original. An
+    open task of the feature file binds the id to its state root. Until then the manual tells a
+    person to check the path before they delete.

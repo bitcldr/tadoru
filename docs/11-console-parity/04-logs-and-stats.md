@@ -1076,9 +1076,10 @@ As built (task 16a, Zeus decision 662):
   reads as damage, each prefix of a text among them. That proves the form, not the author (review
   SR-P-008). The header is part of version 1, and a test holds its words (review SR-A-013).
 - `boot` is the boot of Linux, from `/proc/sys/kernel/random/boot_id`, or `unknown`, for the place
-  and for a cleanup (Zeus decision 672). `Cleanup::may_delete_in` takes an equal identity as the
-  old directory only in the boot that the cleanup recorded, so a deletion of task 17 meets no
-  directory that a new tmpfs gave the same device and inode.
+  and for a cleanup (Zeus decision 672). The look of task 17 (`old_copy::judge`) takes an equal
+  identity as the old directory only in the boot that the cleanup recorded, so it never reports a
+  directory that a new tmpfs gave the same device and inode. Task 17b removed
+  `Cleanup::may_delete_in`, since no deletion is left (ADR-363).
 - A link at the name, or anything that is not a regular file, is damage. A refusal of the system is
   a read that failed. Only a missing name is a missing file.
 - The write is that of `aging.clock`, and its error says on which side of the rename it stopped.
@@ -1308,6 +1309,23 @@ As built (task 17a, plan passes PC-P and PC-Q, reviews PC-X and PC-A, decisions 
   no link (reviews PC-X-002 and PC-A-006), each name with its room, the room in all, and whether a
   boot is not known. It gives no command (decision 707).
 - Task 17a adds the look with no caller. Task 17b calls it from the start.
+
+As built (task 17b):
+
+- The report is `OldCopy::Left`, beside `OldCopy::Unknown` of task 16, in place of `Pending`. An
+  old place that does not read is `OldCopy::Unread`, with words of its own (review PC-A-009).
+- The start looks before the open, so a start whose store does not open still reports the copy, and
+  looks again after step 5. Only a look after the open ends the record.
+- The warning comes at a start, and again only where the report changes. Its values are display
+  values of the log, so no path is escaped (reviews PC-X-003 and PC-A-001). The line `the old copy
+  of the query log is gone` comes once, when a look finds it gone.
+- A step 5 that fails leaves the old record. The report still shows the copy, and the next start
+  takes the same change.
+- The start sweeps the leftovers of a rewrite of the query log only where `telemetry.place` names
+  the state root or is missing, so it never changes an old copy (review PC-X-008).
+- The case that stays: a state root copied while its store ran in memory names the directory of its
+  original (task 16). With the original stopped, its report can name the store of the original.
+  Task 19a binds the id to its state root.
 
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006).**
 
@@ -1937,7 +1955,7 @@ top. The estimate of each is in brackets.
       - a look while the server runs and while the log is off, and the binary with a real crash
         after step 5 and with relative roots
       - [x] 17a. `state`: the design, and the look at the old place, with no caller [about 590]
-      - [ ] 17b. `state`: ADR-363, the look at the start, the report, the end of the record, and
+      - [x] 17b. `state`: ADR-363, the look at the start, the report, the end of the record, and
         the sweep at the effective place [about 420]
       - [ ] 17c. `state`: the look once a minute, the end that is owed, the troubleshooting rows,
         and the binary tests [about 150]

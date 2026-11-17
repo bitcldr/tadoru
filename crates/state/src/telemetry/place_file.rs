@@ -100,23 +100,14 @@ pub struct Recorded {
     pub cleanup: Option<Cleanup>,
 }
 
-/// The old place of a change, whose copy of the store waits to be deleted, with the identity of
-/// its directory, so the deletion of task 17 touches that directory alone.
+/// The old place of a change, whose copy of the store is still there: the pending record, with the
+/// identity of its directory and its boot, so the look of task 17 knows that directory again. The
+/// server never deletes the copy (ADR-363).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cleanup {
     pub place: Place,
     pub identity: Identity,
     pub boot: Option<BootId>,
-}
-
-impl Cleanup {
-    /// Whether a directory with `identity` in the boot `boot` is the old directory that this
-    /// cleanup names, so a deletion may touch it: the same identity, in the same boot that the file
-    /// recorded. A boot that differs, or that is not known on either side, deletes nothing. A
-    /// remount within one boot still needs the checks of the directory of task 17.
-    pub fn may_delete_in(&self, identity: Identity, boot: Option<BootId>) -> bool {
-        self.identity == identity && self.boot.is_some() && self.boot == boot
-    }
 }
 
 /// What a read of the file found.
