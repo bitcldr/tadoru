@@ -261,10 +261,10 @@ enum Command {
         #[command(subcommand)]
         what: cli::AcmeCommand,
     },
-    /// Clear a secret of this node, such as the password of a PKCS #12 file.
+    /// Write or clear a secret of this node, such as the password of a PKCS #12 file.
     ///
-    /// It needs the server stopped: it removes the file under the state root itself, as the account
-    /// that owns the state root. While the server runs, an admin uses the API.
+    /// These need the server stopped: they write the file under the state root themselves, as the
+    /// account that owns the state root. While the server runs, an admin uses the API.
     // The design is `11-console-parity/07-web-service.md`, "The command". It is not in the doc
     // comment above, because that comment is what `--help` prints.
     Secret {

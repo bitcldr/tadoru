@@ -1,0 +1,416 @@
+//! Tests of `tadoru secret set` from a pipe (11.07 task 10b): the write and the start that reads
+//! it, the reader of the value with its rule of the final line break and its bound, and no byte of
+//! a value in any text.
+
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::path::Path;
+
+use super::*;
+use crate::cli::secret::value::{Unread, read_value};
+use crate::secrets::Held;
+use tadoru_core::BadValue;
+
+/// A marker that no fixed text of the command holds.
+const MARKER: &str = "mark-7f3a9c01-value";
+
+/// Write all of `bytes` to `to`, as a test sends them.
+pub(super) fn put(to: BorrowedFd<'_>, mut bytes: &[u8]) -> Result<(), Errno> {
+    while !bytes.is_empty() {
+        match rustix::io::write(to, bytes) {
+            Ok(0) => return Err(Errno::IO),
+            Ok(written) => bytes = &bytes[written..],
+            Err(Errno::INTR) => {}
+            Err(errno) => return Err(errno),
+        }
+    }
+    Ok(())
+}
+
+/// A pipe that holds `bytes` and then its end, as standard input.
+fn input(bytes: &[u8]) -> OwnedFd {
+    let (read, write) = rustix::pipe::pipe().unwrap();
+    let bytes = bytes.to_vec();
+    // A thread, so an input longer than the pipe holds does not block the test.
+    std::thread::spawn(move || {
+        let _ = put(write.as_fd(), &bytes);
+    });
+    read
+}
+
+/// Where a prompt goes that nobody reads.
+fn nowhere() -> std::fs::File {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .unwrap()
+}
+
+fn set_from(roots: &Roots, bytes: &[u8]) -> Said {
+    let input = input(bytes);
+    let prompt = nowhere();
+    set(roots, NAME, input.as_fd(), prompt.as_fd())
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+/// A write with the server stopped makes the directories 0700 and the file 0600 with the bytes of
+/// the value, and a second write replaces it. Break: the final line break kept, or the write
+/// skipped.
+#[test]
+fn a_write_with_the_server_stopped_puts_the_value_in_its_file() {
+    let (_dir, roots) = stopped();
+    let said = set_from(&roots, b"first\n");
+    assert_eq!(
+        said.result,
+        Ok(String::from(
+            "tls_pkcs12_password is written. The server reads it at its next start"
+        ))
+    );
+    assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"first");
+    assert_eq!(mode(&secret_file(&roots)), 0o600);
+    assert_eq!(mode(&roots.state.path.join("secrets")), 0o700);
+    assert_eq!(mode(&roots.state.path.join("secrets/node")), 0o700);
+
+    let said = set_from(&roots, b"second\r\n");
+    assert!(said.result.is_ok(), "{said:?}");
+    assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"second");
+}
+
+/// The read of a start, `Files::open`, finds the value that the command wrote, and removes a
+/// temporary file of a stopped write beside it without reading it. Break: the command writes to
+/// the temporary name only.
+#[test]
+fn a_start_after_a_write_reads_the_new_value() {
+    let (_dir, roots) = stopped();
+    let said = set_from(&roots, MARKER.as_bytes());
+    assert!(said.result.is_ok(), "{said:?}");
+    let leftover = roots
+        .state
+        .path
+        .join("secrets/node/.tls_pkcs12_password.tmp");
+    std::fs::write(&leftover, "old").unwrap();
+    std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let opened = Files::new(roots.state.path.clone()).open();
+    assert_eq!(opened.removed, vec![NAME]);
+    match &opened.held[NAME.index()] {
+        Held::Set { value, .. } => assert_eq!(value.expose(), MARKER),
+        other => panic!("{other:?}"),
+    }
+    assert!(!leftover.exists());
+}
+
+/// A held lock is refused before the value is read: a running server gets the route of a write,
+/// `PUT`, and the pipe is left unread. Break: `DELETE` for a write, or the value read first.
+#[test]
+fn a_held_lock_refuses_a_write_with_its_route_and_reads_no_value() {
+    let (_dir, roots) = stopped();
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _listener =
+        std::os::unix::net::UnixListener::bind(roots.runtime.path.join(crate::socket::SOCKET))
+            .unwrap();
+    let (read, write) = rustix::pipe::pipe().unwrap();
+    put(write.as_fd(), b"v\n").unwrap();
+    drop(write);
+    let prompt = nowhere();
+    let said = set(&roots, NAME, read.as_fd(), prompt.as_fd());
+    assert_eq!(
+        refused(&said),
+        "the server is running, and it writes its secrets itself. While it runs, an admin writes \
+         this one with `PUT /api/node/secrets/tls_pkcs12_password`. Or stop the server, run this \
+         again, and start it afterwards"
+    );
+    let mut left = Vec::new();
+    std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut left).unwrap();
+    assert_eq!(left, b"v\n");
+    assert!(!roots.state.path.join("secrets").exists());
+}
+
+/// The value of an input, or the refusal, by the rule of the design: one final `\n` or `\r\n`
+/// removed, and nothing more.
+#[test]
+fn the_reader_removes_one_final_line_break_and_refuses_the_rest() {
+    let long = "x".repeat(1024);
+    let cases: Vec<(Vec<u8>, Result<&str, Unread>)> = vec![
+        (b"v\n".to_vec(), Ok("v")),
+        (b"v\r\n".to_vec(), Ok("v")),
+        (b"v".to_vec(), Ok("v")),
+        (format!("{long}\r\n").into_bytes(), Ok(long.as_str())),
+        (b"v\n\n".to_vec(), Err(Unread::Bad(BadValue::LineBreak))),
+        (b"a\nb".to_vec(), Err(Unread::Bad(BadValue::LineBreak))),
+        (b"v\r".to_vec(), Err(Unread::Bad(BadValue::LineBreak))),
+        (b"v\r\r\n".to_vec(), Err(Unread::Bad(BadValue::LineBreak))),
+        (b"\n".to_vec(), Err(Unread::Bad(BadValue::Empty))),
+        (b"".to_vec(), Err(Unread::Bad(BadValue::Empty))),
+        (b"a\0b".to_vec(), Err(Unread::Bad(BadValue::Nul))),
+        (b"\xff\xfe".to_vec(), Err(Unread::NotUtf8)),
+        (
+            format!("{long}x").into_bytes(),
+            Err(Unread::Bad(BadValue::TooLong)),
+        ),
+        (
+            format!("{long}x\n").into_bytes(),
+            Err(Unread::Bad(BadValue::TooLong)),
+        ),
+        // At the bound: one line break goes, and what is left holds one (review SS-A-002).
+        (
+            format!("{}\n\n", "x".repeat(1023)).into_bytes(),
+            Err(Unread::Bad(BadValue::LineBreak)),
+        ),
+        (
+            format!("{}\r\n\r\n", "x".repeat(1022)).into_bytes(),
+            Err(Unread::Bad(BadValue::LineBreak)),
+        ),
+        (
+            format!("{}\r\n\r\n", "x".repeat(1021)).into_bytes(),
+            Err(Unread::Bad(BadValue::LineBreak)),
+        ),
+    ];
+    let prompt = nowhere();
+    for (bytes, expected) in cases {
+        let input = input(&bytes);
+        let read = read_value(input.as_fd(), prompt.as_fd(), NAME);
+        match (read.value, expected) {
+            (Ok(read), Ok(value)) => assert_eq!(read.expose(), value),
+            (Err(unread), Err(expected)) => assert_eq!(unread, expected, "{bytes:?}"),
+            (Ok(read), Err(expected)) => {
+                panic!("{bytes:?} gave {:?}, not {expected:?}", read.expose())
+            }
+            (Err(unread), Ok(value)) => panic!("{bytes:?} gave {unread:?}, not {value:?}"),
+        }
+    }
+}
+
+/// An input far past the bound reads no more than the buffer: the rest stays in the pipe. Break:
+/// a read through `std::io::stdin()`, whose buffer takes 8 KiB.
+#[test]
+fn the_reader_reads_no_more_than_its_buffer() {
+    let (read, write) = rustix::pipe::pipe().unwrap();
+    let writer = std::thread::spawn(move || {
+        put(write.as_fd(), &vec![b'x'; 100 * 1024]).unwrap();
+    });
+    let prompt = nowhere();
+    assert_eq!(
+        read_value(read.as_fd(), prompt.as_fd(), NAME).value.err(),
+        Some(Unread::Bad(BadValue::TooLong))
+    );
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut rest).unwrap();
+    writer.join().unwrap();
+    assert_eq!(rest.len(), 100 * 1024 - 1027);
+}
+
+/// A generator of numbers, with a fixed seed, so a failure repeats.
+struct Draw(u64);
+
+impl Draw {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+}
+
+/// The property of the reader (decision 695, Q9): for a value of letters, an ending and a cut of
+/// the input into fragments, the answer depends on the value and the ending alone. The expected
+/// answer is written from the parts that were drawn and the rule of the design, not by the reader.
+#[test]
+fn the_reader_answers_by_the_value_and_its_ending_whatever_the_fragments() {
+    // Each ending, how many of its bytes go (one final `\n` or `\r\n`), and whether a line break
+    // is left after that.
+    let endings: [(&[u8], usize, bool); 8] = [
+        (b"", 0, false),
+        (b"\n", 1, false),
+        (b"\r\n", 2, false),
+        (b"\r", 0, true),
+        (b"\n\n", 1, true),
+        (b"\r\n\r\n", 2, true),
+        (b"\nx", 0, true),
+        (b"\r\nx", 0, true),
+    ];
+    let mut draw = Draw(0x2545_f491_4f6c_dd1d);
+    let prompt = nowhere();
+    for _ in 0..400 {
+        // 1 to 1100 bytes of letters and spaces, which pass the rule where they are short enough.
+        let length = 1 + draw.below(1100);
+        let value: Vec<u8> = (0..length)
+            .map(|_| b"abc XYZ09-_"[draw.below(11)])
+            .collect();
+        let (ending, removed, broken) = endings[draw.below(endings.len())];
+        let mut bytes = value.clone();
+        bytes.extend_from_slice(ending);
+        // An input that fills the buffer of 1027 bytes is too long. Otherwise what is left after
+        // the removal is judged, and the rule checks the length before the line breaks.
+        let left = bytes.len() - removed;
+        let expected = match (bytes.len() >= 1027, left > 1024, broken) {
+            (true, _, _) | (false, true, _) => Err(Unread::Bad(BadValue::TooLong)),
+            (false, false, true) => Err(Unread::Bad(BadValue::LineBreak)),
+            (false, false, false) => Ok(value.clone()),
+        };
+        // The fragments, each of 1 to 7 bytes, written one at a time.
+        let (read, write) = rustix::pipe::pipe().unwrap();
+        let mut cuts = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let next = (at + 1 + draw.below(7)).min(bytes.len());
+            cuts.push(bytes[at..next].to_vec());
+            at = next;
+        }
+        let writer = std::thread::spawn(move || {
+            for cut in cuts {
+                if put(write.as_fd(), &cut).is_err() {
+                    return;
+                }
+            }
+        });
+        let answer = read_value(read.as_fd(), prompt.as_fd(), NAME)
+            .value
+            .map(|value| value.expose().as_bytes().to_vec());
+        drop(read);
+        writer.join().unwrap();
+        assert_eq!(answer, expected, "{length} bytes, ending {ending:?}");
+    }
+}
+
+/// Each fault of each step of the files, and each refusal of a value: no text of any result holds
+/// a byte of the value, and each kind of result of a write has its words and its code. Break: a
+/// word of a failure that formats the value.
+#[test]
+fn no_text_of_a_write_holds_its_value() {
+    let steps = [
+        Step::OpenRoot,
+        Step::OpenDirectory,
+        Step::MakeDirectory,
+        Step::RemoveLeftover,
+        Step::Create,
+        Step::Write,
+        Step::SyncFile,
+        Step::Rename,
+        Step::Look,
+        Step::SyncNode,
+        Step::SyncSecrets,
+        Step::SyncRoot,
+        Step::CleanUp,
+    ];
+    let clean = |said: &Said| {
+        let text = match &said.result {
+            Ok(line) => line.clone(),
+            Err(stop) => stop.text.clone(),
+        };
+        assert!(!text.contains("7f3a9c01"), "{text}");
+    };
+    for step in steps {
+        for when in [When::Before, When::After] {
+            let (_dir, roots) = stopped();
+            FILES_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |files: &Result<Files, Stop>| {
+                    files.as_ref().unwrap().faults.fail(step, when);
+                }));
+            });
+            clean(&set_from(&roots, MARKER.as_bytes()));
+        }
+    }
+    for bytes in [
+        format!("{MARKER}\nx"),
+        format!("{MARKER}\0"),
+        MARKER.repeat(60),
+    ] {
+        let (_dir, roots) = stopped();
+        clean(&set_from(&roots, bytes.as_bytes()));
+    }
+
+    // The words of each kind of result.
+    let faulted = |faults: &'static [(Step, When)]| {
+        let (_dir, roots) = stopped();
+        FILES_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |files: &Result<Files, Stop>| {
+                for (step, when) in faults {
+                    files.as_ref().unwrap().faults.fail(*step, *when);
+                }
+            }));
+        });
+        set_from(&roots, MARKER.as_bytes()).result
+    };
+    assert_eq!(
+        faulted(&[(Step::SyncNode, When::Before)]),
+        Err(Stop::failed(format!(
+            "tls_pkcs12_password is written, and a crash can still lose it: secrets/node did not \
+             sync (os error {INJECTED}). Run this again"
+        )))
+    );
+    assert_eq!(
+        faulted(&[(Step::Create, When::Before)]),
+        Err(Stop::failed(format!(
+            "nothing changed: the temporary file could not be made (os error {INJECTED})"
+        )))
+    );
+    assert_eq!(
+        faulted(&[(Step::Rename, When::Before), (Step::Look, When::Before)]),
+        Err(Stop::failed(format!(
+            "it is not known whether tls_pkcs12_password changed: the temporary file could not be \
+             renamed over the secret (os error {INJECTED}). Run this again: the same change run \
+             again ends in the same state"
+        )))
+    );
+}
+
+/// A descriptor of the lock file of the checked root that this process held before the lock, and a
+/// server that holds that root, are no proof: with the link of the state root moved to another root
+/// after the check, the write is refused and neither root changes (review SS-X-001). Break: the
+/// proof by any descriptor of the lock file.
+#[test]
+fn a_descriptor_of_the_lock_file_held_before_is_no_proof_for_a_write() {
+    let (_dir, roots, a, b) = linked_roots();
+    let _inherited = std::fs::File::open(a.join(state::owner::FILE)).unwrap();
+    let _server = state::Owner::take(&a).unwrap();
+    swap_link_after_the_check(&roots, &b);
+    let said = set_from(&roots, b"new");
+    assert!(
+        refused(&said).starts_with("the state root moved while this ran"),
+        "{said:?}"
+    );
+    assert_eq!(std::fs::read(secret_in(&a)).unwrap(), b"in a");
+    assert_eq!(std::fs::read(secret_in(&b)).unwrap(), b"in b");
+}
+
+/// A state root swapped after the lock: the write goes into the root that was checked and locked,
+/// and the new root keeps its own secret. Break: the files by the path.
+#[test]
+fn a_state_root_swapped_after_the_lock_keeps_the_write_in_the_root_that_was_locked() {
+    let swapped = swap_at(&AFTER_THE_CLAIM, true);
+    let said = set_from(&swapped.roots, b"new");
+    assert!(said.result.is_ok(), "{said:?}");
+    assert_eq!(std::fs::read(secret_in(&swapped.a)).unwrap(), b"new");
+    assert_eq!(
+        std::fs::read(secret_in(&swapped.roots.state.path)).unwrap(),
+        b"in b"
+    );
+}
+
+/// A directory at the name of the secret is refused by a write too, and left. Break: the words of
+/// any other failure.
+#[test]
+fn a_directory_at_the_name_of_the_secret_is_refused_by_a_write() {
+    let (_dir, roots) = stopped();
+    put_secret(&roots.state.path, "v");
+    let at = secret_file(&roots);
+    std::fs::remove_file(&at).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    std::fs::write(at.join("kept"), "kept").unwrap();
+    assert_eq!(
+        refused(&set_from(&roots, b"v")),
+        directory_at_the_name(&roots)
+    );
+    assert_eq!(names(&at), vec![String::from("kept")]);
+}

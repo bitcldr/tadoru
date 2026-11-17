@@ -537,3 +537,7 @@ fn directory_at_the_name(roots: &Roots) -> String {
          {root}/tls_pkcs12_password.moved`, then run this again"
     )
 }
+
+/// The write of a value, its reader, and the start that reads it.
+#[path = "secret_value.rs"]
+mod value;

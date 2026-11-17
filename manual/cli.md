@@ -74,17 +74,18 @@ one command's own.
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
+| `secret set`        | Refused. While the server runs, an admin uses `PUT /api/node/secrets/{name}` |
 | `secret clear`      | Refused. While the server runs, an admin uses `DELETE /api/node/secrets/{name}` |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Twelve commands need the server stopped. `restore` replaces the files the server is reading, so it
+Thirteen commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
 lock too. `acme rotate-account-key` writes the account key, which the
-running server writes too. `secret clear` removes a secret of the node, which the running server
-writes itself. `zone journal
+running server writes too. `secret set` and `secret clear` write a secret of the node, which the
+running server writes itself. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
 serial witness, `serials.sqlite`, which the server writes at each change of a zone. Each of those
@@ -1385,41 +1386,53 @@ command deletes it and rotates again with the old key.
 
 ## `tadoru secret`
 
-Clear a secret of this node with the server stopped. A secret of the node is a file under
-`secrets/node/` of the state root, such as the password of a PKCS #12 file. While the server runs,
-an admin clears a secret with `DELETE /api/node/secrets/{name}`.
+Write or clear a secret of this node with the server stopped. A secret of the node is a file under
+`secrets/node/` of the state root, such as the password of a PKCS #12 file. Use this where the
+server does not start because of a secret, for example after a restore of an older backup. While
+the server runs, an admin writes a secret with `PUT /api/node/secrets/{name}` and clears it with
+`DELETE /api/node/secrets/{name}`.
 
 ```bash
 sudo systemctl stop tadoru
-sudo -u tadoru tadoru secret clear tls_pkcs12_password
+sudo -u tadoru tadoru secret set tls_pkcs12_password
 sudo systemctl start tadoru
 ```
 
 | Command        | Argument               | Options |
 | -------------- | ---------------------- | ------- |
+| `secret set`   | The name of the secret | None    |
 | `secret clear` | The name of the secret | None    |
 
 The one name today is `tls_pkcs12_password`.
 
+`secret set` reads the value from standard input. From a file or a pipe it reads to the end, as in
+`tadoru secret set tls_pkcs12_password < password.txt`. It removes one final line break, `\n` or
+`\r\n`. The value is 1 to 1024 bytes of UTF-8, with no NUL and no other line break.
+
+Standard input that is a terminal is refused. Pipe the value in from a file.
+
 `secret clear` removes the file. A secret that is not set is no error: the command says so, and
 ends with exit code 0.
 
-It needs the state root to itself:
+Both need the state root to themselves:
 
-- It runs as the account that owns the state root, usually `tadoru`. Run as root, or as another
-  user, over a state root of `tadoru`, it refuses.
-- It takes the lock of the state root before it changes anything, and holds it until it ends. A server
-  that runs makes it refuse, with the route that does the change.
-- It refuses a state root with no `owner.sqlite`. A start of the server makes the state root and
-  that file, also a start that fails.
-- It refuses while the mark of a restore that did not finish stands.
-- It uses the state root that it found when it started. If the path names another directory while
-  it runs, it changes nothing there.
+- They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
+  user, over a state root of `tadoru`, they refuse, because a file of another owner stops the next
+  start again.
+- They take the lock of the state root before they read the value, and hold it until they end. A server
+  that runs makes them refuse, with the route that does the change.
+- They refuse a state root with no `owner.sqlite`. A start of the server makes the state root and
+  that file, also a start that fails, such as one that a password stops. So on a new installation,
+  start the server once first.
+- They refuse while the mark of a restore that did not finish stands.
+- They use the state root that they found when they started. If the path names another directory
+  while they run, they write nothing there.
 
-It ends with exit code 0 where the change is on the disk and synced, and where it finds nothing to
-clear. It ends with exit code 1 where a change failed or is not certain: nothing changed, or the
-change is in place but not synced, or not known. Run it again then: the same change again ends in
-the same state. A name that is not a secret ends with 2.
+Each ends with exit code 0 where the change is on the disk and synced, and where a clear finds
+nothing to clear. It ends with exit code 1 where a change failed or is not certain: nothing changed,
+or the change is in place but not synced, or not known. Run it again then: the same change again
+ends in the same state. A cancel at the question ends with 130, and a name that is not a secret with
+2. No text that they print holds the value.
 
 ## `tadoru health`
 
