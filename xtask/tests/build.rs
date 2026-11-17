@@ -1,0 +1,429 @@
+//! `cargo xtask release build` in a git checkout in a temporary directory. Fakes stand in for the
+//! tools: `just` logs its call and environment and rewrites a tracked file, as a build step can;
+//! `mise which` names the fake zig and cargo-zigbuild, which report the pinned versions; the fake
+//! cargo-zigbuild logs its call and environment and writes a small script as the binary of each
+//! target. The fake cargo and rustc report the channel, and cargo passes any other command to the
+//! real cargo, for the `cargo metadata` of check-plan. The fakes that the build starts get no
+//! variable of the test, so their paths are written into them.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+const HELPER: &str = env!("CARGO_BIN_EXE_xtask");
+
+/// The fakes, with `@ROOT@` for the temporary directory. `bin/` is on PATH, `tools/` is where
+/// the fake mise finds the pinned tools. `bin/zig` is a zig of another version, earlier on PATH.
+const FAKES: [(&str, &str); 7] = [
+    (
+        "bin/just",
+        "#!/bin/sh\necho \"just $*\" >> @ROOT@/log\nenv > @ROOT@/console-env\necho changed > LICENSE\n",
+    ),
+    (
+        "bin/mise",
+        "#!/bin/sh\n[ \"$1 $MISE_ENV\" = \"which release\" ] || exit 2\nenv > @ROOT@/mise-env\necho @ROOT@/tools/$2\n",
+    ),
+    (
+        "bin/cargo",
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'cargo 1.100.0 (fake 2026-11-05)'; exit; }\nexec \"$REAL_CARGO\" \"$@\"\n",
+    ),
+    (
+        "bin/rustc",
+        "#!/bin/sh\necho 'rustc 1.100.0 (fake 2026-11-05)'\n",
+    ),
+    (
+        "bin/zig",
+        "#!/bin/sh\necho 'zig of PATH' >> @ROOT@/log\necho 0.15.2\n",
+    ),
+    ("tools/zig", "#!/bin/sh\necho 0.17.0\n"),
+    (
+        "tools/cargo-zigbuild",
+        r#"#!/bin/sh
+[ "$1" = --version ] && { echo 'cargo-zigbuild 0.24.0'; exit; }
+echo "cargo-zigbuild $*" >> @ROOT@/log
+env > @ROOT@/server-env
+for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+  mkdir -p "target/$triple/release"
+  printf '#!/bin/sh\necho tadoru %s\n' "$triple" > "target/$triple/release/tadoru"
+  chmod 755 "target/$triple/release/tadoru"
+done
+"#,
+    ),
+];
+
+const UNIT: &str = "[Unit]\nDescription=fake\n";
+
+/// The commit time of the commit of `setup`. The author time is another, earlier one.
+const TIME: u64 = 1_750_000_000;
+
+/// Variables of the runner that would change a release, each with a bad value for the helper.
+/// No build step may see one of them.
+const BAD: [(&str, &str); 18] = [
+    ("CARGO", "/bad/cargo"),
+    ("RUSTC", "/bad/rustc"),
+    ("RUSTC_WRAPPER", "/bad/wrapper"),
+    ("CC", "/bad/cc"),
+    ("CFLAGS", "-march=native"),
+    ("TARGET_CFLAGS", "-march=native"),
+    ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
+    ("CARGO_TARGET_DIR", "/bad/target"),
+    ("TADORU_CONSOLE_DIR", "/bad/console"),
+    ("RUSTFLAGS", "-C target-cpu=native"),
+    ("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-cpu=native"),
+    ("SQLITE_MAX_VARIABLE_NUMBER", "1"),
+    ("NODE_ENV", "development"),
+    ("NODE_OPTIONS", "--require=/bad.js"),
+    ("MISE_LOCKFILE", "false"),
+    ("MISE_CONFIG_DIR", "/bad/mise"),
+    ("MISE_GLOBAL_CONFIG_FILE", "/bad/global.toml"),
+    ("XDG_CONFIG_HOME", "/bad/xdg"),
+];
+
+/// What every call of mise may see from the runner, and the four variables that keep it to the
+/// configuration of the checkout.
+const MISE_SEES: [&str; 14] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "MISE_DATA_DIR",
+    "MISE_CACHE_DIR",
+    "MISE_STATE_DIR",
+    "MISE_TRUSTED_CONFIG_PATHS",
+    "MISE_GLOBAL_CONFIG_FILE",
+    "MISE_SYSTEM_CONFIG_FILE",
+    "MISE_CONFIG_DIR",
+    "MISE_CEILING_PATHS",
+];
+
+/// A checkout of one commit of a package `tadoru` 1.0.0, with the files that the archive takes,
+/// the plan of run 9000, number 42, of a dispatch on main for it, and the fakes.
+struct Setup {
+    dir: TempDir,
+    work: PathBuf,
+    sha: String,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, TIME)
+}
+
+/// Runs git with the commit time `time`, and an author time a year earlier.
+fn git_at(dir: &Path, args: &[&str], time: u64) -> String {
+    let done = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_DATE", format!("{} +0000", time - 31_536_000))
+        .env("GIT_COMMITTER_DATE", format!("{time} +0000"))
+        .output()
+        .expect("git starts");
+    assert!(done.status.success(), "git {args:?}");
+    String::from_utf8(done.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// Writes the plan of `sha`.
+fn plan(root: &Path, sha: &str) {
+    write(
+        &root.join("plan.json"),
+        &format!(
+            "{{\"sha\":\"{sha}\",\"kind\":\"main\",\"tag\":\"v1.0.0-dev.42\",\
+             \"version\":\"1.0.0-dev.42\",\"cargo_version\":\"1.0.0\",\
+             \"image\":\"ghcr.io/bitcldr/tadoru\",\"notes_from\":null,\"run_id\":9000,\
+             \"run_number\":42,\"helper_sha256\":\"{}\"}}\n",
+            "0".repeat(64)
+        ),
+    );
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let work = dir.path().join("work");
+    let manifest = "[package]\nname = \"tadoru\"\nversion = \"1.0.0\"\nedition = \"2024\"\n";
+    write(&work.join("Cargo.toml"), manifest);
+    write(&work.join("src/main.rs"), "fn main() {}\n");
+    write(
+        &work.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.0\"\n",
+    );
+    write(
+        &work.join("mise.release.toml"),
+        "[tools]\nzig = \"0.17.0\"\n\"aqua:rust-cross/cargo-zigbuild\" = \"0.24.0\"\n",
+    );
+    write(&work.join(".gitignore"), "/target\n/console/out\n");
+    write(&work.join("LICENSE"), "the license\n");
+    write(&work.join("packaging/install.sh"), "#!/bin/sh\n");
+    write(&work.join("packaging/tadoru.service"), UNIT);
+    write(&work.join("packaging/other.service"), "not installed\n");
+    git(&work, &["init", "--quiet", "--initial-branch=main"]);
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "one"]);
+    let sha = git(&work, &["rev-parse", "HEAD"]);
+    plan(dir.path(), &sha);
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    for (name, text) in FAKES {
+        let path = dir.path().join(name);
+        write(&path, &text.replace("@ROOT@", root.to_str().unwrap()));
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&path, mode).unwrap();
+    }
+    Setup { dir, work, sha }
+}
+
+/// The store of cargo of the test, an empty directory, and the store of rustup of this machine.
+fn stores(setup: &Setup) -> (String, String) {
+    let cargo = setup.dir.path().join("cargo-home");
+    std::fs::create_dir_all(&cargo).unwrap();
+    let rustup = std::env::var("RUSTUP_HOME")
+        .unwrap_or_else(|_| format!("{}/.rustup", std::env::var("HOME").unwrap()));
+    (cargo.display().to_string(), rustup)
+}
+
+/// Runs the build into `out` and returns whether it passed, and what it wrote to stderr.
+fn build(setup: &Setup, out: &Path) -> (bool, String) {
+    let root = setup.dir.path();
+    let search = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let done = Command::new(HELPER)
+        .args(["release", "build", "--plan"])
+        .arg(root.join("plan.json"))
+        .arg("--out")
+        .arg(out)
+        .current_dir(&setup.work)
+        .env("GITHUB_RUN_ID", "9000")
+        .env("GITHUB_RUN_NUMBER", "42")
+        .env("GITHUB_EVENT_NAME", "workflow_dispatch")
+        .env("GITHUB_REF", "refs/heads/main")
+        .env("GITHUB_REPOSITORY", "bitcldr/tadoru")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(BAD)
+        .env(
+            "REAL_CARGO",
+            std::env::var("CARGO").unwrap_or("cargo".to_owned()),
+        )
+        .env("CARGO_HOME", stores(setup).0)
+        .env("RUSTUP_HOME", stores(setup).1)
+        .env("PATH", search)
+        .output()
+        .expect("the helper starts");
+    let text = String::from_utf8_lossy(&done.stderr).into_owned();
+    (done.status.success(), text)
+}
+
+fn log(setup: &Setup) -> String {
+    std::fs::read_to_string(setup.dir.path().join("log")).unwrap_or_default()
+}
+
+/// The variables that a fake saw, without those that the shell sets itself.
+fn seen(setup: &Setup, name: &str) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(setup.dir.path().join(name)).unwrap();
+    let mut found: Vec<(String, String)> = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, _)| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    found.sort();
+    found
+}
+
+/// The name, mode, owner, group, time and bytes of each entry of a `.tar.gz`, in order.
+fn entries(bytes: &[u8]) -> Vec<(String, u32, u64, u64, u64, Vec<u8>)> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    let mut found = Vec::new();
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let header = entry.header().clone();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        found.push((
+            header.path().unwrap().display().to_string(),
+            header.mode().unwrap(),
+            header.uid().unwrap(),
+            header.gid().unwrap(),
+            header.mtime().unwrap(),
+            content,
+        ));
+    }
+    found
+}
+
+#[test]
+fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_same_twice() {
+    let setup = setup();
+    let root = setup.dir.path();
+    write(&setup.work.join("console/out/stale.js"), "stale");
+    let (passed, text) = build(&setup, &root.join("first"));
+    assert!(passed, "{text}");
+    assert!(
+        !setup.work.join("console/out").exists(),
+        "console/out stays"
+    );
+    let time = TIME;
+    assert_eq!(
+        log(&setup),
+        "just build-console\ncargo-zigbuild zigbuild --release --locked -p tadoru --bin tadoru \
+         --features console --target x86_64-unknown-linux-gnu.2.31 \
+         --target aarch64-unknown-linux-gnu.2.31 --target-dir target\n"
+    );
+    // The server build sees the allowlist alone, the pinned zig of mise, and the commit time.
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap().display().to_string();
+    let (cargo_home, rustup_home) = stores(&setup);
+    let mut expected: Vec<(String, String)> = [
+        ("CARGO_BUILD_JOBS", "2".to_owned()),
+        ("CARGO_HOME", cargo_home.clone()),
+        ("CARGO_INCREMENTAL", "0".to_owned()),
+        (
+            "CARGO_ZIGBUILD_ZIG_PATH",
+            format!("{}/tools/zig", real(root)),
+        ),
+        ("HOME", std::env::var("HOME").unwrap()),
+        (
+            "PATH",
+            format!(
+                "{}:{}",
+                root.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        ),
+        (
+            "RUSTFLAGS",
+            format!(
+                "--remap-path-prefix={cargo_home}=/cargo --remap-path-prefix={rustup_home}=/rustup \
+                 --remap-path-prefix={}=/src",
+                real(&setup.work)
+            ),
+        ),
+        ("RUSTUP_HOME", rustup_home.clone()),
+        ("RUSTUP_TOOLCHAIN", "1.100.0".to_owned()),
+        ("SOURCE_DATE_EPOCH", TIME.to_string()),
+        ("TADORU_COMMIT", setup.sha.clone()),
+        ("TADORU_RELEASE_VERSION", "1.0.0-dev.42".to_owned()),
+    ]
+    .into_iter()
+    .chain(std::env::var("TMPDIR").ok().map(|dir| ("TMPDIR", dir)))
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    expected.sort();
+    assert_eq!(seen(&setup, "server-env"), expected);
+    // The console build and mise see the allowlist, and a configuration of the checkout alone:
+    // the files that mise would read in place of the global ones are in a directory that the
+    // build made and removed, and the search for files stops above the checkout.
+    let console = seen(&setup, "console-env");
+    let lookup = |vars: &[(String, String)], name: &str| {
+        vars.iter()
+            .find(|(found, _)| found == name)
+            .map(|(_, value)| value.clone())
+    };
+    let global = PathBuf::from(lookup(&console, "MISE_GLOBAL_CONFIG_FILE").unwrap());
+    assert!(
+        !global.parent().unwrap().exists(),
+        "the directory of {global:?} stays"
+    );
+    assert_eq!(lookup(&console, "MISE_CEILING_PATHS"), Some(real(root)));
+    let mise = seen(&setup, "mise-env");
+    for (name, value) in [
+        ("MISE_ENV", "release"),
+        ("MISE_LOCKFILE", "true"),
+        ("MISE_LOCKED", "true"),
+    ] {
+        assert_eq!(lookup(&mise, name).as_deref(), Some(value), "{name}");
+    }
+    for (vars, extra) in [
+        (&console, &[][..]),
+        (&mise, &["MISE_ENV", "MISE_LOCKFILE", "MISE_LOCKED"][..]),
+    ] {
+        for (name, value) in vars {
+            assert!(
+                MISE_SEES.contains(&name.as_str()) || extra.contains(&name.as_str()),
+                "mise saw {name}"
+            );
+            assert!(!value.starts_with("/bad"), "{name}={value}");
+        }
+    }
+    let names = [
+        "SHA256SUMS",
+        "plan.json",
+        "tadoru-1.0.0-dev.42-linux-amd64.tar.gz",
+        "tadoru-1.0.0-dev.42-linux-arm64.tar.gz",
+    ];
+    let mut found: Vec<String> = std::fs::read_dir(root.join("first"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    found.sort();
+    assert_eq!(found, names);
+    let read = |dir: &str, name: &str| std::fs::read(root.join(dir).join(name)).unwrap();
+    for (arch, triple) in [
+        ("amd64", "x86_64-unknown-linux-gnu"),
+        ("arm64", "aarch64-unknown-linux-gnu"),
+    ] {
+        let bytes = read("first", &format!("tadoru-1.0.0-dev.42-linux-{arch}.tar.gz"));
+        let binary = format!("#!/bin/sh\necho tadoru {triple}\n");
+        let file = |name: &str, mode, content: &str| {
+            (
+                name.to_owned(),
+                mode,
+                0,
+                0,
+                time,
+                content.as_bytes().to_vec(),
+            )
+        };
+        let expected = vec![
+            // The commit's, not the work tree's that the fake build step rewrote.
+            file("LICENSE", 0o644, "the license\n"),
+            file("install.sh", 0o755, "#!/bin/sh\n"),
+            file("tadoru", 0o755, &binary),
+            file("tadoru.service", 0o644, UNIT),
+        ];
+        assert_eq!(entries(&bytes), expected, "{arch}");
+    }
+    let digest = |name: &str| {
+        let bytes = read("first", name);
+        format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+    };
+    let sums = format!(
+        "{}  {}\n{}  {}\n",
+        digest(names[2]),
+        names[2],
+        digest(names[3]),
+        names[3]
+    );
+    assert_eq!(
+        String::from_utf8(read("first", "SHA256SUMS")).unwrap(),
+        sums
+    );
+    assert_eq!(
+        read("first", "plan.json"),
+        std::fs::read(root.join("plan.json")).unwrap()
+    );
+    // A second build of the same commit gives the same bytes.
+    git(&setup.work, &["checkout", "--", "LICENSE"]);
+    let (passed, text) = build(&setup, &root.join("second"));
+    assert!(passed, "{text}");
+    for name in names {
+        assert_eq!(read("first", name), read("second", name), "{name}");
+    }
+}
