@@ -288,6 +288,15 @@ impl<'de> Deserialize<'de> for Entry {
     }
 }
 
+/// The rules that `page` must hold on any bytes, which the fuzz target `feed_page` and the replay
+/// of its inputs check (`tadoru/fuzz/`).
+#[cfg(test)]
+mod oracle;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod regressions;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests;
