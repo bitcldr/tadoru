@@ -16,7 +16,7 @@ pub const EXPIRES_SOON: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Where the certificate comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateOrigin {
-    /// The two files that `node.toml` names.
+    /// A file or two files that `node.toml` names: the two PEM files, or one PKCS #12 file.
     Files,
     /// An ACME authority, through the renewal task.
     Acme,

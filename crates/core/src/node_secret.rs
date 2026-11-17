@@ -181,10 +181,14 @@ pub struct SecretProblem {
 /// Task 15 of the feature file makes these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
+    /// The MAC of the file, or a safe or a key under a second password, refused the value.
     #[error("the file of the running certificate source does not open with this value")]
     DoesNotOpen,
-    #[error("the file of the running certificate source does not read")]
-    SourceUnread,
+    /// Every other refusal of the try: the file does not open or read, its owner, mode or size,
+    /// its structure, a bound, its bags or its chain, or the judge of its chain and key. The value
+    /// is not known to serve, so it is not written.
+    #[error("the running certificate source cannot serve with this value")]
+    CannotServe,
 }
 
 /// Why the reload after a commit failed. The value stays committed, and the old certificate
@@ -193,6 +197,10 @@ pub enum Refusal {
 pub enum ReloadFailure {
     #[error("the file of the certificate source does not open with the value")]
     DoesNotOpen,
+    /// The file of the source is refused for another cause than the password, such as a key that
+    /// is not the key of its leaf. The health says why.
+    #[error("the certificate source cannot serve with the value, and the health says why")]
+    Refused,
     #[error("the revision or the source moved before the publish, so the next reload takes it")]
     Moved,
 }

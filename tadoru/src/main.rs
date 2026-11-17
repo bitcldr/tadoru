@@ -1564,8 +1564,15 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     }
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
-    let (secrets, secret_task, secret_health) =
-        secrets::spawn(runtime.handle(), secret_files, secret_book);
+    let (secrets, secret_task, secret_health) = secrets::spawn(
+        runtime.handle(),
+        secret_files,
+        secret_book,
+        Some(secrets::Certificate {
+            listeners: Arc::clone(&listeners),
+            live: Arc::clone(&live),
+        }),
+    );
     // The routes of the secrets reach the secret task through a task of their own, which logs each
     // change with its actor and is stopped before the secret task.
     let (secret_control, secret_asks) = api::node_secrets::SecretControl::channel();

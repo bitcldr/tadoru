@@ -11,14 +11,6 @@
 //! Nothing here keeps a value out of a core dump: a value that is held is in the memory of the
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "task 15 of 07-web-service.md reads the book under its guards"
-    )
-)]
-
 mod files;
 pub(crate) mod routes;
 
@@ -36,6 +28,8 @@ use files::Opened;
 #[cfg(test)]
 pub(crate) use files::tests::{INJECTED, When};
 pub(crate) use files::{Cause, Failed, Held, Outcome, Step};
+#[cfg(test)]
+pub(crate) use tests::Hooks;
 
 /// How many changes wait for the task at most. A write of the API waits for its answer, so the
 /// channel holds little.
@@ -196,23 +190,43 @@ impl Ask {
 /// What in the running revision reads a name, built for each change.
 ///
 /// A try takes the candidate, a value or `None` for the empty password of a clear, and answers
-/// before any change on the disk. A reload takes the generation that the commit gave. Task 15 adds
-/// the certificate of `tls_pkcs12_file`: its try opens the file with the candidate and captures
-/// the revision and the source generation that it tried under, and its reload publishes through
-/// [`SecretBook::while_current`]. Feature 08 adds the password of the proxy, whose reload is
+/// before any change on the disk. A reload takes the generation that the commit gave. The
+/// certificate of `tls_pkcs12_file` reads `tls_pkcs12_password`: its try opens the file of the
+/// running revision with the candidate and keeps what it looked at (`under`), and its reload reads
+/// the file again and publishes under every guard, or answers that the revision moved
+/// (`Listeners::reload_password`). Feature 08 adds the password of the proxy, whose reload is
 /// `next_request`.
 enum Readers {
-    /// No source of the running revision reads the name.
+    /// No source reads the name, or the task has no listeners, as in a test of the files.
     Nothing,
+    /// The certificate of the listeners, which reads the password of a PKCS #12 file.
+    Certificate {
+        certificate: Certificate,
+        under: crate::listeners::Under,
+    },
     #[cfg(test)]
     Scripted(Arc<tests::Script>),
 }
 
+/// The listeners and the configuration in force, which the try and the reload of the password of
+/// a PKCS #12 file read.
+#[derive(Clone)]
+pub(crate) struct Certificate {
+    pub(crate) listeners: Arc<crate::listeners::Listeners>,
+    pub(crate) live: Arc<config::Live>,
+}
+
 impl Readers {
-    fn try_candidate(&self, candidate: Option<&Secret>) -> Result<(), Refusal> {
+    fn try_candidate(&mut self, candidate: Option<&Secret>) -> Result<(), Refusal> {
         match self {
             Self::Nothing => {
                 let _ = candidate;
+                Ok(())
+            }
+            Self::Certificate { certificate, under } => {
+                *under = certificate
+                    .listeners
+                    .try_password(&certificate.live, candidate)?;
                 Ok(())
             }
             #[cfg(test)]
@@ -226,6 +240,11 @@ impl Readers {
                 let _ = (secret, generation);
                 Reload::None
             }
+            Self::Certificate { certificate, under } => {
+                certificate
+                    .listeners
+                    .reload_password(&certificate.live, *under, generation)
+            }
             #[cfg(test)]
             Self::Scripted(script) => script.reloaded(secret, generation),
         }
@@ -237,8 +256,14 @@ struct Inner {
     files: Files,
     book: Arc<SecretBook>,
     health: Arc<ArcSwap<Vec<SecretProblem>>>,
+    /// The certificate that reads `tls_pkcs12_password`, or `None` for a task with no listeners.
+    certificate: Option<Certificate>,
     #[cfg(test)]
     script: Option<Arc<tests::Script>>,
+    /// What a test runs between a try and the write of the file, and between the commit of the
+    /// book and the reload.
+    #[cfg(test)]
+    hooks: tests::Hooks,
 }
 
 impl Inner {
@@ -247,8 +272,12 @@ impl Inner {
         if let Some(script) = &self.script {
             return Readers::Scripted(Arc::clone(script));
         }
-        match secret {
-            NodeSecret::TlsPkcs12Password => Readers::Nothing,
+        match (secret, &self.certificate) {
+            (NodeSecret::TlsPkcs12Password, Some(certificate)) => Readers::Certificate {
+                under: certificate.listeners.under(&certificate.live),
+                certificate: certificate.clone(),
+            },
+            (NodeSecret::TlsPkcs12Password, None) => Readers::Nothing,
         }
     }
 
@@ -256,6 +285,8 @@ impl Inner {
     fn commit(&self, secret: NodeSecret, held: Held, readers: &Readers) -> Reload {
         let (generation, problems) = self.book.publish(secret, held);
         self.health.store(Arc::new(problems));
+        #[cfg(test)]
+        self.hooks.after_commit();
         readers.reload(secret, generation)
     }
 
@@ -285,10 +316,12 @@ impl Inner {
     fn write(&self, secret: NodeSecret, value: Secret) -> Answer {
         secret.check(&value).map_err(Failure::BadValue)?;
         self.settle(secret);
-        let readers = self.readers(secret);
+        let mut readers = self.readers(secret);
         readers
             .try_candidate(Some(&value))
             .map_err(Failure::Refused)?;
+        #[cfg(test)]
+        self.hooks.after_try();
         match self.files.write(secret, &value) {
             Outcome::Committed { done, synced } => {
                 let held = Held::Set {
@@ -313,8 +346,10 @@ impl Inner {
         if unset && self.files.present(secret) == Ok(false) {
             return Ok(answer(Reload::None, self.files.sync_node()));
         }
-        let readers = self.readers(secret);
+        let mut readers = self.readers(secret);
         readers.try_candidate(None).map_err(Failure::Refused)?;
+        #[cfg(test)]
+        self.hooks.after_try();
         match self.files.clear(secret) {
             Outcome::Committed { done, synced } => {
                 let reload = match done || !unset {
@@ -435,8 +470,26 @@ pub(crate) fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
     book: Arc<SecretBook>,
+    certificate: Option<Certificate>,
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
-    spawn_with(runtime, files, book, |_| {})
+    spawn_with(runtime, files, book, |inner| {
+        inner.certificate = certificate
+    })
+}
+
+/// [`spawn`], with the hooks of a test of the try and the reload.
+#[cfg(test)]
+pub(crate) fn spawn_hooked(
+    runtime: &tokio::runtime::Handle,
+    files: Files,
+    book: Arc<SecretBook>,
+    certificate: Certificate,
+    hooks: tests::Hooks,
+) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
+    spawn_with(runtime, files, book, |inner| {
+        inner.certificate = Some(certificate);
+        inner.hooks = hooks;
+    })
 }
 
 fn spawn_with(
@@ -450,8 +503,11 @@ fn spawn_with(
         files,
         book: Arc::clone(&book),
         health: Arc::clone(&health),
+        certificate: None,
         #[cfg(test)]
         script: None,
+        #[cfg(test)]
+        hooks: tests::Hooks::default(),
     };
     shape(&mut inner);
     let (asks, waiting) = mpsc::channel(WAITING);

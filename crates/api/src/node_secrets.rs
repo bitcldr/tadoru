@@ -257,6 +257,9 @@ pub enum SecretReload {
 pub enum SecretReloadReason {
     /// The file of the certificate source does not open with the value.
     DoesNotOpen,
+    /// The certificate source cannot serve with the value, such as a key that is not the key of
+    /// its leaf. The health says why.
+    Refused,
     /// The revision or the source moved before the publish, and the next reload takes it.
     Moved,
 }
@@ -267,6 +270,9 @@ impl From<Reload> for SecretChanged {
             Reload::Served => (SecretReload::Served, None),
             Reload::Failed(ReloadFailure::DoesNotOpen) => {
                 (SecretReload::Failed, Some(SecretReloadReason::DoesNotOpen))
+            }
+            Reload::Failed(ReloadFailure::Refused) => {
+                (SecretReload::Failed, Some(SecretReloadReason::Refused))
             }
             Reload::Failed(ReloadFailure::Moved) => {
                 (SecretReload::Failed, Some(SecretReloadReason::Moved))
@@ -343,7 +349,7 @@ pub(crate) async fn read_node_secrets(
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
         (status = 413, body = Problem, content_type = "application/problem+json", description = "`secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another change of a secret is running. The answer carries `Retry-After: 1`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets"),
     ),
@@ -396,7 +402,7 @@ pub(crate) async fn write_node_secret(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`secret-refused`: a running source does not open its file with no password, and the value stays"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`secret-refused`: a running source does not open its file with no password, or cannot serve with none, and the value stays"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another change of a secret is running. The answer carries `Retry-After: 1`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets"),
     ),

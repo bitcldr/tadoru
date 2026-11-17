@@ -186,9 +186,19 @@ struct Ready {
 }
 
 /// What a kept certificate says in the health where the password of its PKCS #12 file changed
-/// after the preflight of the revision that landed.
-const PASSWORD_MOVED: &str = "the password of tls_pkcs12_file changed while this revision landed. \
-                              The next read takes it";
+/// while a revision landed: after the preflight of the revision, or after the try of the password.
+const PASSWORD_MOVED: &str = "the password of tls_pkcs12_file changed while a revision landed. The \
+                              next read takes it";
+
+/// The revision and the source generation that a change of the password looked at, and whether
+/// that revision reads a PKCS #12 file. The reload after its commit compares them with those of
+/// now (`11-console-parity/07-web-service.md`, "The try and the reload").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Under {
+    revision: u64,
+    generation: u64,
+    pkcs12: bool,
+}
 
 /// The ACME entries a certificate belongs to: the names and the directory. A change of either asks
 /// for another certificate.
@@ -1416,14 +1426,26 @@ impl Listeners {
             (Certificate::Unread, Some(_)) => {}
             (Certificate::Read { read, ready }, Some(file)) => {
                 // Under the slots, then the read lock of the book, as every publish takes them.
-                let moved = read.secret.is_some_and(|secret| {
-                    self.secrets
-                        .load()
-                        .entry(tadoru_core::NodeSecret::TlsPkcs12Password)
-                        .generation
-                        != secret
-                });
-                if moved {
+                let now = self
+                    .secrets
+                    .load()
+                    .entry(tadoru_core::NodeSecret::TlsPkcs12Password)
+                    .generation;
+                let moved = read.secret.is_some_and(|secret| secret != now);
+                // A read of the same source with the password of now wrote since the preflight,
+                // such as the reload after the write of the password: it stays (step 2).
+                let taken = same_source
+                    && served
+                        .as_ref()
+                        .and_then(|served| served.current.as_ref())
+                        .is_some_and(|current| current.watch.secret() == Some(now));
+                if moved && taken {
+                    if let Some(current) =
+                        served.as_mut().and_then(|served| served.current.as_mut())
+                    {
+                        current.file = file;
+                    }
+                } else if moved {
                     self.keep_for_password(served, file);
                 } else {
                     install_read(served, read, *ready, file, same_source);
@@ -1432,6 +1454,136 @@ impl Listeners {
         }
         self.report_on(served.as_ref());
         served.as_ref().map(|served| served.lives.clone())
+    }
+
+    /// What a change of the password looks at now, with no read: the revision, the source
+    /// generation, and whether the revision reads a PKCS #12 file.
+    pub(crate) fn under(&self, live: &config::Live) -> Under {
+        let generation = self.source_generation();
+        let snapshot = live.snapshot();
+        Under {
+            revision: snapshot.revision,
+            generation,
+            pkcs12: certificates::Source::of(&snapshot.node)
+                .is_some_and(certificates::Source::is_pkcs12),
+        }
+    }
+
+    /// Try `candidate`, the new password, or `None` for a clear, on the PKCS #12 file of the
+    /// running revision, before the secret task writes anything. Every check of the file and the
+    /// judge run, through the gate, and nothing is stored. The answer is what the try looked at,
+    /// for the reload after the commit. A revision that reads no PKCS #12 file tries nothing.
+    pub(crate) fn try_password(
+        &self,
+        live: &config::Live,
+        candidate: Option<&tadoru_core::Secret>,
+    ) -> Result<Under, tadoru_core::Refusal> {
+        let generation = self.source_generation();
+        let snapshot = live.snapshot();
+        let source = certificates::Source::of(&snapshot.node);
+        let under = Under {
+            revision: snapshot.revision,
+            generation,
+            pkcs12: source.is_some_and(certificates::Source::is_pkcs12),
+        };
+        let Some(certificates::Source::Pkcs12(file)) = source else {
+            return Ok(under);
+        };
+        let password = match candidate {
+            Some(value) => certificates::Password::Set(value),
+            None => certificates::Password::Unset,
+        };
+        let entered = self.pkcs12.enter();
+        let loaded = certificates::see_pkcs12(file, password).loaded;
+        drop(entered);
+        match loaded {
+            Ok(_) => Ok(under),
+            Err(refused) if refused.by_password() => Err(tadoru_core::Refusal::DoesNotOpen),
+            Err(_) => Err(tadoru_core::Refusal::CannotServe),
+        }
+    }
+
+    /// The reload after a commit of the password at `generation`, which the try of `under`
+    /// allowed (`11-console-parity/07-web-service.md`, "The try and the reload").
+    ///
+    /// Where the revision or the source moved since the try, the moved branch answers. Else a
+    /// revision that reads no PKCS #12 file reloads nothing. Else the file is read again, through
+    /// the gate, with the password of the book at `generation`, because it can have changed since
+    /// the try, and its store runs under every guard.
+    pub(crate) fn reload_password(
+        &self,
+        live: &config::Live,
+        under: Under,
+        generation: u64,
+    ) -> tadoru_core::Reload {
+        use tadoru_core::{Reload, ReloadFailure};
+        if self.source_generation() != under.generation || live.revision() != under.revision {
+            return self.password_moved(live, generation);
+        }
+        if !under.pkcs12 {
+            return Reload::None;
+        }
+        let snapshot = live.snapshot();
+        let Some(source) = certificates::Source::of(&snapshot.node) else {
+            return Reload::Failed(ReloadFailure::Moved);
+        };
+        let seen = self.read_source(source, Some(self.pkcs12.enter()));
+        if seen.secret != Some(generation) {
+            // The book moved past the commit that this reload follows.
+            return Reload::Failed(ReloadFailure::Moved);
+        }
+        let failure = match &seen.loaded {
+            Ok(_) => None,
+            Err(refused) if refused.by_password() => Some(ReloadFailure::DoesNotOpen),
+            Err(_) => Some(ReloadFailure::Refused),
+        };
+        let reading = watch::Reading::of(snapshot.revision, under.generation, seen);
+        match (self.store_certificate(live, reading), failure) {
+            (watch::Watched::Served | watch::Watched::Same, None) => Reload::Served,
+            (watch::Watched::Refused { .. }, Some(failure)) => Reload::Failed(failure),
+            _ => Reload::Failed(ReloadFailure::Moved),
+        }
+    }
+
+    /// The moved branch of [`Listeners::reload_password`]: the revision or the source moved since
+    /// the try. Everything is decided and written in one section, under the publishing lock, the
+    /// slots and the read lock of the book (review PS-P-003):
+    ///
+    /// - where the source of now is no PKCS #12 file, nothing is written;
+    /// - where a newer read already took the password of `generation`, nothing is written, and the
+    ///   answer is `Served` where it served;
+    /// - else a read is pending, the health says why, and the watch reads at once.
+    fn password_moved(&self, live: &config::Live, generation: u64) -> tadoru_core::Reload {
+        use tadoru_core::{Reload, ReloadFailure};
+        let moved = Reload::Failed(ReloadFailure::Moved);
+        live.while_current(|_| {
+            let mut slots = self.slots();
+            if !matches!(slots.source, Some(SourceKey::Pkcs12 { .. })) {
+                return moved;
+            }
+            self.secrets
+                .while_current(
+                    tadoru_core::NodeSecret::TlsPkcs12Password,
+                    generation,
+                    |_| {
+                        let served = slots.served.as_mut()?;
+                        let current = served.current.as_mut()?;
+                        if current.watch.secret() == Some(generation) {
+                            return Some(match current.problem {
+                                None => Reload::Served,
+                                Some(_) => moved,
+                            });
+                        }
+                        current.watch.ask_read();
+                        current.problem = Some(String::from(PASSWORD_MOVED));
+                        self.report_on(Some(served));
+                        self.read_now.notify_one();
+                        Some(moved)
+                    },
+                )
+                .flatten()
+                .unwrap_or(moved)
+        })
     }
 
     /// Step 1 of the commit of a revision that read a PKCS #12 file: the password moved since the
