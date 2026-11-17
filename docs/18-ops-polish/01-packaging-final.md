@@ -287,7 +287,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
 - [x] 12. `xtask`: the image part of `check-payload`. Tests on a real BuildKit export: the descriptor digest,
       one or three platforms, an attestation manifest, a missing capability, a binary that differs.
       [about 350]
-- [ ] 13. `release.yml` with `plan` and `build`, `Release.Dockerfile`, and `tadoru/tests/packaging.rs` for both
+- [x] 13. `release.yml` with `plan` and `build`, `Release.Dockerfile`, and `tadoru/tests/packaging.rs` for both
       Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload of both targets on runner01, with
       `rustup target add` for both targets, GNU `readelf` on the runner, and the digests of `SHA256SUMS` and of
       the image as outputs of `build`. [about 330]
