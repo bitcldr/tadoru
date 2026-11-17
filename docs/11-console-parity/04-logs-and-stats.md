@@ -923,10 +923,13 @@ bound of the data is the smaller of `retention_mib` and three quarters of `telem
 - The writer holds the allowance itself (review LG-C-003, Zeus decision 295). A mount larger than
   the allowance, or the shared `/run`, gives `SQLITE_FULL` only at its own end, which is room that
   other services need. So before each batch, the writer measures the files of the store: the main
-  file, `-wal` and `-shm`. It adds 4 MiB, the room of one batch of 256 rows with its pages.
-  Where the sum passes `telemetry_memory_mib`, the writer writes no row of telemetry. It counts each
-  row that it drops, and the health gives `full` with the reason. It runs a checkpoint, and writes
-  again once the files are back under the allowance. DNS is never held by it.
+  file, `-wal` and `-shm`. It adds the bound of the batch. Where the sum passes
+  `telemetry_memory_mib`, the writer writes no row of telemetry. Zeus decision 664 replaced the 4
+  MiB of decision 295 for memory mode: a batch is cut where its bound fits a reserve of the
+  smaller of 4 MiB and a sixteenth of the room, and "As built (tasks 16d1 and 16d2)" gives the
+  bound. It counts each row that it drops, and the health gives `full` with the reason. It runs a
+  checkpoint, and writes again once the files are back under the allowance. DNS is never held by
+  it.
 - `journal_size_limit` truncates the WAL to an eighth of `telemetry_memory_mib` only after a
   checkpoint. A reader with an open snapshot pins the WAL, so a checkpoint cannot truncate it while
   the reader runs. The readers keep the time bounds that they have today, which bound how long a WAL
@@ -1124,6 +1127,47 @@ As built (task 16c, review SR-P-007, Zeus decision 665):
   - A baseline that does not read is taken at the first check, and a size that does not read
     stops the statement with a warning (review SR-A-008).
 - The disk keeps every setting of before, and has neither bound.
+
+As built (tasks 16d1 and 16d2, reviews LG-C-003, SR-P-002, SR-P-003 and SR-P-006, Zeus decision
+664):
+
+- `state/src/telemetry/admit.rs`. Before a write, the writer of a store in memory measures what
+  the store takes: the allocated octets of its file, `-wal` and `-shm`, and the growth that the next
+  checkpoint owes the main file (`page_count` times `page_size`, less the size of the main file). A
+  reader that pins the log leaves that growth pending, so the checkpoint after it always fits
+  (review SR-P-002).
+- The bound of a write is a construction (decision 664). It takes the worst case of each insert
+  into a B-tree of SQLite: the leaf, two siblings, a new page and the parent, 5 pages, for each of
+  the five trees of a row, its pages of overflow, and its key's page of overflow in
+  `queries_by_name`. A row at the limits of its fields, about 19,000 octets, is bound at about
+  173 KB, and a common row at about 123 KB. A batch adds 30 pages: page 1, the pointer map, the
+  freelist, the levels above the parents, and its record of drops, and one step of the `-shm`, 32
+  KiB (review SR-A-012).
+- The mount must hold the growth that a checkpoint owes too, apart from what the files take
+  (review SR-A-004). The steps of `Budget` fit the reserve with the fixed part of their
+  transaction.
+- A batch is cut into pieces whose bound fits the reserve, the smaller of 4 MiB and a sixteenth of
+  the room: about 7 common rows a piece at 16 MiB, and about 32 from 64 MiB. Each piece is admitted
+  on its own. The disk writes 256 rows at a time, as before. A property test holds the bound: on a
+  store of random rows, the log that a piece or a delete of the prune writes, and the growth that
+  it leaves, never pass it.
+- A write that adds data keeps one reserve free: a piece of rows, the record of drops and a fold of
+  the writer. A write that gives room back may take it: the prune, the cut of the lists, the
+  give-back of free pages and the scrub. Those run in memory only where no reader holds the log, and
+  where a measure before the pass leaves them one reserve. Task 16d3 bounds the publication of the
+  fold, and task 16d4 each of their steps.
+- Where a write that grows does not fit, the writer writes no row, counts each as `store_full`
+  (`dns_querylog_dropped_total`), keeps the interval of each, runs a checkpoint with no wait each
+  pass, and starts no pass of the fold. `TelemetryStore::full()` gives `Allowance`, `Mount` or
+  `Sqlite`. A checkpoint that fails leaves its log, which the measure counts, so the store stays
+  `full` by `Allowance` until one works. A measure that fails is `unmeasured()`, with its call, and
+  its rows count as `store_unmeasured` (review SR-P-006). A stall ends at the end of a pass whose
+  writes all went, once a measure finds the room, and each of its two lines comes once a minute at
+  most (review SR-A-005). The drain of a stop sends its rows, and those before a fold or a
+  redaction, through the same checks (review SR-X-002), and does not wait for room.
+- `SQLITE_FULL` in memory rolls the piece back, counts its rows as `store_full`, and gives
+  `Full::Sqlite` until the next measure finds the room. The disk counts `write_failed`, as before.
+- A migration and a redaction measure their room as before until task 16e.
 
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
@@ -1752,7 +1796,7 @@ top. The estimate of each is in brackets.
       reserve and the steps of each room, the reserve that a write that grows keeps, the owed
       growth on the mount, the property test of the bounds on random rows, and a deterministic
       worst case [about 540]
-- [ ] 16d2. `state`: the rows in memory within the room, 5 of 9: the batch cut by its bound,
+- [x] 16d2. `state`: the rows in memory within the room, 5 of 9: the batch cut by its bound,
       each piece and the record of drops admitted, `full`, a measure that fails, `SQLITE_FULL`, and
       the drain of a stop. The health gains `full` and `unmeasured`. Tests: a pinned snapshot that
       stops the writer at the room (review LG-C-003), `SQLITE_FULL` from SQLite inside a batch,

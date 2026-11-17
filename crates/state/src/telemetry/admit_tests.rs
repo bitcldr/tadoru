@@ -1,14 +1,24 @@
-//! The measure and the bounds of the writes of a store in memory (task 16d1 of
-//! `11-console-parity/04-logs-and-stats.md`, review SR-P-003, Zeus decision 664).
+//! Every write of a store in memory within its room (task 16d of
+//! `11-console-parity/04-logs-and-stats.md`, reviews LG-C-003, SR-P-001, SR-P-002, SR-P-003,
+//! SR-P-006 and SR-P-009, Zeus decision 664). The mount is a temporary directory with a fake of its
+//! kind and figures. Each wait has an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::PathBuf;
+
 use rand::{Rng as _, SeedableRng as _};
 
-use super::admit::{self, Admission, Budget, Kind, Measure};
+use super::admit::{self, Admission, Budget, Kind, Measure, hook};
+use super::mount::{Figures, fake};
+use super::tests::Tally as Counters;
 use super::*;
 
+const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;
+const TMPFS: u64 = 0x0102_1994;
+const ID: StoreId = StoreId::from_bytes([7; 16]);
 
 fn room(mib: u32) -> Room {
     Room::new(mib).unwrap()
@@ -283,4 +293,561 @@ fn the_bound_holds_for_rows_at_their_limits_in_scattered_order() {
             size_of(&wal).saturating_sub(32) + logical.saturating_sub(size_of(&path).max(main));
         assert!(grown <= bound, "round {round} grew {grown}, past {bound}");
     }
+}
+
+struct Roots {
+    _dir: tempfile::TempDir,
+    state: PathBuf,
+    runtime: PathBuf,
+}
+
+fn roots() -> Roots {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let runtime = dir.path().join("run");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Roots {
+        state: std::fs::canonicalize(state).unwrap(),
+        runtime: std::fs::canonicalize(runtime).unwrap(),
+        _dir: dir,
+    }
+}
+
+fn retention(mib: u64) -> Retention {
+    Retention {
+        max_age: Duration::from_secs(30 * 86_400),
+        max_bytes: mib * MIB,
+        stats_max_age: Duration::from_secs(30 * 86_400),
+    }
+}
+
+fn tmpfs(roots: &Roots) -> fake::Given {
+    fake::give(
+        &roots.runtime,
+        Some(TMPFS),
+        Some(Figures {
+            blocks: 1 << 20,
+            free: 512 * MIB,
+        }),
+        mount::AfterMake::Nothing,
+    )
+}
+
+fn asked(roots: &Roots, mib: u32) -> Asked {
+    Asked {
+        storage: Storage::Memory,
+        room: room(mib),
+        id: IdFrom::Given(ID),
+        retention: retention(30),
+        state_root: roots.state.clone(),
+        runtime_root: roots.runtime.clone(),
+    }
+}
+
+fn directory(roots: &Roots) -> PathBuf {
+    roots.runtime.join(ID.directory_name())
+}
+
+/// The allocated octets of the files of the store in memory.
+fn taken(roots: &Roots) -> u64 {
+    [
+        "telemetry.sqlite",
+        "telemetry.sqlite-wal",
+        "telemetry.sqlite-shm",
+    ]
+    .iter()
+    .map(|name| {
+        std::fs::metadata(directory(roots).join(name)).map_or(0, |metadata| metadata.blocks() * 512)
+    })
+    .sum()
+}
+
+/// A row with a long alias chain, so a few hundred rows take megabytes.
+fn long(at: i64) -> QueryRow {
+    QueryRow {
+        name: Some(format!("host-{at}.example.")),
+        chain: Some("c".repeat(MAX_CHAIN_TEXT)),
+        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    }
+}
+
+/// A fold of the writer of `log`, with the outer limit for its send and its answer (review
+/// SR-L-003): a writer that does not answer fails the test.
+fn fold(log: &QueryLog) -> Result<Folded, StoreError> {
+    log.fold_within(OUTER)
+        .unwrap_or_else(|| panic!("no answer of a fold within {OUTER:?}"))
+}
+
+/// SR-L-003: a fold whose work the queue does not take, or whose answer does not come, gives up at
+/// its deadline. Break: wait for the answer with no deadline.
+#[test]
+fn a_fold_with_no_answer_gives_up_at_its_deadline() {
+    let deadline = Duration::from_millis(200);
+    let (full, _held) = std::sync::mpsc::sync_channel::<Work>(0);
+    let began = Instant::now();
+    assert!(fold_by(&full, deadline).is_none());
+    assert!(began.elapsed() < 5 * deadline, "{:?}", began.elapsed());
+
+    let (rows, taken) = std::sync::mpsc::sync_channel::<Work>(1);
+    let keeper = std::thread::spawn(move || {
+        // The work is taken, and its answer is held back.
+        let work = taken.recv_timeout(OUTER).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        drop(work);
+    });
+    let began = Instant::now();
+    assert!(fold_by(&rows, deadline).is_none());
+    assert!(began.elapsed() < 5 * deadline, "{:?}", began.elapsed());
+    keeper.join().unwrap();
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < OUTER, "no {what} in {OUTER:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// LG-C-003, SR-P-001 and SR-P-002: a mount far larger than the room, with a reader that holds a
+/// snapshot, made by a read. The writer stops at the room: the files never pass it, each of 200
+/// rows past it is in the store or counted as lost exactly once (review SR-L-002), and a fold of
+/// the writer is refused. Once the reader ends, the checkpoint gives the log back and the writer
+/// writes again. Breaks: skip the measure, and the files pass the room; leave a refused row
+/// uncounted, and the count of the 200 is short.
+#[test]
+fn a_pinned_snapshot_stops_the_writer_at_the_room_and_its_end_lets_it_go_on() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let mut telemetry = TelemetryStore::start_unplaced(retention(30));
+    telemetry.store.reload(retention(30), true, true);
+    telemetry.writer.place(asked(&roots, 16));
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    // Rows of now, so the prune by age, which runs at each pass near the bound, takes neither
+    // them nor the record of their drops.
+    let base = now_millis();
+    telemetry.log.record(long(base));
+    let reader = telemetry.store.reader().unwrap();
+    wait_until("the first row", || reader.count().unwrap() == 1);
+    reader.connection.execute_batch("BEGIN").unwrap();
+    let pinned: i64 = reader
+        .connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(pinned, 1);
+
+    let mut at = base + 1;
+    let began = Instant::now();
+    while telemetry.store.full().is_none() {
+        assert!(began.elapsed() < OUTER, "the store never turned full");
+        for _ in 0..40 {
+            telemetry.log.record(long(at));
+            at += 1;
+        }
+        assert!(
+            taken(&roots) <= room(16).bytes(),
+            "the files passed the room"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(matches!(
+        telemetry.store.full(),
+        Some(Full::Allowance { .. } | Full::Mount { .. })
+    ));
+    // The work before settles first: a fold comes through the queue after the rows before it, and
+    // the losses are read once they hold still. The pinned reader keeps the prune out until the
+    // count of the next 200 rows is done, so no row of them goes by size (review SR-L-002).
+    assert!(fold(&telemetry.log).is_err());
+    let watcher = telemetry.store.reader().unwrap();
+    let lost = || {
+        let persisted: i64 = watcher
+            .connection
+            .query_row("SELECT COALESCE(SUM(lost), 0) FROM drops", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        persisted.unsigned_abs() + telemetry.log.dropped()
+    };
+    let settled = || {
+        let began = Instant::now();
+        loop {
+            assert!(
+                began.elapsed() < OUTER,
+                "the count of the losses never held still"
+            );
+            let first = lost();
+            std::thread::sleep(Duration::from_millis(600));
+            if lost() == first {
+                return first;
+            }
+        }
+    };
+    let baseline = settled();
+    let past = at;
+    for _ in 0..200 {
+        telemetry.log.record(long(at));
+        at += 1;
+        assert!(
+            taken(&roots) <= room(16).bytes(),
+            "the files passed the room"
+        );
+    }
+    // A fold of the writer comes through the queue after those rows, so its answer says that the
+    // writer has handled them; the store has no room for its publication either.
+    assert!(fold(&telemetry.log).is_err());
+    // Each of the 200 rows is in the store or counted as lost, once and once only: what went in,
+    // what waits to be written down, and what was written down since the baseline. A piece
+    // shorter than the one refused can still fit beside a store at its room, so a few go in.
+    let kept = || -> u64 {
+        watcher
+            .connection
+            .query_row(
+                "SELECT count(*) FROM queries WHERE at >= ?1 AND at < ?2",
+                params![past, past + 200],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            .unsigned_abs()
+    };
+    let counted = settled() - baseline;
+    assert_eq!(
+        kept() + counted,
+        200,
+        "{} went in, {counted} counted as lost",
+        kept()
+    );
+    assert!(kept() < 20, "{} of the rows past the room went in", kept());
+    drop(watcher);
+
+    reader.connection.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    wait_until("the end of full", || telemetry.store.full().is_none());
+    let reader = telemetry.store.reader().unwrap();
+    let before = reader.count().unwrap();
+    telemetry
+        .log
+        .record(QueryRow::new(at, 1, 0, Source::Forwarded));
+    wait_until("a row after the reader ended", || {
+        reader.count().unwrap() > before
+    });
+    assert!(taken(&roots) <= room(16).bytes());
+}
+
+/// A held directory of a store in memory, and a writer's connection to its file, with no writer
+/// thread, so a test drives the sink on its own thread.
+fn placed(roots: &Roots) -> (mount::Placed, Connection) {
+    let placed = mount::settle(&asked(roots, 16)).unwrap();
+    placed.file.held().unwrap().make_file().unwrap();
+    let connection = writer_at(placed.file.path());
+    // No free page left from the migrations, so a row needs new pages.
+    room::incremental_vacuum(&connection, u64::MAX >> 1).unwrap();
+    (placed, connection)
+}
+
+/// SR-P-009: `SQLITE_FULL` from SQLite itself, inside the transaction of a batch. The batch rolls
+/// back: none of its rows is in the store, and they count as `store_full`, and the stall says
+/// `Sqlite`. On the disk the same batch counts as `write_failed`, and no stall is kept. Break:
+/// count it as `write_failed` in memory.
+#[test]
+fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, connection) = placed(&roots);
+    let file = placed.file.path().to_path_buf();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: placed.file.held(),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+    };
+    let tally = Counters::default();
+    hook::fill(&file);
+    metrics::with_local_recorder(&tally, || {
+        sink.write(&mut (1..=3).map(long).collect());
+    });
+    hook::unfill(&file);
+    assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 3);
+    assert_eq!(
+        tally.of("dns_querylog_dropped_total{reason=write_failed}"),
+        0
+    );
+    assert_eq!(
+        *stage.stall.lock().unwrap(),
+        Some(admit::Stall::Full(Full::Sqlite))
+    );
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(dropped.total(), 3);
+    // The stall of the refused pass ends at the end of a pass whose writes all went.
+    sink.end_pass();
+    metrics::with_local_recorder(&tally, || sink.write(&mut vec![long(4)]));
+    sink.end_pass();
+    assert_eq!(*stage.stall.lock().unwrap(), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join(FILE);
+    let connection = writer_at(&disk);
+    room::incremental_vacuum(&connection, u64::MAX >> 1).unwrap();
+    let tally = Counters::default();
+    let sink = Sink {
+        connection: &connection,
+        memory: None,
+        ..sink
+    };
+    hook::fill(&disk);
+    metrics::with_local_recorder(&tally, || sink.write(&mut vec![long(1)]));
+    hook::unfill(&disk);
+    assert_eq!(
+        tally.of("dns_querylog_dropped_total{reason=write_failed}"),
+        1
+    );
+    assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 0);
+}
+
+/// SR-P-006: a measure that fails is a result of its own, for each of its calls. No row is written,
+/// they count as `store_unmeasured`, the stall names the call, and a measure that works again lets
+/// the writer go on. Break: read a failed measure as room.
+#[test]
+fn a_measure_that_fails_writes_nothing_and_names_its_call() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: Some(held),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+    };
+    let count = || -> i64 {
+        connection
+            .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+            .unwrap()
+    };
+    for call in ["statat", "page_count", "fstatvfs"] {
+        let tally = Counters::default();
+        hook::fail_call(held.path(), call);
+        metrics::with_local_recorder(&tally, || sink.write(&mut vec![long(1)]));
+        hook::clear(held.path());
+        assert_eq!(
+            tally.of("dns_querylog_dropped_total{reason=store_unmeasured}"),
+            1,
+            "{call}"
+        );
+        match &*stage.stall.lock().unwrap() {
+            Some(admit::Stall::Unmeasured(unmeasured)) => assert_eq!(unmeasured.call, call),
+            other => panic!("{call}: {other:?}"),
+        }
+        assert_eq!(count(), 0, "{call}");
+    }
+    sink.end_pass();
+    sink.write(&mut vec![long(2)]);
+    sink.end_pass();
+    assert_eq!(*stage.stall.lock().unwrap(), None);
+    assert_eq!(count(), 1);
+}
+
+/// A mount with less free room than a write needs, though the files fit the room: `Mount`, and
+/// nothing is written. Break: read the room of the files alone.
+#[test]
+fn a_mount_with_too_little_free_room_writes_nothing() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: Some(held),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+    };
+    hook::give_free(held.path(), MIB);
+    sink.write(&mut vec![long(1)]);
+    hook::clear(held.path());
+    assert!(matches!(
+        *stage.stall.lock().unwrap(),
+        Some(admit::Stall::Full(Full::Mount { free })) if free == MIB
+    ));
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by
+/// `TADORU_TEST_TMPFS` (review SR-P-002): a real read pins a snapshot, rows fill the store until
+/// `full`, and the read ends. Recording goes on with no room added, and SQLite never finds the
+/// mount full: the checkpoint after the read fits, because the measure counted what it owes.
+#[test]
+#[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs of 16 MiB that root mounts"]
+fn on_a_real_tmpfs_of_16_mib_a_pinned_snapshot_ends_and_the_writer_goes_on() {
+    let tmpfs = std::env::var_os("TADORU_TEST_TMPFS").expect("TADORU_TEST_TMPFS");
+    let state = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir_in(&tmpfs).unwrap();
+    std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut telemetry = TelemetryStore::start_unplaced(retention(30));
+    telemetry.store.reload(retention(30), true, true);
+    telemetry.writer.place(Asked {
+        storage: Storage::Memory,
+        room: room(16),
+        id: IdFrom::Given(ID),
+        retention: retention(30),
+        state_root: std::fs::canonicalize(state.path()).unwrap(),
+        runtime_root: std::fs::canonicalize(runtime.path()).unwrap(),
+    });
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready,
+        "{:?}",
+        telemetry.store.off()
+    );
+    telemetry.log.record(long(1));
+    let reader = telemetry.store.reader().unwrap();
+    wait_until("the first row", || reader.count().unwrap() == 1);
+    reader.connection.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    let mut at = 2;
+    let began = Instant::now();
+    while telemetry.store.full().is_none() {
+        // An outer limit, so a broken admission fails the check of a release rather than hanging
+        // it (review SR-X-008).
+        assert!(
+            began.elapsed() < OUTER,
+            "no full in {OUTER:?}, at {} rows, the files of the store taking {} octets, {:?}",
+            at,
+            taken_in(runtime.path()),
+            telemetry.store.unmeasured()
+        );
+        for _ in 0..40 {
+            telemetry.log.record(long(at));
+            at += 1;
+        }
+        assert_ne!(telemetry.store.full(), Some(Full::Sqlite));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    reader.connection.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    wait_until("the end of full", || telemetry.store.full().is_none());
+    let reader = telemetry.store.reader().unwrap();
+    let before = reader.count().unwrap();
+    telemetry
+        .log
+        .record(QueryRow::new(at, 1, 0, Source::Forwarded));
+    wait_until("a row after the reader ended", || {
+        reader.count().unwrap() > before
+    });
+    assert_ne!(telemetry.store.full(), Some(Full::Sqlite));
+}
+
+/// The allocated octets of the files of the store in memory under `runtime`, for a message.
+fn taken_in(runtime: &Path) -> u64 {
+    let directory = runtime.join(ID.directory_name());
+    [
+        "telemetry.sqlite",
+        "telemetry.sqlite-wal",
+        "telemetry.sqlite-shm",
+    ]
+    .iter()
+    .map(|name| {
+        std::fs::metadata(directory.join(name)).map_or(0, |metadata| metadata.blocks() * 512)
+    })
+    .sum()
+}
+
+fn count_rows(connection: &Connection) -> i64 {
+    connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// SR-X-002: the drain of a stop sends the rows before a fold or a redaction through the checks of
+/// the sink, and a fold through the check of its room. With no room, no row commits, and the fold
+/// is answered with an error. Break: write the rows before a work with `write_and_clear`.
+#[test]
+fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: Some(held),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+    };
+    hook::give_taken(held.path(), 16 * MIB);
+    let (rows, waiting) = std::sync::mpsc::sync_channel(16);
+    let (folded, fold_answer) = std::sync::mpsc::channel();
+    let (redacted, redact_answer) = std::sync::mpsc::channel();
+    rows.send(Work::Row(long(1))).unwrap();
+    rows.send(Work::Row(long(2))).unwrap();
+    rows.send(Work::Fold { done: folded }).unwrap();
+    rows.send(Work::Row(long(3))).unwrap();
+    rows.send(Work::Redact {
+        column: Column::Name,
+        purge: false,
+        who: String::from("a test"),
+        at: 10,
+        live: Arc::default(),
+        done: redacted,
+    })
+    .unwrap();
+    rows.send(Work::Row(long(4))).unwrap();
+    drop(rows);
+    let path = placed.file.path().to_path_buf();
+    drain(
+        &sink,
+        &waiting,
+        &mut scrub::Scrub::owed_at_start(),
+        &mut folding::Folding::of(placed.file.clone(), Arc::new(Limits::new(retention(30)))),
+        &path,
+    );
+    hook::untake(held.path());
+    assert_eq!(count_rows(&connection), 0);
+    // The fold is refused while the store has no room.
+    assert!(fold_answer.recv().unwrap().is_err());
+    let _ = redact_answer.recv();
+    assert_eq!(dropped.total(), 4);
+}
+
+/// SR-A-005: a store at the edge of its room that flips between a stall and none at each pass logs
+/// each of the two lines once a minute at most. Break: log at each change.
+#[test]
+fn a_stall_that_flips_logs_once_a_minute() {
+    let stage = Stage::new(Lifecycle::Ready);
+    for _ in 0..10 {
+        stage.stall(Some(admit::Stall::Full(Full::Sqlite)));
+        stage.stall(None);
+    }
+    assert_eq!(stage.lines.load(Ordering::Relaxed), 2);
 }
