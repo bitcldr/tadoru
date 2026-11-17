@@ -133,6 +133,121 @@ pub(crate) const fn batch_bound() -> u64 {
 /// adds fewer than 4,096 frames, so one step (review SR-A-012).
 const SHM_STEP: u64 = 32 * 1024;
 
+/// The trees that a publication of the fold writes: `stats_hourly`, `stats_kept`, `stats_qtypes` and
+/// `stats_rcodes`, and the three lists `stats_domains`, `stats_clients` and `stats_blocked`, each a
+/// table and the index of its key.
+const FOLD_TREES: u64 = 10;
+
+/// The levels of a tree that a balance can reach, above its leaves.
+const LEVELS: u64 = 4;
+
+/// The octets of a page that cells can fill, past its header and the pointer of each cell, of
+/// which a page after a balance holds at least half.
+const HALF_PAGE: u64 = (PAGE - 12) / 2;
+
+/// The octets of a page of overflow that a payload fills.
+const OVERFLOW_PAGE: u64 = PAGE - 4;
+
+/// The most of a payload that a cell of an index holds in place: `(U - 12) * 64 / 255 - 23`.
+const INDEX_MOST: u64 = (PAGE - 12) * 64 / 255 - 23;
+
+/// The least of a payload that a cell holds in place once it spills: `(U - 12) * 32 / 255 - 23`.
+const LOCAL_LEAST: u64 = (PAGE - 12) * 32 / 255 - 23;
+
+/// The most of a payload that a cell of the leaf of a table holds in place: `U - 35`.
+const TABLE_MOST: u64 = PAGE - 35;
+
+/// The record of a row of a list past its key: the header, the hour and the two counts.
+const LIST_RECORD: u64 = 40;
+
+/// The key of the index of a list past its text: the header, the hour and the rowid.
+const LIST_KEY: u64 = 24;
+
+/// The most that a row of the counts of an hour takes: a row of `stats_hourly`, with its header.
+const COUNT_ROW: u64 = 512;
+
+/// The varints of the sizes and the rowid of a cell, and the pointer to it.
+const CELL_HEAD: u64 = 20;
+
+/// How a payload of `payload` octets lies in a cell whose page holds at most `most` of it in place,
+/// as SQLite lays it out: the octets that the cell takes in its page, and its pages of overflow.
+const fn laid_out(payload: u64, most: u64) -> (u64, u64) {
+    if payload <= most {
+        return (payload + CELL_HEAD, 0);
+    }
+    let spilled = LOCAL_LEAST + (payload - LOCAL_LEAST) % OVERFLOW_PAGE;
+    let local = match spilled <= most {
+        true => spilled,
+        false => LOCAL_LEAST,
+    };
+    (
+        local + 4 + CELL_HEAD,
+        (payload - local).div_ceil(OVERFLOW_PAGE),
+    )
+}
+
+/// The cells that rows of the fold take in their trees (review SR-K-001). The cells of a table and
+/// of an index count apart, since an index holds less of a key in place; each page of overflow is
+/// whole, since no other cell shares it; and the parents of the leaves hold a divider for each
+/// leaf: a rowid in a table, and in an index a key, which moves up whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Cells {
+    /// The octets of the cells of the leaves of tables.
+    table: u64,
+    /// The octets of the cells of the leaves of indexes.
+    index: u64,
+    /// The pages of overflow of every cell.
+    overflow: u64,
+    /// The largest cell of an index, as its page holds it.
+    divider: u64,
+}
+
+impl Cells {
+    /// A row of a list whose key has `key` octets: its record in the table, and its key, with the
+    /// hour and the rowid, in the index of its primary key.
+    pub(crate) fn list_row(&mut self, key: u64) {
+        let (table, table_overflow) = laid_out(key + LIST_RECORD, TABLE_MOST);
+        let (index, index_overflow) = laid_out(key + LIST_KEY, INDEX_MOST);
+        self.table += table;
+        self.index += index;
+        self.overflow += table_overflow + index_overflow;
+        self.divider = self.divider.max(index);
+    }
+
+    /// A row of the counts of an hour: a bucket, its kept counts, a type or a code.
+    pub(crate) fn count_row(&mut self) {
+        self.table += COUNT_ROW + CELL_HEAD;
+    }
+
+    /// The pages that these cells take: the leaves of the tables and of the indexes at half a
+    /// page each, every page of overflow, and the parents of the leaves, with a divider of the size
+    /// of the largest key for each leaf of an index.
+    fn pages(self) -> u64 {
+        let table_leaves = self.table.div_ceil(HALF_PAGE);
+        let index_leaves = self.index.div_ceil(HALF_PAGE);
+        let parents = (table_leaves * CELL_HEAD + index_leaves * self.divider).div_ceil(HALF_PAGE);
+        table_leaves + index_leaves + self.overflow + parents
+    }
+}
+
+/// The pages of the pointer map that `pages` new pages need: one for each `PAGE / 5` pages, and
+/// one where they cross into the next.
+const fn pointer_maps(pages: u64) -> u64 {
+    pages / (PAGE / 5) + 1
+}
+
+/// The bound of a publication of the fold, a whole pass in one transaction: it deletes the rows of
+/// its hours, which take the cells `old`, and writes the new ones, which take `new` (review
+/// SR-K-001). Each page of both is a frame of the log, and each new page grows the main file, with
+/// the pages of the pointer map that it needs. The five pages of a balance on each level of each
+/// tree count once for the pass, as all its hours write into the same trees (reviews SR-X-005 and
+/// SR-A-002), and the `-shm` grows a step for each 4,096 frames. The old pages go to the freelist.
+pub(crate) fn publication_bound(new: Cells, old: Cells) -> u64 {
+    let new = new.pages() + pointer_maps(new.pages());
+    let frames = new + old.pages() + FOLD_TREES * LEVELS * TOUCHED_PER_TREE;
+    frames * frame() + new * PAGE + (frames / 4096 + 1) * SHM_STEP
+}
+
 /// What the writes that give room back take in one step in memory, so each fits the reserve: rows
 /// for a delete of the prune, and pages for a give-back or a chunk of the scrub. On the disk, the
 /// steps of before.

@@ -93,7 +93,7 @@ fn passes(log: &Log) -> BTreeMap<i64, u64> {
     log.writer.execute_batch("SAVEPOINT passes").unwrap();
     let mut rebuilt = BTreeMap::new();
     loop {
-        let (hours, newest, more) = pending(&log.writer).unwrap();
+        let (hours, newest, more) = pending(&log.writer, HOURS_PER_PASS).unwrap();
         for &hour in &hours {
             *rebuilt.entry(hour).or_insert(0u64) += 1;
         }

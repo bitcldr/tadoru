@@ -79,6 +79,9 @@ pub(super) enum Cancel {
     Growth(u64),
     Time,
     Stop,
+    /// A store in memory has no room for a write that grows (task 16d): the snapshot would pin
+    /// the log that a checkpoint gives back.
+    Room,
 }
 
 /// The fold of the writer: the pass that runs on its own thread, and when the next one is due.
@@ -109,6 +112,11 @@ pub(super) struct Folding {
     /// When the next pass is due once a cancelled thread has ended: at once, or after its interval.
     /// `None` keeps the schedule as it is.
     after_release: Option<bool>,
+    /// The hours that a pass reads: [`HOURS_PER_PASS`], fewer in memory after a publication too
+    /// large for the room (task 16d).
+    hours: usize,
+    /// Whether the last publication was refused for the room in memory.
+    refused_for_room: bool,
     /// What the last answer did, for the tests.
     #[cfg(test)]
     outcome: Option<&'static str>,
@@ -206,6 +214,8 @@ impl Folding {
             cancelled: None,
             told_cancelled: false,
             after_release: None,
+            hours: super::HOURS_PER_PASS,
+            refused_for_room: false,
             #[cfg(test)]
             outcome: None,
             #[cfg(test)]
@@ -238,7 +248,13 @@ impl Folding {
     /// The growth of the write-ahead log that a pass may hold: a sixteenth of `retention_mib`,
     /// 16 MiB at least.
     pub(super) fn allowance(&self) -> u64 {
-        self.bounds.0.max(self.limits.get().max_bytes / 16)
+        let allowance = self.bounds.0.max(self.limits.get().max_bytes / 16);
+        // In memory at most an eighth of the room, the size that `journal_size_limit` keeps: a
+        // sixteenth of `retention_mib` with its floor of 16 MiB is the whole of the least room.
+        match self.file.held() {
+            Some(held) => allowance.min(held.room().bytes() / 8),
+            None => allowance,
+        }
     }
 
     /// The log that the snapshot of a pass holds, for the prune by size. While a thread reads, the
@@ -255,6 +271,34 @@ impl Folding {
                 allowance: u64::MAX,
             }),
             State::Idle => None,
+        }
+    }
+
+    /// The hours that the next pass reads, for the tests.
+    #[cfg(test)]
+    pub(super) fn hours_per_pass(&self) -> usize {
+        self.hours
+    }
+
+    /// Whether a pass may start at the next turn, for the tests.
+    #[cfg(test)]
+    pub(super) fn is_due(&self) -> bool {
+        matches!(self.state, State::Idle) && (self.more || self.last.elapsed() >= AGGREGATE_EVERY)
+    }
+
+    /// Make the next pass due, as its interval would, for the tests.
+    #[cfg(test)]
+    pub(super) fn make_due(&mut self) {
+        self.last = Instant::now()
+            .checked_sub(AGGREGATE_EVERY)
+            .unwrap_or_else(Instant::now);
+    }
+
+    /// Cancel the pass that reads, while a store in memory has no room for a write that grows, so
+    /// its snapshot does not pin the log that a checkpoint gives back (task 16d).
+    pub(super) fn cancel_for_room(&mut self) {
+        if matches!(self.state, State::Reading(_)) {
+            self.cancel(Cancel::Room);
         }
     }
 
@@ -332,7 +376,7 @@ impl Folding {
         // size does not start and cancel a pass at every turn. A fold of the writer sets it itself.
         let after_release = match why {
             Cancel::Redaction => Some(true),
-            Cancel::Growth(_) | Cancel::Time => Some(false),
+            Cancel::Growth(_) | Cancel::Time | Cancel::Room => Some(false),
             Cancel::Fold | Cancel::Stop => None,
         };
         let running = match std::mem::replace(&mut self.state, State::Idle) {
@@ -368,7 +412,7 @@ impl Folding {
                 "cancelled a fold of the query log, because its snapshot passed its time; the next \
                  pass waits its interval"
             ),
-            Cancel::Redaction | Cancel::Fold | Cancel::Stop => tracing::info!(
+            Cancel::Redaction | Cancel::Fold | Cancel::Stop | Cancel::Room => tracing::info!(
                 held_ms,
                 why = ?why,
                 "cancelled a fold of the query log"
@@ -524,7 +568,14 @@ impl Folding {
     ) -> bool {
         let took_ms = u64::try_from(pass.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let hours = read.folds.len();
-        match self.write(connection, privacy, pass, read) {
+        let written = match self.room_for(connection, read) {
+            Some(why) => Ok(Published::Dropped(why)),
+            None => self.write(connection, privacy, pass, read),
+        };
+        if matches!(written, Ok(Published::Written)) {
+            self.hours = (self.hours * 2).min(super::HOURS_PER_PASS);
+        }
+        match written {
             Ok(Published::Written) => {
                 self.said("written");
                 self.went_on();
@@ -537,6 +588,23 @@ impl Folding {
                     "folded hours of the query log on a snapshot of their own"
                 );
                 true
+            }
+            Ok(Published::Dropped(why)) if std::mem::take(&mut self.refused_for_room) => {
+                // Not at once: a pass read again at once would hold the log while the room is
+                // short, and be refused again (review SR-A-002).
+                self.said(why);
+                self.quiet.get_or_insert_with(Instant::now);
+                self.more = false;
+                self.last = Instant::now();
+                tracing::info!(
+                    hours,
+                    next_hours = self.hours,
+                    took_ms,
+                    why,
+                    "dropped a fold of the query log in memory, and the next pass, with fewer \
+                     hours, waits its interval"
+                );
+                false
             }
             Ok(Published::Dropped(why)) => {
                 self.said(why);
@@ -561,6 +629,38 @@ impl Folding {
 
     /// The checks and the write, in one transaction of the writer. The lists count their pages
     /// as the writer's file lays them out now (ADR-323).
+    /// Why a store in memory has no room for the publication of `read` now, or `None` where it
+    /// has. Its bound counts the rows that it deletes too. A refusal cuts the hours of the next
+    /// pass to those that the room left can take, down to one, and the next pass waits its
+    /// interval (reviews SR-X-004 to SR-X-006 and SR-A-002).
+    fn room_for(&mut self, connection: &Connection, read: &Read) -> Option<&'static str> {
+        let held = self.file.held()?;
+        let room = held.room();
+        let measured = super::admit::measure(held, connection);
+        let bound = super::fold_bound(connection, &read.folds);
+        let (measure, bound) = match (measured, bound) {
+            (Ok(measure), Ok(bound)) => (measure, bound),
+            _ => {
+                self.refused_for_room = true;
+                return Some("the room of the query log in memory could not be measured");
+            }
+        };
+        if super::admit::admit(measure, bound, super::admit::Kind::Grows, room)
+            == super::admit::Admission::Admitted
+        {
+            return None;
+        }
+        let left = room
+            .bytes()
+            .saturating_sub(super::admit::reserve(room))
+            .saturating_sub(measure.taken);
+        let read_hours = u64::try_from(read.folds.len().max(1)).unwrap_or(1);
+        let fit = usize::try_from(read_hours.saturating_mul(left) / bound.max(1)).unwrap_or(1);
+        self.hours = fit.min(self.hours.saturating_sub(1)).max(1);
+        self.refused_for_room = true;
+        Some("the query log in memory has no room for it now")
+    }
+
     fn write(
         &self,
         connection: &Connection,
@@ -613,6 +713,7 @@ impl Folding {
         let reading = privacy.reading();
         let (sender, answer) = std::sync::mpsc::channel();
         let file = self.file.clone();
+        let hours = self.hours;
         let cancel = Arc::new(AtomicBool::new(false));
         let interrupt = Arc::new(Mutex::new(None));
         let (stops, interrupts) = (Arc::clone(&cancel), Arc::clone(&interrupt));
@@ -628,7 +729,7 @@ impl Folding {
             thread.spawn(move || {
                 #[cfg(test)]
                 held::install(points, Arc::clone(&stops));
-                let read = read_pass(&file, reading, &stops, &interrupts);
+                let read = read_pass(&file, reading, &stops, &interrupts, hours);
                 #[cfg(test)]
                 let worked = read.is_ok();
                 // A writer that stopped needs no answer.
@@ -752,6 +853,7 @@ fn read_pass(
     reading: Reading,
     cancel: &Arc<AtomicBool>,
     interrupt: &Mutex<Option<rusqlite::InterruptHandle>>,
+    hours: usize,
 ) -> Result<Option<Read>, StoreError> {
     let connection = file.read_only()?;
     // A statement that runs when the cancel comes ends within `CHECK_EVERY` steps. In memory the
@@ -777,7 +879,7 @@ fn read_pass(
     connection
         .execute_batch("BEGIN")
         .map_err(|error| StoreError::failed("starting the read of a fold", &error))?;
-    let read = read_hours(&connection, reading, cancel);
+    let read = read_hours(&connection, reading, cancel, hours);
     let _ = connection.execute_batch("COMMIT");
     drop(connection);
     #[cfg(test)]
@@ -791,9 +893,10 @@ fn read_hours(
     connection: &Connection,
     reading: Reading,
     cancel: &AtomicBool,
+    hours: usize,
 ) -> Result<Option<Read>, StoreError> {
     let watermark = watermark_of(connection)?;
-    let (hours, newest, more) = pending(connection)?;
+    let (hours, newest, more) = pending(connection, hours)?;
     #[cfg(test)]
     held::stop(Stop::Pending);
     if hours.is_empty() {
