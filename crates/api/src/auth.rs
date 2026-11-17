@@ -666,6 +666,12 @@ fn judge_session(
     Ok(session)
 }
 
+/// The identifier of the bearer token of `headers`, through the parser that the proof reads, for a
+/// caller that a token proved. The identifier is no secret: `GET /api/tokens` lists it.
+pub(crate) fn bearer_id(headers: &HeaderMap) -> Option<String> {
+    bearer(headers).map(|presented| presented.id)
+}
+
 /// The token in `Authorization: Bearer`, when there is one.
 fn bearer(headers: &HeaderMap) -> Option<Presented> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;

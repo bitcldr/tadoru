@@ -552,6 +552,15 @@ pub const ROUTES: &[Route] = &[
         false,
         SMALL_BODY,
     ),
+    // No socket: no command of the command line asks a server, and the kernel's word proves no
+    // caller for a power of an operator (ADR-093 point 2, ADR-338 point 1).
+    change(
+        Method::POST,
+        crate::dns_client::PATH,
+        Needs::Operator,
+        false,
+        SMALL_BODY,
+    ),
     // The secrets of the node (ADR-343 point 8). No socket until task 9 of
     // `11-console-parity/07-web-service.md` grants it to all three. A `DELETE` keeps a limit, and
     // the guard reads and drops what it sends.
@@ -664,6 +673,8 @@ pub async fn role(
         .insert(Arrived(tokio::time::Instant::now()));
     #[cfg(test)]
     crate::list_upload::route::hooks::proving(request.uri().path()).await;
+    #[cfg(test)]
+    crate::dns_client::route::hooks::proving(request.headers()).await;
     // One budget for the reads of the store of this request, the guard's and the handler's, so
     // the body and the change keep their room in `REQUEST_TIMEOUT` (ADR-336 point 4).
     let budget = state.auth_reads.budget();
@@ -932,9 +943,12 @@ pub async fn body(
         return no_route_row().into_response();
     };
     // The upload of a list counts the 10 seconds of its body from the head, before the proof of the
-    // caller, as its one deadline does (review UR-002). Every other route counts them from here.
+    // caller, as its one deadline does (review UR-002). So does the DNS client, whose budget of 30
+    // seconds holds the body in its 10 (review CR-P-003). Every other route counts them from here.
     let from_head = match (matched.as_deref(), request.extensions().get::<Arrived>()) {
-        (Some(crate::list_upload::route::PATH), Some(Arrived(head))) => Some(*head),
+        (Some(crate::list_upload::route::PATH | crate::dns_client::PATH), Some(Arrived(head))) => {
+            Some(*head)
+        }
         _ => None,
     };
     let deadline = from_head.unwrap_or_else(tokio::time::Instant::now) + BODY_WAIT;
@@ -1699,13 +1713,14 @@ mod tests {
         );
     }
 
-    /// The two routes of ADR-093 that refuse the socket's word have the flag false. Break: set
-    /// `socket` to true on the row of `POST /api/blocking/refresh` or `GET /api/blocking/search`.
+    /// The routes of ADR-093 that refuse the socket's word have the flag false: two of the blocking,
+    /// and the DNS client (ADR-338 point 1). Break: set `socket` to true on the row of one.
     #[test]
     fn the_adr_093_routes_refuse_the_socket() {
         for (method, path) in [
             (Method::POST, "/api/blocking/refresh"),
             (Method::GET, "/api/blocking/search"),
+            (Method::POST, "/api/dns-client"),
         ] {
             let route = row(&method, path).unwrap_or_else(|| panic!("no row for {method} {path}"));
             assert!(!route.socket, "{method} {path} takes the socket's word");

@@ -55,6 +55,7 @@ const GROUPS: &[&str] = &[
     "query log",
     "statistics",
     "cache",
+    "DNS client",
 ];
 
 /// The methods of one path, in the order a reader expects.

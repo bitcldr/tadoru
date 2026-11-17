@@ -83,6 +83,7 @@ steps.
 | [Blocking](manual/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients](manual/clients.md)                           | Name a client, and which entry wins                             |
 | [Local Zones](manual/zones.md)                         | Write a zone this server answers itself                         |
+| [The DNS client](manual/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
 | [DNSSEC](manual/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
 | [Encrypted DNS](manual/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
 | [The query log](manual/query-log.md)                   | Reading the query log, privacy and retention                    |
