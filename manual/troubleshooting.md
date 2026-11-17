@@ -2281,7 +2281,12 @@ itself. Fix it, then restart the server:
 | `unread`, `directory_unread`                                        | The permissions of the state root, or the disk                                                                  |
 | `unsettled`                                                         | Nothing: the last change did not end in a known state, and the next change reads the file again                 |
 
-A file that cannot be fixed can be removed. The secret is then not set.
+A file that cannot be fixed can be removed. The secret is then not set. Or write the value again
+with the server stopped, with `tadoru secret set` (see "A start that a secret of the node stops").
+It replaces the file with one of the account that runs it, with mode 0600. That fixes each `reason`
+of a file, except a directory at the name of the secret: the command removes no directory, so move
+it away first. A `reason` of a directory, one that starts with `directory_`, makes the command
+refuse too, and it repairs nothing.
 
 ## A secret of the node in a core dump
 
@@ -2292,6 +2297,10 @@ secret. The server does not turn core dumps off. That is the choice of the opera
 - With systemd, add `LimitCORE=0` to the `[Service]` section of the unit, such as with
   `systemctl edit tadoru`, and restart the server.
 - In a shell that starts the server, run `ulimit -c 0` first.
+
+`tadoru secret set` holds the value in its own memory while it runs, so a core dump of that command
+can hold it too, and the wipe does not prevent that while it holds it. `LimitCORE=0` of the unit
+does not reach a shell. Run `ulimit -c 0` in the shell before the command.
 
 A core dump that the system already wrote, such as under `/var/lib/systemd/coredump/`, can hold a
 secret too. Delete it, or keep it as you keep the secret.
@@ -2336,6 +2345,36 @@ The list shows what is in place, but not which value: it holds no value, and its
 precision of a second. The same change again ends with its own value. Where another admin changed
 the secret in between, the change sent again writes over that change. A secret listed with
 `readable: false` and the reason `unsettled` stays so until the next change reads the disk again.
+
+## A start that a secret of the node stops
+
+A route cannot reach a server that does not start. A restore of an older backup, or a change of a
+file by hand, can leave a secret that the start cannot use. Write the secret with the server
+stopped:
+
+```bash
+sudo systemctl stop tadoru
+sudo -u tadoru tadoru secret set tls_pkcs12_password
+sudo systemctl start tadoru
+```
+
+The command writes `secrets/node/tls_pkcs12_password` itself, under the lock of the state root, and
+the next start reads it. Run it as the account that runs the server. Run as root over a state root
+of that account, it refuses, because a file of root stops the next start again.
+
+| The command says                                                                                                                | What to do                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `the server is running`                                                                                                         | Stop it first, or change the secret through the route while it runs                        |
+| `the state root is locked and no server answers on the socket`                                                                  | Another command holds the state root. Run this again once it ends                          |
+| `the socket could not be asked`                                                                                                 | Something holds the state root, and the socket did not answer. Stop the server, or wait    |
+| `there is no state root at`, `holds no owner.sqlite`                                                                            | Start the server once. A start that fails makes both too                                   |
+| `belongs to user`                                                                                                               | Run it as that user, as in `sudo -u tadoru`                                                |
+| `a restore of this state root started and did not finish`                                                                       | Finish the restore with the same archive first                                             |
+| `the state root moved while this ran`                                                                                           | Something replaced the state root while the command ran. Nothing was written. Run it again |
+| `a directory stands at`                                                                                                         | Move the directory away with the server stopped, as the command says, then run it again    |
+| `Nothing here changes the owner or the mode of a directory`                                                                     | Fix `secrets/` or `secrets/node/` as "A secret of the node that is unreadable" says        |
+| `a crash can still lose it`, `a crash can still bring it back`, `it is not known whether`                                       | Run the same command again. It ends in the same state                                      |
+| `standard input is a terminal`                                                                                                  | Pipe the value in from a file                                                              |
 
 ## An ACME setting the server will not take
 

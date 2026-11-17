@@ -1,0 +1,108 @@
+//! The reader of the value of `tadoru secret set`: straight from the descriptor into one buffer of
+//! a fixed size, wiped at its drop, with no buffered reader and no copy (review SS-P-004).
+
+use std::os::fd::BorrowedFd;
+
+use rustix::io::Errno;
+use tadoru_core::{BadValue, NodeSecret, Secret};
+use zeroize::Zeroizing;
+
+use super::Stop;
+
+/// The size of the buffer of a value: the longest value, a final `\r\n`, and one byte that tells a
+/// longer input.
+const BUFFER: usize = NodeSecret::LARGEST + 3;
+
+/// What a read gave: the value or why there is none.
+pub(crate) struct Read {
+    pub(crate) value: Result<Secret, Unread>,
+}
+
+/// Why no value came.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unread {
+    Bad(BadValue),
+    NotUtf8,
+    /// A read of the input failed, with its code.
+    Input(Option<i32>),
+    /// Standard input is a terminal, which this command does not read a value from yet.
+    Terminal,
+}
+
+impl Unread {
+    pub(super) fn stop(self) -> Stop {
+        match self {
+            Self::Bad(bad) => Stop::failed(format!("nothing changed: {bad}")),
+            Self::NotUtf8 => Stop::failed("nothing changed: the value is not UTF-8"),
+            Self::Input(code) => Stop::failed(format!(
+                "nothing changed: standard input could not be read{}",
+                code_of(code)
+            )),
+            Self::Terminal => Stop::failed(
+                "nothing changed: standard input is a terminal, and the value is read from a pipe \
+                 or a file. Pipe it in, as in `tadoru secret set tls_pkcs12_password < file`",
+            ),
+        }
+    }
+}
+
+fn code_of(code: Option<i32>) -> String {
+    code.map(|code| format!(" (os error {code})"))
+        .unwrap_or_default()
+}
+
+/// Read the value of `secret` from `input`, a pipe or a file, to its end. A terminal is refused, and
+/// `prompt` is not written. One final `\n` or `\r\n` is removed, and the rule of a value holds
+/// the rest.
+pub(crate) fn read_value(
+    input: BorrowedFd<'_>,
+    _prompt: BorrowedFd<'_>,
+    secret: NodeSecret,
+) -> Read {
+    match std::io::IsTerminal::is_terminal(&input) {
+        false => Read {
+            value: read_bytes(input).and_then(|bytes| value_of(bytes, secret)),
+        },
+        true => Read {
+            value: Err(Unread::Terminal),
+        },
+    }
+}
+
+/// The bytes of `input` until its end, with one final line break removed. An input that fills the
+/// buffer is refused at once, and the rest of it is not read.
+fn read_bytes(input: BorrowedFd<'_>) -> Result<Zeroizing<Vec<u8>>, Unread> {
+    let mut bytes = Zeroizing::new(vec![0u8; BUFFER]);
+    let mut filled = 0;
+    loop {
+        if filled == bytes.len() {
+            return Err(Unread::Bad(BadValue::TooLong));
+        }
+        match rustix::io::read(input, &mut bytes[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(Errno::INTR) => {}
+            Err(errno) => return Err(Unread::Input(Some(errno.raw_os_error()))),
+        }
+    }
+    bytes.truncate(filled);
+    trim(&mut bytes);
+    Ok(bytes)
+}
+
+/// Remove one final `\n` or `\r\n`, and nothing more.
+fn trim(bytes: &mut Zeroizing<Vec<u8>>) {
+    let length = bytes.len();
+    if bytes.ends_with(b"\r\n") {
+        bytes.truncate(length - 2);
+    } else if bytes.ends_with(b"\n") {
+        bytes.truncate(length - 1);
+    }
+}
+
+/// The bytes as a value of `secret`, or why they cannot be one.
+fn value_of(bytes: Zeroizing<Vec<u8>>, secret: NodeSecret) -> Result<Secret, Unread> {
+    let value = Secret::from_utf8(bytes).ok_or(Unread::NotUtf8)?;
+    secret.check(&value).map_err(Unread::Bad)?;
+    Ok(value)
+}

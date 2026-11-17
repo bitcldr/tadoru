@@ -1,4 +1,4 @@
-//! `tadoru secret clear` with the server stopped: the way out of a start
+//! `tadoru secret set` and `tadoru secret clear` with the server stopped: the way out of a start
 //! that a secret of the node stops (`11-console-parity/07-web-service.md`, "The command", task 10,
 //! ADR-343 point 11).
 //!
@@ -10,7 +10,7 @@
 //! No text here holds a byte of a value: a result is a step and a code of the system, a word of a
 //! closed set, or fixed words.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use clap::Subcommand;
@@ -20,10 +20,22 @@ use rustix::io::Errno;
 use tadoru_core::NodeSecret;
 
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
+use value::read_value;
+
+/// The reader of a value, into one wiped buffer.
+mod value;
 
 /// What `tadoru secret` can do.
 #[derive(Debug, Clone, Subcommand)]
 pub enum SecretCommand {
+    /// Write a secret of this node, with the server stopped. The value comes from standard input.
+    ///
+    /// From a pipe or a file, read to its end. One final line break is removed.
+    Set {
+        /// The name of the secret: tls_pkcs12_password.
+        #[arg(value_parser = secret_name)]
+        name: NodeSecret,
+    },
     /// Clear a secret of this node, with the server stopped.
     Clear {
         /// The name of the secret: tls_pkcs12_password.
@@ -46,6 +58,12 @@ fn secret_name(name: &str) -> Result<NodeSecret, String> {
 /// Run a `tadoru secret` command.
 pub fn secret(command: SecretCommand, roots: &Roots) -> std::process::ExitCode {
     let said = match command {
+        SecretCommand::Set { name } => set(
+            roots,
+            name,
+            std::io::stdin().as_fd(),
+            std::io::stderr().as_fd(),
+        ),
         SecretCommand::Clear { name } => clear(roots, name),
     };
     match said.result {
@@ -89,21 +107,58 @@ impl Stop {
 /// Which change, for the words that name the command and the route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
+    Set,
     Clear,
 }
 
 impl Change {
     fn command(self, secret: NodeSecret) -> String {
         match self {
+            Self::Set => format!("tadoru secret set {secret}"),
             Self::Clear => format!("tadoru secret clear {secret}"),
         }
     }
 
     fn route(self, secret: NodeSecret) -> String {
         match self {
+            Self::Set => format!("writes this one with `PUT /api/node/secrets/{secret}`"),
             Self::Clear => format!("clears this one with `DELETE /api/node/secrets/{secret}`"),
         }
     }
+}
+
+/// Write `secret` from `input`, with the server stopped. `prompt` is where a terminal is asked.
+pub(crate) fn set(
+    roots: &Roots,
+    secret: NodeSecret,
+    input: BorrowedFd<'_>,
+    prompt: BorrowedFd<'_>,
+) -> Said {
+    let bound = match Bound::open(roots, secret, Change::Set) {
+        Ok(bound) => bound,
+        Err(stop) => return Said::of(Err(stop)),
+    };
+    let value = match read_value(input, prompt, secret).value {
+        Ok(value) => value,
+        Err(unread) => {
+            drop(bound);
+            return Said::of(Err(unread.stop()));
+        }
+    };
+    let files = bound.files();
+    #[cfg(test)]
+    FILES_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook(&files);
+        }
+    });
+    let result = match files {
+        Ok(files) => said_of_write(secret, &roots.state.path, files.write(secret, &value)),
+        Err(stop) => Err(stop),
+    };
+    drop(value);
+    drop(bound);
+    Said::of(result)
 }
 
 /// Clear `secret`, with the server stopped.
@@ -125,6 +180,26 @@ pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
     };
     drop(bound);
     Said::of(result)
+}
+
+fn said_of_write(
+    secret: NodeSecret,
+    state_root: &Path,
+    outcome: Outcome<Option<std::time::SystemTime>>,
+) -> Result<String, Stop> {
+    match outcome {
+        Outcome::Committed { synced: Ok(()), .. } => Ok(format!(
+            "{secret} is written. The server reads it at its next start"
+        )),
+        Outcome::Committed {
+            synced: Err(failed),
+            ..
+        } => Err(Stop::failed(format!(
+            "{secret} is written, and a crash can still lose it: {failed}. Run this again"
+        ))),
+        Outcome::Uncommitted(failed) => Err(Stop::failed(unchanged(secret, state_root, failed))),
+        Outcome::Unknown(failed) => Err(Stop::failed(unknown(secret, failed))),
+    }
 }
 
 fn said_of_clear(

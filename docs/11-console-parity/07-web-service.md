@@ -1280,7 +1280,7 @@ brackets.
       public, the command group and `tadoru secret clear`. Tests: the lock and its words, the owner
       rule, no state root and no lock file, the mark of a restore, the swaps of the state root, a
       directory at the name, and a clear with the server running and stopped [about 450]
-- [ ] 10b. `tadoru`: `tadoru secret set` from a pipe or a file, the reader of the value into one
+- [x] 10b. `tadoru`: `tadoru secret set` from a pipe or a file, the reader of the value into one
       wiped buffer, and the refusal of a terminal until 10c. Tests: the rule of the final line
       break, the bound of the buffer, the property of fragments, a start that reads the value, and
       the marker in no text [about 200]
