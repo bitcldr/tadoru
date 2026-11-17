@@ -2626,6 +2626,7 @@ fn write_rows(
     stage: &Stage,
 ) {
     let path = file.path();
+    admit::steps::hold(file.held_shared());
     let sink = Sink {
         connection: &connection,
         dropped,
@@ -2711,12 +2712,27 @@ fn write_rows(
         let due = pruning.due() || asked.is_some();
         #[cfg(not(test))]
         let due = pruning.due();
-        if due && sink.may_give_room_back(path) {
+        // In memory the prune is due at each pass where the data passes its bound, not once a
+        // minute: a minute of rows can fill a small room (review SR-A-001).
+        let due = due
+            || (sink.memory.is_some()
+                && live_bytes(&connection, path)
+                    > admit::writer::data_aim().map_or(retention.get().max_bytes, |aim| {
+                        aim.min(retention.get().max_bytes)
+                    }));
+        let pruned = due && sink.may_give_room_back(path);
+        if pruned {
             pruning.run_beside(&connection, retention, path, folding.held_log());
         }
+        // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
+        // no room for it leaves the ask to the next (review SR-K-004).
         #[cfg(test)]
         if let Some(done) = asked {
-            let _ = done.send(());
+            if pruned || sink.memory.is_none() {
+                let _ = done.send(());
+            } else {
+                folding_tests::prune_now::put_back(path, done);
+            }
         }
 
         // The folding: every five minutes, so a dashboard is at most that far behind. A thread
@@ -2976,6 +2992,7 @@ fn in_memory(
         watch.install(connection);
         guard::writer::set(watch.clone());
     }
+    admit::writer::set(room);
     #[cfg(test)]
     memory_settings::record(path, connection);
     Ok(())
@@ -3264,12 +3281,38 @@ impl Sink<'_> {
             return Ok(());
         }
         let bound = fold_bound(connection, folds)?;
-        self.admits(bound).map_err(|error| {
-            error.unwrap_or(StoreError::Failed {
-                operation: "folding the query log",
-                problem: String::from("the query log in memory has no room for this fold now"),
-            })
-        })
+        match self.admits(bound) {
+            // The aim of decision 690 stays until the publication commits (review SR-L-001).
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if let Some(held) = self.memory {
+                    aim_for_a_fold(connection, held, bound);
+                }
+                Err(error.unwrap_or(StoreError::Failed {
+                    operation: "folding the query log",
+                    problem: String::from("the query log in memory has no room for this fold now"),
+                }))
+            }
+        }
+    }
+}
+
+/// In memory, where the room refused a publication of the fold whose bound is `bound`: the data is
+/// held lower by what the room lacked, so the prune frees it, the oldest rows a little sooner, and
+/// the next publication fits (Zeus decision 690). The statistics keep up at every room.
+fn aim_for_a_fold(connection: &Connection, held: &mount::Held, bound: u64) {
+    let Ok(measure) = admit::measure(held, connection) else {
+        return;
+    };
+    let room = held.room();
+    let left = room
+        .bytes()
+        .saturating_sub(admit::reserve(room))
+        .saturating_sub(measure.taken);
+    let lacking = bound.saturating_sub(left);
+    if lacking > 0 {
+        let data = live_bytes(connection, &held.path().join(FILE));
+        admit::writer::aim_data_at(data.saturating_sub(lacking));
     }
 }
 
@@ -3278,7 +3321,20 @@ impl Sink<'_> {
 fn after_a_stall(sink: &Sink<'_>, folding: &mut folding::Folding, path: &Path) {
     sink.end_pass();
     if sink.memory.is_some() && sink.stage.stalled() {
-        checkpoint_without_waiting(sink.connection, path);
+        // A checkpoint that fails, as on a full mount, leaves the log that the measure counts.
+        // The stall then says so, and the next pass tries again (review SR-K-003).
+        if let room::Checkpointed::Failed { wal_bytes } =
+            room::checkpoint_now(sink.connection, path)
+        {
+            tracing::debug!(
+                wal_bytes,
+                "could not fold in the query log's write-ahead log"
+            );
+            sink.stage
+                .stall(Some(admit::Stall::Full(admit::Full::Checkpoint {
+                    wal_bytes,
+                })));
+        }
         folding.cancel_for_room();
     }
 }
@@ -3306,6 +3362,24 @@ fn fold_by(
     answer
         .recv_timeout(deadline.saturating_sub(began.elapsed()))
         .ok()
+}
+
+/// A write of a fold that fails, for the tests, once, on the thread that arms it.
+#[cfg(test)]
+pub(crate) mod fail_a_fold {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn arm() {
+        ARMED.with(|armed| armed.set(true));
+    }
+
+    pub(super) fn take() -> bool {
+        ARMED.with(Cell::take)
+    }
 }
 
 /// The operation of a batch that SQLite refused for a full mount.
@@ -3925,20 +3999,40 @@ fn prune_beside(
     // while it is deleting, so an unbounded delete on a database with a month of
     // rows in it is a stall the queue pays for. What is left goes on the next
     // pass, one minute later. Found by review.
-    if let Err(error) = connection.execute(
-        "DELETE FROM queries WHERE id IN
-             (SELECT id FROM queries WHERE at < ?1 LIMIT ?2)",
-        params![cutoff, PRUNE_ROWS],
-    ) {
-        tracing::warn!(%error, "could not prune the query log by age");
+    // In memory each delete takes the rows whose bound fits the reserve (`telemetry::admit`), and
+    // runs as a step of its own, admitted with a measure before it, up to `PRUNE_ROWS` a pass
+    // (reviews SR-X-003, SR-A-001 and SR-A-003). On the disk, one delete of `PRUNE_ROWS`.
+    let budget = admit::writer::budget();
+    let mut aged = 0;
+    while aged < PRUNE_ROWS && admit::steps::may_run(connection, path) {
+        match connection.execute(
+            "DELETE FROM queries WHERE id IN
+                 (SELECT id FROM queries WHERE at < ?1 LIMIT ?2)",
+            params![cutoff, budget.rows],
+        ) {
+            Ok(removed) => {
+                aged += i64::try_from(removed).unwrap_or(0);
+                if i64::try_from(removed).unwrap_or(0) < budget.rows {
+                    break;
+                }
+                step_back(connection, path);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not prune the query log by age");
+                break;
+            }
+        }
     }
-    if let Err(error) = connection.execute(
-        "DELETE FROM drops WHERE rowid IN
-             (SELECT rowid FROM drops WHERE last_at < ?1 LIMIT ?2)",
-        params![cutoff, PRUNE_ROWS],
-    ) {
+    if admit::steps::may_run(connection, path)
+        && let Err(error) = connection.execute(
+            "DELETE FROM drops WHERE rowid IN
+                 (SELECT rowid FROM drops WHERE last_at < ?1 LIMIT ?2)",
+            params![cutoff, budget.rows],
+        )
+    {
         tracing::warn!(%error, "could not prune the dropped rows");
     }
+    step_back(connection, path);
 
     // By size, oldest first, and bounded the same way.
     //
@@ -3952,16 +4046,20 @@ fn prune_beside(
     // error read as zero rows said "spent" of a store full of rows (review A-RET-002).
     let mut spent = false;
     let mut failed = false;
-    while counted(connection) > retention.max_bytes && removed_total < PRUNE_ROWS {
+    let chunk = budget.rows.min(1000);
+    while counted(connection) > retention.max_bytes
+        && removed_total < PRUNE_ROWS
+        && admit::steps::may_run(connection, path)
+    {
         let removed = match connection.execute(
             "DELETE FROM queries WHERE id IN
-                 (SELECT id FROM queries ORDER BY at LIMIT 1000)",
-            [],
+                 (SELECT id FROM queries ORDER BY at LIMIT ?1)",
+            [chunk],
         ) {
             Ok(0) => connection.execute(
                 "DELETE FROM drops WHERE rowid IN
-                     (SELECT rowid FROM drops ORDER BY last_at LIMIT 1000)",
-                [],
+                     (SELECT rowid FROM drops ORDER BY last_at LIMIT ?1)",
+                [chunk],
             ),
             other => other,
         };
@@ -3992,8 +4090,8 @@ fn prune_beside(
         // `auto_vacuum = INCREMENTAL` at creation is for (`open.rs`), and it is bounded,
         // unlike the rewrite below. Stepped to its end: `pragma_update` stepped it once,
         // which freed one page (review CA-02).
-        if !room::held_now(connection, path) {
-            if let Err(error) = room::incremental_vacuum(connection, 1024) {
+        if admit::steps::may_move_pages(connection, path) {
+            if let Err(error) = room::incremental_vacuum(connection, budget.pages) {
                 tracing::debug!(%error, "could not give back the pages a prune freed");
             }
             checkpoint_without_waiting(connection, path);
@@ -8418,6 +8516,9 @@ fn aggregate_within(
                 let _ = connection.execute_batch("ROLLBACK");
                 StoreError::failed("finishing a folding pass", &error)
             })?;
+            // A publication went, so a store in memory holds its data to its bound again (Zeus
+            // decision 690, review SR-L-001).
+            admit::writer::clear_data_aim();
             Ok(Folded {
                 hours: hours.len(),
                 folded_to: newest,
@@ -9362,6 +9463,13 @@ fn read_hour(connection: &Connection, hour: i64, reading: Reading) -> Result<Hou
 /// transaction of the caller. Each write of a list counts the pages that it takes and gives back
 /// (ADR-323).
 fn write_folds(connection: &Connection, folds: &[HourFold], newest: i64) -> Result<(), StoreError> {
+    #[cfg(test)]
+    if fail_a_fold::take() {
+        return Err(StoreError::Failed {
+            operation: "writing a fold",
+            problem: String::from("the test failed it"),
+        });
+    }
     let mut pages = pages::ListPages::begin(connection)?;
     for fold in folds {
         match fold {
@@ -9604,9 +9712,58 @@ fn write_blocked(
 /// One transaction for every table, so a crash or an error never leaves the lists of an hour
 /// whose bucket went, or a bucket whose lists went. A read of the blocked names would otherwise
 /// answer the names of an hour that no longer counts (plan pass of migration 16).
-fn prune_buckets(connection: &Connection, retention: Retention) -> Result<usize, StoreError> {
+fn prune_buckets(
+    connection: &Connection,
+    retention: Retention,
+    path: &Path,
+) -> Result<usize, StoreError> {
     let age = i64::try_from(retention.stats_max_age.as_millis()).unwrap_or(i64::MAX);
-    prune_buckets_before(connection, now_millis().saturating_sub(age))
+    let cutoff = now_millis().saturating_sub(age);
+    if !admit::steps::in_memory() {
+        return prune_buckets_before(connection, cutoff);
+    }
+    // In memory, one hour a step, oldest first, each admitted with the bound of the rows of that
+    // hour that it deletes, with a measure before it, and folded in after it: a lower
+    // `stats_retention_days` can let many hours go at once (review SR-X-003).
+    let mut removed = 0;
+    loop {
+        let oldest: Option<i64> = connection
+            .query_row(
+                "SELECT MIN(hour) FROM (
+                     SELECT MIN(hour) AS hour FROM stats_hourly UNION ALL
+                     SELECT MIN(hour) FROM stats_kept UNION ALL
+                     SELECT MIN(hour) FROM stats_qtypes UNION ALL
+                     SELECT MIN(hour) FROM stats_rcodes UNION ALL
+                     SELECT MIN(hour) FROM stats_domains UNION ALL
+                     SELECT MIN(hour) FROM stats_clients UNION ALL
+                     SELECT MIN(hour) FROM stats_blocked)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                StoreError::failed("finding the oldest hour of the buckets", &error)
+            })?;
+        let Some(hour) = oldest.filter(|&hour| hour < cutoff) else {
+            break;
+        };
+        let bound = fold_bound(connection, &[HourFold::Empty { hour }])?;
+        if !admit::steps::may_run_with(connection, path, Some(bound)) {
+            break;
+        }
+        removed += prune_buckets_before(connection, hour.saturating_add(1).min(cutoff))?;
+        step_back(connection, path);
+    }
+    Ok(removed)
+}
+
+/// Fold the log of a step into the file and give back its pages, so the next step is measured with
+/// the room that this one left. In memory the pages move only after a checkpoint that cut the log,
+/// and with a fresh measure that admits the chunk (review SR-K-003).
+fn step_back(connection: &Connection, path: &Path) {
+    if admit::steps::in_memory() && admit::steps::may_move_pages(connection, path) {
+        let _ = room::incremental_vacuum(connection, admit::writer::budget().pages);
+        checkpoint_without_waiting(connection, path);
+    }
 }
 
 /// [`prune_buckets`] at a cutoff that the caller gives, so a test can choose it. Answers how many

@@ -106,7 +106,7 @@ pub(super) fn pass(
     let retention = limits.for_a_pass()?;
     #[cfg(test)]
     in_a_pass::run();
-    match prune_buckets(connection, retention) {
+    match prune_buckets(connection, retention, path) {
         Ok(0) => {}
         // The write-ahead log of the delete folded in before the size is read. It counts against
         // the size, and a large prune of the buckets left in it made recent rows give way to a
@@ -123,10 +123,17 @@ pub(super) fn pass(
     let mut counting = false;
     let (mut lists, rows_may_go) = if lists == (Known::Within { share }) || !may_try_lists {
         (lists, true)
+    } else if !super::admit::steps::may_run(connection, path) {
+        // In memory, a cut of the lists with no room for its step waits for the next turn, and
+        // the rows wait with it, as for a measure (review SR-A-003).
+        (Known::Unmeasured, false)
     } else {
         match share::hold_lists(connection, retention, path, recount) {
             Ok(Lists::Within) => (Known::Within { share }, true),
             Ok(Lists::Cut) => (Known::Unmeasured, false),
+            // In memory no row of the oldest hour has room for its cut now: the rows give way by
+            // size, which gives the room back that the cut needs (review SR-K-002).
+            Ok(Lists::Refused) => (Known::Unmeasured, true),
             // Not yet measured, and not failed: the rows wait, as for any measure (ADR-323).
             Ok(Lists::Counting) => {
                 counting = true;
@@ -144,11 +151,16 @@ pub(super) fn pass(
         }
     };
 
-    // By age the rows go as ever. By size they wait for the next measure where they may not go.
+    // By age the rows go as ever. By size they wait for the next measure where they may not go,
+    // and go a little sooner where a publication of the fold waits for room (Zeus decision 690).
     let swept = prune_beside(
         connection,
         if rows_may_go {
-            retention
+            Retention {
+                max_bytes: super::admit::writer::data_aim()
+                    .map_or(retention.max_bytes, |aim| aim.min(retention.max_bytes)),
+                ..retention
+            }
         } else {
             Retention {
                 max_bytes: u64::MAX,

@@ -15,10 +15,6 @@
 //! back: the prune, the give-back of free pages and the scrub. So the files never pass the room,
 //! and no store sits at `full` for good while its data stays within three quarters of the room.
 
-// The writer calls these from task 16d2 on, and the steps of the prune from task 16d4 (decision
-// 623).
-#![allow(dead_code, reason = "the writer calls it from task 16d2 on")]
-
 use rusqlite::Connection;
 use rustix::fs::AtFlags;
 
@@ -289,6 +285,9 @@ pub enum Full {
     Mount { free: u64 },
     /// SQLite answered that the mount is full.
     Sqlite,
+    /// The checkpoint of a store that writes no row failed, so the log of `wal_bytes` octets stays
+    /// in the measure until one works (review SR-K-003).
+    Checkpoint { wal_bytes: u64 },
 }
 
 impl std::fmt::Display for Full {
@@ -301,6 +300,10 @@ impl std::fmt::Display for Full {
             ),
             Self::Mount { free } => write!(f, "the mount has {free} octets free"),
             Self::Sqlite => f.write_str("SQLite found the mount full"),
+            Self::Checkpoint { wal_bytes } => write!(
+                f,
+                "its checkpoint failed, and its write-ahead log keeps {wal_bytes} octets"
+            ),
         }
     }
 }
@@ -465,6 +468,26 @@ pub(crate) mod writer {
     pub(crate) fn budget() -> Budget {
         ROOM.with(Cell::get).map_or(Budget::DISK, Budget::memory)
     }
+
+    thread_local! {
+        static AIM: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    /// Hold the data of this thread's store in memory to `aim` octets at most, below its bound,
+    /// until a publication of the fold that the room refused goes (Zeus decision 690).
+    pub(crate) fn aim_data_at(aim: u64) {
+        AIM.with(|slot| slot.set(Some(slot.get().map_or(aim, |old| old.min(aim)))));
+    }
+
+    /// The octets that the data is held to for a fold that waits, where one waits.
+    pub(crate) fn data_aim() -> Option<u64> {
+        AIM.with(Cell::get)
+    }
+
+    /// A publication of the fold went, so the data goes back to its bound.
+    pub(crate) fn clear_data_aim() {
+        AIM.with(|slot| slot.set(None));
+    }
 }
 
 /// The measures that a test fails or gives, keyed by the directory of the store.
@@ -615,5 +638,74 @@ mod hook {
 
     pub(super) fn taken(_: &Path) -> u64 {
         0
+    }
+}
+
+/// The steps of the writes that give room back, on the writer's thread (reviews SR-X-003 and
+/// SR-A-003): each step of the prune, the cut of the lists and the prune of the hourly buckets is
+/// admitted on its own, with a measure before it, where its store is in memory.
+pub(crate) mod steps {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rusqlite::Connection;
+
+    use super::super::mount::Held;
+    use super::{Admission, Kind, check, reserve};
+
+    thread_local! {
+        static HELD: RefCell<Option<Arc<Held>>> = const { RefCell::new(None) };
+    }
+
+    /// The held directory of this thread's writer, where its store is in memory.
+    pub(crate) fn hold(held: Option<Arc<Held>>) {
+        HELD.with(|slot| *slot.borrow_mut() = held);
+    }
+
+    /// Whether a step that gives room back, of one reserve at most, may run now: on the disk
+    /// always; in memory only where no reader holds the log, so the frames of the step go back
+    /// at its checkpoint, and where the measure leaves the step its reserve.
+    pub(crate) fn may_run(connection: &Connection, path: &Path) -> bool {
+        may_run_with(connection, path, None)
+    }
+
+    /// [`may_run`] for a step whose bound is `bound`, where it is known.
+    pub(crate) fn may_run_with(connection: &Connection, path: &Path, bound: Option<u64>) -> bool {
+        HELD.with(|slot| match slot.borrow().as_deref() {
+            None => true,
+            Some(held) => {
+                !super::super::room::held_now(connection, path)
+                    && check(
+                        held,
+                        connection,
+                        bound.unwrap_or_else(|| reserve(held.room())),
+                        Kind::Frees,
+                    ) == Admission::Admitted
+            }
+        })
+    }
+
+    /// Whether a chunk of the give-back of free pages, of one reserve at most, may move pages
+    /// now (review SR-K-003). On the disk where no reader holds the log, as before. In memory only
+    /// where a checkpoint just cut the log, so the room that the steps before gave back is in the
+    /// file and not in a log that a failed checkpoint left, and where a fresh measure leaves the
+    /// chunk its reserve.
+    pub(crate) fn may_move_pages(connection: &Connection, path: &Path) -> bool {
+        HELD.with(|slot| match slot.borrow().as_deref() {
+            None => !super::super::room::held_now(connection, path),
+            Some(held) => {
+                matches!(
+                    super::super::room::checkpoint_now(connection, path),
+                    super::super::room::Checkpointed::Truncated
+                ) && check(held, connection, reserve(held.room()), Kind::Frees)
+                    == Admission::Admitted
+            }
+        })
+    }
+
+    /// Whether this thread's writer has a store in memory.
+    pub(crate) fn in_memory() -> bool {
+        HELD.with(|slot| slot.borrow().is_some())
     }
 }

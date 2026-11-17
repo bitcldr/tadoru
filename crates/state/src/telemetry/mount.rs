@@ -311,6 +311,11 @@ impl StoreFile {
         self.held.as_deref()
     }
 
+    /// The held directory, shared, for the steps of the writer (`telemetry::admit::steps`).
+    pub(crate) fn held_shared(&self) -> Option<Arc<Held>> {
+        self.held.clone()
+    }
+
     /// The directory of the store, as its place records it: the state root on the disk, or the
     /// held directory in memory.
     pub(crate) fn directory(&self) -> &Path {

@@ -27,6 +27,20 @@ pub(super) enum Lists {
     /// Not known: their count is being measured on a snapshot of its own, off the writer
     /// (`recount.rs`). Nothing was cut.
     Counting,
+    /// Over it, in memory, and not one row of the oldest hour has room for its delete now
+    /// (review SR-K-002). The rows give way by size meanwhile, so the store gets room back and
+    /// does not wait for a cut that cannot come.
+    Refused,
+}
+
+/// What a cut of the oldest hours did.
+enum Cutting {
+    /// No hour was there to cut.
+    Nothing,
+    /// It cut the lists of one hour or more.
+    Hours,
+    /// In memory the delete of the oldest hour does not fit the room in one step: this hour.
+    Refused(i64),
 }
 
 /// Hold the three lists to [`Retention::share`]: where they take more, the lists of the oldest
@@ -67,17 +81,27 @@ pub(super) fn hold_lists(
     if pages <= share {
         return Ok(Lists::Within);
     }
-    if !cut(connection, pages, share)? {
+    match cut(connection, pages, share, path)? {
         // Empty trees over a share of a few pages. Nothing is left to cut.
-        return Ok(Lists::Within);
+        Cutting::Nothing => return Ok(Lists::Within),
+        Cutting::Hours => {}
+        // In memory the hour goes in chunks of its rows, each a step of its own that fits the
+        // room (review SR-K-002).
+        Cutting::Refused(hour) => {
+            if !cut_in_chunks(connection, hour, path)? {
+                return Ok(Lists::Refused);
+            }
+        }
     }
     // Pages back to the filesystem, and the write-ahead log of the delete folded in, as the prune
     // of the rows does: the log counts against the size, and a large cut left in it reads as data.
     // Without waiting for a reader that pins the log, as there (review R-RET3-001). And as there, no
     // page moves while a reader holds the log, a fold on its snapshot too: a moved page is a frame
     // that the reader keeps (ADR-324, review R-FS-002).
-    if !room::held_now(connection, path) {
-        if let Err(error) = room::incremental_vacuum(connection, 1024) {
+    if super::admit::steps::may_move_pages(connection, path) {
+        if let Err(error) =
+            room::incremental_vacuum(connection, super::admit::writer::budget().pages)
+        {
             tracing::debug!(%error, "could not give back the pages a cut of the lists freed");
         }
         checkpoint_without_waiting(connection, path);
@@ -86,12 +110,17 @@ pub(super) fn hold_lists(
 }
 
 /// Cut the lists of the oldest hours, `pages` of them over `share` pages, in one transaction.
-/// Answers whether any hour was there to cut.
-fn cut(connection: &Connection, pages: u64, share: u64) -> Result<bool, StoreError> {
+/// Answers whether any hour was there to cut, and the hour that has no room for its cut.
+fn cut(
+    connection: &Connection,
+    pages: u64,
+    share: u64,
+    path: &Path,
+) -> Result<Cutting, StoreError> {
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting the cut of the lists", &error))?;
-    match cut_oldest(connection, pages, share) {
+    match cut_oldest(connection, pages, share, path) {
         Ok(cut) => {
             connection.execute_batch("COMMIT").map_err(|error| {
                 let _ = connection.execute_batch("ROLLBACK");
@@ -107,22 +136,113 @@ fn cut(connection: &Connection, pages: u64, share: u64) -> Result<bool, StoreErr
 }
 
 /// The deletes of [`cut`], in its transaction.
-fn cut_oldest(connection: &Connection, pages: u64, share: u64) -> Result<bool, StoreError> {
-    let budget = usize::try_from(PRUNE_ROWS).unwrap_or(usize::MAX);
+fn cut_oldest(
+    connection: &Connection,
+    pages: u64,
+    share: u64,
+    path: &Path,
+) -> Result<Cutting, StoreError> {
+    let budget =
+        usize::try_from(super::admit::writer::budget().rows.min(PRUNE_ROWS)).unwrap_or(usize::MAX);
     let share = i64::try_from(share).unwrap_or(i64::MAX);
     let pages = i64::try_from(pages).unwrap_or(i64::MAX);
     let mut changes = ListPages::begin(connection)?;
     let mut rows = 0usize;
-    let mut cut = false;
+    let mut cut = Cutting::Nothing;
+    // In memory, the bound of the cut is that of the rows that it deletes, hour by hour, and an
+    // hour goes only where the room takes the cut with it (review SR-X-003). The first hour that
+    // has no room ends the cut, and where it is the oldest, it goes in chunks (review SR-K-002).
+    let mut cells = super::admit::Cells::default();
     while let Some(hour) = oldest(connection)? {
+        if super::admit::steps::in_memory() {
+            super::list_cells_of_hour(connection, hour, &mut cells)?;
+            let bound = super::admit::publication_bound(super::admit::Cells::default(), cells);
+            if !super::admit::steps::may_run_with(connection, path, Some(bound)) {
+                if matches!(cut, Cutting::Nothing) {
+                    cut = Cutting::Refused(hour);
+                }
+                break;
+            }
+        }
         rows = rows.saturating_add(changes.measure(connection, || drop_hour(connection, hour))?);
-        cut = true;
+        cut = Cutting::Hours;
         if pages.saturating_add(changes.change()) <= share || rows >= budget {
             break;
         }
     }
     changes.record(connection)?;
     Ok(cut)
+}
+
+/// Cut the lists of `hour` in chunks of its rows, each in a transaction of its own whose bound
+/// the room takes, with the log given back after it, up to [`PRUNE_ROWS`] rows (review SR-K-002).
+/// A chunk that has no room halves, down to one row. Answers whether any row went.
+fn cut_in_chunks(connection: &Connection, hour: i64, path: &Path) -> Result<bool, StoreError> {
+    let failed =
+        |error: rusqlite::Error| StoreError::failed("cutting the lists of an hour", &error);
+    let mut chunk = super::admit::writer::budget().rows.max(1);
+    let mut went: i64 = 0;
+    while went < PRUNE_ROWS {
+        let mut rows: Vec<(&str, i64)> = Vec::new();
+        let mut cells = super::admit::Cells::default();
+        for (table, key) in [
+            ("stats_domains", "name"),
+            ("stats_clients", "client"),
+            ("stats_blocked", "name"),
+        ] {
+            let left = chunk - i64::try_from(rows.len()).unwrap_or(i64::MAX);
+            if left <= 0 {
+                break;
+            }
+            let mut statement = connection
+                .prepare_cached(&format!(
+                    "SELECT rowid, length(CAST({key} AS BLOB)) FROM {table} WHERE hour = ?1 \
+                     LIMIT ?2"
+                ))
+                .map_err(failed)?;
+            let mut found = statement.query(params![hour, left]).map_err(failed)?;
+            while let Some(row) = found.next().map_err(failed)? {
+                rows.push((table, row.get(0).map_err(failed)?));
+                cells.list_row(row.get::<_, i64>(1).map_err(failed)?.unsigned_abs());
+            }
+        }
+        if rows.is_empty() {
+            break;
+        }
+        let bound = super::admit::publication_bound(super::admit::Cells::default(), cells);
+        if !super::admit::steps::may_run_with(connection, path, Some(bound)) {
+            if chunk == 1 {
+                break;
+            }
+            chunk = (chunk / 2).max(1);
+            continue;
+        }
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|error| StoreError::failed("starting the cut of the lists", &error))?;
+        let deleted = ListPages::begin(connection).and_then(|mut changes| {
+            changes.measure(connection, || {
+                for (table, rowid) in &rows {
+                    connection
+                        .execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [rowid])
+                        .map_err(failed)?;
+                }
+                Ok(())
+            })?;
+            changes.record(connection)
+        });
+        if let Err(error) = deleted.and_then(|()| {
+            connection
+                .execute_batch("COMMIT")
+                .map_err(|error| StoreError::failed("finishing the cut of the lists", &error))
+        }) {
+            let _ = connection.execute_batch("ROLLBACK");
+            return Err(error);
+        }
+        went = went.saturating_add(i64::try_from(rows.len()).unwrap_or(i64::MAX));
+        super::step_back(connection, path);
+    }
+    Ok(went > 0)
 }
 
 /// Delete the three lists of one hour, and answer how many rows went from the three together.

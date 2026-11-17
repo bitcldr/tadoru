@@ -926,7 +926,7 @@ bound of the data is the smaller of `retention_mib` and three quarters of `telem
   file, `-wal` and `-shm`. It adds the bound of the batch. Where the sum passes
   `telemetry_memory_mib`, the writer writes no row of telemetry. Zeus decision 664 replaced the 4
   MiB of decision 295 for memory mode: a batch is cut where its bound fits a reserve of the smaller
-  of 4 MiB and a sixteenth of the room, and "As built (tasks 16d1 to 16d3)" gives the bound. It
+  of 4 MiB and a sixteenth of the room, and "As built (tasks 16d1 to 16d4)" gives the bound. It
   counts each row that it drops, and the health gives `full` with the reason. It runs a checkpoint,
   and writes again once the files are back under the allowance. DNS is never held by it.
 - `journal_size_limit` truncates the WAL to an eighth of `telemetry_memory_mib` only after a
@@ -1127,7 +1127,7 @@ As built (task 16c, review SR-P-007, Zeus decision 665):
     stops the statement with a warning (review SR-A-008).
 - The disk keeps every setting of before, and has neither bound.
 
-As built (tasks 16d1 to 16d3, reviews LG-C-003, SR-P-001 to SR-P-003 and SR-P-006, Zeus decision
+As built (tasks 16d1 to 16d4, reviews LG-C-003, SR-P-001 to SR-P-003 and SR-P-006, Zeus decision
 664):
 
 - `state/src/telemetry/admit.rs`. Before a write, the writer of a store in memory measures what
@@ -1153,8 +1153,29 @@ As built (tasks 16d1 to 16d3, reviews LG-C-003, SR-P-001 to SR-P-003 and SR-P-00
 - A write that adds data keeps one reserve free: a piece of rows, the record of drops, the
   publication of a fold and a fold of the writer. A write that gives room back may take it: the
   prune, the cut of the lists, the give-back of free pages and the scrub. Those run in memory only
-  where no reader holds the log, and where a measure before the pass leaves them one reserve. Task
-  16d4 bounds each of their steps.
+  where no reader holds the log, in steps that fit the reserve (`Budget`), each admitted with a
+  measure before it and folded in after it (`admit::steps`, reviews SR-X-003 and SR-A-003): the
+  deletes by age and by size, up to `PRUNE_ROWS` a pass, so the prune keeps up with the rows
+  (review SR-A-001); the prune of the hourly buckets, one hour a step, by the bound of its rows;
+  and the cut of the lists, whose bound is that of the rows of each hour that it deletes. In memory
+  the prune is due at each pass where the data passes its bound, not once a minute.
+- An oldest hour whose lists the room left cannot take in one step goes in chunks of its rows,
+  each a transaction of its own whose bound fits, halved down to one row where it does not (review
+  SR-K-002). Where not one row fits, the cut answers `Refused`, and the rows give way by size
+  meanwhile, so the store gets back the room that the cut needs, rather than waiting for a cut that
+  cannot come. A move of free pages in memory, after a step or in the give-back or the scrub, runs
+  only after a checkpoint that cut the log, and with a fresh measure that leaves its chunk the
+  reserve (review SR-K-003): the room that a failed checkpoint leaves in the log is not room.
+- A publication of the fold that the room refuses, where not one hour fits, holds the data lower
+  by what the room lacked until a publication commits (review SR-L-001): the prune frees it, the
+  oldest rows a little sooner, and the next publication fits (Zeus decision 690). So the
+  statistics keep up at every room. A refused publication waits one pass of the writer at most
+  in a test that drives each pass on one thread, in the writer's order: the rows, the prune, then
+  the publication. At 16 MiB, with the data near its bound of 12 MiB and a busy hour of 1,500
+  names, the last 40 of 130 turns hold at least 15 publications and no two refusals in a row, and
+  no row is lost for want of room. That is the result of that load, not a bound of the design. A
+  fold of the writer that comes in the same pass as rows, before its prune, can be refused more
+  often; only the tests ask for one.
 - The bound of a publication of the fold counts the rows of its hours that it deletes as well as
   the new ones, and the balance of each of its ten trees once a pass (reviews SR-X-005 and
   SR-A-002). It counts their cells as SQLite lays them out (review SR-K-001): the cells of a table
@@ -1169,13 +1190,13 @@ As built (tasks 16d1 to 16d3, reviews LG-C-003, SR-P-001 to SR-P-003 and SR-P-00
 - Where a write that grows does not fit, the writer writes no row, counts each as `store_full`
   (`dns_querylog_dropped_total`), keeps the interval of each, runs a checkpoint with no wait each
   pass, cancels the pass of the fold that reads, and starts none. `TelemetryStore::full()` gives
-  `Allowance`, `Mount` or `Sqlite`. A checkpoint that fails leaves its log, which the measure
-  counts, so the store stays `full` by `Allowance` until one works. A measure that fails is
-  `unmeasured()`, with its call, and its rows count as `store_unmeasured` (review SR-P-006). A stall
-  ends at the end of a pass whose writes all went, once a measure finds the room, and each of its
-  two lines comes once a minute at most (review SR-A-005). The drain of a stop sends its rows, and
-  those before a fold or a redaction, through the same checks (review SR-X-002), and does not wait
-  for room.
+  `Allowance`, `Mount`, `Sqlite` or `Checkpoint`. A checkpoint that fails leaves its log, which the
+  measure counts: the stall gives `Checkpoint` with the octets of the log until one works (review
+  SR-K-003). A measure that fails is `unmeasured()`, with its call, and its rows count as
+  `store_unmeasured` (review SR-P-006). A stall ends at the end of a pass whose writes all went,
+  once a measure finds the room, and each of its two lines comes once a minute at most (review
+  SR-A-005). The drain of a stop sends its rows, and those before a fold or a redaction, through the
+  same checks (review SR-X-002), and does not wait for room.
 - `SQLITE_FULL` in memory rolls the piece back, counts its rows as `store_full`, and gives
   `Full::Sqlite` until the next measure finds the room. The disk counts `write_failed`, as before.
 - A migration and a redaction measure their room as before until task 16e.
@@ -1820,7 +1841,7 @@ top. The estimate of each is in brackets.
       waits its interval (review SR-X-006). Tests: the bound of a fold of the writer, of a
       publication that replaces large lists, and of the longest names into new trees, and a fold
       that shrinks and goes on [about 470]
-- [ ] 16d4. `state`: the writes in memory that give room back, 7 of 9: each step of the prune,
+- [x] 16d4. `state`: the writes in memory that give room back, 7 of 9: each step of the prune,
       of the buckets, of the cut of the lists, of the give-back and of the scrub admitted with its
       bound (reviews SR-X-003, SR-A-001 and SR-A-003), an oldest hour cut in chunks (review
       SR-K-002), no move of pages after a failed checkpoint, and `Full::Checkpoint` (review

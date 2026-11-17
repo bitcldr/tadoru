@@ -218,8 +218,18 @@ impl Scrub {
             return Ok(Stepped::Ended(Ended::Complete));
         }
         fail_a_chunk::run()?;
-        room::incremental_vacuum(connection, self.chunk)
-            .map_err(|error| StoreError::failed("giving back free pages", &error))?;
+        // In memory each chunk is admitted against a fresh measure (review SR-K-003). The cut above
+        // folded the log in.
+        if super::admit::steps::in_memory()
+            && !super::admit::steps::may_move_pages(connection, path)
+        {
+            return Ok(Stepped::Held);
+        }
+        room::incremental_vacuum(
+            connection,
+            self.chunk.min(super::admit::writer::budget().pages),
+        )
+        .map_err(|error| StoreError::failed("giving back free pages", &error))?;
         #[cfg(test)]
         points::run(points::Point::Chunk);
         gate::reach(gate::Point::ScrubChunk, path);
