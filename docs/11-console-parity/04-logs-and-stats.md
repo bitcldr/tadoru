@@ -851,16 +851,23 @@ old copy is gone.
   `aging.clock`, a start deletes a `telemetry.place.new` that a crash left.
 - A missing file means the state root. That is every install of today at its upgrade, and the start
   then writes the file with a new id.
-- A file that does not read means that the place is not known. The start deletes nothing, runs with
-  telemetry at its requested place where that place passes its checks, and the health gives
-  `old_copy` with the reason. A person resets it with the server stopped: they delete the file, and
-  in memory mode the directory `telemetry-<id>/` of this server in the runtime root. The old
+- A file that does not read means that the place is not known. The start deletes nothing and
+  never writes over the file, and the health gives `old_copy` with the reason. On the disk the store
+  runs in the state root. In memory mode telemetry is off (`place_unread`), because the store has no
+  id without the file (Zeus decision 662). The warning of the start names each directory
+  `telemetry-<id>` of the runtime root that the user of the server owns. A person resets it with the
+  server stopped: they delete the file, and the directory of this server among those, whose id the
+  damaged file can still show. The old
   directory keeps its room on the mount until a reboot. On a mount sized just past
   `telemetry_memory_mib`, telemetry then stays off at the next start (review A339-004).
-- The identity serves one question: whether the directory of the store is still the one that the
-  file names. After a reboot, `/run/tadoru` is a new directory, so the identity differs. The store
-  of the run before went with the reboot, and there is nothing to delete. The start makes a new
-  store.
+- The identity and the boot serve one question: whether the directory of the store is still the
+  one that the file names. The file records the boot of Linux (`/proc/sys/kernel/random/boot_id`)
+  beside the identity, for the effective place and for a pending cleanup (Zeus decision 672). After
+  a reboot `/run/tadoru` is new, and a new tmpfs can give a new directory the device and the inode
+  of the old one, so an equal identity alone proves nothing. A start knows a reboot by the directory
+  that it made where the file named the runtime root, and by a boot that differs. The store of the
+  run before went with the reboot, and there is nothing to delete. The start makes a new store. A
+  cleanup deletes only in the boot and the identity that it recorded (review SR-A-015).
 - A command that runs with the server stopped, such as `tadoru backup` or `tadoru rewrite`, reads
   the store at the effective place where its identity matches. Where it does not, the command says
   that the store in memory went with a reboot, and works without it.
@@ -1074,6 +1081,26 @@ As built (task 16a, Zeus decision 662):
 - The write is that of `aging.clock`, and its error says on which side of the rename it stopped.
   `remove_leftover` removes a `.new` that a crash left. Nothing calls them yet.
 
+As built (task 16b, Zeus decision 662):
+
+- The writer reads `telemetry.place` on its own thread, after the gate point `settle`, where the
+  request says `IdFrom::PlaceFile`, as the server's does. `TelemetryStore::start` and the tests of a
+  store in memory give their id or none, and keep no file.
+- A missing file is the state root. A new id is written at once, before any directory is made.
+  Where that write fails, the disk runs, and memory is off with `place_unwritten`.
+- The write after the open comes after the last check of the directory and before `Ready`, and
+  only where the record changes. A change records the cleanup of its old place, and deletes
+  nothing. A cleanup that names the place that runs is dropped.
+- A directory of this id that the start made, where the file named the runtime root, went with a
+  reboot, where the boot differs, or was removed within the boot. The line says which, and the file
+  takes its new identity and boot. A directory of this id with another identity or another boot is
+  taken, with its rows. A cleanup keeps the boot in which its old place was recorded.
+- A start that reads the file syncs the state root once, so a write before it whose rename took
+  and whose sync failed is made durable, though the record is equal and nothing is written
+  (review SR-A-014).
+- `TelemetryStore::old_copy()` gives `Unknown` or `Pending`. `Off` gains `PlaceUnread` and
+  `PlaceUnwritten`. `full`, `unmeasured` and a store started empty come with 16d and 16e.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1107,7 +1134,10 @@ data. The start after it deletes the copy at the old place. The steps, in order:
    telemetry is off and nothing is deleted.
 5. Write `telemetry.place` for the new place, atomically, with the pending cleanup of the old
    place: its word, its id and the identity of its directory.
-6. Delete the store of the old place: `telemetry.sqlite`, `-wal`, `-shm`, `-journal` and the files
+6. Only once the write of step 5 is durable, the sync of the state root included, delete the store
+   of the old place. A write whose rename took and whose sync of the directory failed deletes
+   nothing at that start, and the next start, which reads that file back, deletes (Zeus decision
+   662). The deletion: `telemetry.sqlite`, `-wal`, `-shm`, `-journal` and the files
    of a rewrite (`telemetry.sqlite.rewrite*`), in the directory of this state root alone. The step
    opens the old directory and holds it. Where its identity is not the one that the cleanup
    records, the files went with it, such as after a reboot, and nothing is deleted. The step removes
@@ -1679,7 +1709,7 @@ top. The estimate of each is in brackets.
       SR-P-008 and SR-A-013), a later version is named as one, the property test of the one text, a
       write that fails or crashes on either side of its rename, and an equal identity in another
       boot that deletes nothing [about 580]
-- [ ] 16b. `state` and `tadoru`: the start reads and writes the place, 2 of 9: the id from the
+- [x] 16b. `state` and `tadoru`: the start reads and writes the place, 2 of 9: the id from the
       file, a missing file at an upgrade, a damaged one, a reboot, and a change that records its
       cleanup and deletes nothing (decision 662). The health gains `old_copy` and the reasons
       `place_unread` and `place_unwritten`. Tests: each row of the table of the start, a damaged

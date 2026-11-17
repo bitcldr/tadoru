@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::mount::{self, AfterMake, Asked, Entry, Figures, Off, fake};
+use super::mount::{self, AfterMake, Asked, Entry, Figures, IdFrom, Off, fake};
 use super::{FILE, Retention, Room, Storage, StoreId};
 
 pub(super) const MIB: u64 = 1024 * 1024;
@@ -57,7 +57,7 @@ pub(super) fn memory(roots: &Roots, mib: u32, id: StoreId) -> Asked {
     Asked {
         storage: Storage::Memory,
         room: room(mib),
-        id: Some(id),
+        id: IdFrom::Given(id),
         retention: retention(30),
         state_root: roots.state.clone(),
         runtime_root: roots.runtime.clone(),
@@ -372,7 +372,7 @@ fn memory_with_no_id_is_refused() {
     let roots = roots();
     let _fake = tmpfs(&roots.runtime, 64 * MIB);
     let asked = Asked {
-        id: None,
+        id: IdFrom::None,
         ..memory(&roots, 64, ID)
     };
     assert_eq!(mount::settle(&asked).unwrap_err(), Off::NoStoreId);
@@ -569,7 +569,7 @@ fn a_store_settles_on_a_real_tmpfs() {
     let asked = Asked {
         storage: Storage::Memory,
         room: room(64),
-        id: Some(ID),
+        id: IdFrom::Given(ID),
         retention: retention(30),
         state_root: state.path().to_path_buf(),
         runtime_root: runtime.path().to_path_buf(),

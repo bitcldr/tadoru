@@ -43,12 +43,26 @@ pub(crate) use memory::{Entry, Figures, credit, fake, untrusted};
 pub struct Asked {
     pub storage: Storage,
     pub room: Room,
-    /// The id of `telemetry-<id>`. `None` until `telemetry.place` keeps one (task 16), so the
-    /// binary cannot run in memory before that.
-    pub id: Option<StoreId>,
+    /// Where the id of `telemetry-<id>` comes from.
+    pub id: IdFrom,
     pub retention: Retention,
     pub state_root: PathBuf,
     pub runtime_root: PathBuf,
+}
+
+/// Where a start takes the id of the directory of a store in memory, and whether it keeps the
+/// place in `telemetry.place` (task 16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdFrom {
+    /// The server: the id and the effective place come from `STATE_ROOT/telemetry.place`, which
+    /// the start reads, and writes where the place changes.
+    PlaceFile,
+    /// An id that the caller gives, with no file: the tests of a store in memory.
+    Given(StoreId),
+    /// No id and no file: a store on the disk, as [`TelemetryStore::start`] opens one.
+    ///
+    /// [`TelemetryStore::start`]: crate::TelemetryStore::start
+    None,
 }
 
 impl Asked {
@@ -58,7 +72,7 @@ impl Asked {
         Self {
             storage: Storage::Disk,
             room: Room::DEFAULT,
-            id: None,
+            id: IdFrom::None,
             retention,
             state_root: state_root.to_path_buf(),
             runtime_root: state_root.to_path_buf(),
@@ -72,8 +86,14 @@ impl Asked {
 pub enum Off {
     /// A store in memory needs the tmpfs of Linux.
     NotLinux,
-    /// A store in memory needs the id that `telemetry.place` keeps, which this build does not.
+    /// A store in memory needs an id of its directory, and this start was given none.
     NoStoreId,
+    /// `telemetry.place` does not read, so a store in memory has no id, and the place of an older
+    /// copy is not known. Nothing is made or deleted.
+    PlaceUnread { problem: String },
+    /// `telemetry.place` was missing and could not be written, so a store in memory has no id that
+    /// a later start can find.
+    PlaceUnwritten { problem: String },
     /// The counts of `stats_retention_days` do not fit the room.
     Unfit(Unfit),
     /// A root did not open, or a call that reads it failed.
@@ -114,9 +134,16 @@ impl fmt::Display for Off {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotLinux => f.write_str("a store in memory needs the tmpfs of Linux"),
-            Self::NoStoreId => f.write_str(
-                "a store in memory needs the id of its directory that telemetry.place keeps, and \
-                 this build keeps none",
+            Self::NoStoreId => f.write_str("a store in memory needs the id of its directory"),
+            Self::PlaceUnread { problem } => write!(
+                f,
+                "{problem}, so the store in memory has no id, and nothing is made or deleted. \
+                 Stop the server and delete telemetry.place to start a new store"
+            ),
+            Self::PlaceUnwritten { problem } => write!(
+                f,
+                "telemetry.place could not be written ({problem}), so a later start cannot find \
+                 the id of a store in memory"
             ),
             Self::Unfit(unfit) => write!(f, "{unfit}"),
             Self::Unreachable { path, problem } => write!(f, "{}: {problem}", path.display()),
@@ -220,6 +247,11 @@ impl Held {
         .map_err(|error| format!("making {FILE}: {}", std::io::Error::from(error)))
     }
 
+    /// The device and the inode of the directory, as the checks saw it.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        self.identity
+    }
+
     /// Whether this process holds open the file `telemetry.sqlite` of the held directory, and
     /// the path still names it. Right after the first open of SQLite, and before any statement,
     /// no other connection holds it, so this proves that SQLite opened the file of the directory
@@ -258,6 +290,15 @@ impl StoreFile {
 
     pub(crate) fn held(&self) -> Option<&Held> {
         self.held.as_deref()
+    }
+
+    /// The directory of the store, as its place records it: the state root on the disk, or the
+    /// held directory in memory.
+    pub(crate) fn directory(&self) -> &Path {
+        match &self.held {
+            Some(held) => &held.path,
+            None => self.path.parent().unwrap_or(&self.path),
+        }
     }
 
     /// Whether the held directory is still the one checked. A store on the disk passes.
@@ -300,6 +341,9 @@ impl StoreFile {
 pub(crate) struct Placed {
     pub(crate) file: StoreFile,
     pub(crate) room: Option<Room>,
+    /// Whether this start made the directory of the store in memory: after a reboot, or at the
+    /// first start in memory.
+    pub(crate) made: bool,
 }
 
 /// Settle where the store runs, as [`Asked`] says, or why telemetry is off.
@@ -314,6 +358,7 @@ pub(crate) fn settle(asked: &Asked) -> Result<Placed, Off> {
         Storage::Disk => Ok(Placed {
             file: StoreFile::at(asked.state_root.join(FILE)),
             room: None,
+            made: false,
         }),
         Storage::Memory => settle_memory(asked),
     }

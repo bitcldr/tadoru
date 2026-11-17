@@ -5,8 +5,9 @@
 /// The place that `node` of the running revision asks for, with the retention of its `server`, so
 /// the counts are judged as the first commit sets them.
 ///
-/// The id of the directory in memory is `None`: it comes from `telemetry.place`, which task 16
-/// writes. Until then memory mode turns telemetry off, and `node.toml` cannot ask for it anyway.
+/// The id of the directory in memory, and the effective place, come from `telemetry.place`, which
+/// the writer reads and writes on its own thread (task 16). `node.toml` cannot ask for memory until
+/// task 19.
 pub(crate) fn asked(
     roots: &config::Roots,
     node: &config::Node,
@@ -15,7 +16,7 @@ pub(crate) fn asked(
     state::telemetry::Asked {
         storage: node.telemetry_storage(),
         room: node.telemetry_memory_mib(),
-        id: None,
+        id: state::telemetry::IdFrom::PlaceFile,
         retention: crate::retention(server),
         state_root: roots.state.path.clone(),
         runtime_root: roots.runtime.path.clone(),

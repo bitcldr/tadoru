@@ -109,10 +109,13 @@ mod pages;
 mod pages_tests;
 mod place;
 pub mod place_file;
+#[cfg(all(test, target_os = "linux"))]
+mod place_file_start_tests;
 #[cfg(test)]
 mod place_file_tests;
 #[cfg(test)]
 mod place_tests;
+mod placing;
 mod prune;
 #[cfg(test)]
 mod prune_tests;
@@ -204,9 +207,10 @@ pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
-pub use mount::{Asked, Off};
+pub use mount::{Asked, IdFrom, Off};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Place, Room, Root, Storage, StoreId, Unfit};
+pub use placing::OldCopy;
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
@@ -1403,6 +1407,9 @@ struct Stage {
     cancelled: std::sync::atomic::AtomicBool,
     /// Why the log is `Failed`, set once before it gets there. Empty for a stop.
     off: std::sync::OnceLock<Off>,
+    /// Why a copy of the store may be at another place: as the file says at the start, then as the
+    /// start recorded it once the store opened (task 16b).
+    old_copy: std::sync::Mutex<Option<OldCopy>>,
 }
 
 impl Stage {
@@ -1412,6 +1419,7 @@ impl Stage {
             moved: std::sync::Condvar::new(),
             cancelled: std::sync::atomic::AtomicBool::new(false),
             off: std::sync::OnceLock::new(),
+            old_copy: std::sync::Mutex::new(None),
         }
     }
 
@@ -1419,6 +1427,13 @@ impl Stage {
     fn turn_off(&self, off: Off) {
         let _ = self.off.set(off);
         self.reach(Lifecycle::Failed);
+    }
+
+    fn keep_old_copy(&self, old_copy: Option<OldCopy>) {
+        *self
+            .old_copy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = old_copy;
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Lifecycle> {
@@ -2230,6 +2245,17 @@ impl TelemetryStore {
         self.stage.off.get().cloned()
     }
 
+    /// Why a copy of the store may be at another place than the one that runs: a
+    /// `telemetry.place` that does not read, or a change whose old copy waits for its deletion.
+    /// The store can run, or be off, beside it.
+    pub fn old_copy(&self) -> Option<OldCopy> {
+        self.stage
+            .old_copy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Keep rows to these bounds from the next pass on, and write these columns
     /// from the next row on.
     ///
@@ -2625,7 +2651,16 @@ fn place_in_thread(
         stage.reach(Lifecycle::Failed);
         return None;
     }
-    let placed = match mount::settle(&asked) {
+    // The id and the effective place from `telemetry.place`, where the server keeps one.
+    let prepared = match placing::prepare(&asked) {
+        Ok(prepared) => prepared,
+        Err(off) => {
+            turned_off(stage, off);
+            return None;
+        }
+    };
+    stage.keep_old_copy(prepared.old_copy.clone());
+    let placed = match mount::settle(&prepared.asked) {
         Ok(placed) => placed,
         Err(off) => {
             turned_off(stage, off);
@@ -2637,10 +2672,19 @@ fn place_in_thread(
         limits.bound(room);
     }
     let _ = file.set(placed.file.clone());
-    open_in_thread(&placed.file, stage, stopping).map(|connection| (connection, placed.file))
+    // The place is recorded after the last check of the directory, and before the log is ready.
+    let record = || {
+        if let Some(keeping) = &prepared.keeping {
+            stage.keep_old_copy(placing::record(keeping, &placed));
+        }
+    };
+    open_in_thread(&placed.file, stage, stopping, &record)
+        .map(|connection| (connection, placed.file))
 }
 
-/// Open the database of `file` on the writer thread, and say where it is then.
+/// Open the database of `file` on the writer thread, and say where it is then. `before_ready` runs
+/// once the database opened and its directory passed its last check, before the log is ready: the
+/// write of `telemetry.place`.
 ///
 /// `None` is a database that did not open, a directory that moved, or a stop that came first.
 /// The guard of the thread sets `Failed` for the last. Where a directory is held, nothing is
@@ -2650,6 +2694,7 @@ fn open_in_thread(
     file: &mount::StoreFile,
     stage: &Stage,
     stopping: &std::sync::atomic::AtomicBool,
+    before_ready: &dyn Fn(),
 ) -> Option<Connection> {
     let path = file.path();
     let moved = || Off::Moved {
@@ -2724,6 +2769,9 @@ fn open_in_thread(
     if opened.is_ok() && file.check().is_err() {
         drop(opened);
         return turned_off(stage, moved());
+    }
+    if opened.is_ok() {
+        before_ready();
     }
     match opened {
         Ok(connection) if stage.reach(Lifecycle::Ready) => {
