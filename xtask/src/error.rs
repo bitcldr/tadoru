@@ -513,6 +513,15 @@ pub enum Error {
     #[error("the config of the {arch} image names the platform {found}")]
     ImageConfig { arch: &'static str, found: String },
 
+    #[error(
+        "layer {layer} of the {arch} image is not a tar that the check and a container runtime read the same: {why}"
+    )]
+    ImageTar {
+        arch: &'static str,
+        layer: usize,
+        why: String,
+    },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
