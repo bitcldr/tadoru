@@ -1083,11 +1083,26 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
     assert_eq!(telemetry.log.dropped(), 0);
 }
 
+/// The hours of the lists of names older than an hour before `now`, and their names.
+fn old_lists(store: &TelemetryStore, now: i64) -> (i64, i64) {
+    store
+        .reader()
+        .unwrap()
+        .connection
+        .query_row(
+            "SELECT count(DISTINCT hour), count(*) FROM stats_domains WHERE hour < ?1",
+            [now - HOUR_MS],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
 /// SR-P-001, SR-X-003 and SR-A-003, the test of every path: a store near its room, with 40 hours
 /// of folded buckets and long lists, a reader that pins a snapshot by a read, rows past the room,
 /// a fold of the writer, a lower `stats_retention_days` that lets every hour go at once, the end of
-/// the reader, the prune that follows, and a stop. A sampler reads the files all along, and they
-/// never pass the room. Break: admit the whole prune at once, with one statement for the hourly
+/// the reader, the prune that follows, and a stop. The cut of the lists waits for the lower
+/// retention (`prune::hold_the_cut`), so it runs with the prune of the buckets, under the sampler.
+/// A sampler reads the files all along, and they never pass the room. Break: admit the whole prune at once, with one statement for the hourly
 /// buckets.
 #[test]
 fn every_path_that_writes_stays_within_the_room() {
@@ -1095,6 +1110,12 @@ fn every_path_that_writes_stays_within_the_room() {
     let _fake = tmpfs(&roots);
     let mut telemetry = TelemetryStore::start_unplaced(retention(6));
     telemetry.store.reload(retention(6), true, true);
+    // The lists of the 40 hours are past their share, a quarter of 6 MiB. Until the lower
+    // retention, the prune holds them as a measure that has not ended would: no pass cuts them,
+    // and the rows wait to give way by size. So all of them are there when it comes, with the
+    // store near its room.
+    let path = directory(&roots).join(FILE);
+    prune::hold_the_cut::hold(&path);
     telemetry.writer.place(asked(&roots, 16));
     assert_eq!(
         telemetry.store.stage.wait_while_opening(OUTER),
@@ -1105,20 +1126,57 @@ fn every_path_that_writes_stays_within_the_room() {
     // Rows over 40 hours, each hour with 100 names of its own, about 630 octets each, folded into
     // buckets and long lists: some 5 MB of lists, which a delete of all of them at once writes to
     // the log.
-    for hour in 0..40 {
-        for n in 0..100 {
-            telemetry.log.record(QueryRow {
-                name: Some(format!(
-                    "h{hour}-{n}-{:08x}-{}.example.",
-                    rng.random::<u32>(),
-                    "l".repeat(600)
-                )),
-                ..QueryRow::new(now - (41 - hour) * HOUR_MS + n, 1, 0, Source::Forwarded)
-            });
+    let rows: Vec<QueryRow> = (0..40)
+        .flat_map(|hour| (0..100).map(move |n| (hour, n)))
+        .map(|(hour, n)| QueryRow {
+            name: Some(format!(
+                "h{hour}-{n}-{:08x}-{}.example.",
+                rng.random::<u32>(),
+                "l".repeat(600)
+            )),
+            ..QueryRow::new(now - (41 - hour) * HOUR_MS + n, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    // In memory a piece of rows that the room refuses is lost and counted (`Sink::write_piece`),
+    // and the guard of the memory can interrupt a fold under the load of the other tests. So each
+    // hour records again the rows of its own that its list lacks, and folds again, until the list
+    // holds every name.
+    let listed = |store: &TelemetryStore| -> std::collections::HashSet<String> {
+        let reader = store.reader().unwrap();
+        let mut statement = reader
+            .connection
+            .prepare("SELECT name FROM stats_domains WHERE hour < ?1")
+            .unwrap();
+        statement
+            .query_map([now - HOUR_MS], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    for (done, hour) in (1..).zip(rows.chunks(100)) {
+        let mut writes = hour.to_vec();
+        for _ in 0..10 {
+            for row in writes {
+                telemetry.log.record(row);
+            }
+            let folded = fold(&telemetry.log).is_ok_and(|folded| !folded.more);
+            let names = listed(&telemetry.store);
+            writes = hour
+                .iter()
+                .filter(|row| !names.contains(row.name.as_deref().unwrap_or_default()))
+                .cloned()
+                .collect();
+            if folded && writes.is_empty() && old_lists(&telemetry.store, now) == (done, done * 100)
+            {
+                break;
+            }
         }
-        let _ = fold(&telemetry.log);
     }
-    while fold(&telemetry.log).is_ok_and(|folded| folded.more) {}
+    assert_eq!(
+        old_lists(&telemetry.store, now),
+        (40, 4_000),
+        "the setup folded every hour and every name"
+    );
 
     let sampling = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let most = Arc::new(AtomicU64::new(0));
@@ -1161,6 +1219,7 @@ fn every_path_that_writes_stays_within_the_room() {
         ..retention(6)
     };
     telemetry.store.reload(short, true, true);
+    prune::hold_the_cut::release(&path);
     let _ = fold(&telemetry.log);
     reader.connection.execute_batch("COMMIT").unwrap();
     drop(reader);
@@ -1168,17 +1227,19 @@ fn every_path_that_writes_stays_within_the_room() {
         telemetry.log.record(long(now + 4_000 + round));
         let _ = fold(&telemetry.log);
     }
-    let left: i64 = telemetry
-        .store
-        .reader()
-        .unwrap()
-        .connection
-        .query_row(
-            "SELECT count(*) FROM stats_domains WHERE hour < ?1",
-            [now - HOUR_MS],
-            |row| row.get(0),
-        )
-        .unwrap();
+    // The writer prunes at the end of its batch window, and the rounds can all fall in one: under
+    // load the pass came only with the stop, after the count. So the test asks for the passes that
+    // follow the end of the reader, rather than for a window that ends in time. A pass can stop
+    // short, where the guard of the memory interrupts a statement, so it asks again, up to ten.
+    let mut passes = 0;
+    let mut left = old_lists(&telemetry.store, now).1;
+    while left > 0 && passes < 10 {
+        folding_tests::prune_now::ask(&path, 0)
+            .recv_timeout(OUTER)
+            .unwrap_or_else(|_| panic!("no pass of the prune ran after the end of the reader"));
+        passes += 1;
+        left = old_lists(&telemetry.store, now).1;
+    }
     drop(telemetry);
     sampling.store(false, Ordering::Relaxed);
     sampler.join().unwrap();
@@ -1186,7 +1247,7 @@ fn every_path_that_writes_stays_within_the_room() {
     assert!(most <= room(16).bytes(), "the files took {most} octets");
     assert_eq!(
         left, 0,
-        "the prune of the buckets left rows of the old hours"
+        "the prune of the buckets left rows of the old hours after {passes} passes"
     );
 }
 

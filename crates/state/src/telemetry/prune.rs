@@ -121,7 +121,15 @@ pub(super) fn pass(
     let share = retention.share();
     let mut lists_failed = false;
     let mut counting = false;
-    let (mut lists, rows_may_go) = if lists == (Known::Within { share }) || !may_try_lists {
+    #[cfg(test)]
+    let cut_held = hold_the_cut::holds(path);
+    #[cfg(not(test))]
+    let cut_held = false;
+    let (mut lists, rows_may_go) = if cut_held {
+        // A test holds the lists as a measure that does not end would: not cut, and the rows wait.
+        counting = true;
+        (Known::Unmeasured, false)
+    } else if lists == (Known::Within { share }) || !may_try_lists {
         (lists, true)
     } else if !super::admit::steps::may_run(connection, path) {
         // In memory, a cut of the lists with no room for its step waits for the next turn, and
@@ -325,6 +333,36 @@ impl Pruning {
             _ => {}
         }
         self.last = Instant::now();
+    }
+}
+
+/// A hook of the tests that holds back the measure and the cut of the lists of one store, as a
+/// measure that has not ended does (ADR-323): the lists are not cut, and the rows do not give way
+/// by size. So a test brings the lists past their share and the store near its room before a pass
+/// cuts them.
+#[cfg(test)]
+pub(super) mod hold_the_cut {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn held() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold back the cut of the lists of the store at `path` until [`release`].
+    pub(crate) fn hold(path: &Path) {
+        held().push(path.to_path_buf());
+    }
+
+    pub(crate) fn release(path: &Path) {
+        held().retain(|of| of != path);
+    }
+
+    pub(super) fn holds(path: &Path) -> bool {
+        held().iter().any(|of| of == path)
     }
 }
 
