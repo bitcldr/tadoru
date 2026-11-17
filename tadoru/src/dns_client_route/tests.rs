@@ -6,6 +6,8 @@
 
 use super::*;
 
+mod lookups;
+
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
@@ -103,6 +105,20 @@ fn fake(
     }
 }
 
+/// A lookup that finds no host name: NXDOMAIN for each type.
+fn nowhere(
+    _: Name<'static>,
+    _: RecordType,
+) -> std::pin::Pin<Box<dyn Future<Output = Lookup> + Send>> {
+    Box::pin(async {
+        Lookup::Answered {
+            rcode: dns_proto::Rcode::NXDOMAIN,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+        }
+    })
+}
+
 /// A task with `listeners` in its list, and the fake network part. The snapshot is the start's.
 fn started(
     listeners: Vec<DnsListener>,
@@ -134,7 +150,7 @@ fn started_with(
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(8)),
     };
-    tokio::spawn(answer_with(asking, asks, fake(&held, &go)));
+    tokio::spawn(answer_with(asking, asks, nowhere, fake(&held, &go)));
     (control, publish, held, go)
 }
 
@@ -394,25 +410,6 @@ async fn the_backstop_ends_a_query_at_its_deadline() {
     assert!(read().contains("did not end by its deadline"), "{}", read());
 }
 
-/// A host name, until task 15 looks it up: `unresolved` with no attempt, no address, and the name
-/// and the port kept. Break: give it an address.
-#[tokio::test]
-async fn a_host_name_is_unresolved_until_its_lookup_comes() {
-    let (control, _publish, _held, _go) = started(Vec::new());
-    let named = request(json!({"server": "tls://dns.example", "name": "a.test"}));
-    let answered = converted(control.ask(named, actor()).await).await;
-    assert_eq!(answered.outcome, DnsClientOutcome::Unresolved);
-    assert!(answered.attempts.is_empty());
-    assert_eq!(answered.problem.as_deref(), Some(NOT_LOOKED_UP));
-    assert_eq!(answered.server.address, None);
-    assert_eq!(answered.server.port, 853);
-    assert_eq!(answered.server.host_name.as_deref(), Some("dns.example"));
-    assert_eq!(
-        answered.server.certificate_name.as_deref(),
-        Some("dns.example")
-    );
-}
-
 /// A panic of the task of an ask, before its acceptance and after it, before the network part
 /// starts. Each gives the line of the supervisor with no message of the panic, the handler gets
 /// `Failed`, and the next query is answered. Break: spawn each ask with no supervisor (no line).
@@ -497,7 +494,7 @@ async fn each_attempt_keeps_its_fields() {
         Duration::ZERO,
     ));
     let permit = ();
-    let shown = unconverted(&server, &refused)
+    let shown = unconverted(server_of(&server), &refused)
         .convert(Instant::now() + Duration::from_secs(1), permit)
         .await
         .unwrap();
@@ -510,14 +507,14 @@ async fn each_attempt_keeps_its_fields() {
 #[test]
 fn a_host_name_shows_its_name_and_no_address() {
     let target = ClientTarget::parse("https://dns.example/dns-query", None).unwrap();
-    let shown = serde_json::to_value(named_server(&target)).unwrap();
+    let shown = serde_json::to_value(named_server(&target, &[])).unwrap();
     assert_eq!(
         shown,
         json!({"port": 443, "certificate_name": "dns.example", "path": "/dns-query",
                "host_name": "dns.example", "resolved": []})
     );
     let plain = ClientTarget::parse("dns.example", None).unwrap();
-    let shown = serde_json::to_value(named_server(&plain)).unwrap();
+    let shown = serde_json::to_value(named_server(&plain, &[])).unwrap();
     assert_eq!(
         shown,
         json!({"port": 53, "host_name": "dns.example", "resolved": []})
@@ -606,7 +603,7 @@ async fn each_outcome_reaches_the_answer_as_its_word() {
         assert_eq!(shown["outcome"], word, "{shown}");
         let answered = outcome == DnsClientOutcome::Answered;
         assert_eq!(shown.get("problem").is_none(), answered, "{shown}");
-        let reply = unconverted(&server, &ClientReply::single(attempt))
+        let reply = unconverted(server_of(&server), &ClientReply::single(attempt))
             .convert(Instant::now() + Duration::from_secs(5), ())
             .await
             .unwrap();
@@ -621,7 +618,7 @@ async fn each_outcome_reaches_the_answer_as_its_word() {
         attempt(AttemptOutcome::Timeout(Timeout::Silent)),
     )
     .unwrap();
-    let reply = unconverted(&server, &retried)
+    let reply = unconverted(server_of(&server), &retried)
         .convert(Instant::now() + Duration::from_secs(5), ())
         .await
         .unwrap();
@@ -672,7 +669,7 @@ async fn the_real_ask_answers_over_udp() {
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(8)),
     };
-    tokio::spawn(answer(asking, asks));
+    tokio::spawn(answer(asking, pipeline::DnsService::new(), asks));
     let answered = converted(
         control
             .ask(to(&address.to_string(), "a.test"), actor())
@@ -706,7 +703,7 @@ async fn the_real_ask_over_quic_never_runs_out_of_its_one_socket() {
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(1)).with_tls(&clients),
     };
-    tokio::spawn(answer(asking, asks));
+    tokio::spawn(answer(asking, pipeline::DnsService::new(), asks));
     let server = format!(
         "quic://{}:{} (127.0.0.1)",
         resolver::testing::Peer::NAME,
@@ -749,7 +746,7 @@ async fn the_real_ask_over_http3_answers_with_its_status() {
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(1)).with_tls(&clients),
     };
-    tokio::spawn(answer(asking, asks));
+    tokio::spawn(answer(asking, pipeline::DnsService::new(), asks));
     let server = format!(
         "h3://{}:{}/dns-query (127.0.0.1)",
         resolver::testing::Peer::NAME,
