@@ -541,7 +541,7 @@ The outcomes of the query, beside those of its attempts:
 
 | Outcome      | Means                                                                            |
 | ------------ | -------------------------------------------------------------------------------- |
-| `unresolved` | The host name of `server` gave no address: a response code other than NOERROR, no A or AAAA, or `Lookup::Skipped`, where the server had no room for the lookup. A lookup that did not end in its time is `timeout` instead (task 15) |
+| `unresolved` | The host name of `server` gave no address: a response code other than NOERROR, no A or AAAA, or `Lookup::Skipped`, where the server had no room for the lookup. A lookup that did not end in its time is `timeout` instead, unless the other type answered NXDOMAIN (task 15) |
 | `refused`    | The host name gave addresses, and the rule refused each of them                  |
 | `too-large`  | The reply passed the bounds of the conversion                                    |
 
@@ -927,15 +927,22 @@ longer name their target. There is one exception, which `12-privacy-levels.md` n
 off, the refusal of an alias that points into this network keeps its target, a name of the
 operator's network that the hostile answer chose, and leaves out the question.
 
-**As built in task 15.** A host name is looked up in the network part, after the acceptance, so
-the window is charged first and the backstop holds the lookup and the attempts together
+**As built in task 15.** A host name is looked up in the network part, after the acceptance, so the
+window is charged first and the backstop holds the lookup and the attempts together
 (`tadoru/src/dns_client_route/named.rs`). The task asks this server through `flatten_lookup` for
-AAAA and A at the same time. Each is cut at the time of one attempt, `timeout_ms`, or at the end of
-the network part, whichever comes first. Only a NOERROR answer gives addresses. Of it, only the
-records of the type asked that are owned by the end of the chain from the name count, as the
-flattening task of an ANAME reads them, so a record of another owner is never an address of the
-target. Each address is made canonical, so an IPv4 address mapped into IPv6 is that IPv4 address,
-and none comes twice. IPv6 addresses come first, then IPv4, each in the order of its answer.
+AAAA and A at the same time. Each is cut at the first of three moments: the time of one attempt,
+`timeout_ms`; 100 ms before the deadline that the server gives a lookup of its own
+(`DnsService::lookup_deadline`, the smaller of the deadline of a query and
+`resolution_deadline_ms`), or half of that deadline where it is under 200 ms, so a deadline of 100
+ms gives 50 ms; and the end of the network part. So a lookup that no upstream answered in time is
+the cut of the route, `timeout`, and not the SERVFAIL of the deadline of the resolution (review
+CN-A-002). The clock is read before each lookup and after its answer is read, as an attempt reads
+it, so an answer that is ready at the cut or later is no answer (review CN-X-002). Only a NOERROR
+answer gives addresses. Of it, only the records of the type asked that are owned by the end of the
+chain from the name count, as the flattening task of an ANAME reads them, so a record of another
+owner is never an address of the target. Each address is made canonical, so an IPv4 address mapped
+into IPv6 is that IPv4 address, and none comes twice. IPv6 addresses come first, then IPv4, each in
+the order of its answer.
 
 The rule of the target runs on every address in that order, against the list of the listeners as
 it is after the lookup, and the first that passes is pinned. One function holds the rule for the
@@ -946,14 +953,15 @@ addresses in `resolved`, and the address taken. The bound holds what is shown al
 reads every address (review CN-P-003).
 
 Where no address passes, no query leaves. The outcome of the query is `refused`, and the problem
-names each address with its rule, at most 32, with the count of the rest. The line of the log is
-the one `info` line, with outcome `refused` and a field `refused` built from each typed refusal,
-never from the text of a problem. Where no address came, the outcome is `timeout` if either lookup
-was cut, and `unresolved` otherwise: a response code other than NOERROR, no address of the type, or
-`Lookup::Skipped`. The problem says what each type gave. Where either answered SERVFAIL, it adds
-that the rebinding check of this server can be the cause, and that the address itself in `server`
-is the way through. Where one type gave an address and the other was cut, the query asks that
-address. No problem holds the host name.
+names each address with its rule, at most 32, with the count of the rest. The line of the log is the
+one `info` line, with outcome `refused` and a field `refused` built from each typed refusal, never
+from the text of a problem. Where no address came, the outcome is `timeout` if either lookup was cut
+and neither answered NXDOMAIN, because an NXDOMAIN says that the name holds nothing (RFC 8020,
+review CN-A-006). Otherwise it is `unresolved`: a response code other than NOERROR, no address of
+the type, or `Lookup::Skipped`. The problem says what each type gave. Where either answered
+SERVFAIL, it adds that no upstream answered in time or that the rebinding check of this server took
+a private address out, and that the address itself in `server` asks with no lookup. Where one type
+gave an address and the other was cut, the query asks that address. No problem holds the host name.
 
 The cut ends the wait of the route, not the resolution under it (review CN-P-001, Zeus decision
 704). A resolution that the lookup starts runs in a task of its own, which other questions can wait
@@ -1547,7 +1555,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
             and the supervisor of each task (reviews CT-P-003 to CT-P-006)
       - [x] 14d. `tadoru`: the log lines with an allowlist of their problems, and
             `dns_client_attempts_total` (review CT-P-001)
-- [ ] 15. `tadoru`: a server named by its host name, looked up through `flatten_lookup` for AAAA and
+- [x] 15. `tadoru`: a server named by its host name, looked up through `flatten_lookup` for AAAA and
       A at the same time, inside the deadline, with the rule of the target on each address and the
       address pinned. Tests:
       - a name with an allowed and a refused address: the allowed one, pinned for the retry too
@@ -1564,10 +1572,20 @@ route, so the route lands with its whole behavior (review DC-P-014).
             (reviews CN-P-002, CN-A-001 and CN-X-001, Zeus decisions 704 and 706)
       - [x] 15b1. `tadoru`: the lookup of AAAA and A, the rule on every address, the pin, the bound
             of what is shown, and their tests
-      - [ ] 15b2. `tadoru` and `pipeline`: the cut of the lookup before the deadline of a
+      - [x] 15b2. `tadoru` and `pipeline`: the cut of the lookup before the deadline of a
             resolution (`DnsService::lookup_deadline`), the reads of the clock around it, and an
             NXDOMAIN before the cut, with their tests (reviews CN-A-002, CN-X-002 and CN-A-006, Zeus
             decision 708)
+- [ ] 15c. `pipeline` and `tadoru`: a lookup of the server keeps the fact that its resolution ran
+      out of its deadline, so the query of the DNS client is `timeout` and not `unresolved` where it
+      joins an older shared resolution that ends before the cut of the route (review CN-Y-001, Zeus
+      decision 710). The cut of task 15b2 starts with the query, and a joined resolution can end
+      first, or a reload can shorten the deadline after the route read it. Today such a query is
+      `unresolved`, with the hint that no upstream answered in time. Tests:
+      - lookups of AAAA and A against a silent upstream already run when the route joins them:
+        `timeout`
+      - a reload that shortens the resolution deadline between the read of the route and the
+        lookup: `timeout`
 - [ ] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
       a credential on the socket, and each answer of the table. `manual/api.md`,
       `manual/dns-client.md` (new, with its rows in `manual/README.md` and `README.md`),
@@ -1583,6 +1601,11 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - the forms `tcp://` with a host name and `h3://`, and the transport `h3`, in the route, the
         page and the OpenAPI document, with an answer over HTTP/3 that names `h3` and the status
         200 (11.05 task 21, decision 679)
+      - the line of the end of a query and the line of a refused target (`log_ended` and
+        `log_refused`) name the question and the host name only where `store_names` was on as the
+        query was accepted and is on as the line is written, the rule of task 15a. A test turns
+        names on during a held query, and the line holds no name (review CN-A-001, Zeus decision
+        708)
 - [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
       function of the binary does five things:
       - it builds a `ClientQuery` from the options

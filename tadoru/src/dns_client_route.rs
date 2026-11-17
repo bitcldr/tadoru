@@ -85,7 +85,11 @@ pub(crate) async fn answer(
     service: DnsService,
     asks: mpsc::Receiver<DnsClientAsk>,
 ) {
-    answer_with(asking, asks, looking_up(service), asked).await;
+    let resolving = {
+        let service = service.clone();
+        move || service.lookup_deadline()
+    };
+    answer_with(asking, asks, looking_up(service), resolving, asked).await;
 }
 
 /// The lookup of a host name through `service`, as the server itself.
@@ -118,16 +122,18 @@ async fn asked(network: Network) -> ClientReply {
     .await
 }
 
-/// The same, with the lookup and the network part given, so a test can make either panic or
-/// wait.
-async fn answer_with<L, LFut, F, Fut>(
+/// The same, with the lookup, the deadline of a lookup (`resolving`) and the network part given,
+/// so a test can make each panic, wait or end soon.
+async fn answer_with<L, LFut, D, F, Fut>(
     asking: Asking,
     mut asks: mpsc::Receiver<DnsClientAsk>,
     lookup: L,
+    resolving: D,
     network: F,
 ) where
     L: Fn(Name<'static>, RecordType) -> LFut + Clone + Send + Sync + 'static,
     LFut: Future<Output = Lookup> + Send + 'static,
+    D: Fn() -> Duration + Clone + Send + Sync + 'static,
     F: Fn(Network) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = ClientReply> + Send + 'static,
 {
@@ -137,7 +143,13 @@ async fn answer_with<L, LFut, F, Fut>(
         tokio::select! {
             ask = asks.recv() => match ask {
                 Some(ask) => {
-                    tasks.spawn(one(ask, Arc::clone(&asking), lookup.clone(), network.clone()));
+                    tasks.spawn(one(
+                        ask,
+                        Arc::clone(&asking),
+                        lookup.clone(),
+                        resolving(),
+                        network.clone(),
+                    ));
                 }
                 None => break,
             },
@@ -219,9 +231,15 @@ fn first_allowed(
     Err(refused)
 }
 
-/// One ask, from its decision to the moment that no socket of its query is open.
-async fn one<L, LFut, F, Fut>(ask: DnsClientAsk, asking: Arc<Asking>, lookup: L, network: F)
-where
+/// One ask, from its decision to the moment that no socket of its query is open. `resolving` is
+/// the deadline that the server gives a lookup of its own.
+async fn one<L, LFut, F, Fut>(
+    ask: DnsClientAsk,
+    asking: Arc<Asking>,
+    lookup: L,
+    resolving: Duration,
+    network: F,
+) where
     L: Fn(Name<'static>, RecordType) -> LFut + Send + Sync + 'static,
     LFut: Future<Output = Lookup> + Send + 'static,
     F: Fn(Network) -> Fut + Send + 'static,
@@ -270,6 +288,7 @@ where
             .with_sources(node.outbound_addresses()),
         lingering: lingering.clone(),
         until: deadline - CONVERSION,
+        resolving,
     };
     let live = Arc::clone(&asking.live);
     let running = tokio::spawn(async move {
@@ -366,6 +385,9 @@ struct Base {
     transports: Transports,
     lingering: Lingering,
     until: Instant,
+    /// The deadline that the server gives a lookup of its own, which the cut of the lookup comes
+    /// before.
+    resolving: Duration,
 }
 
 /// A query that went to `server`. `resolved` holds every address of a lookup, where there was one.
@@ -421,10 +443,10 @@ where
     })
 }
 
-/// Look the host name of `named` up, within the time of one attempt and by the end of the network
-/// part, and pin the first address that the rule takes. The rule reads the listeners as they are
-/// after the lookup. Every address meets it, so a bound of what is shown never hides an address
-/// that passes (review CN-P-003).
+/// Look the host name of `named` up, within the time of one attempt, before the deadline of the
+/// resolution and by the end of the network part, and pin the first address that the rule takes.
+/// The rule reads the listeners as they are after the lookup. Every address meets it, so a bound
+/// of what is shown never hides an address that passes (review CN-P-003).
 async fn resolve<L, LFut>(
     request: &DnsClientRequest,
     named: &NamedTarget,
@@ -450,12 +472,17 @@ where
             None,
         ));
     };
-    let allowance = request.attempt_time.value();
+    // Before the deadline of the resolution, so a lookup that no upstream answered in time is
+    // the cut of the route, `timeout`, and not the SERVFAIL of that deadline (review CN-A-002).
+    let allowance = request
+        .attempt_time
+        .value()
+        .min(named::cut_before(base.resolving));
     let until = (Instant::now() + allowance).min(base.until);
     let looked = named::look_up(lookup, &name, until).await;
     let addresses = looked.addresses();
     if addresses.is_empty() {
-        let outcome = match looked.cut() {
+        let outcome = match looked.timed_out() {
             true => Unanswered::Timeout,
             false => Unanswered::Unresolved,
         };

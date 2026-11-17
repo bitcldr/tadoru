@@ -119,6 +119,12 @@ fn nowhere(
     })
 }
 
+/// The deadline of a resolution where a test does not care: the longest that the setting takes, so
+/// the cut of a lookup is its `timeout_ms`.
+fn far() -> Duration {
+    Duration::from_secs(10)
+}
+
 /// A task with `listeners` in its list, and the fake network part. The snapshot is the start's.
 fn started(
     listeners: Vec<DnsListener>,
@@ -150,7 +156,7 @@ fn started_with(
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(8)),
     };
-    tokio::spawn(answer_with(asking, asks, nowhere, fake(&held, &go)));
+    tokio::spawn(answer_with(asking, asks, nowhere, far, fake(&held, &go)));
     (control, publish, held, go)
 }
 

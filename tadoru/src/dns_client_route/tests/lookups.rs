@@ -114,7 +114,8 @@ fn counted() -> (
     (network, calls, servers)
 }
 
-/// A task with `listeners`, `lookup` and `network`, on `live`, and the sender of its list.
+/// A task with `listeners`, `lookup` and `network`, on `live`, and the sender of its list. The
+/// deadline of a resolution is far, so the cut of a lookup is its `timeout_ms`.
 fn start<L, LFut, F, Fut>(
     listeners: Vec<DnsListener>,
     live: Arc<config::Live>,
@@ -128,6 +129,25 @@ where
     F: Fn(Network) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = ClientReply> + Send + 'static,
 {
+    start_on(listeners, live, transports, lookup, far, network)
+}
+
+/// The same, with the deadline of a resolution that `resolving` gives.
+fn start_on<L, LFut, D, F, Fut>(
+    listeners: Vec<DnsListener>,
+    live: Arc<config::Live>,
+    transports: Transports,
+    lookup: L,
+    resolving: D,
+    network: F,
+) -> (DnsClientControl, watch::Sender<Arc<[DnsListener]>>)
+where
+    L: Fn(Name<'static>, RecordType) -> LFut + Clone + Send + Sync + 'static,
+    LFut: Future<Output = Lookup> + Send + 'static,
+    D: Fn() -> Duration + Clone + Send + Sync + 'static,
+    F: Fn(Network) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = ClientReply> + Send + 'static,
+{
     let (control, asks) = DnsClientControl::channel();
     let (publish, reader) = watch::channel(Arc::<[DnsListener]>::from(listeners));
     let asking = Asking {
@@ -135,8 +155,21 @@ where
         listeners: reader,
         transports,
     };
-    tokio::spawn(answer_with(asking, asks, lookup, network));
+    tokio::spawn(answer_with(asking, asks, lookup, resolving, network));
     (control, publish)
+}
+
+/// The real service: its lookup, and the deadline that it gives a lookup.
+fn real(
+    service: &DnsService,
+) -> (
+    impl Fn(Name<'static>, RecordType) -> Looking + Clone + Send + Sync + 'static,
+    impl Fn() -> Duration + Clone + Send + Sync + 'static,
+) {
+    let deadline = service.clone();
+    (looking_up(service.clone()), move || {
+        deadline.lookup_deadline()
+    })
 }
 
 fn budget() -> Transports {
@@ -752,13 +785,9 @@ async fn the_rebinding_check_holds_the_lookup() {
         let service = service_to(to);
         reloaded(&service, rebinding, true);
         let (network, _, servers) = counted();
-        let (control, _publish) = start(
-            Vec::new(),
-            starting(),
-            budget(),
-            looking_up(service),
-            network,
-        );
+        let (lookup, resolving) = real(&service);
+        let (control, _publish) =
+            start_on(Vec::new(), starting(), budget(), lookup, resolving, network);
         let answered = reply_to(&control, named("dns.example.test", json!({}))).await;
         match rebinding {
             true => {
@@ -797,13 +826,9 @@ async fn the_cut_leaves_the_resolution_to_its_other_subscribers() {
     .await;
     let service = service_to(to);
     let (network, _, _) = counted();
-    let (control, _publish) = start(
-        Vec::new(),
-        starting(),
-        budget(),
-        looking_up(service.clone()),
-        network,
-    );
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) =
+        start_on(Vec::new(), starting(), budget(), lookup, resolving, network);
     let name = Name::from_text("dns.example.test").unwrap();
     let asking = {
         let request = named("dns.example.test", json!({"timeout_ms": 100}));
@@ -841,7 +866,8 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
     reloaded(&service, true, false);
     let live = Arc::new(config::Live::new(live_with(false)));
     let (network, _, _) = counted();
-    let (control, _publish) = start(Vec::new(), live, budget(), looking_up(service), network);
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) = start_on(Vec::new(), live, budget(), lookup, resolving, network);
     let (_guard, read) = capture();
     let answered = reply_to(&control, named("dns.example.test", json!({}))).await;
     assert_eq!(
@@ -865,11 +891,13 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
     let service = service_to(to);
     let live = Arc::new(config::Live::new(live_with(true)));
     let (network, _, _) = counted();
-    let (control, _publish) = start(
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) = start_on(
         Vec::new(),
         Arc::clone(&live),
         budget(),
-        looking_up(service.clone()),
+        lookup,
+        resolving,
         network,
     );
     let (_guard, read) = capture();
@@ -913,7 +941,8 @@ async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
     reloaded(&service, true, false);
     let live = Arc::new(config::Live::new(live_with(false)));
     let (network, _, _) = counted();
-    let (control, _publish) = start(Vec::new(), live, budget(), looking_up(service), network);
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) = start_on(Vec::new(), live, budget(), lookup, resolving, network);
     let (_guard, read) = capture();
     let answered = reply_to(&control, named("dns.example.com", json!({}))).await;
     assert_eq!(
@@ -1020,6 +1049,66 @@ fn forwarding_to(upstream: Upstream, deadline: Duration, case: bool) -> DnsServi
     service
 }
 
+/// An upstream that never answers: the route cuts its lookup before the deadline of the
+/// resolution, so the query is `timeout` and its problem names the cut, not the SERVFAIL that the
+/// deadline of the resolution would give, with the hint of the rebinding check (review CN-A-002).
+/// The resolution deadline is 400 ms, under the 3,000 ms of the attempt. Break: cut the lookup at
+/// `timeout_ms` alone.
+#[tokio::test]
+async fn a_silent_upstream_is_a_timeout_of_the_lookup() {
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let upstream = Upstream::udp([silent.local_addr().unwrap()]);
+    let service = forwarding_to(upstream, Duration::from_millis(400), false);
+    assert_eq!(service.lookup_deadline(), Duration::from_millis(400));
+    let (network, calls, _) = counted();
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) =
+        start_on(Vec::new(), starting(), budget(), lookup, resolving, network);
+    let answered = reply_to(
+        &control,
+        named("dns.example.com", json!({"timeout_ms": 3000})),
+    )
+    .await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Timeout, "{answered:?}");
+    let problem = answered.problem.unwrap();
+    assert!(problem.contains("did not end in 300 ms"), "{problem}");
+    assert!(!problem.contains("rebinding"), "{problem}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    drop(silent);
+}
+
+/// AAAA cut and A NXDOMAIN: the NXDOMAIN says that the name holds nothing, so the query is
+/// `unresolved`, not `timeout` (review CN-A-006). Break: let the cut win.
+#[tokio::test(start_paused = true)]
+async fn an_nxdomain_comes_before_the_cut() {
+    let (lookup, _) = scripted(|_, qtype, _| match qtype {
+        RecordType::AAAA => Box::pin(std::future::pending::<Lookup>()),
+        _ => Box::pin(async { code(Rcode::NXDOMAIN) }),
+    });
+    let (network, _, _) = counted();
+    let (control, _publish) = start(Vec::new(), starting(), budget(), lookup, network);
+    let answered = converted(
+        control
+            .ask(
+                named("dns.example.com", json!({"timeout_ms": 100})),
+                actor(),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(
+        answered.outcome,
+        DnsClientOutcome::Unresolved,
+        "{answered:?}"
+    );
+    let problem = answered.problem.unwrap();
+    assert!(
+        problem.starts_with("the host name gave no address"),
+        "{problem}"
+    );
+    assert!(problem.contains("A NXDOMAIN"), "{problem}");
+}
+
 /// The warning of a reply in another case, for the lookup of the DNS client, after a reload that
 /// turns names off while the upstream holds its reply: the warning is written and holds no host
 /// name (review CN-X-001). The lookup of the server never names its question in a line of the
@@ -1075,11 +1164,13 @@ async fn the_case_warning_of_a_lookup_holds_no_host_name() {
     reloaded(&service, true, true);
     let live = Arc::new(config::Live::new(live_with(true)));
     let (network, _, _) = counted();
-    let (control, _publish) = start(
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) = start_on(
         Vec::new(),
         Arc::clone(&live),
         budget(),
-        looking_up(service.clone()),
+        lookup,
+        resolving,
         network,
     );
     let (_guard, read) = capture();
