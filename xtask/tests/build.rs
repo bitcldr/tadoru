@@ -223,8 +223,134 @@ fn build(setup: &Setup, out: &Path) -> (bool, String) {
     )
 }
 
-/// Runs check-payload of the payload in `dir`, as `build` runs the build.
+/// The image of a payload of the plan of `plan`.
+const IMAGE: &str = "tadoru-1.0.0-dev.42-image.tar";
+
+/// Writes into the payload in `dir` an OCI archive of the binaries of its archives, as the build
+/// job adds the export of the image: per platform a layer of the base, a file `etc/base` that
+/// holds `base`, then a layer of /usr/bin/tadoru with `cap_net_bind_service=+ep`, a config and a
+/// manifest, under one image index. It gives the digest of the image index. `src/image.rs` tests
+/// the check on images that BuildKit made.
+fn add_image(dir: &Path, base: &str) -> String {
+    use serde_json::json;
+    let mut blobs = Vec::new();
+    let mut put = |bytes: Vec<u8>, kind: &str| {
+        let digest = format!(
+            "sha256:{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(&bytes)
+        );
+        let descriptor = json!({"mediaType": kind, "digest": digest, "size": bytes.len()});
+        // One blob per digest: both platforms share the layer of the base.
+        let name = digest.replace(':', "/");
+        if !blobs.iter().any(|(known, _)| *known == name) {
+            blobs.push((name, bytes));
+        }
+        descriptor
+    };
+    let oci = "application/vnd.oci.image";
+    let mut manifests = Vec::new();
+    for arch in ["amd64", "arm64"] {
+        let archive = std::fs::read(dir.join(format!("tadoru-1.0.0-dev.42-linux-{arch}.tar.gz")));
+        let found = entries(&archive.unwrap());
+        let binary = &found.iter().find(|entry| entry.0 == "tadoru").unwrap().5;
+        // The binary layer last, as the last COPY of the build writes it: usr/, usr/bin/, a PAX
+        // header with the capability, and the binary.
+        let mut layer = tar::Builder::new(Vec::new());
+        let capability = [1, 0, 0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let pax = b"57 SCHILY.xattr.security.capability=";
+        let pax = [&pax[..], &capability, b"\n"].concat();
+        let ustar = |name: &str, kind: u8, size: usize, mode: u32| {
+            let mut header = tar::Header::new_ustar();
+            let field = &mut header.as_ustar_mut().unwrap().name;
+            field[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_entry_type(tar::EntryType::new(kind));
+            header.set_size(size as u64);
+            header.set_mode(mode);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_mtime(0);
+            header.set_cksum();
+            header
+        };
+        layer
+            .append(&ustar("usr/", b'5', 0, 0o755), &[][..])
+            .unwrap();
+        layer
+            .append(&ustar("usr/bin/", b'5', 0, 0o755), &[][..])
+            .unwrap();
+        layer
+            .append(&ustar("pax", b'x', pax.len(), 0), pax.as_slice())
+            .unwrap();
+        let file = ustar("usr/bin/tadoru", b'0', binary.len(), 0o755);
+        layer.append(&file, binary.as_slice()).unwrap();
+        let mut base_layer = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_size(base.len() as u64);
+        header.set_mode(0o644);
+        base_layer
+            .append_data(&mut header, "etc/base", base.as_bytes())
+            .unwrap();
+        let layers = [
+            base_layer.into_inner().unwrap(),
+            layer.into_inner().unwrap(),
+        ];
+        let diff_ids: Vec<String> = layers
+            .iter()
+            .map(|bytes| format!("sha256:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes)))
+            .collect();
+        let layers: Vec<_> = layers
+            .into_iter()
+            .map(|bytes| put(bytes, &format!("{oci}.layer.v1.tar")))
+            .collect();
+        let platform = json!({"architecture": arch, "os": "linux"});
+        let mut config = platform.clone();
+        config["rootfs"] = json!({"type": "layers", "diff_ids": diff_ids});
+        let config = put(
+            config.to_string().into_bytes(),
+            &format!("{oci}.config.v1+json"),
+        );
+        let kind = format!("{oci}.manifest.v1+json");
+        let manifest =
+            json!({"schemaVersion": 2, "mediaType": kind, "config": config, "layers": layers});
+        let mut descriptor = put(manifest.to_string().into_bytes(), &kind);
+        descriptor["platform"] = platform;
+        manifests.push(descriptor);
+    }
+    let kind = format!("{oci}.index.v1+json");
+    let index = json!({"schemaVersion": 2, "mediaType": kind, "manifests": manifests});
+    let index = put(index.to_string().into_bytes(), &kind);
+    let digest = index["digest"].as_str().unwrap().to_owned();
+    let top = json!({"schemaVersion": 2, "mediaType": kind, "manifests": [index]});
+    let mut files = vec![
+        (
+            "oci-layout".to_owned(),
+            br#"{"imageLayoutVersion":"1.0.0"}"#.to_vec(),
+        ),
+        ("index.json".to_owned(), top.to_string().into_bytes()),
+    ];
+    files.extend(
+        blobs
+            .into_iter()
+            .map(|(name, bytes)| (format!("blobs/{name}"), bytes)),
+    );
+    let mut out = tar::Builder::new(Vec::new());
+    for (name, bytes) in files {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o444);
+        out.append_data(&mut header, name, bytes.as_slice())
+            .unwrap();
+    }
+    std::fs::write(dir.join(IMAGE), out.into_inner().unwrap()).unwrap();
+    digest
+}
+
+/// Runs check-payload of the payload in `dir`, as `build` runs the build, with the image of
+/// `add_image` where the payload has none yet.
 fn check_payload(setup: &Setup, dir: &Path, more: &[&str]) -> (bool, String) {
+    if !dir.join(IMAGE).exists() {
+        add_image(dir, "a base");
+    }
     let plan = setup.dir.path().join("plan.json");
     let mut args = vec![
         "check-payload".as_ref(),
@@ -238,7 +364,7 @@ fn check_payload(setup: &Setup, dir: &Path, more: &[&str]) -> (bool, String) {
 }
 
 /// Runs `release <args>` in the checkout with the variables of the run, and returns whether it
-/// passed, and what it wrote to stderr.
+/// passed, and what it wrote to stdout and then to stderr.
 fn helper(setup: &Setup, args: &[&std::ffi::OsStr]) -> (bool, String) {
     let root = setup.dir.path();
     let search = format!(
@@ -268,7 +394,7 @@ fn helper(setup: &Setup, args: &[&std::ffi::OsStr]) -> (bool, String) {
         .env("PATH", search)
         .output()
         .expect("the helper starts");
-    let text = String::from_utf8_lossy(&done.stderr).into_owned();
+    let text = String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned();
     (done.status.success(), text)
 }
 
@@ -521,6 +647,31 @@ fn a_payload_with_another_install_sh_and_new_sums_fails_against_the_commit_and_t
     let a = root.join("a");
     let (passed, text) = check_payload(&setup, &a, &["--checkout", checkout, "--sums", &digest]);
     assert!(passed, "{text}");
+}
+
+#[test]
+fn an_image_of_the_same_binaries_on_another_base_fails_against_the_image_digest() {
+    let setup = setup();
+    let out = setup.dir.path().join("out");
+    let (passed, text) = build(&setup, &out);
+    assert!(passed, "{text}");
+    let digest = add_image(&out, "base one");
+    let (passed, text) = check_payload(&setup, &out, &["--image-digest", &digest]);
+    assert!(passed, "{text}");
+    let line = format!("image_digest={digest}");
+    assert!(text.lines().any(|found| found == line), "{text}");
+    let other = add_image(&out, "base two");
+    assert_ne!(other, digest);
+    let (passed, text) = check_payload(&setup, &out, &[]);
+    assert!(passed, "the form and the binaries pass: {text}");
+    let (passed, text) = check_payload(&setup, &out, &["--image-digest", &digest]);
+    assert!(
+        !passed
+            && text.contains(&format!(
+                "has the digest {other}, and the build job gave {digest}"
+            )),
+        "{text}"
+    );
 }
 
 #[test]

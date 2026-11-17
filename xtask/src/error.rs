@@ -382,7 +382,7 @@ pub enum Error {
     BinaryVersionLine { found: String, expected: String },
 
     #[error(
-        "the payload lacks {missing:?} and holds {extra:?}; it must hold the two archives, SHA256SUMS and plan.json alone"
+        "the payload lacks {missing:?} and holds {extra:?}; it must hold the two archives, SHA256SUMS, plan.json and the image alone"
     )]
     PayloadFiles {
         missing: Vec<String>,
@@ -440,6 +440,11 @@ pub enum Error {
         "the archive {archive} holds the right files, and is not the archive that release build writes of them, byte for byte"
     )]
     ArchiveNotCanonical { archive: String },
+
+    #[error(
+        "the image of the payload has the digest {found}, and the build job gave {expected}; the image is not the one that the build exported"
+    )]
+    ImageDigest { found: String, expected: String },
 
     #[error("cannot read {what}: {source}")]
     ImageRead {

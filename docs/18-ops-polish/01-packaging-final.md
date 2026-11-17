@@ -171,14 +171,22 @@ On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-z
    with no top directory, in ustar form. gzip uses the best level and writes no name and no time, so its bytes
    depend on the `flate2` version in `Cargo.lock`. The files come from the commit, not the working tree.
 5. `packaging/release/Release.Dockerfile` copies the binaries into the layout of `packaging/Dockerfile`.
-   `setcap` runs on the build platform, and no stage of the target platform runs a command.
+   `setcap` runs on the build platform, and no stage of the target platform runs a command. The binary is
+   copied last, alone, with `--chown=0:0 --chmod=0755`, after the base and the seed directories. The build
+   runs with `--provenance=false --sbom=false`, one image name, and gzip or plain layers, never zstd, and it
+   exports `tadoru-<version>-image.tar` with `--output type=oci`.
 6. `check-payload`: the payload holds exactly the two archives, `SHA256SUMS` and `plan.json`. Each archive
    is the very archive that the build writes from its files. Alone this proves the form only. `--checkout`
    compares the files other than the binary with the planned commit, and `--sums` compares `SHA256SUMS` with
-   the digest that `build` hands over by a job output. `publish` passes `--sums`. The image part:
-   `index.json` names one image index, and it names `linux/amd64` and `linux/arm64`. In each,
-   `/usr/bin/tadoru` equals the archive binary and carries `cap_net_bind_service=+ep`. The descriptor digest is
-   the digest that GHCR must report.
+   the digest that `build` hands over by a job output. `publish` passes `--sums`. The image part checks the
+   fifth file, `tadoru-<version>-image.tar`. `index.json` names one image index, and the index names exactly
+   `linux/amd64` and `linux/arm64`, with no attestation. Every blob matches its digest and size, and every
+   inflated layer matches its diff ID. The last layer of each image holds only `usr/`, `usr/bin/` and
+   `usr/bin/tadoru`, owned by root at 0755. The binary equals the archive binary and carries only
+   `cap_net_bind_service=+ep`. A lower layer may not turn `/`, `usr` or `usr/bin` into anything but a
+   directory. Each layer is read as the container runtime reads it, and anything it could read another way is
+   refused. `check-payload` prints `image_digest=`, the descriptor digest that GHCR must report, and
+   `--image-digest` compares it with the digest that `build` hands over by a job output.
 
 ### The tests of the payload
 
@@ -272,13 +280,13 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       owner, and the same bytes twice. One real build of both targets through `just release-build`. [about 300]
 - [x] 11. `xtask`: `check-binary` and the archive part of `check-payload`. Tests: `readelf` text of both
       machines, 2.31 passes, 2.34 is refused, a missing, extra or changed file. [about 250]
-- [ ] 12. `xtask`: the image part of `check-payload`. Tests on a real BuildKit export: the descriptor digest,
+- [x] 12. `xtask`: the image part of `check-payload`. Tests on a real BuildKit export: the descriptor digest,
       one or three platforms, an attestation manifest, a missing capability, a binary that differs.
       [about 350]
 - [ ] 13. `release.yml` with `plan` and `build`, `Release.Dockerfile`, and `tadoru/tests/packaging.rs` for both
       Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload of both targets on runner01, with
-      `rustup target add` for both targets, GNU `readelf` on the runner, and the digest of `SHA256SUMS` as an
-      output of `build`. [about 330]
+      `rustup target add` for both targets, GNU `readelf` on the runner, and the digests of `SHA256SUMS` and of
+      the image as outputs of `build`. [about 330]
 - [ ] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
       download and the commit. An arm64 archive with the amd64 binary fails. [about 280]
 - [ ] 15. `xtask`: C0 to C6, C8 and V5 again. Tests: each state from nothing to verified, and each refusal. A crash after

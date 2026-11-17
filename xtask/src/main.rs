@@ -8,12 +8,7 @@ mod checkout;
 mod error;
 mod event;
 mod gate;
-#[expect(dead_code, reason = "a later commit of task 12 calls it")]
 mod image;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a later commit of task 12 calls it")
-)]
 mod layer;
 mod payload;
 mod plan;
@@ -97,10 +92,15 @@ enum Release {
         out: PathBuf,
     },
     /// Check the payload that release build wrote, after check-plan of this run: exactly the two
-    /// archives, SHA256SUMS of both, and plan.json byte for byte. Each archive holds exactly the
-    /// files of a release, with their modes and owner 0, and is the archive that release build
-    /// writes of them. Without --checkout or --sums the check is of the shape alone: a payload
-    /// made again with other files and new sums passes it.
+    /// archives, SHA256SUMS of both, plan.json byte for byte, and the image. Each archive holds
+    /// exactly the files of a release, with their modes and owner 0, and is the archive that
+    /// release build writes of them. The image, tadoru-<version>-image.tar, is the OCI archive
+    /// that BuildKit exports: one image index of linux/amd64 and linux/arm64, each with the binary
+    /// of its archive and cap_net_bind_service=+ep. It prints `image_digest=<digest>`, the digest
+    /// of that index, which GHCR must report. Without --checkout or --sums the check of the
+    /// archives is of the shape alone: a payload made again with other files and new sums passes
+    /// it. Without --image-digest the image is checked for its form and its binaries alone: an
+    /// image made again of the same binaries on another base passes it.
     CheckPayload {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -115,6 +115,9 @@ enum Release {
         /// The SHA-256 of SHA256SUMS that the build job gave as a job output.
         #[arg(long)]
         sums: Option<String>,
+        /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
+        #[arg(long)]
+        image_digest: Option<String>,
     },
 }
 
@@ -133,7 +136,14 @@ fn main() -> ExitCode {
             payload,
             checkout,
             sums,
-        }) => check_payload(&plan, &payload, checkout.as_deref(), sums.as_deref()),
+            image_digest,
+        }) => check_payload(
+            &plan,
+            &payload,
+            checkout.as_deref(),
+            sums.as_deref(),
+            image_digest.as_deref(),
+        ),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -259,22 +269,24 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Step 6 of the build, after the checks of check-plan that need no checkout: the archives now.
+/// Step 6 of the build, after the checks of check-plan that need no checkout.
 fn check_payload(
     path: &Path,
     dir: &Path,
     checkout: Option<&Path>,
     sums: Option<&str>,
+    image_digest: Option<&str>,
 ) -> Result<(), Error> {
     let (planned, bytes) = check_plan(path, None, None)?;
-    // Task 12 checks the image of the payload here, against the binaries that this gives.
     let archives = payload::check(dir, &planned.version, &bytes, path, sums)?;
+    let image_digest = payload::check_image(dir, &planned.version, &archives, image_digest)?;
     if let Some(checkout) = checkout {
         at_planned_commit(&planned, checkout)?;
         let sha = planned.sha.as_str();
         payload::check_sources(&archives, |file| tools::file_at(checkout, sha, file))?;
     }
     println!("payload={}", dir.display());
+    println!("image_digest={image_digest}");
     Ok(())
 }
 
