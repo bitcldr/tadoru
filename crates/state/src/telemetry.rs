@@ -111,6 +111,9 @@ pub(crate) mod between_reads {
 mod migration_tests;
 #[cfg(test)]
 mod names_since_tests;
+mod old_copy;
+#[cfg(all(test, target_os = "linux"))]
+mod old_copy_tests;
 mod page;
 mod pages;
 #[cfg(test)]

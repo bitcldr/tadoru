@@ -1,0 +1,465 @@
+//! The old copy of the telemetry store after a change of place (task 17 of
+//! `11-console-parity/04-logs-and-stats.md`, "A change of the place", ADR-363).
+//!
+//! The server never deletes, renames or writes a file at the old place (decision 702 of the
+//! maintainer). It looks there, through `lstat`, `openat` with no link followed and `fstat`, and
+//! says what stays: the absolute directory, the names of the files and their room. It gives no
+//! command (decision 707): a person checks the directory and deletes the files by hand. The
+//! pending record of `telemetry.place` (its cleanup) ends once the copy is gone.
+//!
+//! - An old copy in the state root is judged by the state root of this start. Its boot proves
+//!   nothing about a disk directory, and its device number can change at a reboot (decision 701).
+//! - An old copy in the runtime root is judged by the identity and the boot that the record keeps.
+//!   It was on a tmpfs that the start checked before it ran there, so a reboot took it.
+//! - The look never reports an old place that is, holds, or sits inside the state root or the
+//!   directory of the store that runs (reviews PC-X-001 and PC-A-005).
+//! - Only a name that is not found is absent. Any other refusal of the system is a place that does
+//!   not read, and the record stays (reviews PC-X-004 and PC-A-007).
+//!
+//! Task 17a adds the look alone, and task 17b calls it from the start.
+#![allow(dead_code, reason = "task 17b calls the look from the start")]
+
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, Mode, OFlags};
+
+use super::place_file::{BootId, Cleanup, Identity, Recorded};
+use super::{Place, Root};
+
+/// The names of a store in the state root, which a look there counts with the leftovers of a
+/// rewrite of it ([`is_store_name`]).
+const STORE_FILES: [&str; 4] = [
+    super::FILE,
+    "telemetry.sqlite-wal",
+    "telemetry.sqlite-shm",
+    "telemetry.sqlite-journal",
+];
+
+/// Whether `name` in the state root belongs to the telemetry store: one of [`STORE_FILES`], the
+/// copy of a rewrite, its side files, or a file that a rewrite held aside. The start sweeps those
+/// only at the effective place (review PC-X-008), so at an old place they are part of the copy.
+pub(crate) fn is_store_name(name: &str) -> bool {
+    let rewrite = format!("{}{}", super::FILE, crate::rewrite::COPY_SUFFIX);
+    STORE_FILES.contains(&name)
+        || name == rewrite
+        || name
+            .strip_prefix(&rewrite)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// What stays at the old place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    pub place: Place,
+    /// The directory, as an absolute path that follows no link (`std::path::absolute`).
+    pub directory: PathBuf,
+    /// Each name there: in the state root the names of the store, in the runtime root every entry.
+    pub files: Vec<LeftFile>,
+    /// The room that the regular files take, in octets.
+    pub bytes: u64,
+    /// A boot is not known, so the server cannot show that this is the copy that it left.
+    pub boot_unknown: bool,
+}
+
+/// One name at the old place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftFile {
+    pub name: String,
+    /// The room of a regular file, or `None` for anything else at the name.
+    pub bytes: Option<u64>,
+}
+
+/// What a look found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Looked {
+    /// Nothing of the copy is there, for this reason. The record ends.
+    Gone(Gone),
+    /// The old place is, holds, or sits inside the state root or the directory of the store that
+    /// runs, so the look reports nothing there. The record ends.
+    Overlaps,
+    Left(Left),
+    /// The old place does not read. The record stays.
+    Unread {
+        place: Place,
+        directory: PathBuf,
+        problem: String,
+    },
+}
+
+/// Why there is no old copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gone {
+    /// No name of the store is there, or the directory is missing or empty.
+    Missing,
+    /// Something that is no directory has the name of the old directory.
+    NotDirectory,
+    /// Another directory has the name: the old one went with its files.
+    OtherIdentity,
+    /// The copy was in memory in another boot.
+    Rebooted,
+}
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "its files are gone",
+            Self::NotDirectory => "something that is no directory has its name",
+            Self::OtherIdentity => "another directory has its name, so the old one went",
+            Self::Rebooted => "it was in memory, and the machine started again since",
+        })
+    }
+}
+
+/// What a look at the runtime root found of the root itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeRoot {
+    Missing,
+    /// It is there, on this device.
+    On(u64),
+}
+
+/// What a look at the runtime root found at the name of the old directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AtName {
+    Missing,
+    NotDirectory,
+    Directory {
+        identity: Identity,
+        empty: bool,
+        /// It is, holds, or sits inside the state root or the directory of the store that runs.
+        overlaps: bool,
+    },
+}
+
+/// The facts that [`judge`] decides from, read first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Facts {
+    /// An old copy in the state root.
+    State {
+        /// Whether a name of the store is there.
+        any: bool,
+        /// The state root is, holds, or sits inside the directory of the store that runs.
+        overlaps: bool,
+    },
+    Runtime {
+        root: RuntimeRoot,
+        at_name: AtName,
+        recorded: Identity,
+        recorded_boot: Option<BootId>,
+        boot: Option<BootId>,
+    },
+}
+
+/// What the facts say, with no call to the file system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Gone(Gone),
+    Overlaps,
+    /// The copy is there. `boot_unknown` where a boot is not known on either side.
+    Left {
+        boot_unknown: bool,
+    },
+    /// The runtime root is missing, or is another mount than at the change, in the same boot: the
+    /// copy can still be at the old path, which the server no longer finds (review PC-A-008).
+    RootMoved {
+        missing: bool,
+    },
+}
+
+pub(crate) fn judge(facts: &Facts) -> Verdict {
+    match facts {
+        Facts::State { overlaps: true, .. } => Verdict::Overlaps,
+        Facts::State { any: true, .. } => Verdict::Left {
+            boot_unknown: false,
+        },
+        Facts::State { any: false, .. } => Verdict::Gone(Gone::Missing),
+        Facts::Runtime {
+            root,
+            at_name,
+            recorded,
+            recorded_boot,
+            boot,
+        } => {
+            let boots_known = recorded_boot.is_some() && boot.is_some();
+            // A reboot empties every tmpfs, the runtime root too, whatever is at the name now.
+            if boots_known && recorded_boot != boot {
+                return Verdict::Gone(Gone::Rebooted);
+            }
+            match (root, at_name) {
+                (RuntimeRoot::Missing, _) => Verdict::RootMoved { missing: true },
+                // The runtime root is the tmpfs that held the directory, so in the same boot its
+                // device is the one that the record keeps.
+                (RuntimeRoot::On(device), _) if boots_known && *device != recorded.0 => {
+                    Verdict::RootMoved { missing: false }
+                }
+                (_, AtName::Missing) => Verdict::Gone(Gone::Missing),
+                (_, AtName::NotDirectory) => Verdict::Gone(Gone::NotDirectory),
+                (_, AtName::Directory { overlaps: true, .. }) => Verdict::Overlaps,
+                (_, AtName::Directory { identity, .. }) if identity != recorded => {
+                    Verdict::Gone(Gone::OtherIdentity)
+                }
+                (_, AtName::Directory { empty: true, .. }) => Verdict::Gone(Gone::Missing),
+                (_, AtName::Directory { empty: false, .. }) => Verdict::Left {
+                    boot_unknown: !boots_known,
+                },
+            }
+        }
+    }
+}
+
+/// The pending record of a start, and what a look needs beside it.
+#[derive(Debug, Clone)]
+pub(crate) struct Watch {
+    pub(crate) state_root: PathBuf,
+    pub(crate) runtime_root: PathBuf,
+    /// The record of the place that runs, with the cleanup of the old one.
+    pub(crate) recorded: Recorded,
+    /// The directory of the store that runs, once it opened.
+    pub(crate) running: Option<PathBuf>,
+}
+
+impl Watch {
+    fn cleanup(&self) -> Option<Cleanup> {
+        self.recorded.cleanup
+    }
+
+    /// Look at the old place. It reads, and writes nothing.
+    pub(crate) fn look(&self) -> Looked {
+        let Some(cleanup) = self.cleanup() else {
+            return Looked::Gone(Gone::Missing);
+        };
+        let given = cleanup
+            .place
+            .directory(&self.state_root, &self.runtime_root);
+        // Absolute, with no link followed, so the path names the same directory from anywhere
+        // (reviews PC-X-002 and PC-A-006).
+        let directory = std::path::absolute(&given).unwrap_or(given);
+        let read = match cleanup.place.root() {
+            Root::State => self.state_facts(&directory),
+            Root::Runtime => self.runtime_facts(&cleanup),
+        };
+        let (facts, files) = match read {
+            Ok(read) => read,
+            Err(problem) => {
+                return Looked::Unread {
+                    place: cleanup.place,
+                    directory,
+                    problem,
+                };
+            }
+        };
+        match judge(&facts) {
+            Verdict::Gone(gone) => Looked::Gone(gone),
+            Verdict::Overlaps => Looked::Overlaps,
+            Verdict::RootMoved { missing } => Looked::Unread {
+                place: cleanup.place,
+                directory,
+                problem: String::from(match missing {
+                    true => "the runtime root is missing, so the copy can still be at its old path",
+                    false => {
+                        "the runtime root is another mount than at the change, so the copy can \
+                         still be at its old path"
+                    }
+                }),
+            },
+            Verdict::Left { boot_unknown } => Looked::Left(Left {
+                place: cleanup.place,
+                directory,
+                bytes: files
+                    .iter()
+                    .filter_map(|found| found.bytes)
+                    .fold(0, u64::saturating_add),
+                files: files
+                    .into_iter()
+                    .map(|found| LeftFile {
+                        name: found.name,
+                        bytes: found.bytes,
+                    })
+                    .collect(),
+                boot_unknown,
+            }),
+        }
+    }
+
+    fn state_facts(&self, directory: &Path) -> Result<(Facts, Vec<Found>), String> {
+        let shown = |error: std::io::Error| format!("{}: {error}", directory.display());
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(directory).map_err(shown)? {
+            let entry = entry.map_err(shown)?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_store_name(&name) {
+                continue;
+            }
+            match std::fs::symlink_metadata(directory.join(&name)) {
+                Ok(metadata) => files.push(Found::of(&name, &metadata)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(shown(error)),
+            }
+        }
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        let state_root = identity_of(directory).map_err(shown)?;
+        // The state root is the old place itself, so only the directory of the store that runs
+        // counts here (review PC-Y-001).
+        let overlaps = self.overlaps(directory, state_root, false)?;
+        Ok((
+            Facts::State {
+                any: !files.is_empty(),
+                overlaps,
+            },
+            files,
+        ))
+    }
+
+    fn runtime_facts(&self, cleanup: &Cleanup) -> Result<(Facts, Vec<Found>), String> {
+        let name = cleanup.place.id().directory_name();
+        let shown = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
+        let facts = |root, at_name| Facts::Runtime {
+            root,
+            at_name,
+            recorded: cleanup.identity,
+            recorded_boot: cleanup.boot,
+            boot: super::placing::boot_at(&self.state_root),
+        };
+        let runtime = match rustix::fs::open(
+            &self.runtime_root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => {
+                return Ok((facts(RuntimeRoot::Missing, AtName::Missing), Vec::new()));
+            }
+            Err(error) => return Err(format!("{}: {}", self.runtime_root.display(), shown(error))),
+        };
+        let root = rustix::fs::fstat(&runtime)
+            .map(|stat| RuntimeRoot::On(super::mount::identity_of(&stat).0))
+            .map_err(|error| format!("{}: {}", self.runtime_root.display(), shown(error)))?;
+        let held = match rustix::fs::openat(
+            &runtime,
+            name.as_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => {
+                return Ok((facts(root, AtName::Missing), Vec::new()));
+            }
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                return Ok((facts(root, AtName::NotDirectory), Vec::new()));
+            }
+            Err(error) => return Err(format!("{name}: {}", shown(error))),
+        };
+        let directory = self.runtime_root.join(&name);
+        let stat = rustix::fs::fstat(&held).map_err(|error| format!("{name}: {}", shown(error)))?;
+        let identity = super::mount::identity_of(&stat);
+        let mut files = Vec::new();
+        let listing = rustix::fs::Dir::read_from(&held)
+            .map_err(|error| format!("listing {name}: {}", shown(error)))?;
+        for entry in listing {
+            let entry = entry.map_err(|error| format!("listing {name}: {}", shown(error)))?;
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            if entry_name == "." || entry_name == ".." {
+                continue;
+            }
+            match rustix::fs::statat(&held, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => files.push(Found::of_stat(&entry_name, &stat)),
+                Err(rustix::io::Errno::NOENT) => {}
+                Err(error) => {
+                    return Err(format!(
+                        "{}: {}",
+                        directory.join(&entry_name).display(),
+                        shown(error)
+                    ));
+                }
+            }
+        }
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        let overlaps = self.overlaps(&directory, identity, true)?;
+        Ok((
+            facts(
+                root,
+                AtName::Directory {
+                    identity,
+                    empty: files.is_empty(),
+                    overlaps,
+                },
+            ),
+            files,
+        ))
+    }
+
+    /// Whether the old directory `old`, of `identity`, is, holds, or sits inside the directory of
+    /// the store that runs, and the state root where `with_state_root`, compared by the identities
+    /// of each directory on their canonical paths.
+    fn overlaps(
+        &self,
+        old: &Path,
+        identity: Identity,
+        with_state_root: bool,
+    ) -> Result<bool, String> {
+        let canonical = |path: &Path| {
+            std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let up = |path: &Path| -> Result<Vec<Identity>, String> {
+            path.ancestors()
+                .map(|at| identity_of(at).map_err(|error| format!("{}: {error}", at.display())))
+                .collect()
+        };
+        let old_up = up(&canonical(old)?)?;
+        let mut kept = Vec::new();
+        if with_state_root {
+            kept.push(canonical(&self.state_root)?);
+        }
+        if let Some(running) = &self.running {
+            kept.push(canonical(running)?);
+        }
+        for path in kept {
+            let kept_up = up(&path)?;
+            let is_or_inside = kept_up.first().is_some_and(|own| old_up.contains(own));
+            if is_or_inside || kept_up.contains(&identity) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// A name found at the old place.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    name: String,
+    bytes: Option<u64>,
+}
+
+impl Found {
+    fn of(name: &str, metadata: &std::fs::Metadata) -> Self {
+        Self {
+            name: name.to_owned(),
+            bytes: metadata
+                .file_type()
+                .is_file()
+                .then(|| metadata.blocks().saturating_mul(512)),
+        }
+    }
+
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the type of the field differs between platforms"
+    )]
+    fn of_stat(name: &str, stat: &rustix::fs::Stat) -> Self {
+        let regular =
+            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile;
+        Self {
+            name: name.to_owned(),
+            bytes: regular.then(|| (stat.st_blocks as u64).saturating_mul(512)),
+        }
+    }
+}
+
+/// The device and the inode of `directory`, links followed, as a root is.
+fn identity_of(directory: &Path) -> std::io::Result<Identity> {
+    std::fs::metadata(directory).map(|metadata| (metadata.dev(), metadata.ino()))
+}

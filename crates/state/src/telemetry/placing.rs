@@ -279,7 +279,7 @@ impl PlaceFile {
 
 /// The boot that a start of the store under `state_root` records: the kernel's, or the one that a
 /// test gives that state root.
-fn boot_at(state_root: &Path) -> Option<BootId> {
+pub(super) fn boot_at(state_root: &Path) -> Option<BootId> {
     #[cfg(test)]
     if let Some(given) = boot_for_tests::get(state_root) {
         return given;
