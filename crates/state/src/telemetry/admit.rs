@@ -1,0 +1,504 @@
+//! Every write of a store in memory within its room (task 16d of
+//! `11-console-parity/04-logs-and-stats.md`, reviews LG-C-003, SR-P-001, SR-P-002, SR-P-003 and
+//! SR-P-006, Zeus decision 664).
+//!
+//! Before a write, the writer measures what the store takes on the mount: the allocated octets of
+//! its file, its `-wal` and its `-shm`, and the growth that the next checkpoint gives the main file,
+//! which a reader that pins the log can leave pending (review SR-P-002). A write is admitted where
+//! that measure and the bound of the write fit the room, and the mount has the bound free.
+//!
+//! The bound of a write is a construction, not an estimate (decision 664). It takes the worst case
+//! of each insert into a B-tree of SQLite: the balance of a leaf touches the leaf, two siblings, a
+//! new page and the parent. So a batch of rows is cut where its bound fits the reserve, which is
+//! the smaller of 4 MiB and a sixteenth of the room. A write that adds data, rows and the record
+//! of drops and the publication of a fold, keeps one reserve free for the writes that give room
+//! back: the prune, the give-back of free pages and the scrub. So the files never pass the room,
+//! and no store sits at `full` for good while its data stays within three quarters of the room.
+
+// The writer calls these from task 16d2 on, and the steps of the prune from task 16d4 (decision
+// 623).
+#![allow(dead_code, reason = "the writer calls it from task 16d2 on")]
+
+use rusqlite::Connection;
+use rustix::fs::AtFlags;
+
+use super::{FILE, QueryRow, Room};
+
+/// A mebibyte.
+const MIB: u64 = 1024 * 1024;
+
+/// The octets of the header of one frame of the write-ahead log.
+const FRAME_HEADER: u64 = 24;
+
+/// The pages that one insert into one B-tree touches at most: the leaf, two siblings, a new page
+/// and the parent, as the balance of SQLite moves cells.
+const TOUCHED_PER_TREE: u64 = 5;
+
+/// The trees that a row of `queries` goes into: the table, `queries_by_time`, `_by_client`,
+/// `_by_name` and `_by_duration`.
+const ROW_TREES: u64 = 5;
+
+/// The pages that one batch touches past its rows: page 1, the pointer map, the freelist, the levels
+/// above the parents of five trees, and one row of `drops` with its index.
+const BATCH_PAGES: u64 = 30;
+
+/// The new pages of one batch past its rows: a page of the pointer map, and one of `drops`.
+const BATCH_NEW_PAGES: u64 = 2;
+
+/// The octets of a row past its text: the header of its record and its numbers.
+const ROW_OVERHEAD: u64 = 70;
+
+/// The octets of a cell that a page of a table holds in place, at the page of 4096; a row past it
+/// takes pages of overflow of `PAGE - 4` octets each.
+const TABLE_LOCAL: u64 = 4061;
+
+/// The octets of a key that an index page holds in place; a key past it takes a page of overflow.
+const INDEX_LOCAL: u64 = 489;
+
+/// The page of the query log: SQLite's default, which no build changes.
+const PAGE: u64 = 4096;
+
+/// The pages that the deletion of one row touches at most: its leaf and the balance in each of its
+/// five trees, and its key's page of overflow. Its own pages of overflow come on top, which
+/// `secure_delete` writes as zeros.
+const DELETE_PAGES: u64 = ROW_TREES * TOUCHED_PER_TREE + 1;
+
+/// The bound of the delete of one row of the prune: its trees and its pages of overflow, at the
+/// limits of a row.
+pub(crate) const fn delete_row() -> u64 {
+    (DELETE_PAGES + 4) * frame()
+}
+
+/// The bound of the reserve that decision 295 set, which the reserve never passes.
+const RESERVE_MOST: u64 = 4 * MIB;
+
+/// The reserve of `room`: the smaller of 4 MiB and a sixteenth of the room (decision 664).
+pub(crate) const fn reserve(room: Room) -> u64 {
+    let sixteenth = room.bytes() / 16;
+    match sixteenth < RESERVE_MOST {
+        true => sixteenth,
+        false => RESERVE_MOST,
+    }
+}
+
+const fn frame() -> u64 {
+    PAGE + FRAME_HEADER
+}
+
+/// The bound of one row of a batch, in octets: the frames of the pages that it can touch in the
+/// write-ahead log, and the new pages that a checkpoint adds to the main file for it.
+pub(crate) fn row_bound(row: &QueryRow) -> u64 {
+    let texts = [
+        row.client_name.as_deref(),
+        row.client_group.as_deref(),
+        row.name.as_deref(),
+        row.upstream.as_deref(),
+        row.dnssec.as_deref(),
+        row.block_group.as_deref(),
+        row.block_list.as_deref(),
+        row.block_rule.as_deref(),
+        row.block_name.as_deref(),
+        row.chain.as_deref(),
+        row.path.as_deref(),
+    ];
+    let text: u64 = texts
+        .iter()
+        .flatten()
+        .map(|text| text.len() as u64)
+        .sum::<u64>()
+        // The address of the client and of the proxy, the labels, and the codes as text.
+        .saturating_add(2 * 45 + 64)
+        .saturating_add(
+            row.extended_errors
+                .as_ref()
+                .map_or(0, |codes| codes.len() as u64 * 6),
+        );
+    let payload = text.saturating_add(ROW_OVERHEAD);
+    let overflow = match payload > TABLE_LOCAL {
+        true => payload.div_ceil(PAGE - 4),
+        false => 0,
+    };
+    let key_overflow = u64::from(row.name.as_deref().map_or(0, str::len) as u64 > INDEX_LOCAL);
+    let touched = overflow + ROW_TREES * TOUCHED_PER_TREE + key_overflow;
+    let new = overflow + ROW_TREES + key_overflow;
+    touched * frame() + new * PAGE
+}
+
+/// The bound of a batch past its rows.
+pub(crate) const fn batch_bound() -> u64 {
+    BATCH_PAGES * frame() + BATCH_NEW_PAGES * PAGE + SHM_STEP
+}
+
+/// What the `-shm` grows by for each 4,096 frames of the log. A write within the reserve of 4 MiB
+/// adds fewer than 4,096 frames, so one step (review SR-A-012).
+const SHM_STEP: u64 = 32 * 1024;
+
+/// What the writes that give room back take in one step in memory, so each fits the reserve: rows
+/// for a delete of the prune, and pages for a give-back or a chunk of the scrub. On the disk, the
+/// steps of before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Budget {
+    /// The rows of one delete of the prune, and of one pass of it.
+    pub(crate) rows: i64,
+    /// The pages of one give-back.
+    pub(crate) pages: u64,
+}
+
+impl Budget {
+    /// The steps of the disk, as before ADR-340.
+    pub(crate) const DISK: Self = Self {
+        rows: super::PRUNE_ROWS,
+        pages: 1024,
+    };
+
+    /// The steps that fit the reserve of `room`. A row of the query log at its limits takes about
+    /// 19,000 octets, so 4 pages of overflow.
+    pub(crate) fn memory(room: Room) -> Self {
+        // The fixed part of a transaction comes off first, so a step and that part fit the
+        // reserve together (review SR-A-012).
+        let reserve = reserve(room).saturating_sub(batch_bound());
+        Self {
+            rows: i64::try_from((reserve / delete_row()).max(1)).unwrap_or(1),
+            pages: (reserve / (3 * frame())).max(1),
+        }
+    }
+}
+
+/// Why the writer of a store in memory writes no row: the health of task 19 gives it as `full`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Full {
+    /// The files of the store, the growth that a checkpoint owes and the write would pass the
+    /// room. `files` holds the pending growth.
+    Allowance { files: u64, room: Room },
+    /// The mount has less free room than the write needs.
+    Mount { free: u64 },
+    /// SQLite answered that the mount is full.
+    Sqlite,
+}
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Allowance { files, room } => write!(
+                f,
+                "the store takes {files} octets of its room of {} MiB, with what a checkpoint owes",
+                room.mib()
+            ),
+            Self::Mount { free } => write!(f, "the mount has {free} octets free"),
+            Self::Sqlite => f.write_str("SQLite found the mount full"),
+        }
+    }
+}
+
+/// A measure of the store that failed: which call, and its error. The health of task 19 gives it
+/// as `unmeasured`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unmeasured {
+    pub call: &'static str,
+    pub problem: String,
+}
+
+impl std::fmt::Display for Unmeasured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed: {}", self.call, self.problem)
+    }
+}
+
+/// Why the writer of a store in memory writes no row now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stall {
+    Full(Full),
+    Unmeasured(Unmeasured),
+}
+
+impl std::fmt::Display for Stall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full(full) => write!(f, "it is full: {full}"),
+            Self::Unmeasured(unmeasured) => write!(f, "its room cannot be measured: {unmeasured}"),
+        }
+    }
+}
+
+/// What the store takes on its mount now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Measure {
+    /// The allocated octets of the files, and the growth that the next checkpoint gives the main
+    /// file.
+    pub(crate) taken: u64,
+    /// That growth alone, which the next checkpoint needs free on the mount (review SR-A-004).
+    pub(crate) owed: u64,
+    /// The octets free on the mount for this user.
+    pub(crate) free: u64,
+}
+
+/// The kind of a write, for its admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A write that adds data: it keeps one reserve free.
+    Grows,
+    /// A write that gives room back: it may take the reserve.
+    Frees,
+}
+
+/// Whether a write may go on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Admitted,
+    Full(Full),
+    Unmeasured(Unmeasured),
+}
+
+/// Measure the store whose directory is `held`, from the writer's `connection`.
+pub(crate) fn measure(
+    held: &super::mount::Held,
+    connection: &Connection,
+) -> Result<Measure, Unmeasured> {
+    let failed = |call: &'static str, problem: String| Unmeasured { call, problem };
+    hook::fail("statat", held.path())?;
+    let mut taken: u64 = 0;
+    let mut main_size: u64 = 0;
+    for name in [FILE, "telemetry.sqlite-wal", "telemetry.sqlite-shm"] {
+        match rustix::fs::statat(held.directory(), name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                #[allow(
+                    clippy::cast_sign_loss,
+                    clippy::unnecessary_cast,
+                    reason = "the types differ between platforms, and a size is never negative"
+                )]
+                let (blocks, size) = (stat.st_blocks.max(0) as u64, stat.st_size.max(0) as u64);
+                taken = taken.saturating_add(blocks.saturating_mul(512));
+                if name == FILE {
+                    main_size = size;
+                }
+            }
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => {
+                return Err(failed("statat", std::io::Error::from(error).to_string()));
+            }
+        }
+    }
+    hook::fail("page_count", held.path())?;
+    let pages = |name: &str| {
+        connection
+            .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
+            .map(i64::unsigned_abs)
+            .map_err(|error| failed("page_count", error.to_string()))
+    };
+    let logical = pages("page_count")?.saturating_mul(pages("page_size")?);
+    let owed = logical.saturating_sub(main_size);
+    taken = taken.saturating_add(owed);
+    hook::fail("fstatvfs", held.path())?;
+    let free = rustix::fs::fstatvfs(held.directory())
+        .map(|measured| measured.f_bavail.saturating_mul(measured.f_frsize))
+        .map_err(|error| failed("fstatvfs", std::io::Error::from(error).to_string()))?;
+    Ok(Measure {
+        taken: taken.saturating_add(hook::taken(held.path())),
+        owed,
+        free: hook::free(held.path()).unwrap_or(free),
+    })
+}
+
+/// Whether a write of `kind` with this `bound` fits, as `measure` found the store.
+pub(crate) fn admit(measure: Measure, bound: u64, kind: Kind, room: Room) -> Admission {
+    let kept = match kind {
+        Kind::Grows => reserve(room),
+        Kind::Frees => 0,
+    };
+    let needed = measure.taken.saturating_add(bound).saturating_add(kept);
+    if needed > room.bytes() {
+        return Admission::Full(Full::Allowance {
+            files: measure.taken,
+            room,
+        });
+    }
+    if measure.free < measure.owed.saturating_add(bound).saturating_add(kept) {
+        return Admission::Full(Full::Mount { free: measure.free });
+    }
+    Admission::Admitted
+}
+
+/// Measure and admit in one step.
+pub(crate) fn check(
+    held: &super::mount::Held,
+    connection: &Connection,
+    bound: u64,
+    kind: Kind,
+) -> Admission {
+    match measure(held, connection) {
+        Ok(measure) => admit(measure, bound, kind, held.room()),
+        Err(unmeasured) => Admission::Unmeasured(unmeasured),
+    }
+}
+
+/// The budget of the steps that give room back, on the writer's thread: set where its store is in
+/// memory, so the prune, the cut of the lists and the scrub take the steps that fit the reserve.
+pub(crate) mod writer {
+    use std::cell::Cell;
+
+    use super::{Budget, Room};
+
+    thread_local! {
+        static ROOM: Cell<Option<Room>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn set(room: Room) {
+        ROOM.with(|slot| slot.set(Some(room)));
+    }
+
+    /// The budget of this thread's writer: that of its room in memory, or that of the disk.
+    pub(crate) fn budget() -> Budget {
+        ROOM.with(Cell::get).map_or(Budget::DISK, Budget::memory)
+    }
+}
+
+/// The measures that a test fails or gives, keyed by the directory of the store.
+#[cfg(test)]
+pub(crate) mod hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use super::Unmeasured;
+
+    static FAILED: Mutex<Vec<(PathBuf, &'static str)>> = Mutex::new(Vec::new());
+    static FREE: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+    /// The stores whose batches SQLite refuses for a full mount, until [`clear`]: their writer's
+    /// `max_page_count` is held at the pages that they have.
+    static FILLED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Make SQLite refuse each batch of the store at `file` that needs a new page, from inside its
+    /// transaction, as a full mount does, until [`unfill`].
+    pub(crate) fn fill(file: &Path) {
+        FILLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(file.to_path_buf());
+    }
+
+    pub(crate) fn unfill(file: &Path) {
+        FILLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|filled| filled != file);
+    }
+
+    /// Before a batch: hold `max_page_count` at the pages of a filled store, or set it free again.
+    pub(crate) fn before_a_batch(connection: &rusqlite::Connection) {
+        let Some(file) = connection.path().map(Path::new) else {
+            return;
+        };
+        let filled = FILLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|filled| filled == file);
+        let most: i64 = match filled {
+            true => connection
+                .query_row("PRAGMA page_count", [], |row| row.get(0))
+                .unwrap_or(1),
+            false => 0xffff_fffe,
+        };
+        let _ = connection.query_row(&format!("PRAGMA max_page_count = {most}"), [], |_| Ok(()));
+    }
+
+    /// Fail the call `call` of each measure of the store in `directory`, until [`clear`].
+    pub(crate) fn fail_call(directory: &Path, call: &'static str) {
+        FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((directory.to_path_buf(), call));
+    }
+
+    /// Give the mount of the store in `directory` this many free octets, until [`clear`].
+    pub(crate) fn give_free(directory: &Path, free: u64) {
+        FREE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((directory.to_path_buf(), free));
+    }
+
+    pub(crate) fn clear(directory: &Path) {
+        FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(armed, _)| armed != directory);
+        FREE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(armed, _)| armed != directory);
+    }
+
+    pub(super) fn fail(call: &'static str, directory: &Path) -> Result<(), Unmeasured> {
+        let failed = FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|(armed, armed_call)| armed == directory && *armed_call == call);
+        match failed {
+            true => Err(Unmeasured {
+                call,
+                problem: String::from("a test fails this call"),
+            }),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn free(directory: &Path) -> Option<u64> {
+        FREE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find(|(armed, _)| armed == directory)
+            .map(|(_, free)| *free)
+    }
+
+    static TAKEN: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+    /// Count `taken` octets more in each measure of the store in `directory`, as files that the
+    /// test does not write would take, until [`untake`].
+    pub(crate) fn give_taken(directory: &Path, taken: u64) {
+        untake(directory);
+        TAKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((directory.to_path_buf(), taken));
+    }
+
+    pub(crate) fn untake(directory: &Path) {
+        TAKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(armed, _)| armed != directory);
+    }
+
+    pub(super) fn taken(directory: &Path) -> u64 {
+        TAKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(armed, _)| armed == directory)
+            .map_or(0, |(_, taken)| *taken)
+    }
+}
+
+/// Outside the tests nothing fails a measure.
+#[cfg(not(test))]
+mod hook {
+    use std::path::Path;
+
+    use super::Unmeasured;
+
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the same shape as the hook of the tests, which can fail"
+    )]
+    pub(super) fn fail(_: &'static str, _: &Path) -> Result<(), Unmeasured> {
+        Ok(())
+    }
+
+    pub(super) fn free(_: &Path) -> Option<u64> {
+        None
+    }
+
+    pub(super) fn taken(_: &Path) -> u64 {
+        0
+    }
+}

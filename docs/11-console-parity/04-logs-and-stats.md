@@ -1745,7 +1745,7 @@ top. The estimate of each is in brackets.
       size of the process, and at most four readers (review SR-P-007, decision 665). No new value
       of the health. Tests: the pragmas, a sort past its guard by its peak, a fifth reader and the
       wake of one that waits, and a guard whose measure fails [about 470]
-- [ ] 16d1. `state`: the measure and the bounds of the rows in memory, 4 of 9 (task 16d is
+- [x] 16d1. `state`: the measure and the bounds of the rows in memory, 4 of 9 (task 16d is
       split into 16d1 to 16d4, decision 623): the measure with the growth that a checkpoint owes,
       the bound of a row, of a batch and of a delete, the reserve of min(4 MiB, room / 16) (Zeus
       decision 664), and the admission, with no caller yet. No new value of the health. Tests: the
