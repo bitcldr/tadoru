@@ -1206,11 +1206,39 @@ As built (task 16e1, reviews SR-P-006 and SR-A-009):
   room of the mount and the room less what the store takes now, its pending growth included. A
   measure that fails refuses: the step does not run, telemetry is off with `Off::Unmeasured`, and
   every row stays. A redaction is refused. The disk keeps its rule, where a failed measure lets
-  the step run. Until task 16e2, a step that has too little room keeps telemetry off and every
-  row, as on the disk.
+  the step run.
 - The guard of the writer's memory counts each step of a migration from the start of that step,
   not from the open, while the rest of the server comes up, and a step that it stops gives a reason
   that says so (review SR-A-009).
+
+As built (task 16e2, reviews LG-A-004, SR-P-004, SR-P-005 and SR-P-009, decision 8):
+
+- A step that answers `NoRoom` in memory, with no stop that gave up, drops the store
+  (`state/src/telemetry/reset.rs`):
+  1. the marker `telemetry-<id>/telemetry.reset`, with the migration and its figures, is written
+     through the held descriptor: a `.new`, a sync, a rename and a sync of the directory, under the
+     lock of the stage, so no marker comes after a stop gave up (reviews SR-X-007 and SR-A-007);
+  2. the files of the store go, the main file first, each only where it is a regular file of the
+     user of the server with one name, and each under the lock of the stage, so nothing goes after
+     a stop gave up (review SR-P-004). The connection that the step refused is closed first, and a
+     file of the store that this process still holds refuses the reset;
+  3. the empty store is made, under the same lock, and migrated, the warning `the query log in
+     memory starts empty at the new version` names the reason, and the marker goes, before `Ready`.
+     A marker that does not go, by a failed unlink or a failed sync of the directory, keeps
+     telemetry off for that start (`Off::StoreFile`), so the store never reaches `Ready` with it
+     (reviews SR-X-001 and SR-A-006). The next start finishes the reset.
+- A start that finds a marker finishes the reset first, and gives its reason: so a crash at any
+  point of it leaves the intent and the reason (review SR-P-005). A marker that does not read is an
+  intent too, with `Emptied::MarkerUnread`. A store that reached `Ready` never has a marker, so no
+  row that a running store took is removed by a reset.
+- A crash between two removals can leave side files with no main file. SQLite deletes a
+  write-ahead log that it finds beside an empty database, so the new store holds no frame of the
+  old one, and a test holds this.
+- `TelemetryStore::emptied()` gives the reason, which the health of task 19 shows beside `ready`.
+  Any other refusal of a migration keeps telemetry off and every row, as on the disk.
+- Task 16 leaves to task 19 every value that an operator reads in the health, the reasons of
+  `dns_querylog_dropped_total` in `manual/observability.md`, and the binary tests of memory mode,
+  since no key asks for memory before it.
 
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
@@ -1798,7 +1826,7 @@ top. The estimate of each is in brackets.
       with no public setting and no id yet, 5 of 5. Tests: DNS and the API answer while a gate
       holds the place before it settles (review SS-P-008), and a request of the test whose peer
       never answers ends at its deadline (review SS-K-001) [about 60]
-- [ ] 16. `tadoru` and `state`: the start of the store at its place, 2 of 2: `telemetry.place`,
+- [x] 16. `tadoru` and `state`: the start of the store at its place, 2 of 2: `telemetry.place`,
       written atomically, missing, damaged, or of another identity after a reboot. `temp_store`, the
       checkpoint, `journal_size_limit`, `SQLITE_FULL`, and a copy migration that does not fit, which
       starts the store empty. Tests:
@@ -1865,7 +1893,7 @@ top. The estimate of each is in brackets.
       of the mount and the room left, and a measure that fails refuses the step and keeps every row
       (`Off::Unmeasured`). The guard of the writer counts each step of a migration from its start.
       Tests: a measure that fails before a migration, and the room of a step [about 200]
-- [ ] 16e2. `state`: a migration that does not fit, 9 of 9: the marker `telemetry.reset` before
+- [x] 16e2. `state`: a migration that does not fit, 9 of 9: the marker `telemetry.reset` before
       the first removal, the marker, each removal and the new file under the lock of the stage, and
       a marker that does not go keeps telemetry off (reviews LG-A-004, SR-P-004, SR-P-005, SR-X-001
       and SR-X-007). The health gains the store started empty. Tests: a copy that does not fit, a
@@ -1887,7 +1915,12 @@ top. The estimate of each is in brackets.
       installs at the effective place of the restored configuration, and writes the place file. A
       rewrite keeps the checks of ADR-330 at that place. In memory mode, a rewrite whose copy does
       not fit refuses, names the room that it needs, and keeps every row (decision 345). A start
-      cleans the leftovers of both places. Tests:
+      cleans the leftovers of both places. No archive holds `telemetry-<id>/telemetry.reset`, the
+      marker of a reset of task 16e, and a restore that installs a store in memory leaves none.
+      The identity that `telemetry.place` records can come back after a reboot, since a new tmpfs
+      can give a new directory the device and the inode of the old one (task 16b): the deletion of
+      task 17 and the commands here do not take an equal identity alone as proof of the same
+      directory. Tests:
       - a backup, a restore and a start in each mode, and across a change of mode
       - an archive that names `telemetry.place`, and one with a file under `logs/`: refused (review
         LG-A-006)
@@ -1913,7 +1946,16 @@ top. The estimate of each is in brackets.
         not
       - the unit file holds the line, which `tadoru/tests/packaging.rs` reads
       - the step of the workflow: a stop keeps `/run/tadoru`, and a start takes the stale socket
-        [about 350]
+      - DNS answers through the binary at each start in memory mode that turns telemetry off (no
+        tmpfs, ramfs, no room, `Unfit`, `place_unread`), while the store is `full`, and while a
+        read passes the guard of its memory (Zeus decision 662, Q4)
+      - the health words `full`, `unmeasured`, `old_copy` and the store started empty, from
+        `TelemetryStore::full`, `unmeasured`, `old_copy` and `emptied`
+      - `manual/observability.md`: the reasons `store_full` and `store_unmeasured` of
+        `dns_querylog_dropped_total` (Zeus decision 662, Q5)
+      - a marker of a reset found beside a whole store, from a stop after the marker and before
+        the first removal: the start measures the step again, and keeps the rows where it fits now
+        (review SR-A-019) [about 350]
 - [ ] 20. Tests and docs: the exit criterion of the phase, and the checks of a release. It changes
       no code that runs. Tests:
       - a server writes lines at each level, `GET /api/logs` gives them by level and by time, and a

@@ -112,7 +112,12 @@ pub(super) fn prepare(
     };
     match checked {
         Err(_) if applied(connection, version) => Ok(()),
-        checked => checked,
+        checked => {
+            if matches!(checked, Err(StoreError::NoRoom { .. })) {
+                super::admit::writer::note_refused_step(version);
+            }
+            checked
+        }
     }
 }
 

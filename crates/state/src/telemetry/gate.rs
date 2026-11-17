@@ -72,6 +72,16 @@ pub enum Point {
     /// In the open of a reader, after the check that the log is usable and before its
     /// connection. A read of a route waits here on its blocking thread.
     Reader,
+    /// In a reset of a store in memory, after its marker is written and before the first removal
+    /// (task 16e).
+    BeforeReset,
+    /// In a reset of a store in memory, after the main file went and before its side files go.
+    BetweenRemovals,
+    /// In a reset of a store in memory, before its marker is written.
+    BeforeMarker,
+    /// In memory, before the empty file of the store is made: after the removals of a reset, or at
+    /// an open with no file.
+    AfterRemovals,
 }
 
 impl Point {
@@ -87,6 +97,10 @@ impl Point {
             Self::ScrubChunk => "scrub-chunk",
             Self::Scrubbed => "scrubbed",
             Self::Reader => "reader",
+            Self::BeforeReset => "before-reset",
+            Self::BetweenRemovals => "between-removals",
+            Self::BeforeMarker => "before-marker",
+            Self::AfterRemovals => "after-removals",
         }
     }
 
@@ -103,6 +117,10 @@ impl Point {
             "scrub-chunk" => Some(Self::ScrubChunk),
             "scrubbed" => Some(Self::Scrubbed),
             "reader" => Some(Self::Reader),
+            "before-reset" => Some(Self::BeforeReset),
+            "between-removals" => Some(Self::BetweenRemovals),
+            "before-marker" => Some(Self::BeforeMarker),
+            "after-removals" => Some(Self::AfterRemovals),
             _ => None,
         }
     }
