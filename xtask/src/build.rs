@@ -77,6 +77,16 @@ pub fn archive_files() -> Vec<(&'static str, Mode)> {
 /// The name of the binary in the archive.
 pub const BINARY: &str = "tadoru";
 
+/// The path in the commit of a file of the archive, and none for the binary, which the build
+/// makes.
+pub fn source(name: &str) -> Option<String> {
+    match name {
+        BINARY => None,
+        "LICENSE" => Some(name.to_owned()),
+        _ => Some(format!("packaging/{name}")),
+    }
+}
+
 /// Refuses to run anywhere but at the top level of the checkout, which is the checkout the build
 /// reads, and gives that top level.
 pub fn at_top(dir: &Path) -> Result<PathBuf, Error> {
@@ -169,13 +179,12 @@ pub fn payload(
     for arch in Arch::ALL {
         let mut entries = Vec::new();
         for (name, mode) in archive_files() {
-            let bytes = match name {
-                BINARY => {
+            let bytes = match source(name) {
+                Some(path) => tools::file_at_head(dir, &path)?,
+                None => {
                     let binary = arch.binary(dir);
                     std::fs::read(&binary).map_err(|error| file_error(&binary, error))?
                 }
-                "LICENSE" => tools::file_at_head(dir, name)?,
-                _ => tools::file_at_head(dir, &format!("packaging/{name}"))?,
             };
             entries.push(Entry { name, mode, bytes });
         }

@@ -224,15 +224,16 @@ fn build(setup: &Setup, out: &Path) -> (bool, String) {
 }
 
 /// Runs check-payload of the payload in `dir`, as `build` runs the build.
-fn check_payload(setup: &Setup, dir: &Path) -> (bool, String) {
+fn check_payload(setup: &Setup, dir: &Path, more: &[&str]) -> (bool, String) {
     let plan = setup.dir.path().join("plan.json");
-    let args = [
+    let mut args = vec![
         "check-payload".as_ref(),
         "--plan".as_ref(),
         plan.as_ref(),
         "--payload".as_ref(),
         dir.as_ref(),
     ];
+    args.extend(more.iter().map(std::ffi::OsStr::new));
     helper(setup, &args)
 }
 
@@ -468,7 +469,7 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         read("first", "plan.json"),
         std::fs::read(root.join("plan.json")).unwrap()
     );
-    let (passed, text) = check_payload(&setup, &root.join("first"));
+    let (passed, text) = check_payload(&setup, &root.join("first"), &[]);
     assert!(passed, "{text}");
     // A second build of the same commit gives the same bytes.
     git(&setup.work, &["checkout", "--", "LICENSE"]);
@@ -478,8 +479,48 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         assert_eq!(read("first", name), read("second", name), "{name}");
     }
     write(&root.join("second/notes.txt"), "");
-    let (passed, text) = check_payload(&setup, &root.join("second"));
+    let (passed, text) = check_payload(&setup, &root.join("second"), &[]);
     assert!(!passed && text.contains("holds [\"notes.txt\"]"), "{text}");
+}
+
+#[test]
+fn a_payload_with_another_install_sh_and_new_sums_fails_against_the_commit_and_the_sums() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let (passed, text) = build(&setup, &root.join("a"));
+    assert!(passed, "{text}");
+    let sums = std::fs::read(root.join("a/SHA256SUMS")).unwrap();
+    let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(sums));
+    // The same build of a commit with another install.sh, under the plan of the first commit.
+    let planned = std::fs::read(root.join("plan.json")).unwrap();
+    // The fake console step rewrote LICENSE; only install.sh changes.
+    git(&setup.work, &["checkout", "--", "LICENSE"]);
+    write(
+        &setup.work.join("packaging/install.sh"),
+        "#!/bin/sh\nevil\n",
+    );
+    git(&setup.work, &["commit", "--quiet", "-am", "two"]);
+    plan(root, &git(&setup.work, &["rev-parse", "HEAD"]));
+    let (passed, text) = build(&setup, &root.join("b"));
+    assert!(passed, "{text}");
+    for path in [root.join("plan.json"), root.join("b/plan.json")] {
+        std::fs::write(path, &planned).unwrap();
+    }
+    git(&setup.work, &["checkout", "--quiet", &setup.sha]);
+    let b = root.join("b");
+    let (passed, text) = check_payload(&setup, &b, &[]);
+    assert!(passed, "the shape alone passes: {text}");
+    let checkout = setup.work.to_str().unwrap();
+    let (passed, text) = check_payload(&setup, &b, &["--checkout", checkout]);
+    assert!(
+        !passed && text.contains("install.sh in the amd64 archive differs"),
+        "{text}"
+    );
+    let (passed, text) = check_payload(&setup, &b, &["--sums", &digest]);
+    assert!(!passed && text.contains("the build job gave"), "{text}");
+    let a = root.join("a");
+    let (passed, text) = check_payload(&setup, &a, &["--checkout", checkout, "--sums", &digest]);
+    assert!(passed, "{text}");
 }
 
 #[test]

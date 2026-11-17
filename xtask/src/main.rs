@@ -92,8 +92,8 @@ enum Release {
     /// Check the payload that release build wrote, after check-plan of this run: exactly the two
     /// archives, SHA256SUMS of both, and plan.json byte for byte. Each archive holds exactly the
     /// files of a release, with their modes and owner 0, and is the archive that release build
-    /// writes of them. The check is of the shape alone: a payload made again with other files
-    /// and new sums passes it.
+    /// writes of them. Without --checkout or --sums the check is of the shape alone: a payload
+    /// made again with other files and new sums passes it.
     CheckPayload {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -101,6 +101,13 @@ enum Release {
         /// The payload directory.
         #[arg(long)]
         payload: PathBuf,
+        /// The checkout of the planned commit: each file of the archives but the binary must be
+        /// that file of the commit.
+        #[arg(long)]
+        checkout: Option<PathBuf>,
+        /// The SHA-256 of SHA256SUMS that the build job gave as a job output.
+        #[arg(long)]
+        sums: Option<String>,
     },
 }
 
@@ -114,7 +121,12 @@ fn main() -> ExitCode {
             payload,
         }) => check_plan(&plan, checkout.as_deref(), payload.as_deref()).map(drop),
         Command::Release(Release::Build { plan, out }) => release_build(&plan, &out),
-        Command::Release(Release::CheckPayload { plan, payload }) => check_payload(&plan, &payload),
+        Command::Release(Release::CheckPayload {
+            plan,
+            payload,
+            checkout,
+            sums,
+        }) => check_payload(&plan, &payload, checkout.as_deref(), sums.as_deref()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -201,20 +213,8 @@ fn check_plan(
     planned.check_event(&variable("GITHUB_EVENT_NAME")?, &variable("GITHUB_REF")?)?;
     planned.check_image(&event::image(&variable("GITHUB_REPOSITORY")?)?)?;
     if let Some(dir) = checkout {
-        if !dir.is_dir() {
-            return Err(Error::NoCheckout {
-                path: dir.to_owned(),
-            });
-        }
-        let top = checkout::top_level(dir)?;
-        if std::fs::canonicalize(dir).ok().as_ref() != Some(&top) {
-            return Err(Error::CheckoutNotTop {
-                path: dir.to_owned(),
-                top,
-            });
-        }
         // G7: the commit first, before anything reads a file of the tree.
-        planned.check_head(&checkout::head(dir)?)?;
+        at_planned_commit(&planned, dir)?;
         checkout::clean(dir)?;
         planned.check_cargo(&checkout::declared_version(dir)?)?;
     }
@@ -253,12 +253,39 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
 }
 
 /// Step 6 of the build, after the checks of check-plan that need no checkout: the archives now.
-fn check_payload(path: &Path, dir: &Path) -> Result<(), Error> {
+fn check_payload(
+    path: &Path,
+    dir: &Path,
+    checkout: Option<&Path>,
+    sums: Option<&str>,
+) -> Result<(), Error> {
     let (planned, bytes) = check_plan(path, None, None)?;
     // Task 12 checks the image of the payload here, against the binaries that this gives.
-    payload::check(dir, &planned.version, &bytes, path)?;
+    let archives = payload::check(dir, &planned.version, &bytes, path, sums)?;
+    if let Some(checkout) = checkout {
+        at_planned_commit(&planned, checkout)?;
+        let sha = planned.sha.as_str();
+        payload::check_sources(&archives, |file| tools::file_at(checkout, sha, file))?;
+    }
     println!("payload={}", dir.display());
     Ok(())
+}
+
+/// The checkout `dir` is the top level of a work tree whose `HEAD` is the planned commit.
+fn at_planned_commit(planned: &Plan, dir: &Path) -> Result<(), Error> {
+    if !dir.is_dir() {
+        return Err(Error::NoCheckout {
+            path: dir.to_owned(),
+        });
+    }
+    let top = checkout::top_level(dir)?;
+    if std::fs::canonicalize(dir).ok().as_ref() != Some(&top) {
+        return Err(Error::CheckoutNotTop {
+            path: dir.to_owned(),
+            top,
+        });
+    }
+    planned.check_head(&checkout::head(dir)?)
 }
 
 /// G5: a push run of ci.yml for the commit, the run of the event where there is one, passed with

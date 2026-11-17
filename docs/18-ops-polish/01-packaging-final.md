@@ -107,7 +107,7 @@ of main replaces a waiting older one, and that one is skipped.
 
 The logic is the crate `xtask/`, a workspace member that ships nowhere. It reaches the network only through
 `gh`, `git` and `skopeo`, and reads no token itself. Each decision is a pure function over parsed JSON or text.
-Commands: `release plan`, `check-plan`, `build`, `check-binary`, `check-payload`, `publish --stage draft`,
+Commands: `release plan`, `check-plan`, `build`, `check-payload`, `publish --stage draft`,
 `publish --stage final`, `prune`.
 
 ### The gate
@@ -160,15 +160,23 @@ On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-z
    `x86_64-unknown-linux-gnu.2.31` and `aarch64-unknown-linux-gnu.2.31`. No `target-cpu=native`. `RUSTFLAGS`
    holds only `--remap-path-prefix` flags that remove the paths of the build machine. `mise.release.lock`
    holds the checksum of each tool, and the helper refuses a tool that is not the pinned version.
-3. `check-binary` reads each ELF (executable and linkable format) file with `readelf`: the machine, and no
-   `GLIBC_` version above 2.31. The amd64 binary prints `tadoru <version> (<commit>)`.
+3. Inside `build`, each ELF (executable and linkable format) file is read with GNU `readelf`, which the
+   runner must have: 64-bit little endian, the machine and loader of its target, and type DYN or EXEC. Every
+   version-needs section is held to its counts, and no `GLIBC_` need is above 2.31. The only libraries
+   allowed are libc, libm, libpthread, libdl, librt, libgcc_s and the loader. The amd64 binary prints
+   `tadoru <version> (<commit>)`, and a run in GitHub Actions refuses to skip that check. The check guards
+   against a toolchain mistake, not a hostile binary. The run on glibc 2.31 in task 14 is the end-to-end proof.
 4. `tadoru-<version>-linux-<arch>.tar.gz` holds `tadoru`, `install.sh`, the units that it installs, and
    `LICENSE`, with owner 0, sorted names and the commit time. `SHA256SUMS` lists both. The archive is flat,
    with no top directory, in ustar form. gzip uses the best level and writes no name and no time, so its bytes
    depend on the `flate2` version in `Cargo.lock`. The files come from the commit, not the working tree.
 5. `packaging/release/Release.Dockerfile` copies the binaries into the layout of `packaging/Dockerfile`.
    `setcap` runs on the build platform, and no stage of the target platform runs a command.
-6. `check-payload`: `index.json` names one image index, and it names `linux/amd64` and `linux/arm64`. In each,
+6. `check-payload`: the payload holds exactly the two archives, `SHA256SUMS` and `plan.json`. Each archive
+   is the very archive that the build writes from its files. Alone this proves the form only. `--checkout`
+   compares the files other than the binary with the planned commit, and `--sums` compares `SHA256SUMS` with
+   the digest that `build` hands over by a job output. `publish` passes `--sums`. The image part:
+   `index.json` names one image index, and it names `linux/amd64` and `linux/arm64`. In each,
    `/usr/bin/tadoru` equals the archive binary and carries `cap_net_bind_service=+ep`. The descriptor digest is
    the digest that GHCR must report.
 
@@ -262,14 +270,15 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       copy one byte off, a changed helper. [about 250]
 - [x] 10. `xtask`: `release build`, `mise.release.toml`, `just release-build`. Tests: archive files, modes,
       owner, and the same bytes twice. One real build of both targets through `just release-build`. [about 300]
-- [ ] 11. `xtask`: `check-binary` and the archive part of `check-payload`. Tests: `readelf` text of both
+- [x] 11. `xtask`: `check-binary` and the archive part of `check-payload`. Tests: `readelf` text of both
       machines, 2.31 passes, 2.34 is refused, a missing, extra or changed file. [about 250]
 - [ ] 12. `xtask`: the image part of `check-payload`. Tests on a real BuildKit export: the descriptor digest,
       one or three platforms, an attestation manifest, a missing capability, a binary that differs.
       [about 350]
 - [ ] 13. `release.yml` with `plan` and `build`, `Release.Dockerfile`, and `tadoru/tests/packaging.rs` for both
       Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload of both targets on runner01, with
-      `rustup target add` for both targets. [about 330]
+      `rustup target add` for both targets, GNU `readelf` on the runner, and the digest of `SHA256SUMS` as an
+      output of `build`. [about 330]
 - [ ] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
       download and the commit. An arm64 archive with the amd64 binary fails. [about 280]
 - [ ] 15. `xtask`: C0 to C6, C8 and V5 again. Tests: each state from nothing to verified, and each refusal. A crash after
