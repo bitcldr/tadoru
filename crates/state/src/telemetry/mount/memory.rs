@@ -27,7 +27,9 @@ const RAMFS_MAGIC: u64 = 0x8584_58f6;
 
 /// The checks of a store in memory, in order, and its directory made last.
 pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
-    let id = asked.id.ok_or(Off::NoStoreId)?;
+    let super::IdFrom::Given(id) = asked.id else {
+        return Err(Off::NoStoreId);
+    };
     asked
         .retention
         .at(Storage::Memory, asked.room)
@@ -68,7 +70,7 @@ pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
     for _ in 0..2 {
         if let Some(held) = checks.found(&name)? {
             checks.room(figures, held.bytes)?;
-            return Ok(placed(held, &path, asked.room));
+            return Ok(placed(held, &path, asked.room, false));
         }
         checks.room(figures, 0)?;
         match rustix::fs::mkdirat(&runtime.fd, &name, crate::open::rustix_mode(DIRECTORY_MODE)) {
@@ -345,11 +347,11 @@ impl Checks<'_> {
             ))
         })?;
         self.room(figures, found.bytes)?;
-        Ok(placed(found, self.path, self.room))
+        Ok(placed(found, self.path, self.room, true))
     }
 }
 
-fn placed(found: Found, path: &Path, room: Room) -> Placed {
+fn placed(found: Found, path: &Path, room: Room, made: bool) -> Placed {
     Placed {
         file: StoreFile {
             path: path.join(FILE),
@@ -360,6 +362,7 @@ fn placed(found: Found, path: &Path, room: Room) -> Placed {
             })),
         },
         room: Some(room),
+        made,
     }
 }
 

@@ -51,7 +51,7 @@ fn memory(roots: &Roots, id: StoreId) -> Asked {
     Asked {
         storage: Storage::Memory,
         room: Room::new(64).unwrap(),
-        id: Some(id),
+        id: IdFrom::Given(id),
         retention: retention(512),
         state_root: roots.state.clone(),
         runtime_root: roots.runtime.clone(),
@@ -133,7 +133,7 @@ fn a_place_that_does_not_settle_turns_the_log_off_with_its_reason() {
     let _fake = tmpfs(&roots, 64 * MIB);
     let mut telemetry = unplaced();
     telemetry.writer.place(Asked {
-        id: None,
+        id: IdFrom::None,
         ..memory(&roots, ID)
     });
     assert_eq!(settled(&telemetry.store), Lifecycle::Failed);

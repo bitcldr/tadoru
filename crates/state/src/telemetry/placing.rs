@@ -1,0 +1,319 @@
+//! The start of the store at the place that `telemetry.place` records (task 16b of
+//! `11-console-parity/04-logs-and-stats.md`, "The requested and the effective place"): the id of
+//! the directory in memory, a missing file at an upgrade, a damaged file, a reboot, and a change of
+//! place, which records the cleanup of its old place and deletes nothing (decision 662).
+//!
+//! It all runs on the writer thread, after the gate point `settle`, so no read or write of the file
+//! holds the start. The server holds the lock of the state root for its whole run, so it is the one
+//! writer of the file while it runs.
+
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+
+use super::mount::{Asked, IdFrom, Off, Placed};
+use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritten, Recorded};
+use super::{Place, Root, Storage, StoreId};
+
+/// Why a copy of the store may be at another place than the one that runs. The health of task 19
+/// gives it as `old_copy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldCopy {
+    /// `telemetry.place` does not read, so where an older copy is cannot be known. Nothing is
+    /// deleted.
+    Unknown { problem: String },
+    /// A change of place waits for the deletion of the copy at its old place, which task 17 does.
+    Pending { place: Place, directory: PathBuf },
+}
+
+/// What the start read of the file, for the write after the open.
+#[derive(Debug)]
+pub(crate) struct Keeping {
+    state_root: PathBuf,
+    runtime_root: PathBuf,
+    storage: Storage,
+    id: StoreId,
+    /// What the file holds now, or `None` where it is missing and could not be written.
+    found: Option<Recorded>,
+}
+
+/// The place asked, with the id that the file gives, and what the start keeps for its write.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    pub(crate) asked: Asked,
+    pub(crate) keeping: Option<Keeping>,
+    pub(crate) old_copy: Option<OldCopy>,
+}
+
+/// Read `telemetry.place` where `asked` keeps one, and give the id that the store in memory takes,
+/// or why telemetry is off.
+///
+/// - A `.new` that a crash left is removed first.
+/// - A missing file is the state root, at an upgrade. A new id is drawn and written at once, before
+///   any directory is made, so the id of a directory in memory is on the disk first. Where that
+///   write fails, the disk runs, and memory is off: a directory made with an id that nothing
+///   records is left behind at each start.
+/// - A file that does not read deletes nothing and is not written over. The disk runs in the state
+///   root, and memory is off, since it has no id (decision 662).
+pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
+    if asked.id != IdFrom::PlaceFile {
+        return Ok(Prepared {
+            asked: asked.clone(),
+            keeping: None,
+            old_copy: None,
+        });
+    }
+    let state_root = &asked.state_root;
+    match place_file::remove_leftover(state_root) {
+        Ok(true) => tracing::info!("removed telemetry.place.new, which a stop left half written"),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, "telemetry.place.new, which a stop left, could not be removed")
+        }
+    }
+    let (id, found) = match place_file::read(state_root) {
+        PlaceFile::Read(recorded) => {
+            // A write before this start may have taken its rename and not the sync of the state
+            // root, and this start may write nothing, so the state root is synced here once
+            // (review SR-A-014).
+            if let Err(error) = std::fs::File::open(state_root).and_then(|root| root.sync_all()) {
+                tracing::warn!(%error, "the state root could not be synced after telemetry.place was read");
+            }
+            (recorded.place.id(), Some(recorded))
+        }
+        PlaceFile::Missing => {
+            let id = StoreId::random();
+            let written = identity_of(state_root).and_then(|identity| {
+                let recorded = Recorded {
+                    place: Place::new(Root::State, id),
+                    identity,
+                    boot: boot_at(state_root),
+                    cleanup: None,
+                };
+                place_file::write(state_root, &recorded).map(|()| recorded)
+            });
+            match written {
+                Ok(recorded) => (id, Some(recorded)),
+                Err(unwritten) => {
+                    warn_unwritten(&unwritten);
+                    match (unwritten.renamed, asked.storage) {
+                        (true, _) => (id, place_file::read(state_root).into_read()),
+                        (false, Storage::Disk) => (id, None),
+                        (false, Storage::Memory) => {
+                            return Err(Off::PlaceUnwritten {
+                                problem: unwritten.problem,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        PlaceFile::Unread(unread) => {
+            let problem = unread.to_string();
+            tracing::warn!(
+                reason = %problem,
+                directories = %directories_of_this_user(&asked.runtime_root),
+                "telemetry.place does not read, so where an older copy of the query log is cannot \
+                 be known, and nothing is deleted. The directories are those of this user in the \
+                 runtime root"
+            );
+            return match asked.storage {
+                Storage::Disk => Ok(Prepared {
+                    asked: Asked {
+                        id: IdFrom::None,
+                        ..asked.clone()
+                    },
+                    keeping: None,
+                    old_copy: Some(OldCopy::Unknown { problem }),
+                }),
+                Storage::Memory => Err(Off::PlaceUnread { problem }),
+            };
+        }
+    };
+    let old_copy = found
+        .and_then(|recorded| recorded.cleanup)
+        .map(|cleanup| pending(cleanup.place, asked));
+    Ok(Prepared {
+        asked: Asked {
+            id: IdFrom::Given(id),
+            ..asked.clone()
+        },
+        keeping: Some(Keeping {
+            state_root: state_root.clone(),
+            runtime_root: asked.runtime_root.clone(),
+            storage: asked.storage,
+            id,
+            found,
+        }),
+        old_copy,
+    })
+}
+
+/// Write the place where the store opened, once it opened and its directory passed its last
+/// check, and before the log is ready. Gives the old copy that a change leaves, for the health.
+///
+/// - The same place and identity write nothing, so a restart costs no sync.
+/// - In memory, a directory that this start made where the file named the runtime root went with
+///   a reboot: there is nothing to delete, and the line says so.
+/// - A change records the old place and its identity as the cleanup, and deletes nothing. A cleanup
+///   that names the place that runs now is dropped: that place holds the store.
+/// - A write that fails is a warning, and the store runs. The next start reads the old file and
+///   takes the same steps, with the same id, so no row is lost.
+pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Option<OldCopy> {
+    let root = Root::of(keeping.storage);
+    let identity = match placed.file.held() {
+        Some(held) => held.identity(),
+        None => match identity_of(&keeping.state_root) {
+            Ok(identity) => identity,
+            Err(unwritten) => {
+                warn_unwritten(&unwritten);
+                return None;
+            }
+        },
+    };
+    let found = keeping.found.as_ref();
+    let boot = boot_at(&keeping.state_root);
+    // A reboot shows by the directory that this start made where the file named the runtime root,
+    // and by the boot that the file recorded, never by the identity alone: a new tmpfs can give a
+    // new directory the device and the inode of the old one (Zeus decision 672).
+    if root == Root::Runtime
+        && placed.made
+        && let Some(found) = found.filter(|found| found.place.root() == Root::Runtime)
+    {
+        match found.boot.is_some() && found.boot == boot {
+            false => tracing::info!(
+                directory = %placed.file.directory().display(),
+                "the query log in memory went with a reboot, so it starts empty. Nothing is deleted"
+            ),
+            true => tracing::warn!(
+                directory = %placed.file.directory().display(),
+                "the directory of the query log in memory was gone in this boot, so it starts \
+                 empty. Nothing is deleted"
+            ),
+        }
+    }
+    let cleanup = match found {
+        Some(found) if found.place.root() != root => Some(Cleanup {
+            place: found.place,
+            identity: found.identity,
+            boot: found.boot,
+        }),
+        Some(found) => found.cleanup.filter(|cleanup| cleanup.place.root() != root),
+        None => None,
+    };
+    let recorded = Recorded {
+        place: Place::new(root, keeping.id),
+        identity,
+        boot,
+        cleanup,
+    };
+    if found != Some(&recorded)
+        && let Err(unwritten) = place_file::write(&keeping.state_root, &recorded)
+    {
+        warn_unwritten(&unwritten);
+    }
+    cleanup.map(|cleanup| OldCopy::Pending {
+        place: cleanup.place,
+        directory: cleanup
+            .place
+            .directory(&keeping.state_root, &keeping.runtime_root),
+    })
+}
+
+fn pending(place: Place, asked: &Asked) -> OldCopy {
+    OldCopy::Pending {
+        place,
+        directory: place.directory(&asked.state_root, &asked.runtime_root),
+    }
+}
+
+/// The device and the inode of `directory`, links followed, as a root is.
+fn identity_of(directory: &Path) -> Result<Identity, PlaceUnwritten> {
+    std::fs::metadata(directory)
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+        .map_err(|error| PlaceUnwritten {
+            renamed: false,
+            problem: format!("reading {}: {error}", directory.display()),
+        })
+}
+
+fn warn_unwritten(unwritten: &PlaceUnwritten) {
+    tracing::warn!(
+        error = %unwritten.problem,
+        renamed = unwritten.renamed,
+        "telemetry.place could not be written, so the next start writes or syncs it again"
+    );
+}
+
+/// The names of the directories `telemetry-<id>` in `runtime_root` that this user owns, for a
+/// person who resets a damaged file. A listing alone: it opens and deletes nothing.
+fn directories_of_this_user(runtime_root: &Path) -> String {
+    let euid = rustix::process::geteuid().as_raw();
+    let Ok(entries) = std::fs::read_dir(runtime_root) else {
+        return String::from("none could be listed");
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            name.strip_prefix("telemetry-")?.parse::<StoreId>().ok()?;
+            let metadata = entry.path().symlink_metadata().ok()?;
+            (metadata.is_dir() && metadata.uid() == euid).then_some(name)
+        })
+        .collect();
+    names.sort();
+    match names.is_empty() {
+        true => String::from("none"),
+        false => names.join(", "),
+    }
+}
+
+impl PlaceFile {
+    /// The record of a file that reads.
+    fn into_read(self) -> Option<Recorded> {
+        match self {
+            Self::Read(recorded) => Some(recorded),
+            Self::Missing | Self::Unread(_) => None,
+        }
+    }
+}
+
+/// The boot that a start of the store under `state_root` records: the kernel's, or the one that a
+/// test gives that state root.
+fn boot_at(state_root: &Path) -> Option<BootId> {
+    #[cfg(test)]
+    if let Some(given) = boot_for_tests::get(state_root) {
+        return given;
+    }
+    let _ = state_root;
+    BootId::current()
+}
+
+/// The boot that a test gives in place of the kernel's, for the whole process. Only a test that
+/// stands for a reboot sets it.
+#[cfg(test)]
+pub(crate) mod boot_for_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use super::super::place_file::BootId;
+
+    static GIVEN: Mutex<Vec<(PathBuf, Option<BootId>)>> = Mutex::new(Vec::new());
+
+    /// Give the starts under `state_root` the boot `boot`, as after a reboot.
+    pub(crate) fn set(state_root: &Path, boot: Option<BootId>) {
+        let mut given = GIVEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        given.retain(|(root, _)| root != state_root);
+        given.push((state_root.to_path_buf(), boot));
+    }
+
+    pub(super) fn get(state_root: &Path) -> Option<Option<BootId>> {
+        GIVEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(root, _)| root == state_root)
+            .map(|(_, boot)| *boot)
+    }
+}

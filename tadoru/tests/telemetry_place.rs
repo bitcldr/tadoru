@@ -1,0 +1,332 @@
+//! `STATE_ROOT/telemetry.place` through the built binary, on the disk (task 16b of
+//! `11-console-parity/04-logs-and-stats.md`). No `node.toml` asks for memory before task 19, so the
+//! binary runs the store in the state root, and these tests read what it records of that place.
+
+// A test panics where a program would answer, and that is the point of `expect` here: the message
+// says which step of the setup failed.
+#![allow(clippy::expect_used)]
+
+use std::io::{Read as _, Write as _};
+use std::net::UdpSocket;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+mod common;
+use common::port;
+
+/// The binary this test built.
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The outer limit of each wait. It only stops a test that hangs.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// The longest one request over the API socket takes, from its connect to the end of its answer.
+const REQUEST_LIMIT: Duration = Duration::from_secs(30);
+
+const USER: &str = "alice";
+const PASSWORD: &str = "a long enough passphrase";
+
+/// A server this test started, killed when the test ends if it still runs.
+struct Server {
+    process: Child,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// The roots of one test.
+struct Roots {
+    dir: PathBuf,
+    runtime: PathBuf,
+}
+
+impl Roots {
+    fn new(test: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tadoru-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = dir.join("run");
+        std::fs::create_dir_all(dir.join("config")).expect("the config root can be made");
+        std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
+        let roots = Self { dir, runtime };
+        let passphrase = roots.dir.join("passphrase");
+        std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
+        let added = Command::new(BINARY)
+            .args([
+                "accounts",
+                "add",
+                USER,
+                "--role",
+                "viewer",
+                "--password-file",
+            ])
+            .arg(&passphrase)
+            .arg("--data-dir")
+            .arg(&roots.dir)
+            .arg("--runtime-dir")
+            .arg(&roots.runtime)
+            .output()
+            .expect("the command runs");
+        assert!(added.status.success(), "{added:?}");
+        roots
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.join("state")
+    }
+
+    fn place(&self) -> PathBuf {
+        self.state().join("telemetry.place")
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default()
+    }
+
+    /// Start the server and wait for its socket. Gives the server and the address of DNS.
+    fn start(&self) -> (Server, String) {
+        let listen = format!("127.0.0.1:{}", port());
+        std::fs::write(
+            self.dir.join("config").join("node.toml"),
+            format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
+        )
+        .expect("node.toml can be written");
+        let log = std::fs::File::create(self.dir.join("server.log")).expect("the log can be made");
+        let mut server = Server {
+            process: Command::new(BINARY)
+                .arg("--data-dir")
+                .arg(&self.dir)
+                .arg("--runtime-dir")
+                .arg(&self.runtime)
+                .stdout(Stdio::from(log.try_clone().expect("the log twice")))
+                .stderr(log)
+                .spawn()
+                .expect("the server starts"),
+        };
+        let socket = self.runtime.join("api.sock");
+        self.wait("its socket", || {
+            if let Some(status) = server.process.try_wait().expect("a status") {
+                panic!("the server ended with {status}:\n{}", self.log());
+            }
+            std::os::unix::net::UnixStream::connect(&socket).is_ok()
+        });
+        (server, listen)
+    }
+
+    /// Wait until `done`, up to [`LIMIT`].
+    fn wait(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(
+                began.elapsed() < LIMIT,
+                "no {what} in {LIMIT:?}:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// One request over the API socket, as HTTP/1.0, under one deadline: the status and the body.
+    fn request(&self, line: &str, cookie: &str, body: &str) -> (u16, String, String) {
+        let request = format!(
+            "{line} HTTP/1.0\r\nHost: localhost\r\ncookie: {cookie}\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let answer = exchange(&self.runtime.join("api.sock"), request)
+            .unwrap_or_else(|error| panic!("{line}: {error}:\n{}", self.log()));
+        let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status");
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    fn log_in(&self) -> String {
+        let (status, head, body) = self.request(
+            "POST /api/session",
+            "",
+            &format!(r#"{{"user":"{USER}","password":"{PASSWORD}"}}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        head.lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("set-cookie").then(|| {
+                    value
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                })
+            })
+            .expect("a session cookie")
+    }
+
+    /// Wait for the row of `test.` in `GET /api/queries`.
+    fn wait_for_the_row(&self) {
+        let cookie = self.log_in();
+        self.wait("row of test. in the query log", || {
+            let (status, _, body) = self.request("GET /api/queries", &cookie, "");
+            status == 200 && body.contains("\"test.\"")
+        });
+    }
+}
+
+impl Drop for Roots {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Send `request` over the socket, and read the answer to its end, before one deadline. The
+/// exchange runs on a thread of its own, so a step that blocks counts against the deadline too.
+fn exchange(socket: &Path, request: String) -> std::io::Result<String> {
+    let socket = socket.to_path_buf();
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let exchanged = (|| {
+            let mut stream = std::os::unix::net::UnixStream::connect(&socket)?;
+            stream.write_all(request.as_bytes())?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer)?;
+            Ok(answer)
+        })();
+        let _ = done.send(exchanged);
+    });
+    answer.recv_timeout(REQUEST_LIMIT).unwrap_or_else(|_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("no whole answer within {REQUEST_LIMIT:?}"),
+        ))
+    })
+}
+
+/// Ask for `test.`, which the server answers NXDOMAIN itself (RFC 6761), until an answer with the
+/// ID of the query comes, up to [`LIMIT`]. Gives the code of the answer.
+fn ask(listen: &str) -> u8 {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    let query = [
+        0x4a, 0x21, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 4, b't', b'e', b's', b't', 0, 0, 1, 0, 1,
+    ];
+    let began = Instant::now();
+    while began.elapsed() < LIMIT {
+        socket.send_to(&query, listen).expect("the query goes out");
+        let mut reply = [0u8; 512];
+        while began.elapsed() < LIMIT {
+            let Ok((read, _)) = socket.recv_from(&mut reply) else {
+                break;
+            };
+            if read >= 12 && reply[..2] == query[..2] {
+                return reply[3] & 0x0f;
+            }
+        }
+    }
+    panic!("no answer to test. from {listen} in {LIMIT:?}");
+}
+
+/// The id of a text of `telemetry.place`.
+fn id_of(text: &str) -> String {
+    text.lines()
+        .find_map(|line| line.strip_prefix("id = \""))
+        .and_then(|id| id.strip_suffix('"'))
+        .expect("an id")
+        .to_owned()
+}
+
+/// A first start writes the file for the state root, owner-only, and records a query. A restart
+/// leaves the file as it is: the same inode and the same id. Break: write the file at each start.
+#[test]
+fn a_first_start_records_the_state_root_and_a_restart_keeps_it() {
+    let roots = Roots::new("place-first");
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
+    assert!(text.contains("root = \"state\"\n"), "{text}");
+    let state = std::fs::metadata(roots.state()).expect("the state root");
+    assert!(text.contains(&format!(
+        "device = {}\ninode = {}\n",
+        state.dev(),
+        state.ino()
+    )));
+    let file = std::fs::metadata(roots.place()).expect("the file");
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    drop(server);
+
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    let again = std::fs::metadata(roots.place()).expect("the file");
+    assert_eq!(again.ino(), file.ino(), "the restart wrote the file again");
+    assert_eq!(
+        id_of(&std::fs::read_to_string(roots.place()).expect("the text")),
+        id_of(&text)
+    );
+    drop(server);
+}
+
+/// An upgrade: a state root with a query log and no place file. The rows stay, and the file is
+/// written for the state root. A `.new` that a crash left goes. Break: read a missing file as a
+/// place that is not known.
+#[test]
+fn an_upgrade_keeps_the_rows_and_writes_the_place() {
+    let roots = Roots::new("place-upgrade");
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    drop(server);
+    std::fs::remove_file(roots.place()).expect("the file goes, as before this build");
+    std::fs::write(roots.state().join("telemetry.place.new"), b"half a wri")
+        .expect("a .new that a crash left");
+
+    let (server, _) = roots.start();
+    roots.wait_for_the_row();
+    let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
+    assert!(text.contains("root = \"state\"\n"), "{text}");
+    assert!(!roots.state().join("telemetry.place.new").exists());
+    drop(server);
+}
+
+/// A damaged file: DNS answers, the query log records in the state root, the file stays byte for
+/// byte, nothing is deleted, and the log has the warning. Break: write over a damaged file.
+#[test]
+fn a_damaged_place_deletes_nothing_and_the_log_runs_on_the_disk() {
+    let roots = Roots::new("place-damaged");
+    let damaged = b"version = 1\nroot = \"runtime\"\nid = \"0123";
+    std::fs::create_dir_all(roots.state()).expect("the state root");
+    std::fs::write(roots.place(), damaged).expect("a damaged file");
+    let old = roots
+        .runtime
+        .join("telemetry-0123456789abcdef0123456789abcdef");
+    std::fs::create_dir(&old).expect("an old directory");
+    std::fs::write(old.join("telemetry.sqlite"), b"old rows").expect("an old store");
+
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    assert_eq!(std::fs::read(roots.place()).expect("the file"), damaged);
+    assert_eq!(
+        std::fs::read(old.join("telemetry.sqlite")).expect("the old store"),
+        b"old rows"
+    );
+    assert!(roots.state().join("telemetry.sqlite").exists());
+    let log = roots.log();
+    assert!(
+        log.contains("telemetry.place does not read")
+            && log.contains("telemetry-0123456789abcdef0123456789abcdef"),
+        "{log}"
+    );
+    drop(server);
+}

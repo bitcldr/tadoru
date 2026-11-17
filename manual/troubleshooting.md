@@ -3622,6 +3622,19 @@ Where the upgrade leaves part of its work in the log of the staging directory an
 cannot fold it into the file, the restore stops with `could not be written whole in the staging
 directory`, replaces nothing, and says to free space on the disk of `TMPDIR` and run it again.
 
+## The place file of the query log
+
+The server records where the query log is in `telemetry.place`, in the state root, owner-only. It
+writes the file at the first start of this build, and again only where the place, or the identity
+of its directory, changes. Two
+warnings can come from it. The query log runs in the state root with either one, and the server
+answers DNS.
+
+| The line | What it means | What to do |
+| --- | --- | --- |
+| `telemetry.place does not read, so where an older copy of the query log is cannot be known, and nothing is deleted. The directories are those of this user in the runtime root` | The file is damaged, of a later version, or cannot be read, and `reason` says which. The server never writes over it, and the line comes at each start while it stays. `directories` names each directory `telemetry-<id>` of the runtime root that the user of the server owns, or says `none` | Stop the server, delete `telemetry.place`, and start the server. The start writes it again with a new id. A directory that `directories` names holds a copy of the query log that a server kept in memory. Delete it too, with the server stopped: read its id in the damaged file where the file still shows one, and where two servers share the runtime root, delete only the directory of this one |
+| `telemetry.place could not be written, so the next start writes or syncs it again` | A write of the file failed, and `error` says why, such as a full disk or a state root that the server cannot write. `renamed=true` says that the file holds the new place, and only the sync of the state root failed | Free space on the disk of the state root, or fix its owner. The next start writes the file again, or, where it holds the new place already, syncs the state root |
+
 ## The scrub of the query log does not end
 
 After a redaction, and at each start, the server scrubs the files of the query log, as
