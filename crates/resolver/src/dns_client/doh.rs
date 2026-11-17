@@ -35,10 +35,10 @@ const NO_TRUST_STORE: &str = "this machine has no trust store that the server re
 const NOT_H2: &str = "the server did not choose HTTP/2 (h2) in the TLS handshake";
 
 /// The media type of a DNS message over HTTP (RFC 8484 section 6).
-const MEDIA_TYPE: &str = "application/dns-message";
+pub(super) const MEDIA_TYPE: &str = "application/dns-message";
 
 /// The largest body that a reply can have: the largest DNS message.
-const MOST_BODY: usize = 65535;
+pub(super) const MOST_BODY: usize = 65535;
 
 /// The windows of HTTP/2 that the attempt offers, for the stream and for the connection: the body
 /// and one frame more, so a server cannot send much past the bound before the reads stop it

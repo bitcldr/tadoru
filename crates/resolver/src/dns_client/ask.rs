@@ -7,11 +7,9 @@ use tokio::time::Instant;
 use super::doh::over_doh;
 use super::doq::over_doq;
 use super::dot::over_dot;
+use super::h3::over_h3;
 use super::plain::ask_plain;
-use super::{
-    Attempt, AttemptOutcome, ClientProtocol, ClientQuery, ClientReply, Gate, Lingering, Local,
-    Transports, Unsent,
-};
+use super::{ClientProtocol, ClientQuery, ClientReply, Gate, Lingering, Transports};
 
 /// Ask the server of `query` its question, over the transport of its target, and end by
 /// `deadline`.
@@ -42,13 +40,7 @@ pub async fn ask(
         ClientEncryption::Tls => over_dot(query, gate, transports, until).await,
         ClientEncryption::Https { .. } => over_doh(query, gate, transports, until).await,
         ClientEncryption::Quic => over_doq(query, gate, transports, lingering, until).await,
-        // The attempt over HTTP/3 comes with 21b2. Until then a target of HTTP/3, which only code
-        // builds (`ClientTarget::parse` refuses the text), sends nothing.
-        ClientEncryption::Http3 { .. } => Attempt::new(
-            tadoru_core::Transport::Http3,
-            AttemptOutcome::Local(Local::Unsent(Unsent::NotHttp3)),
-            std::time::Duration::ZERO,
-        ),
+        ClientEncryption::Http3 { .. } => over_h3(query, gate, transports, lingering, until).await,
     })
 }
 

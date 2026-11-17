@@ -29,6 +29,7 @@ mod doh;
 mod doq;
 mod dot;
 mod gate;
+mod h3;
 mod plain;
 mod reply;
 mod step;

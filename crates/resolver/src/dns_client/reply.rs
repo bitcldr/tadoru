@@ -98,6 +98,9 @@ pub enum Broken {
     /// The stream of a reply over DoH broke a rule of HTTP/2 that h2 found, such as a
     /// `Content-Length` that does not match the body. The text is that of h2.
     Http(String),
+    /// The connection or the stream of a reply over HTTP/3 broke a rule of HTTP/3 that the client
+    /// found, or passed a bound: a fixed reason, with no text of the peer (decision 679, Q3).
+    Http3(&'static str),
     /// The stream ended before a whole reply: before the length field, inside it, or inside the
     /// message that it names.
     Closed {
@@ -154,6 +157,7 @@ impl fmt::Display for Broken {
                  forbids"
             ),
             Self::Http(reason) => write!(f, "the reply broke a rule of HTTP/2: {reason}"),
+            Self::Http3(reason) => write!(f, "the reply broke a rule of HTTP/3: {reason}"),
             Self::Closed { got } => write!(
                 f,
                 "the server closed the stream after {got} octets, before a whole reply"

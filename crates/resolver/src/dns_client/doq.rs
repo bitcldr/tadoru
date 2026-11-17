@@ -630,4 +630,4 @@ impl UdpPoller for WatchedPoller {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(super) mod tests;

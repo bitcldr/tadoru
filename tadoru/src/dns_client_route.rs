@@ -609,7 +609,9 @@ fn logged_problem(outcome: &AttemptOutcome) -> Cow<'static, str> {
 fn logged_broken(broken: &Broken) -> Cow<'static, str> {
     match broken {
         Broken::Http(_) => Cow::Borrowed("the reply broke a rule of HTTP/2"),
-        Broken::TooLong { .. }
+        // A fixed reason, with no text of the peer.
+        Broken::Http3(_)
+        | Broken::TooLong { .. }
         | Broken::NoHeader(_)
         | Broken::Id { .. }
         | Broken::NotResponse

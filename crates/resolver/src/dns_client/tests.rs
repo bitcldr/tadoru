@@ -1254,6 +1254,7 @@ fn kind(verdict: &Result<Answer, Broken>) -> &'static str {
         Err(Broken::Framing { .. }) => "framing",
         Err(Broken::Stopped { .. }) => "stopped",
         Err(Broken::Http(_)) => "http",
+        Err(Broken::Http3(_)) => "http3",
         Err(Broken::Closed { .. }) => "closed",
     }
 }
