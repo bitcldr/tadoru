@@ -48,7 +48,7 @@ impl Arch {
 }
 
 /// The oldest glibc the binaries run on: Debian 11 and the 64-bit Raspberry Pi OS 11 (ADR-359).
-const GLIBC: &str = "2.31";
+pub const GLIBC: &str = "2.31";
 
 /// Named on the command line, so a `target-dir` of the runner's configuration moves nothing.
 const TARGET_DIR: &str = "target";

@@ -2,6 +2,7 @@
 //! developer can run them by hand with the variables of a run set.
 
 mod archive;
+mod binary;
 mod build;
 mod checkout;
 mod error;
@@ -74,10 +75,11 @@ enum Release {
     },
     /// Build the payload of a release in the checkout of the planned commit, which is the working
     /// directory: the checks of check-plan --checkout first, then the console once, both Linux
-    /// binaries with `cargo zigbuild`, and into --out the two archives, SHA256SUMS, and plan.json
-    /// byte for byte. It takes zig and cargo-zigbuild from `mise which` with MISE_ENV=release and
-    /// refuses any tool of another version than its pin. The builds start with an empty
-    /// environment and an allowlist of variables.
+    /// binaries with `cargo zigbuild`, `readelf` of each (the machine, and no GLIBC_ version
+    /// above 2.31) and the --version line where this host runs the amd64 binary, and into --out
+    /// the two archives, SHA256SUMS, and plan.json byte for byte. It takes zig and cargo-zigbuild
+    /// from `mise which` with MISE_ENV=release and refuses any tool of another version than its
+    /// pin. The builds start with an empty environment and an allowlist of variables.
     Build {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -208,7 +210,7 @@ fn check_plan(
     Ok((planned, bytes))
 }
 
-/// Steps 1, 2 and 4 of the build, in the checkout that check-plan proved first. Every tool is
+/// Steps 1 to 4 of the build, in the checkout that check-plan proved first. Every tool is
 /// resolved and checked before the first step runs.
 fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
     let dir = Path::new(".");
@@ -228,16 +230,8 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
     let server = tools::Server::prepare(dir, &top, &release, &mise)?;
     build::console(dir, &mise)?;
     build::binaries(dir, &server)?;
-    // Step 3, `release check-binary` (task 11), reads both binaries here, before any archive
-    // holds them: the machine, no GLIBC_ version above 2.31, and the version line.
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        // `./target/...`: a path with a slash, so no PATH search finds another program.
-        let binary = build::Arch::Amd64.binary(dir);
-        let line = run::output(dir, &binary.to_string_lossy(), &["--version"])?;
-        print!("{line}");
-    } else {
-        println!("this host cannot run the amd64 binary, so its --version is not shown");
-    }
+    // Step 3, before any archive holds the binaries.
+    binary::check(dir, &planned.version, planned.sha.as_str())?;
     build::payload(dir, &planned.version, time, &bytes, out)?;
     println!("payload={}", out.display());
     Ok(())

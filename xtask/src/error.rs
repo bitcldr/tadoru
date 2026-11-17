@@ -341,6 +341,41 @@ pub enum Error {
     #[error("cannot finish the archive: {source}")]
     ArchiveFinish { source: std::io::Error },
 
+    #[error("the {arch} binary has the {fact} {found:?}, and it must be {expected}")]
+    BinaryFact {
+        arch: &'static str,
+        fact: &'static str,
+        found: String,
+        expected: &'static str,
+    },
+
+    #[error(
+        "readelf names no GLIBC_ symbol version that the {arch} binary needs; a release links against glibc, so check the build and the readelf of this machine"
+    )]
+    BinaryNoGlibc { arch: &'static str },
+
+    #[error(
+        "the {arch} binary needs {needs}, above glibc {max}; build with cargo zigbuild for the target with .{max}, and keep the code off newer glibc calls"
+    )]
+    BinaryGlibc {
+        arch: &'static str,
+        needs: String,
+        max: &'static str,
+    },
+
+    #[error(
+        "readelf of the {arch} binary cannot be read in full: {why}; a release needs GNU binutils readelf"
+    )]
+    BinaryNeeds { arch: &'static str, why: String },
+
+    #[error(
+        "this host cannot run the amd64 binary, and a release run on GitHub must check its --version line; build on an x86_64 Linux runner"
+    )]
+    BinaryVersionUnchecked,
+
+    #[error("the amd64 binary prints {found:?} for --version, and the plan gives {expected:?}")]
+    BinaryVersionLine { found: String, expected: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
