@@ -52,7 +52,14 @@ pub(super) enum Watched {
     /// Nothing was stored: a newer read of the same source wrote the certificate or the health
     /// since this read began.
     Superseded,
+    /// No file was read: a read of the PKCS #12 file held the gate. The watch is due, and reads at
+    /// once when the gate is free.
+    Busy,
 }
+
+/// The gate of the PKCS #12 file was held, so the watch did not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Busy;
 
 /// What the watch keeps beside `published`, in the certificate that serves.
 #[derive(Debug, Default)]
@@ -131,8 +138,9 @@ impl Listeners {
     /// source that the paths came from still run.
     pub(super) fn watch_certificate(&self, live: &config::Live, look: Look) -> Watched {
         match self.read_certificate(live, look) {
-            Some(reading) => self.store_certificate(live, reading),
-            None => Watched::Quiet,
+            Ok(Some(reading)) => self.store_certificate(live, reading),
+            Ok(None) => Watched::Quiet,
+            Err(Busy) => Watched::Busy,
         }
     }
 
@@ -142,19 +150,30 @@ impl Listeners {
     /// `look` reads the metadata alone and it gives no reason to read the files.
     ///
     /// A PKCS #12 file is read with the password of the book of now, and the reading carries its
-    /// generation, which the store checks.
-    pub(super) fn read_certificate(&self, live: &config::Live, look: Look) -> Option<Reading> {
+    /// generation, which the store checks. Its read takes the gate, and a gate that a read holds
+    /// answers `Busy`, which leaves the watch due.
+    pub(super) fn read_certificate(
+        &self,
+        live: &config::Live,
+        look: Look,
+    ) -> Result<Option<Reading>, Busy> {
         let generation = self.source_generation();
         let snapshot = live.snapshot();
-        let source = certificates::Source::of(&snapshot.node)?;
+        let Some(source) = certificates::Source::of(&snapshot.node) else {
+            return Ok(None);
+        };
         if look == Look::Metadata && !self.moved(source) {
-            return None;
+            return Ok(None);
         }
-        Some(Reading {
+        let entered = match source.is_pkcs12() {
+            true => Some(self.pkcs12.try_enter_watch().ok_or(Busy)?),
+            false => None,
+        };
+        Ok(Some(Reading {
             revision: snapshot.revision,
             generation,
-            seen: self.read_source(source),
-        })
+            seen: self.read_source(source, entered),
+        }))
     }
 
     /// Whether the files need a read: a certificate from files serves, and a read is pending or
@@ -364,13 +383,64 @@ fn look_at(now: Instant, content_read: Instant) -> (Look, Instant) {
     }
 }
 
+/// When the loop of the watch reads: the time of the last content read, and a look that waits for
+/// the gate of the PKCS #12 file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Schedule {
+    content_read: Instant,
+    /// A look that the gate turned away, which runs when the gate is free.
+    due: Option<Look>,
+}
+
+impl Schedule {
+    fn new(start: Instant) -> Self {
+        Self {
+            content_read: start,
+            due: None,
+        }
+    }
+
+    /// The look of the period that ends at `now`, with a look that waits.
+    fn period(&self, now: Instant) -> Look {
+        wider(look_at(now, self.content_read).0, self.due)
+    }
+
+    /// The look of a release of the gate or of a commit that asks for a read: the one that waits,
+    /// or the metadata.
+    fn asked(&self) -> Look {
+        wider(Look::Metadata, self.due)
+    }
+
+    /// After `look` ran at `now`. A look that the gate turned away stays due, and the time of the
+    /// content read does not move, so an hourly read that did not run still runs (PS-P-009).
+    fn after(&mut self, look: Look, now: Instant, watched: &Watched) {
+        if *watched == Watched::Busy {
+            self.due = Some(wider(look, self.due));
+            return;
+        }
+        self.due = None;
+        if look == Look::Content {
+            self.content_read = now;
+        }
+    }
+}
+
+/// The wider of `look` and `due`: the content where either reads it.
+fn wider(look: Look, due: Option<Look>) -> Look {
+    match (look, due) {
+        (Look::Content, _) | (_, Some(Look::Content)) => Look::Content,
+        _ => Look::Metadata,
+    }
+}
+
 /// Watch the certificate files of the running revision, and serve them where their content
 /// changed.
 ///
 /// The first period ends 30 seconds after the start, because the commit that started the
 /// listeners read the files a moment ago. Each period runs on the blocking pool, because it can
-/// open files. A machine that slept through several periods reads once when it wakes. A commit
-/// that kept what serves because the password moved asks for a read at once.
+/// open files. A machine that slept through several periods reads once when it wakes. A look that
+/// the gate of the PKCS #12 file turned away runs when the gate is free, and a commit that kept
+/// what serves because the password moved asks for a read at once.
 pub(crate) fn watch_certificates(
     runtime: &tokio::runtime::Handle,
     listeners: Arc<Listeners>,
@@ -380,15 +450,14 @@ pub(crate) fn watch_certificates(
         let start = Instant::now();
         let mut every = tokio::time::interval_at(start + PERIOD, PERIOD);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut content_read = start;
+        let mut schedule = Schedule::new(start);
         loop {
-            let look = tokio::select! {
-                now = every.tick() => {
-                    let (look, read_at) = look_at(now, content_read);
-                    content_read = read_at;
-                    look
+            let (look, now) = tokio::select! {
+                now = every.tick() => (schedule.period(now), now),
+                () = listeners.pkcs12.released(), if schedule.due.is_some() => {
+                    (schedule.asked(), Instant::now())
                 }
-                () = listeners.read_now.notified() => Look::Metadata,
+                () = listeners.read_now.notified() => (schedule.asked(), Instant::now()),
             };
             let reading = Arc::clone(&listeners);
             let live = Arc::clone(&live);
@@ -414,9 +483,13 @@ pub(crate) fn watch_certificates(
                     Watched::Quiet
                     | Watched::Same
                     | Watched::Stale
-                    | Watched::Superseded,
+                    | Watched::Superseded
+                    | Watched::Busy,
                 ) => {}
                 Err(error) => tracing::error!(error = %crate::ended(error), "the TLS certificate watch stopped a read"),
+            }
+            if let Ok(watched) = &watched {
+                schedule.after(look, now, watched);
             }
         }
     })
