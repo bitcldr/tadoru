@@ -210,16 +210,44 @@ fn stores(setup: &Setup) -> (String, String) {
 /// Runs the build into `out` and returns whether it passed, and what it wrote to stderr.
 fn build(setup: &Setup, out: &Path) -> (bool, String) {
     let root = setup.dir.path();
+    let plan = root.join("plan.json");
+    helper(
+        setup,
+        &[
+            "build".as_ref(),
+            "--plan".as_ref(),
+            plan.as_ref(),
+            "--out".as_ref(),
+            out.as_ref(),
+        ],
+    )
+}
+
+/// Runs check-payload of the payload in `dir`, as `build` runs the build.
+fn check_payload(setup: &Setup, dir: &Path) -> (bool, String) {
+    let plan = setup.dir.path().join("plan.json");
+    let args = [
+        "check-payload".as_ref(),
+        "--plan".as_ref(),
+        plan.as_ref(),
+        "--payload".as_ref(),
+        dir.as_ref(),
+    ];
+    helper(setup, &args)
+}
+
+/// Runs `release <args>` in the checkout with the variables of the run, and returns whether it
+/// passed, and what it wrote to stderr.
+fn helper(setup: &Setup, args: &[&std::ffi::OsStr]) -> (bool, String) {
+    let root = setup.dir.path();
     let search = format!(
         "{}:{}",
         root.join("bin").display(),
         std::env::var("PATH").unwrap()
     );
     let done = Command::new(HELPER)
-        .args(["release", "build", "--plan"])
-        .arg(root.join("plan.json"))
-        .arg("--out")
-        .arg(out)
+        .arg("release")
+        .args(args)
         .current_dir(&setup.work)
         .env("GITHUB_RUN_ID", "9000")
         .env("GITHUB_RUN_NUMBER", "42")
@@ -440,6 +468,8 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         read("first", "plan.json"),
         std::fs::read(root.join("plan.json")).unwrap()
     );
+    let (passed, text) = check_payload(&setup, &root.join("first"));
+    assert!(passed, "{text}");
     // A second build of the same commit gives the same bytes.
     git(&setup.work, &["checkout", "--", "LICENSE"]);
     let (passed, text) = build(&setup, &root.join("second"));
@@ -447,6 +477,9 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
     for name in names {
         assert_eq!(read("first", name), read("second", name), "{name}");
     }
+    write(&root.join("second/notes.txt"), "");
+    let (passed, text) = check_payload(&setup, &root.join("second"));
+    assert!(!passed && text.contains("holds [\"notes.txt\"]"), "{text}");
 }
 
 #[test]

@@ -8,6 +8,7 @@ mod checkout;
 mod error;
 mod event;
 mod gate;
+mod payload;
 mod plan;
 mod run;
 mod tools;
@@ -88,6 +89,19 @@ enum Release {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Check the payload that release build wrote, after check-plan of this run: exactly the two
+    /// archives, SHA256SUMS of both, and plan.json byte for byte. Each archive holds exactly the
+    /// files of a release, with their modes and owner 0, and is the archive that release build
+    /// writes of them. The check is of the shape alone: a payload made again with other files
+    /// and new sums passes it.
+    CheckPayload {
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+        /// The payload directory.
+        #[arg(long)]
+        payload: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -100,6 +114,7 @@ fn main() -> ExitCode {
             payload,
         }) => check_plan(&plan, checkout.as_deref(), payload.as_deref()).map(drop),
         Command::Release(Release::Build { plan, out }) => release_build(&plan, &out),
+        Command::Release(Release::CheckPayload { plan, payload }) => check_payload(&plan, &payload),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -234,6 +249,15 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
     binary::check(dir, &planned.version, planned.sha.as_str())?;
     build::payload(dir, &planned.version, time, &bytes, out)?;
     println!("payload={}", out.display());
+    Ok(())
+}
+
+/// Step 6 of the build, after the checks of check-plan that need no checkout: the archives now.
+fn check_payload(path: &Path, dir: &Path) -> Result<(), Error> {
+    let (planned, bytes) = check_plan(path, None, None)?;
+    // Task 12 checks the image of the payload here, against the binaries that this gives.
+    payload::check(dir, &planned.version, &bytes, path)?;
+    println!("payload={}", dir.display());
     Ok(())
 }
 

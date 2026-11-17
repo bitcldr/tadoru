@@ -381,6 +381,52 @@ pub enum Error {
     #[error("the amd64 binary prints {found:?} for --version, and the plan gives {expected:?}")]
     BinaryVersionLine { found: String, expected: String },
 
+    #[error(
+        "the payload lacks {missing:?} and holds {extra:?}; it must hold the two archives, SHA256SUMS and plan.json alone"
+    )]
+    PayloadFiles {
+        missing: Vec<String>,
+        extra: Vec<String>,
+    },
+
+    #[error("{name} of the payload is not a plain file")]
+    PayloadNotFile { name: String },
+
+    #[error("cannot read {path} of the payload: {source}")]
+    PayloadFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("SHA256SUMS of the payload is not the list of the sums of its two archives")]
+    PayloadSums,
+
+    #[error("cannot read the archive {archive}: {source}")]
+    ArchiveRead {
+        archive: String,
+        source: std::io::Error,
+    },
+
+    #[error("the archive {archive} holds {found}, and it must hold {expected}, in that order")]
+    ArchiveFiles {
+        archive: String,
+        found: String,
+        expected: String,
+    },
+
+    #[error("{name} in the archive {archive} has {found}, and it must have {expected}")]
+    ArchiveFileFacts {
+        archive: String,
+        name: &'static str,
+        found: String,
+        expected: String,
+    },
+
+    #[error(
+        "the archive {archive} holds the right files, and is not the archive that release build writes of them, byte for byte"
+    )]
+    ArchiveNotCanonical { archive: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
