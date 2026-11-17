@@ -84,6 +84,8 @@ jobs:
           - { crate: api, target: settings_body }
           - { crate: api, target: dns_client_reply }
           - { crate: api, target: secret_body }
+          # The binary has its own fuzz workspace, `tadoru/fuzz/`, so this row names its `dir`.
+          - { crate: tadoru, dir: tadoru, target: feed_page }
     steps:
       - uses: actions/checkout@v5
 
@@ -92,7 +94,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/${{ matrix.crate }}/fuzz
+          workspaces: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
@@ -106,13 +108,13 @@ jobs:
         id: corpus
         uses: actions/cache/restore@v4
         with:
-          path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
+          path: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/corpus/${{ matrix.target }}
           key: corpus-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             corpus-${{ matrix.crate }}-${{ matrix.target }}-
 
       - name: Fuzz
-        working-directory: crates/${{ matrix.crate }}
+        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
         env:
           TARGET: ${{ matrix.target }}
           MINUTES: ${{ github.event.inputs.minutes || '60' }}
@@ -146,7 +148,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
+          path: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/corpus/${{ matrix.target }}
           key: ${{ steps.corpus.outputs.cache-primary-key }}
 
       - name: Keep whatever crashed
@@ -154,5 +156,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: crash-${{ matrix.crate }}-${{ matrix.target }}
-          path: crates/${{ matrix.crate }}/fuzz/artifacts/
+          path: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/artifacts/
           if-no-files-found: warn

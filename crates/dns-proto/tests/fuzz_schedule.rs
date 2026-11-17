@@ -7,10 +7,27 @@
 //!
 //! `ci.yml` has one row per crate, with its targets in a folded `targets: >-` value, because one
 //! smoke job builds a crate once and runs all its targets. `nightly-fuzz.yml` has one row per
-//! target, `- { crate: <crate>, target: <target> }`.
+//! target, `- { crate: <crate>, target: <target> }`. The binary has its own workspace,
+//! `tadoru/fuzz/`, which both files name as the crate `tadoru`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+/// The rows of a workflow matrix, by crate: the `dir` of the row, if it has one, and its targets.
+type Rows = BTreeMap<String, (Option<String>, BTreeSet<String>)>;
+
+/// The rows with the directory each workflow job runs in: the `dir` of the row, or else
+/// `crates/<crate>`. It must be the parent of the `fuzz/Cargo.toml` that the test found.
+type Resolved = BTreeMap<String, (String, BTreeSet<String>)>;
+
+fn resolve(rows: Rows) -> Resolved {
+    rows.into_iter()
+        .map(|(name, (dir, targets))| {
+            let dir = dir.unwrap_or_else(|| format!("crates/{name}"));
+            (name, (dir, targets))
+        })
+        .collect()
+}
 
 /// The names of the `[[bin]]` sections of a fuzz manifest.
 fn fuzz_targets(manifest: &str) -> BTreeSet<String> {
@@ -31,7 +48,7 @@ fn fuzz_targets(manifest: &str) -> BTreeSet<String> {
 /// The rows of the smoke fuzz matrix of `ci.yml`: each `- crate: <crate>` line and the words of
 /// the `targets: >-` value under it, which goes on while its lines are indented deeper than the
 /// key. A line that is commented out starts with `#` and is no part of a row.
-fn ci_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+fn ci_rows(text: &str) -> Rows {
     let mut rows = BTreeMap::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
@@ -39,6 +56,7 @@ fn ci_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
             continue;
         };
         let mut targets = BTreeSet::new();
+        let mut dir = None;
         while let Some(next) = lines.peek() {
             let trimmed = next.trim();
             if trimmed.starts_with("- ") || trimmed.is_empty() {
@@ -49,7 +67,9 @@ fn ci_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
             if trimmed.starts_with('#') {
                 continue;
             }
-            if trimmed == "targets: >-" {
+            if let Some(value) = trimmed.strip_prefix("dir: ") {
+                dir = Some(value.trim().to_owned());
+            } else if trimmed == "targets: >-" {
                 while let Some(word_line) = lines.peek() {
                     let deeper = word_line.len() - word_line.trim_start().len() > lead;
                     if !deeper || word_line.trim().is_empty() {
@@ -67,7 +87,7 @@ fn ci_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
             }
         }
         assert!(
-            rows.insert(name.to_owned(), targets).is_none(),
+            rows.insert(name.to_owned(), (dir, targets)).is_none(),
             "ci.yml has two rows for {name}"
         );
     }
@@ -78,8 +98,8 @@ fn ci_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
 /// `- { crate: <crate>, target: <target> }`, with any spacing that YAML allows inside the braces.
 /// A flow entry that names a crate but no target is an error, so a row the scan cannot read
 /// fails the test rather than going unseen.
-fn nightly_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let mut rows: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+fn nightly_rows(text: &str) -> Rows {
+    let mut rows: Rows = BTreeMap::new();
     for line in text.lines().map(str::trim) {
         let Some(entry) = line
             .strip_prefix('-')
@@ -101,7 +121,14 @@ fn nightly_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
         let target = field("target").unwrap_or_else(|| {
             panic!("nightly-fuzz.yml has a row of {name} with no target: {line}")
         });
-        rows.entry(name).or_default().insert(target);
+        let dir = field("dir");
+        let row = rows.entry(name.clone()).or_default();
+        assert!(
+            row.0.is_none() || dir.is_none() || row.0 == dir,
+            "nightly-fuzz.yml gives {name} two dirs"
+        );
+        row.0 = row.0.take().or(dir);
+        row.1.insert(target);
     }
     rows
 }
@@ -114,7 +141,7 @@ fn every_fuzz_target_is_in_both_workflow_matrices() {
             .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
     };
 
-    let mut expected = BTreeMap::new();
+    let mut expected: Resolved = BTreeMap::new();
     let crates = root.join("crates");
     let entries = std::fs::read_dir(&crates)
         .unwrap_or_else(|error| panic!("reading {}: {error}", crates.display()));
@@ -137,25 +164,38 @@ fn every_fuzz_target_is_in_both_workflow_matrices() {
             "{} names no [[bin]]",
             manifest.display()
         );
-        expected.insert(name, targets);
+        expected.insert(name.clone(), (format!("crates/{name}"), targets));
     }
+    // The binary has its own fuzz workspace, `tadoru/fuzz/`, which the workflows name as the
+    // crate `tadoru`, with a `dir` of `tadoru`.
+    let binary = root.join("tadoru/fuzz/Cargo.toml");
+    let targets = fuzz_targets(&read(&binary));
+    assert!(!targets.is_empty(), "{} names no [[bin]]", binary.display());
+    assert!(
+        expected
+            .insert("tadoru".to_owned(), ("tadoru".to_owned(), targets))
+            .is_none(),
+        "a crate named tadoru has a fuzz workspace too"
+    );
     assert!(
         expected
             .get("dns-proto")
-            .is_some_and(|targets| targets.len() > 10),
+            .is_some_and(|(_, targets)| targets.len() > 10),
         "found only {expected:?} under crates/*/fuzz"
     );
 
     let workflows = root.join(".github/workflows");
     let ci = ci_rows(&read(&workflows.join("ci.yml")));
     assert_eq!(
-        ci, expected,
+        resolve(ci),
+        expected,
         "the smoke fuzz rows of ci.yml must name each crate with a fuzz workspace, and each of its \
          targets in `targets: >-`"
     );
     let nightly = nightly_rows(&read(&workflows.join("nightly-fuzz.yml")));
     assert_eq!(
-        nightly, expected,
+        resolve(nightly),
+        expected,
         "nightly-fuzz.yml must have `- {{ crate: <crate>, target: <target> }}` for each fuzz target"
     );
 }
@@ -173,6 +213,10 @@ fn the_rows_of_ci_read_a_folded_list_and_stop_at_the_next_row() {
             # targets: >- z
             targets: >-
               d
+          - crate: three
+            dir: elsewhere
+            targets: >-
+              e
     steps:
       - uses: x
 ";
@@ -183,9 +227,10 @@ fn the_rows_of_ci_read_a_folded_list_and_stop_at_the_next_row() {
             .map(|w| (*w).to_owned())
             .collect::<BTreeSet<_>>()
     };
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows["one"], set(&["a", "b", "c"]));
-    assert_eq!(rows["two"], set(&["d"]));
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows["one"], (None, set(&["a", "b", "c"])));
+    assert_eq!(rows["two"], (None, set(&["d"])));
+    assert_eq!(rows["three"], (Some("elsewhere".to_owned()), set(&["e"])));
 }
 
 #[test]
@@ -194,15 +239,20 @@ fn the_rows_of_nightly_read_any_spacing_inside_the_braces() {
           - { crate: api, target: settings_body }
           -   {crate: api,target:   extra}
           # - { crate: api, target: gone }
+          - { crate: other, dir: elsewhere, target: one }
           - { os: linux }
 ";
     let rows = nightly_rows(text);
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(
         rows["api"],
-        ["settings_body", "extra"]
-            .iter()
-            .map(|w| (*w).to_owned())
-            .collect::<BTreeSet<_>>()
+        (
+            None,
+            ["settings_body", "extra"]
+                .iter()
+                .map(|w| (*w).to_owned())
+                .collect::<BTreeSet<_>>()
+        )
     );
+    assert_eq!(rows["other"].0.as_deref(), Some("elsewhere"));
 }
