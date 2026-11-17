@@ -108,6 +108,9 @@ mod pages;
 #[cfg(test)]
 mod pages_tests;
 mod place;
+pub mod place_file;
+#[cfg(test)]
+mod place_file_tests;
 #[cfg(test)]
 mod place_tests;
 mod prune;
