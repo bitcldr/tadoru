@@ -645,8 +645,8 @@ fn an_unknown_field_or_a_wrong_type_is_an_unreadable_body() {
 }
 
 /// The rule of decision 659 Q1: no type of a target of the DNS client has `Deserialize`, so a value
-/// comes from `ClientTarget::parse` or `ClientEntry::try_from` alone, and a target of HTTP/3 meets
-/// its refusal. By the orphan rule only `core` could give one, and `core` has no serde. The probe
+/// comes from `ClientTarget::parse` or `ClientEntry::from` alone, so its transport always agrees
+/// with its entry. By the orphan rule only `core` could give one, and `core` has no serde. The probe
 /// answers at compile time: the inherent constant where the type is `DeserializeOwned`, and the
 /// constant of the trait where it is not. Break: derive `Deserialize` on `ClientEntry`, and the
 /// test does not build.

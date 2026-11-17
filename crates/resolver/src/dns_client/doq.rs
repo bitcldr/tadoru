@@ -146,38 +146,10 @@ async fn exchange(
             refusal,
         };
     }
-    let Ok(permit) = transports.budget().acquire() else {
-        return AttemptOutcome::Local(Local::NoSocketsLeft {
-            limit: transports.budget().limit(),
-        });
-    };
     let heard = Heard::default();
-    let socket = match within(deadline, bind_ephemeral(target, transports.local())).await {
-        Within::Done(Ok(socket)) => socket,
-        Within::Done(Err(error)) => return AttemptOutcome::Local(Local::Bind(kind_of(&error))),
-        Within::Late(_) | Within::Expired => return heard.timeout(),
-    };
-    let socket = match socket.into_std() {
-        Ok(socket) => socket,
-        Err(error) => return AttemptOutcome::Local(Local::Bind(error.kind())),
-    };
-    // The place of the budget rides on the socket, and the socket is in the register before any
-    // wait, so neither is lost to a cancel.
-    let socket = match BudgetSocket::new(socket, permit) {
-        Ok(socket) => Watched {
-            inner: Arc::new(socket),
-            _closes: lingering.hold(),
-        },
-        Err(error) => return AttemptOutcome::Local(Local::Bind(error.kind())),
-    };
-    let endpoint = match Endpoint::new_with_abstract_socket(
-        EndpointConfig::default(),
-        None,
-        Arc::new(socket),
-        Arc::new(TokioRuntime),
-    ) {
+    let endpoint = match open_endpoint(target, transports, lingering, deadline, &heard).await {
         Ok(endpoint) => endpoint,
-        Err(error) => return AttemptOutcome::Local(Local::Bind(error.kind())),
+        Err(ended) => return ended,
     };
     // Declared before the stream, so it drops after the stream sent its cancel.
     let mut closing = Closing {
@@ -209,6 +181,45 @@ async fn exchange(
     let (outcome, code) = ask_on(&connection, &sent, &framed, deadline, &heard, cancelled).await;
     closing.code = code;
     outcome
+}
+
+/// The endpoint of one attempt over QUIC to `target`, which DoQ and HTTP/3 share: a place of the
+/// budget, the bind of its socket through the outbound rules, and the endpoint on it. The place of
+/// the budget rides on the socket, and the socket is in `lingering` before any wait, so neither is
+/// lost to a cancel (decision 518). Each failure is the outcome of the attempt.
+pub(super) async fn open_endpoint(
+    target: SocketAddr,
+    transports: &Transports,
+    lingering: &Lingering,
+    deadline: Instant,
+    heard: &Heard,
+) -> Result<Endpoint, AttemptOutcome> {
+    let Ok(permit) = transports.budget().acquire() else {
+        return Err(AttemptOutcome::Local(Local::NoSocketsLeft {
+            limit: transports.budget().limit(),
+        }));
+    };
+    let socket = match within(deadline, bind_ephemeral(target, transports.local())).await {
+        Within::Done(Ok(socket)) => socket,
+        Within::Done(Err(error)) => {
+            return Err(AttemptOutcome::Local(Local::Bind(kind_of(&error))));
+        }
+        Within::Late(_) | Within::Expired => return Err(heard.timeout()),
+    };
+    let bound = |error: std::io::Error| AttemptOutcome::Local(Local::Bind(error.kind()));
+    let socket = socket.into_std().map_err(bound)?;
+    let socket = BudgetSocket::new(socket, permit).map_err(bound)?;
+    let socket = Watched {
+        inner: Arc::new(socket),
+        _closes: lingering.hold(),
+    };
+    Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        None,
+        Arc::new(socket),
+        Arc::new(TokioRuntime),
+    )
+    .map_err(bound)
 }
 
 /// The query on one stream of `connection`, and the code that the connection closes with after it.
@@ -389,7 +400,7 @@ pub(super) fn unframe(octets: &[u8]) -> Result<&[u8], Broken> {
 
 /// The name of the certificate in the form that quinn takes: the host name, or the address as text,
 /// which makes rustls send no server name (RFC 8310 section 8.1).
-fn quinn_name(name: &PeerName) -> String {
+pub(super) fn quinn_name(name: &PeerName) -> String {
     match name {
         PeerName::Host(host) => host.as_str().to_owned(),
         PeerName::Address(address) => address.to_string(),
@@ -518,7 +529,7 @@ impl Drop for Closing {
         let close = async move {
             if let Some(connection) = connection {
                 if cancelled {
-                    cancel_sent(&connection).await;
+                    cancel_sent(&connection, 0).await;
                 }
                 connection.close(code, b"");
             }
@@ -535,14 +546,15 @@ impl Drop for Closing {
     }
 }
 
-/// Wait until quinn counts a STOP_SENDING sent on `connection`, at most one round trip within
-/// [`CANCEL_STEP`] and [`MOST_CANCEL_WAIT`]. The attempt sends no other STOP_SENDING, so one sent is
-/// its cancel. The first look comes after one step, so the driver of the connection runs first.
-async fn cancel_sent(connection: &Connection) {
+/// Wait until quinn counts a STOP_SENDING sent on `connection` past the `baseline` that it had sent
+/// before, at most one round trip within [`CANCEL_STEP`] and [`MOST_CANCEL_WAIT`]. DoQ sends no other
+/// STOP_SENDING, so one sent past 0 is its cancel. The first look comes after one step, so the
+/// driver of the connection runs first.
+pub(super) async fn cancel_sent(connection: &Connection, baseline: u64) {
     let until = Instant::now() + connection.rtt().clamp(CANCEL_STEP, MOST_CANCEL_WAIT);
     loop {
         tokio::time::sleep(CANCEL_STEP).await;
-        if connection.stats().frame_tx.stop_sending > 0 || Instant::now() >= until {
+        if connection.stats().frame_tx.stop_sending > baseline || Instant::now() >= until {
             return;
         }
     }

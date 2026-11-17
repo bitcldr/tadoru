@@ -74,9 +74,8 @@ pub enum AfterTruncation {
 pub enum ClientProtocol {
     /// Plain DNS over UDP or TCP.
     Plain(PlainTransport),
-    /// DNS over TLS, HTTPS or QUIC. The handshake checks the certificate against `name`. The
-    /// transport holds no HTTP/3, which the DNS client does not send until task 21 of
-    /// `11-console-parity/05-resolver-and-forwarders.md` (review H3-K-001).
+    /// DNS over TLS, HTTPS on either version, or QUIC. The handshake checks the certificate
+    /// against `name`.
     Encrypted {
         /// The name of the certificate: a host name, or an address that the certificate lists.
         name: PeerName,
@@ -292,7 +291,8 @@ fn padded(padded: Padded) -> Result<(), Unsent> {
 
 /// Why the query of an attempt was not written or not sent. A checked query reaches neither
 /// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`], [`Unsent::NotTcp`],
-/// [`Unsent::NotTls`], [`Unsent::NotHttps`], [`Unsent::NotQuic`] and [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
+/// [`Unsent::NotTls`], [`Unsent::NotHttps`], [`Unsent::NotQuic`], [`Unsent::NotHttp3`] and
+/// [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unsent {
     /// The writer refused the message.
@@ -320,11 +320,16 @@ pub enum Unsent {
         "the query is for a server that is not asked over DNS over QUIC, so it was not sent over it"
     )]
     NotQuic,
+    /// The attempt over HTTP/3 was given a query whose server is not asked over DoH on HTTP/3.
+    #[error(
+        "the query is for a server that is not asked over DNS over HTTPS on HTTP/3, so it was not \
+         sent over it"
+    )]
+    NotHttp3,
     /// The attempt over TCP was given a query whose transport is not TCP.
     #[error("the query is not one for TCP, so it was not sent over TCP")]
     NotTcp,
-    /// The query of a plain server was asked of a server over DoT, DoH or DoQ, whose attempts come
-    /// with later tasks.
+    /// The query of a plain server was asked of a server over DoT, DoH or DoQ.
     #[error("the server is not asked over plain DNS, so it was not asked over UDP or TCP")]
     NotPlain,
 }

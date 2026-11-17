@@ -714,13 +714,13 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
     );
 }
 
-/// A target of HTTP/3 that code builds by hand meets the refusal of the checked conversion, before
-/// any `Transport`: `ClientEntry::try_from` and `ClientEncryption::of` refuse it, and take every
-/// other transport with its name, port, path and addresses (review H3-K-001). A bounded property
-/// over every transport, a few names, ports and lists. Break: let `ClientEncryption::of` read
-/// `Http3` as `Https`.
+/// A target that code builds by hand takes every transport with its name, port, path and addresses,
+/// HTTP/3 as `Transport::Http3`, since 11.05 task 21: `ClientEntry::from` and `ClientEncryption::from`
+/// are total, and so is every map to a `Transport` (review H3-K-001). A bounded property over every
+/// transport, a few names, ports and lists. Break: let `ClientEncryption::from` read `Http3` as
+/// `Https`.
 #[test]
-fn a_target_of_http3_built_by_hand_is_refused() {
+fn a_target_built_by_hand_keeps_its_transport() {
     let names = ["dns.example", "192.0.2.53", "2001:db8::53"];
     let ports = [None, Some(53), Some(443), Some(8853)];
     let lists: [&[&str]; 3] = [
@@ -749,31 +749,28 @@ fn a_target_of_http3_built_by_hand_is_refused() {
                         continue;
                     };
                     built += 1;
-                    let converted = ClientEncryption::of(entry.protocol());
-                    let target = ClientEntry::try_from(entry.clone());
-                    match protocol {
-                        Encryption::Http3 { .. } => {
-                            assert_eq!(converted, Err(ClientTargetError::Http3NotYet));
-                            assert_eq!(target, Err(ClientTargetError::Http3NotYet));
-                        }
-                        _ => {
-                            let converted = converted.unwrap();
-                            assert_eq!(&converted.encryption(), protocol);
-                            assert_eq!(converted.scheme(), protocol.scheme());
-                            assert_eq!(converted.default_port(), protocol.default_port());
-                            assert_eq!(converted.path(), protocol.path());
-                            let target = target.unwrap();
-                            assert_eq!(target.entry(), &entry);
-                            assert_eq!(target.protocol(), &converted);
-                            assert_eq!(
-                                (target.name(), target.port(), target.addresses()),
-                                (entry.name(), entry.port(), entry.addresses())
-                            );
-                            let target = ClientTarget::Encrypted(target);
-                            assert_eq!(target.transport(), converted.transport());
-                            assert_eq!(target.port(), entry.port());
-                        }
-                    }
+                    let converted = ClientEncryption::from(entry.protocol());
+                    assert_eq!(&converted.encryption(), protocol);
+                    assert_eq!(converted.scheme(), protocol.scheme());
+                    assert_eq!(converted.default_port(), protocol.default_port());
+                    assert_eq!(converted.path(), protocol.path());
+                    let target = ClientEntry::from(entry.clone());
+                    assert_eq!(target.entry(), &entry);
+                    assert_eq!(target.protocol(), &converted);
+                    assert_eq!(
+                        (target.name(), target.port(), target.addresses()),
+                        (entry.name(), entry.port(), entry.addresses())
+                    );
+                    let target = ClientTarget::Encrypted(target);
+                    let own = match protocol {
+                        Encryption::Tls => Transport::Tls,
+                        Encryption::Https { .. } => Transport::Https,
+                        Encryption::Quic => Transport::Quic,
+                        Encryption::Http3 { .. } => Transport::Http3,
+                    };
+                    assert_eq!(converted.transport(), own);
+                    assert_eq!(target.transport(), own);
+                    assert_eq!(target.port(), entry.port());
                 }
             }
         }

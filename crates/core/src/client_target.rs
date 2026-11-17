@@ -32,12 +32,12 @@ impl PlainTransport {
     }
 }
 
-/// The encrypted transports that the DNS client sends: DNS over TLS, DNS over HTTPS on HTTP/2 at
-/// its path, and DNS over QUIC. No HTTP/3 until task 21 of
-/// `11-console-parity/05-resolver-and-forwarders.md`, so every map from this to a [`Transport`] is
-/// total, and a target of HTTP/3 has no value of this type (review H3-K-001, decision 659 Q1).
+/// The encrypted transports that the DNS client sends: DNS over TLS, DNS over HTTPS on HTTP/2 or on
+/// HTTP/3 at its path, and DNS over QUIC. Every map from this to a [`Transport`] is total (review
+/// H3-K-001). Since task 21 of `11-console-parity/05-resolver-and-forwarders.md` it holds HTTP/3,
+/// so it mirrors [`Encryption`]; task 27 of that file folds the two together.
 ///
-/// [`ClientEncryption::of`] is the one way from an [`Encryption`], and refuses HTTP/3.
+/// `ClientEncryption::from` is the one way from an [`Encryption`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEncryption {
     /// DNS over TLS.
@@ -49,20 +49,26 @@ pub enum ClientEncryption {
     },
     /// DNS over QUIC.
     Quic,
+    /// DNS over HTTPS on HTTP/3, at this path.
+    Http3 {
+        /// The path of the URL.
+        path: UrlPath,
+    },
+}
+
+impl From<&Encryption> for ClientEncryption {
+    /// The transport of `protocol` that the DNS client sends.
+    fn from(protocol: &Encryption) -> Self {
+        match protocol {
+            Encryption::Tls => Self::Tls,
+            Encryption::Https { path } => Self::Https { path: path.clone() },
+            Encryption::Quic => Self::Quic,
+            Encryption::Http3 { path } => Self::Http3 { path: path.clone() },
+        }
+    }
 }
 
 impl ClientEncryption {
-    /// The transport of `protocol` that the DNS client sends, or the refusal of HTTP/3, which it
-    /// does not send yet.
-    pub fn of(protocol: &Encryption) -> Result<Self, ClientTargetError> {
-        match protocol {
-            Encryption::Tls => Ok(Self::Tls),
-            Encryption::Https { path } => Ok(Self::Https { path: path.clone() }),
-            Encryption::Quic => Ok(Self::Quic),
-            Encryption::Http3 { .. } => Err(ClientTargetError::Http3NotYet),
-        }
-    }
-
     /// The same transport as an [`Encryption`].
     #[must_use]
     pub fn encryption(&self) -> Encryption {
@@ -70,6 +76,7 @@ impl ClientEncryption {
             Self::Tls => Encryption::Tls,
             Self::Https { path } => Encryption::Https { path: path.clone() },
             Self::Quic => Encryption::Quic,
+            Self::Http3 { path } => Encryption::Http3 { path: path.clone() },
         }
     }
 
@@ -80,10 +87,11 @@ impl ClientEncryption {
             Self::Tls => Transport::Tls,
             Self::Https { .. } => Transport::Https,
             Self::Quic => Transport::Quic,
+            Self::Http3 { .. } => Transport::Http3,
         }
     }
 
-    /// The scheme of the transport: `tls`, `https` or `quic`.
+    /// The scheme of the transport: `tls`, `https`, `quic` or `h3`.
     #[must_use]
     pub fn scheme(&self) -> &'static str {
         self.encryption().scheme()
@@ -95,11 +103,11 @@ impl ClientEncryption {
         self.encryption().default_port()
     }
 
-    /// The path of DoH, for HTTPS alone.
+    /// The path of DoH, on either version of HTTP.
     #[must_use]
     pub fn path(&self) -> Option<&UrlPath> {
         match self {
-            Self::Https { path } => Some(path),
+            Self::Https { path } | Self::Http3 { path } => Some(path),
             Self::Tls | Self::Quic => None,
         }
     }
@@ -108,26 +116,23 @@ impl ClientEncryption {
 /// An encrypted entry with its addresses, as a target of the DNS client: an [`EncryptedForwarder`]
 /// whose transport the DNS client sends.
 ///
-/// The fields are private, and `ClientEntry::try_from` is the one way to make one, so an entry
-/// of HTTP/3 that code builds by hand meets the refusal there, before any [`Transport`] (review
-/// H3-K-001). The rule of decision 659 Q1: no `Deserialize` for this type, [`ClientEncryption`] or
-/// [`ClientTarget`]. A value comes from [`ClientTarget::parse`] or the checked conversion alone,
-/// and a test of `api` holds that the three have none.
+/// The fields are private, and `ClientEntry::from` is the one way to make one, so the transport
+/// always agrees with the entry. The rule of decision 659 Q1: no `Deserialize` for this type,
+/// [`ClientEncryption`] or [`ClientTarget`]. A value comes from [`ClientTarget::parse`] or the
+/// conversion alone, and a test of `api` holds that the three have none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientEntry {
     entry: EncryptedForwarder,
     protocol: ClientEncryption,
 }
 
-impl TryFrom<EncryptedForwarder> for ClientEntry {
-    type Error = ClientTargetError;
-
-    /// The entry as a target, or [`ClientTargetError::Http3NotYet`] for an entry of HTTP/3.
-    fn try_from(entry: EncryptedForwarder) -> Result<Self, Self::Error> {
-        Ok(Self {
-            protocol: ClientEncryption::of(entry.protocol())?,
+impl From<EncryptedForwarder> for ClientEntry {
+    /// The entry as a target.
+    fn from(entry: EncryptedForwarder) -> Self {
+        Self {
+            protocol: ClientEncryption::from(entry.protocol()),
             entry,
-        })
+        }
     }
 }
 
@@ -169,7 +174,7 @@ impl ClientEntry {
 pub enum ClientTransport {
     /// Plain DNS over UDP or TCP.
     Plain(PlainTransport),
-    /// DNS over TLS, HTTPS or QUIC.
+    /// DNS over TLS, HTTPS on either version, or QUIC.
     Encrypted(ClientEncryption),
 }
 
@@ -337,7 +342,7 @@ impl ClientTarget {
                 }
             },
             Ok(Forwarder::Encrypted(entry)) => {
-                let entry = ClientEntry::try_from(entry)?;
+                let entry = ClientEntry::from(entry);
                 agrees(entry.protocol(), transport)?;
                 Self::Encrypted(entry)
             }
@@ -619,9 +624,8 @@ fn named_encrypted(
         return Err(ClientTargetError::PlainNotATarget(text.into()));
     };
     let (encryption, name, port) = forwarder::encrypted_head(scheme, rest)?;
-    // `parse` reads an `h3://` target as its `https://` twin, so no `h3` reaches here, and the
-    // refusal guards a later caller.
-    let encryption = ClientEncryption::of(&encryption)?;
+    // `parse` reads an `h3://` target as its `https://` twin, so no `h3` reaches here until 21c.
+    let encryption = ClientEncryption::from(&encryption);
     agrees(&encryption, transport)?;
     let name = match name {
         PeerName::Host(name) => name,
