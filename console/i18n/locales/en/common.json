@@ -1708,8 +1708,15 @@
         "about": "DoH sends DNS inside HTTPS, the way a browser loads a web page. Others on the network cannot read it, and it looks like other web traffic.",
         "example": "For example, a browser whose secure DNS names the DoH address of this server, or an iPhone with an encrypted DNS profile for this server, asks over DoH.",
         "fact": "An address of \"DNS over HTTPS addresses\" in This node that names no port takes port {{https_listen}}.",
-        "http3Fact": "Over HTTP/3, an address of \"DNS over HTTP/3 addresses\" that names no port takes UDP port {{http3_listen}}.",
-        "proxyFact": "A proxy can send it to the \"Plain HTTP addresses\", on port {{http_listen}} where an address names none, or to the local socket."
+        "proxyFact": "A proxy can send it to the \"Plain HTTP addresses\", on port {{http_listen}} where an address names none, or to the local socket.",
+        "olderFact": "An hour that an older Tadoru release counted holds its queries over HTTP/3 here too, and none in DoH3."
+      },
+      "h3": {
+        "label": "DoH3",
+        "meaning": "DNS over HTTPS on HTTP/3, encrypted",
+        "about": "DoH3 is DoH on HTTP/3, which runs on UDP. It is encrypted like DoH, and it needs no TCP connection first.",
+        "example": "For example, a browser that asks over DoH moves to DoH3 by itself when \"DNS over HTTP/3 addresses\" holds the same IP address.",
+        "fact": "An address of \"DNS over HTTP/3 addresses\" in This node that names no port takes UDP port {{http3_listen}}."
       },
       "quic": {
         "label": "DoQ",

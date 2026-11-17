@@ -238,7 +238,7 @@ test("each part of the record types has words, a meaning and a neutral category 
     ["1", "2", "3", "4", "5", "other"].map((slot) => `var(--category-${slot})`),
   )
   const css = readFileSync(new URL("../../../app/globals.css", import.meta.url), "utf8")
-  for (const slot of ["1", "2", "3", "4", "5", "other"]) {
+  for (const slot of ["1", "2", "3", "4", "5", "6", "other"]) {
     assert.equal(css.match(new RegExp(`--category-${slot}: #[0-9a-f]{6};`, "g"))?.length, 2, slot)
     assert.match(css, new RegExp(`--color-category-${slot}: var\\(--category-${slot}\\);`))
   }
@@ -246,7 +246,7 @@ test("each part of the record types has words, a meaning and a neutral category 
 
 test("category shades stay neutral and ordered in both themes", () => {
   const css = readFileSync(new URL("../../../app/globals.css", import.meta.url), "utf8")
-  const slots = ["1", "2", "3", "4", "5", "other"]
+  const slots = ["1", "2", "3", "4", "5", "6", "other"]
   const channels = slots.map((slot) => {
     const values = [...css.matchAll(new RegExp(`--category-${slot}: #([0-9a-f]{6});`, "g"))]
     assert.equal(values.length, 2, slot)
@@ -413,12 +413,12 @@ test("the meaning of each record type is its description in the query log", () =
   }
 })
 
-// The transports of the range: UDP, TCP, DoT, DoH and DoQ, in this order, so each transport
-// keeps its color and its place on the ring.
+// The transports of the range: UDP, TCP, DoT, DoH, DoH3 and DoQ, in this order, so each
+// transport keeps its color and its place on the ring.
 test("transportsDonut sums the transports of the hours, in a fixed order", () => {
   const donut = transportsDonut([
-    hour(0, { queries: 100, transports: { udp: 70, tcp: 5, tls: 20, https: 5, quic: 0 } }),
-    hour(1, { queries: 10, transports: { udp: 4, tcp: 0, tls: 0, https: 6, quic: 0 } }),
+    hour(0, { queries: 100, transports: { udp: 70, tcp: 5, tls: 20, https: 5, h3: 0, quic: 0 } }),
+    hour(1, { queries: 10, transports: { udp: 4, tcp: 0, tls: 0, https: 6, h3: 0, quic: 0 } }),
   ])
   assert.deepEqual(
     donut.parts.map(({ key, count }) => [key, count]),
@@ -434,11 +434,33 @@ test("transportsDonut sums the transports of the hours, in a fixed order", () =>
   assert.equal(donut.missing, 0)
 })
 
+// Server 11.05 task 21: a query over DNS over HTTPS on HTTP/3 counts in `h3`, its own part between
+// DoH and DoQ, and not in Other. An hour that an older build counted has h3 at 0 and holds those
+// queries in `https`, so they stay in DoH.
+test("transportsDonut counts h3 as its own part, after DoH", () => {
+  const donut = transportsDonut([
+    hour(0, { queries: 27, transports: { udp: 10, tcp: 0, tls: 0, https: 4, h3: 9, quic: 4 } }),
+    hour(1, { queries: 8, transports: { udp: 0, tcp: 0, tls: 0, https: 8, h3: 0, quic: 0 } }),
+  ])
+  assert.deepEqual(
+    donut.parts.map(({ key, count }) => [key, count]),
+    [
+      ["udp", 10],
+      ["https", 12],
+      ["h3", 9],
+      ["quic", 4],
+    ],
+  )
+  assert.equal(donut.groups, undefined)
+  assert.equal(donut.total, 35)
+  assert.equal(donut.missing, 0)
+})
+
 // A question of an older build, or one written with store_clients off, has no transport. So the
 // transports of an hour can sum to less than its queries, and an older hour has none.
 test("transportsDonut counts the queries with no transport apart", () => {
   const donut = transportsDonut([
-    hour(0, { queries: 50, transports: { udp: 30, tcp: 0, tls: 0, https: 0, quic: 0 } }),
+    hour(0, { queries: 50, transports: { udp: 30, tcp: 0, tls: 0, https: 0, h3: 0, quic: 0 } }),
     hour(1, { queries: 12 }),
   ])
   assert.equal(donut.total, 30)
@@ -460,7 +482,8 @@ test("each transport has its words, its meaning and a neutral shade in the order
       ["tcp", "TCP", "var(--category-2)"],
       ["tls", "DoT", "var(--category-3)"],
       ["https", "DoH", "var(--category-4)"],
-      ["quic", "DoQ", "var(--category-5)"],
+      ["h3", "DoH3", "var(--category-5)"],
+      ["quic", "DoQ", "var(--category-6)"],
       ["other", "Other", "var(--category-other)"],
     ],
   )
@@ -512,12 +535,37 @@ test("each transport names its settings and their ports, as the OpenAPI document
     }
   }
   assert.equal(TRANSPORT_LOOKS.other.facts, undefined)
+  // DoH3 has the HTTP/3 listener, and DoH keeps HTTPS and plain HTTP.
+  assert.deepEqual(TRANSPORT_LISTENERS.h3, [{ setting: "http3_listen", port: 443 }])
+  assert.deepEqual(
+    TRANSPORT_LISTENERS.https.map(({ setting }) => setting),
+    ["https_listen", "http_listen"],
+  )
+})
+
+// The words of DoH3, and the line of DoH that says where an older release counted HTTP/3.
+test("DoH3 has its words, and DoH says that an older release counted HTTP/3 in it", () => {
+  assert.equal(english("overview.transportParts.h3.meaning"), "DNS over HTTPS on HTTP/3, encrypted")
+  assert.deepEqual(
+    (TRANSPORT_LOOKS.h3.facts ?? []).map((fact) => fact.key.split(".").at(-1)),
+    ["about", "example", "fact"],
+  )
+  assert.equal(
+    english("overview.transportParts.h3.fact"),
+    'An address of "DNS over HTTP/3 addresses" in This node that names no port takes UDP port {{http3_listen}}.',
+  )
+  const doh = (TRANSPORT_LOOKS.https.facts ?? []).map((fact) => fact.key.split(".").at(-1))
+  assert.deepEqual(doh, ["about", "example", "fact", "proxyFact", "olderFact"])
+  assert.equal(
+    english("overview.transportParts.https.olderFact"),
+    "An hour that an older Tadoru release counted holds its queries over HTTP/3 here too, and none in DoH3.",
+  )
 })
 
 // A transport that a later server adds goes to Other, with its name in the popover, so the page
 // never hides what it cannot name. Its queries are not missing.
 test("transportsDonut puts a transport that it does not know in Other, with its name", () => {
-  const later = { udp: 5, tcp: 0, tls: 0, https: 0, quic: 0, doh3: 3, oblivious: 1 }
+  const later = { udp: 5, tcp: 0, tls: 0, https: 0, h3: 0, quic: 0, odoh: 3, oblivious: 1 }
   const donut = transportsDonut([hour(0, { queries: 10, transports: later })])
   assert.deepEqual(
     donut.parts.map(({ key, count }) => [key, count]),
@@ -528,11 +576,11 @@ test("transportsDonut puts a transport that it does not know in Other, with its 
   )
   assert.equal(donut.missing, 1)
   assert.deepEqual(donut.groups?.other, [
-    { label: "doh3", count: 3 },
+    { label: "odoh", count: 3 },
     { label: "oblivious", count: 1 },
   ])
   assert.equal(english("overview.transportParts.other.meaning"), "A transport that this console does not know yet")
-  const quiet = { ...later, doh3: 0, oblivious: 0 }
+  const quiet = { ...later, odoh: 0, oblivious: 0 }
   assert.equal(transportsDonut([hour(0, { queries: 5, transports: quiet })]).groups, undefined)
 })
 

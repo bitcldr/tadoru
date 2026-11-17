@@ -43,6 +43,7 @@
   --series-devices: #525252;
   /*
    * Neutral shades for the categories of record types, transports and answer sources (ADR-060).
+   * Only the transports take the sixth shade (ADR-078).
    * Each category keeps its shade and place on the ring. Labels and counts name every part.
    */
   --category-1: #333333;
@@ -50,6 +51,7 @@
   --category-3: #858585;
   --category-4: #adadad;
   --category-5: #c8c8c8;
+  --category-6: #d3d3d3;
   --category-other: #dedede;
 
   --radius: 0.625rem;
@@ -101,6 +103,7 @@
   --category-3: #9a9a9a;
   --category-4: #737373;
   --category-5: #505050;
+  --category-6: #434343;
   --category-other: #353535;
 
   --background: oklch(0.145 0 0);
@@ -155,6 +158,7 @@
   --color-category-3: var(--category-3);
   --color-category-4: var(--category-4);
   --color-category-5: var(--category-5);
+  --color-category-6: var(--category-6);
   --color-category-other: var(--category-other);
 
   --color-sidebar-ring: var(--sidebar-ring);
