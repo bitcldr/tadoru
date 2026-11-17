@@ -1,8 +1,7 @@
 //! What the tests of other crates borrow from this one: the signed tree of the chase, and a
 //! resolver on loopback that answers over DNS over TLS, DNS over HTTPS on HTTP/2 or HTTP/3, or DNS
-//! over QUIC. The
-//! `test-signing` feature lends both. Nothing here is on a production path, and no production code
-//! calls it.
+//! over QUIC, and the fake proxies of the outbound proxy. The `test-signing` feature lends them.
+//! Nothing here is on a production path, and no production code calls it.
 //!
 //! The servers of the tests of `dot.rs`, `doh.rs` and `doq.rs` stay there, because each test of a
 //! transport serves its connections by hand. A server here answers each query with what a function
@@ -24,6 +23,9 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use crate::chase::testing::{NOW, Signed};
+/// A fake SOCKS5 proxy and a fake HTTP proxy on loopback, which tunnel every destination to one
+/// origin and record what they were asked (`11-console-parity/08-outbound-proxy.md`).
+pub use crate::proxy::fake as proxy;
 
 /// The answer to each query: the bytes of the query in, the bytes of the reply out.
 type Answer = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
@@ -42,6 +44,10 @@ pub struct Peer {
 impl Peer {
     /// The name that the certificate holds.
     pub const NAME: &str = "dns.example.test";
+
+    /// The other name that the certificate holds: a name under `.invalid`, which this machine
+    /// cannot resolve, for a test whose upstream a SOCKS5 proxy reaches by its name.
+    pub const PROXIED_NAME: &str = "dns.proxied.invalid";
 
     /// The path of the URL that [`Peer::over_https`] and [`Peer::over_http3`] answer at.
     pub const PATH: &str = "/dns-query";
@@ -277,7 +283,8 @@ fn server_config(
 ) -> (rustls::ServerConfig, RootCertStore) {
     let key = rcgen::KeyPair::generate().expect("a key");
     let mut params =
-        rcgen::CertificateParams::new(vec![Peer::NAME.to_owned()]).expect("a name a test wrote");
+        rcgen::CertificateParams::new(vec![Peer::NAME.to_owned(), Peer::PROXIED_NAME.to_owned()])
+            .expect("names a test wrote");
     params.distinguished_name = rcgen::DistinguishedName::new();
     let certificate = params.self_signed(&key).expect("a certificate");
     let mut roots = RootCertStore::empty();

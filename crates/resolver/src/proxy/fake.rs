@@ -17,10 +17,10 @@ use tokio::sync::Semaphore;
 /// Bytes of a credential that the fake read. Its `Debug` prints `<redacted>`. A test compares it
 /// with [`Redacted::is`], which prints nothing.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Redacted(Vec<u8>);
+pub struct Redacted(Vec<u8>);
 
 impl Redacted {
-    pub(crate) fn is(&self, text: &str) -> bool {
+    pub fn is(&self, text: &str) -> bool {
         self.0 == text.as_bytes()
     }
 }
@@ -33,28 +33,28 @@ impl fmt::Debug for Redacted {
 
 /// What the fake read of one connection.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Asked {
+pub struct Asked {
     /// The address of the client's end of the socket to the proxy.
-    pub(crate) from: Option<SocketAddr>,
+    pub from: Option<SocketAddr>,
     /// The user and the password of RFC 1929, or of Basic.
-    pub(crate) login: Option<(Redacted, Redacted)>,
+    pub login: Option<(Redacted, Redacted)>,
     /// SOCKS5: ATYP of `CONNECT`, 1, 3 or 4.
-    pub(crate) kind: Option<u8>,
+    pub kind: Option<u8>,
     /// SOCKS5: the address of `CONNECT`, as its bytes: four, sixteen, or the bytes of a name.
-    pub(crate) address: Vec<u8>,
+    pub address: Vec<u8>,
     /// SOCKS5: the port of `CONNECT`.
-    pub(crate) port: u16,
+    pub port: u16,
     /// HTTP: the request line, such as `CONNECT 192.0.2.1:853 HTTP/1.1`.
-    pub(crate) line: String,
+    pub line: String,
     /// HTTP: the whole head, with its fields, but for `Proxy-Authorization`.
-    pub(crate) head: String,
+    pub head: String,
     /// HTTP: the value of `Proxy-Authorization`, such as `Basic dXNlcjpwYXNz`.
-    pub(crate) authorization: Option<Redacted>,
+    pub authorization: Option<Redacted>,
 }
 
 /// How the fake answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Answer {
+pub enum Answer {
     /// It opens the tunnel to the origin.
     Tunnel,
     /// SOCKS5: it refuses `CONNECT` with this reply code. HTTP: with this status.
@@ -66,23 +66,23 @@ pub(crate) enum Answer {
 }
 
 /// A fake proxy on loopback.
-pub(crate) struct Fake {
-    pub(crate) address: SocketAddr,
+pub struct Fake {
+    pub address: SocketAddr,
     asked: Arc<Mutex<Vec<Asked>>>,
     /// One permit for each request that the fake read whole, before it answers it.
-    pub(crate) heard: Arc<Semaphore>,
+    pub heard: Arc<Semaphore>,
     /// One permit for each answer that the fake wrote.
-    pub(crate) answered: Arc<Semaphore>,
+    pub answered: Arc<Semaphore>,
 }
 
 impl Fake {
     /// A SOCKS5 proxy that answers `answer` and tunnels to `origin`, after `delay`.
-    pub(crate) async fn socks(origin: SocketAddr, answer: Answer, delay: Duration) -> Self {
+    pub async fn socks(origin: SocketAddr, answer: Answer, delay: Duration) -> Self {
         Self::start(origin, answer, delay, None, Kind::Socks).await
     }
 
     /// A SOCKS5 proxy whose answers wait at `gate`, a permit for each.
-    pub(crate) async fn socks_held(origin: SocketAddr, gate: Arc<Semaphore>) -> Self {
+    pub async fn socks_held(origin: SocketAddr, gate: Arc<Semaphore>) -> Self {
         Self::start(
             origin,
             Answer::Tunnel,
@@ -94,7 +94,7 @@ impl Fake {
     }
 
     /// An HTTP proxy that answers `answer` and tunnels to `origin`.
-    pub(crate) async fn http(origin: SocketAddr, answer: Answer) -> Self {
+    pub async fn http(origin: SocketAddr, answer: Answer) -> Self {
         Self::start(origin, answer, Duration::ZERO, None, Kind::Http).await
     }
 
@@ -153,12 +153,12 @@ impl Fake {
     }
 
     /// What the fake read of each connection, in the order it accepted them.
-    pub(crate) fn asked(&self) -> Vec<Asked> {
+    pub fn asked(&self) -> Vec<Asked> {
         self.asked.lock().unwrap().clone()
     }
 
     /// How many connections it accepted.
-    pub(crate) fn accepted(&self) -> usize {
+    pub fn accepted(&self) -> usize {
         self.asked.lock().unwrap().len()
     }
 }

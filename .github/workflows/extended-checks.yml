@@ -1,6 +1,6 @@
 name: Extended checks
 
-# Manual runs select one suite or all five. The daily schedule reads the published
+# Manual runs select one suite or all six. The daily schedule reads the published
 # blocklists and asks the public forwarders of the catalog, so a change at a publisher or an
 # operator does not fail a push or a pull request.
 on:
@@ -18,6 +18,7 @@ on:
           - blocklists
           - forwarders
           - bounds
+          - lookups
   schedule:
     - cron: "0 4 * * *"
 
@@ -251,3 +252,24 @@ jobs:
       # review WP-K-002). It writes two sets of 256 MiB, so it is left out of `cargo test`.
       - name: A list near the bound of the set survives a stop
         run: cargo test -p config --lib watcher::tests::owed::a_list_near_the_bound_of_the_set_survives_a_stop -- --ignored --exact --nocapture
+
+  lookups:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'lookups') }}
+    name: a named forwarder makes no lookup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The test runs itself again in a user, network and mount namespace of its own, where every
+      # lookup of the process reaches a fake DNS server, and checks that a forwarder that a SOCKS5
+      # proxy reaches by its name makes none (`docs/11-console-parity/08-outbound-proxy.md`, task
+      # 12a, review PF-P-001). Ubuntu turns off user namespaces for programs that no AppArmor
+      # profile names, so the step turns that rule off first.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: A named forwarder makes no lookup
+        run: cargo test -p resolver --lib named::a_named_upstream -- --ignored --nocapture

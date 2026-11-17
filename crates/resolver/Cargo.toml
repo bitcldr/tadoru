@@ -54,9 +54,10 @@ rcgen = { workspace = true, optional = true }
 # one of `--all-targets`.
 [features]
 test-routes = []
-# `resolver::testing`, for the tests of the crates that drive a chase: the signed test tree, and a
+# `resolver::testing`, for the tests of the crates that drive a chase: the signed test tree, a
 # resolver on loopback over DNS over TLS, DNS over HTTPS or DNS over QUIC, with a certificate that
-# rcgen makes. The server of DNS over HTTPS needs the `server` feature of hyper.
+# rcgen makes, and the fake SOCKS5 and HTTP proxies. The server of DNS over HTTPS needs the
+# `server` feature of hyper.
 test-signing = ["dep:rcgen", "hyper/server"]
 # `InFlight::after_send`, for the tests of the pipeline that join a flight between the send of its
 # answer and its leader leaving. It needs debug assertions as well, so no release build carries it.

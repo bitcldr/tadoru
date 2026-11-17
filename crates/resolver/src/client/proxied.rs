@@ -110,6 +110,8 @@ struct Serving {
     flip_first: bool,
     /// DNS over HTTPS on HTTP/2, in place of DNS over TLS.
     http2: bool,
+    /// The name that the certificate holds, in place of the name of the tests of DoT or of DoH.
+    holds: Option<&'static str>,
 }
 
 /// A DNS server over TLS or plain TCP on loopback, the origin that a fake proxy tunnels to.
@@ -133,9 +135,10 @@ impl Origin {
 
     /// The same, where the handshake of the first connection waits at `gate` first.
     async fn held(serving: Serving, gate: Option<Arc<Semaphore>>) -> Self {
-        let (mut config, roots) = match serving.http2 {
-            true => certified(crate::doh::tests::NAME),
-            false => certified(NAME),
+        let (mut config, roots) = match (serving.holds, serving.http2) {
+            (Some(name), _) => certified(name),
+            (None, true) => certified(crate::doh::tests::NAME),
+            (None, false) => certified(NAME),
         };
         config.alpn_protocols = match serving.http2 {
             true => vec![b"h2".to_vec()],
@@ -1295,10 +1298,12 @@ async fn no_output_holds_the_credential() {
 
 /// `routable` alone, for each protocol on a route through a proxy: DoT, DoH and the pooled TCP of
 /// a `tcp://` upstream pass, to an address or to a name, and UDP, the TCP of one query, DoQ and
-/// HTTP/3 fail with `Unrouted`. On a direct route, an address passes and a name fails. Written by
-/// hand from the design (review PR-A-012). Break: let QUIC through in `routable`.
+/// HTTP/3 fail with `Unrouted`. On a direct route, an address passes and a name fails, and through
+/// an HTTP proxy too. Written by hand from the design (review PR-A-012). Break: let QUIC through in
+/// `routable`, or a name through an HTTP proxy.
 #[test]
 fn routable_takes_tcp_alone_on_a_proxy() {
+    let plain = Request::new(question());
     let through = route(ProxyKind::Socks5, socket("127.0.0.1:9050"), None);
     let at = socket("192.0.2.121:853");
     let name = rustls::pki_types::ServerName::try_from("dns.test").unwrap();
@@ -1320,18 +1325,45 @@ fn routable_takes_tcp_alone_on_a_proxy() {
     for (upstream, passes) in cases {
         let upstream = upstream.routed_for_tests(&through);
         let address = &upstream.addresses()[0];
-        let checked = routable(address, upstream.protocol());
+        let checked = routable(&plain, address, upstream.protocol());
         assert_eq!(checked.is_ok(), passes, "{upstream:?}");
         if let Err(error) = checked {
             assert_eq!(error.label(), "unrouted", "{upstream:?}");
         }
     }
-    assert!(routable(&Upstream::udp([at]).addresses()[0], UpstreamProtocol::Udp).is_ok());
+    assert!(
+        routable(
+            &plain,
+            &Upstream::udp([at]).addresses()[0],
+            UpstreamProtocol::Udp
+        )
+        .is_ok()
+    );
     let named = Upstream::named(UpstreamProtocol::Tls, "dns.test", 853);
     assert!(matches!(
-        routable(&named.addresses()[0], UpstreamProtocol::Tls),
+        routable(&plain, &named.addresses()[0], UpstreamProtocol::Tls),
         Err(UpstreamError::Unrouted { .. })
     ));
+    // Through an HTTP proxy, an address passes and a name fails: a name goes through SOCKS5 alone
+    // (review PF-A-007).
+    let http = route(ProxyKind::Http, socket("127.0.0.1:3128"), None);
+    let named = rustls::pki_types::ServerName::try_from("dns.test").unwrap();
+    let address = Upstream::tls(named, [at]).routed_for_tests(&http);
+    assert!(routable(&plain, &address.addresses()[0], UpstreamProtocol::Tls).is_ok());
+    for protocol in [
+        UpstreamProtocol::Tls,
+        UpstreamProtocol::Https,
+        UpstreamProtocol::Tcp,
+    ] {
+        let named = Upstream::named(protocol, "dns.test", 853).routed_for_tests(&http);
+        assert!(
+            matches!(
+                routable(&plain, &named.addresses()[0], protocol),
+                Err(UpstreamError::Unrouted { .. })
+            ),
+            "{protocol:?}"
+        );
+    }
 }
 
 /// A socket to the proxy that this machine cannot bind, because `exclude_ports` leaves one port
@@ -1497,3 +1529,6 @@ async fn a_case_retry_of_a_plain_forwarder_goes_through_the_proxy() {
     assert_eq!(fake.accepted(), 1);
     assert_eq!(dialed::count(target), 0);
 }
+
+/// The upstreams of the named form, which a SOCKS5 proxy reaches by their name (task 12).
+mod named;

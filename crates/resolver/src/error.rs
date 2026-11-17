@@ -84,10 +84,14 @@ pub enum UpstreamError {
     #[error("upstream has no addresses")]
     NoAddresses,
 
-    /// The route of the peer is not one that this transport takes: a name on a direct route, which
-    /// only a SOCKS5 proxy reaches, or a route through a proxy, which carries TCP alone. Nothing
-    /// was sent, and no name was looked up (`11-console-parity/08-outbound-proxy.md`).
-    #[error("nothing was sent to {address}, because no transport of this client takes its route")]
+    /// The route of the peer is not one that this transport takes: a name on a direct route or
+    /// through an HTTP proxy, which only a SOCKS5 proxy reaches, or a route through a proxy, which
+    /// carries TCP alone and never a client subnet. Nothing was sent, and no name was looked up
+    /// (`11-console-parity/08-outbound-proxy.md`).
+    #[error(
+        "nothing was sent to {address}, because no transport of this client takes its route, or \
+         the query carries a client subnet, which never goes through a proxy"
+    )]
     Unrouted { address: Destination },
 
     /// The source addresses of this client name none of the family of `address`, so nothing went

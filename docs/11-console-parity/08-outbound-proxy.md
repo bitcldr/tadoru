@@ -764,9 +764,9 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
   display is the form a file writes, `scheme://name[:port][/path]` with no list, and the port only
   where it is not the transport's own. The label `name:port` of the query log and the metrics is the
   `Display` of the peer, `tadoru_core::Destination`, in task 10. `EncryptedForwarder::sockets`
-  yields no socket for it, so `Upstream::of` makes no upstream of it until task 12, which makes one
-  upstream with a `Destination::Name`. No entry holds the named form before task 14, so nothing
-  fails open meanwhile.
+  yields no socket for it. Since task 12a, `Upstream::routed` makes one upstream with a
+  `Destination::Name` from it, through a SOCKS5 proxy alone, and none on any other route. No entry
+  holds the named form before task 14, so nothing fails open meanwhile.
 - The check of a revision refuses a revision that takes away the SOCKS5 route of a named entry: one
   that removes the proxy, that turns `forwarders` off in `outbound_proxy_for`, or that puts the name
   in the bypass list.
@@ -776,6 +776,37 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
 - **The DNS client refuses `.onion`.** A target of the DNS client under `onion` is refused, with "a
   name under onion is reached through Tor alone, and the DNS client goes direct". So it never looks
   one up on this machine (RFC 7686).
+
+**As built (task 12a, decision 716).**
+
+- **The named upstream.** `Upstream::routed` makes one upstream of an entry of
+  `Addresses::ByProxy`, with one address. Its peer is `Destination::Name`, the name of the entry at
+  its port, and TLS checks that name. It is made only where `select` gives a route through a SOCKS5
+  proxy, and the transport is TLS or HTTPS. A direct route needs a lookup of this machine, and an
+  HTTP proxy resolves the name itself, so for a name under `onion` it can ask the public DNS
+  (decision 581). On those routes, and for QUIC or HTTP/3, it makes no upstream, with an error
+  line. The check of a revision refuses each first (task 14). A direct onion name of this form
+  makes none too.
+- **No client subnet through a proxy.** `client::routable` refuses a request with a client subnet
+  on a route through a proxy, with `Unrouted`, before anything is taken. The walk alone sends the
+  option, and every address of the walk is direct, so no caller meets this today. The text of
+  `Unrouted` names the option.
+- **A name through SOCKS5 alone.** `client::routable` also refuses a name on a route through an
+  HTTP proxy, with `Unrouted`, before anything is taken (review PF-A-007). `Upstream::routed`
+  never makes one, so this guards a later constructor.
+- **No lookup.** The test `a_named_upstream_looks_up_nothing_on_this_machine` runs in a user,
+  network and mount namespace of its own. There `/etc/resolv.conf` names a fake DNS server on
+  loopback, and `/etc/nsswitch.conf` reads `hosts: files dns`. The socket of nscd and the directory
+  of systemd-resolved are hidden. So a lookup of the system reaches the fake. A control lookup
+  proves that the fake sees it. A named DoT and DoH query, and a refusal of the proxy, then make no
+  query to it (review PF-P-001). The inner run writes a marker, and the outer run checks it, so a
+  run of no test fails (review PF-A-001). It needs `unshare`, `ip` and unprivileged user
+  namespaces, so `cargo test` leaves it out. The job `lookups` of `extended-checks.yml` runs it, on
+  a manual run of that workflow: `cargo test -p resolver --lib named::a_named_upstream --
+  --ignored`.
+- **The fakes for other crates.** The fake SOCKS5 and HTTP proxies are `resolver::testing::proxy`,
+  under the feature `test-signing`. The certificate of `resolver::testing::Peer` also holds
+  `dns.proxied.invalid`, so a test reaches it by a name that no resolver knows.
 
 **One server file, nodes of their own.** `forwarders` and `[[forward]]` are in `server.toml`, the
 same on every node. The proxy is in `node.toml`, apart on each. A named or `.onion` entry is valid
@@ -1017,13 +1048,22 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
   - [x] 11b. DoT, DoH and `tcp://` through `outbound`, with the bound socket and its permit,
         `UpstreamError::Proxy`, the warning of a refusal, and the binary's `Routes::direct()`.
 - [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
-      `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::of` makes
-      one upstream with `Destination::Name` from an `Addresses::ByProxy` entry; until this task it
-      makes none, which fails closed (task 4). Tests, with each proxied name under `.invalid`:
+      `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::routed`
+      makes one upstream with `Destination::Name` from an `Addresses::ByProxy` entry on a SOCKS5
+      route. Until this task it made none, which fails closed (task 4). The task line first named
+      `Upstream::of`, which task 11 made a direct form of `routed`. Tests, with each proxied name under `.invalid`:
       - a `[[forward]]` through the proxy under `resolution = "recurse"`, with the walk and the DS
         question above it direct
       - a named upstream through SOCKS5 is one upstream in the latency table, with the name sent
       - a forwarder through the proxy sends no EDNS Client Subnet [about 300]
+
+      Two commits (decision 623), with the plan pass PF-P-001 to PF-P-004 (decision 716):
+  - [x] 12a. `resolver`: `Upstream::routed` makes the named upstream of an entry of
+        `Addresses::ByProxy` through a SOCKS5 proxy, and none on any other route. A request with a
+        client subnet fails with `Unrouted` on a route through a proxy. The fake proxies go to
+        `resolver::testing::proxy`, and the certificate of its peer holds `dns.proxied.invalid`.
+  - [ ] 12b. `pipeline`: each `[[forward]]` takes the routes of `Forwarding`, its keep compares
+        the upstreams it built, and `Upstream::of` goes.
 - [ ] 13. `config`, `api` and the secret store of feature 07: `outbound_proxy_password` joins the
       closed set, with the check of the bounds of its kind before a write. It is the first name to
       answer `reload: next_request`. Feature 07 builds the generation of each name and the value
