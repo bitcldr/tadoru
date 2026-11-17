@@ -881,8 +881,28 @@ fn tree_bytes(
 
 /// The free space of the file system of the query log, or `None` with a warning where it cannot be
 /// read.
-pub(in crate::telemetry) fn free_space(path: &Path, stage: &str) -> Option<u64> {
-    match free_bytes(path) {
+///
+/// In memory it is the smaller of the free room of the mount and the room less what the store
+/// takes now, and a measure that fails refuses the redaction (task 16e, review SR-P-006).
+pub(in crate::telemetry) fn free_space(
+    connection: &Connection,
+    path: &Path,
+    stage: &str,
+) -> Result<Option<u64>, StoreError> {
+    if let Some(room) = crate::telemetry::admit::writer::room() {
+        return crate::telemetry::admit::free_for_a_step(
+            connection,
+            path,
+            room,
+            free_bytes(path).ok(),
+        )
+        .map(Some)
+        .map_err(|unmeasured| StoreError::Failed {
+            operation: "measuring the room of a redaction of the query log in memory",
+            problem: unmeasured.to_string(),
+        });
+    }
+    Ok(match free_bytes(path) {
         Ok(free) => Some(free),
         Err(error) => {
             tracing::warn!(
@@ -893,7 +913,7 @@ pub(in crate::telemetry) fn free_space(path: &Path, stage: &str) -> Option<u64> 
             );
             None
         }
-    }
+    })
 }
 
 /// Where SQLite's temporary directory is, against the disk of the query log.
@@ -1006,7 +1026,7 @@ pub(in crate::telemetry) fn room_of(
     column: Column,
     purge: bool,
 ) -> Result<Room, StoreError> {
-    let first = free_space(path, "before the measure");
+    let first = free_space(connection, path, "before the measure")?;
     let temp = temp_disk(path);
     let fits = |figure: &Figure| -> Narrow {
         let short = first.is_some_and(|free| needed(figure, temp == TempDisk::Same) > free);
@@ -1022,7 +1042,7 @@ pub(in crate::telemetry) fn room_of(
     #[cfg(test)]
     crate::telemetry::redaction_steps::run(crate::telemetry::redaction_steps::Step::Decision);
     // Read again whatever the first reading gave, and judge each disk on its own (RC-R2-004).
-    let free = free_space(path, "before the decision").or(first);
+    let free = free_space(connection, path, "before the decision")?.or(first);
     let temp = temp_disk(path);
     let (temp_dir, temp_free) = match &temp {
         TempDisk::Apart { directory, free } => (Some(directory.display().to_string()), Some(*free)),

@@ -199,7 +199,7 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 
     // The write-ahead log first, so a log left by a crash in an earlier copy gives its space
     // back before the measure.
-    let Some(free) = measured_free(connection, path) else {
+    let Some(free) = measured_free(connection, path, COPY)? else {
         return Ok(());
     };
 
@@ -232,7 +232,15 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 /// The free space of the file system of the database, after a checkpoint, or `None` where it
 /// cannot be read, and the step goes on without the check. A write-ahead log that the checkpoint
 /// leaves gets no credit: the step can append to it.
-fn measured_free(connection: &Connection, path: &Path) -> Option<u64> {
+///
+/// In memory it is the smaller of the free room of the mount and the room less what the store
+/// takes now (`telemetry::admit`, task 16e), and a measure that fails refuses the step of `version`
+/// rather than letting it run unchecked on a shared `/run` (review SR-P-006).
+fn measured_free(
+    connection: &Connection,
+    path: &Path,
+    version: u32,
+) -> Result<Option<u64>, StoreError> {
     match checkpoint_now(connection, path) {
         Checkpointed::Truncated => {}
         Checkpointed::Held { wal_bytes } | Checkpointed::Failed { wal_bytes } => tracing::debug!(
@@ -240,15 +248,32 @@ fn measured_free(connection: &Connection, path: &Path) -> Option<u64> {
             "the query log's write-ahead log is not folded in, so its space does not count as free"
         ),
     }
-    match free_bytes(path) {
-        Ok(free) => Some(free),
+    let mount = free_bytes(path);
+    if let Some(room) = super::admit::writer::room() {
+        return match super::admit::free_for_a_step(connection, path, room, mount.ok()) {
+            Ok(free) => Ok(Some(free)),
+            Err(unmeasured) => {
+                let error = refused(
+                    path,
+                    version,
+                    format!(
+                        "the room of the query log in memory could not be measured: {unmeasured}"
+                    ),
+                );
+                super::admit::writer::note_unmeasured(unmeasured);
+                Err(error)
+            }
+        };
+    }
+    match mount {
+        Ok(free) => Ok(Some(free)),
         Err(error) => {
             tracing::warn!(
                 %error,
                 "could not read the free space of the state root, so the upgrade of the query log \
                  runs without the check"
             );
-            None
+            Ok(None)
         }
     }
 }
@@ -268,7 +293,7 @@ fn tallies_room(connection: &Connection, path: &Path) -> Result<(), StoreError> 
     if !any {
         return Ok(());
     }
-    let Some(free) = measured_free(connection, path) else {
+    let Some(free) = measured_free(connection, path, TALLIES)? else {
         return Ok(());
     };
     let bytes: i64 = connection
@@ -343,7 +368,7 @@ fn fold_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     }
     let (rows, text) = (rows.unsigned_abs(), text.unsigned_abs());
 
-    let Some(free) = measured_free(connection, path) else {
+    let Some(free) = measured_free(connection, path, FOLD)? else {
         return Ok(());
     };
     let page_size = pragma(connection, path, FOLD, "page_size")?;
@@ -393,7 +418,7 @@ fn index_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     if rows <= 0 {
         return Ok(());
     }
-    let Some(free) = measured_free(connection, path) else {
+    let Some(free) = measured_free(connection, path, INDEX)? else {
         return Ok(());
     };
     let needed = index_needed(

@@ -125,6 +125,9 @@ pub enum Off {
     Moved { path: PathBuf },
     /// The store did not open, at a place that passed its checks.
     Unopenable { problem: String },
+    /// The room of a store in memory could not be measured before a step of its migration, so the
+    /// step did not run, and every row stays (task 16e).
+    Unmeasured { problem: String },
     /// The thread of the writer did not start.
     NoThread { problem: String },
     /// The writer panicked before the store opened.
@@ -194,6 +197,11 @@ impl fmt::Display for Off {
                 path.display()
             ),
             Self::Unopenable { problem } => write!(f, "the store did not open: {problem}"),
+            Self::Unmeasured { problem } => write!(
+                f,
+                "the room of the store in memory could not be measured for its upgrade, so it \
+                 runs no step and keeps every row: {problem}"
+            ),
             Self::NoThread { problem } => write!(f, "its writer did not start: {problem}"),
             Self::Panicked => f.write_str("its writer stopped on a fault before the store opened"),
         }
