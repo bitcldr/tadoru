@@ -7,7 +7,9 @@
 //! Each layer is read to its end. Its inflated bytes are hashed for its diff ID and capped at
 //! 2 GiB, and a gzip layer must end with its own trailer: no second member, no byte after it. A
 //! lower layer may hold any file, but no entry that replaces the root, `usr` or `usr/bin` with
-//! anything else than a directory.
+//! anything else than a directory. The last layer holds the binary and nothing else: `usr/`,
+//! optionally `usr/bin/`, and the file `usr/bin/tadoru`, in ustar headers with canonical names,
+//! with at most one PAX header, for its capability alone.
 
 use std::io::{self, Read};
 
@@ -66,9 +68,11 @@ impl<R: Read> Counted<R> {
 }
 
 /// Where a layer sits in its image.
-pub enum Role {
+pub enum Role<'a> {
     /// Below the last layer.
     Lower,
+    /// The last layer, which holds the binary: the bytes of the binary of the archive.
+    Binary(&'a [u8]),
 }
 
 /// Reads the layer `bytes`, gzip or plain, number `index` of the `arch` image, to its end under the
@@ -78,7 +82,7 @@ pub fn read(
     index: usize,
     gzip: bool,
     bytes: &[u8],
-    role: Role,
+    role: Role<'_>,
 ) -> Result<String, Error> {
     let mut layer = Layer { arch, index };
     if !gzip {
@@ -101,22 +105,10 @@ pub fn read(
 struct Item {
     name: Vec<u8>,
     header: Header,
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     records: Vec<(String, Vec<u8>)>,
     /// A GNU long name or long link name was in front of it.
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     gnu: bool,
     /// Every header of the entry has the ustar magic and version.
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     ustar: bool,
 }
 
@@ -125,10 +117,6 @@ impl Item {
         tar::EntryType::new(self.header.kind)
     }
 
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     fn describe(&self) -> String {
         format!(
             "{} of type {:?}",
@@ -143,20 +131,8 @@ struct Header {
     kind: u8,
     /// The name, with the ustar prefix where Go applies it.
     name: Vec<u8>,
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     mode: i64,
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     uid: i64,
-    #[expect(
-        dead_code,
-        reason = "the check of the last layer reads it, in a later commit of task 12"
-    )]
     gid: i64,
     size: u64,
     /// The ustar magic and version `00`, as BuildKit writes them.
@@ -184,7 +160,7 @@ impl Layer {
         }
     }
 
-    fn entries(&mut self, stream: &mut impl Read, role: Role) -> Result<(), Error> {
+    fn entries(&mut self, stream: &mut impl Read, role: Role<'_>) -> Result<(), Error> {
         match role {
             Role::Lower => {
                 while let Some(item) = self.next(stream)? {
@@ -193,6 +169,7 @@ impl Layer {
                 }
                 Ok(())
             }
+            Role::Binary(binary) => self.check_binary(stream, binary),
         }
     }
 
@@ -579,6 +556,111 @@ fn cut(data: &[u8]) -> Vec<u8> {
         .next()
         .unwrap_or_default()
         .to_vec()
+}
+
+/// The binary in the last layer.
+const BINARY_PATH: &str = "usr/bin/tadoru";
+
+/// The PAX record of the attribute that holds the file capabilities of an entry.
+const CAPABILITY: &str = "SCHILY.xattr.security.capability";
+
+impl Layer {
+    /// The last layer: `usr/`, optionally `usr/bin/`, then `usr/bin/tadoru` and the end of the
+    /// archive, in ustar headers with these names exactly. The binary has mode 755, owner 0:0, its
+    /// capability alone in its one PAX header, and the bytes of the archive binary. Only zero bytes
+    /// follow the end.
+    fn check_binary(&self, stream: &mut impl Read, binary: &[u8]) -> Result<(), Error> {
+        let arch = self.arch.name();
+        let unexpected = |item: &Option<Item>| Error::ImageBinaryLayer {
+            arch,
+            found: item.as_ref().map_or("no entry".to_owned(), Item::describe),
+        };
+        // Each directory as BuildKit writes it, so that the runtime user can reach the binary and
+        // nobody else can replace it.
+        let plain_dir = |item: &Item, name: &[u8]| {
+            let header = &item.header;
+            item.name == name
+                && item.kind().is_dir()
+                && item.ustar
+                && !item.gnu
+                && item.records.is_empty()
+                && (header.mode, header.uid, header.gid) == (0o755, 0, 0)
+        };
+        let mut item = self.next(stream)?;
+        for name in [&b"usr/"[..], b"usr/bin/"] {
+            match &item {
+                Some(found) if plain_dir(found, name) => {
+                    self.skip(stream, &found.header)?;
+                    item = self.next(stream)?;
+                }
+                _ => return Err(unexpected(&item)),
+            }
+        }
+        let Some(file) = &item else {
+            return Err(unexpected(&item));
+        };
+        let shape = file.name == BINARY_PATH.as_bytes()
+            && file.kind() == tar::EntryType::Regular
+            && file.ustar
+            && !file.gnu
+            && file.records.iter().all(|(key, _)| key == CAPABILITY);
+        if !shape {
+            return Err(unexpected(&item));
+        }
+        let header = &file.header;
+        let broken = |e| self.io(e);
+        let facts = (header.mode, header.uid, header.gid);
+        if facts != (0o755, 0, 0) {
+            return Err(Error::ImageBinaryFacts {
+                arch,
+                found: format!("mode {:o}, owner {}:{}", facts.0, facts.1, facts.2),
+            });
+        }
+        let capability = file.records.iter().find(|(key, _)| key == CAPABILITY);
+        let capability = capability.map(|(_, value)| value.as_slice());
+        if !capability.is_some_and(net_bind_service) {
+            return Err(Error::ImageCapability {
+                arch,
+                found: capability.map_or("none".to_owned(), |value| format!("{value:02x?}")),
+            });
+        }
+        let size = header.size;
+        if size != binary.len() as u64 || self.data(stream, size)? != binary {
+            return Err(Error::ImageBinaryDiffers { arch });
+        }
+        let after = self.next(stream)?;
+        if after.is_some() {
+            return Err(unexpected(&after));
+        }
+        let mut rest = [0; BLOCK];
+        loop {
+            let count = stream.read(&mut rest).map_err(broken)?;
+            if count == 0 {
+                return Ok(());
+            }
+            if rest
+                .get(..count)
+                .unwrap_or_default()
+                .iter()
+                .any(|byte| *byte != 0)
+            {
+                return Err(self.tar("bytes follow the end of the archive".to_owned()));
+            }
+        }
+    }
+}
+
+/// Whether `value`, a `vfs_cap_data` of Linux, gives exactly `cap_net_bind_service=+ep`: revision 2,
+/// or revision 3 with the root ID 0, the effective flag, the bit of CAP_NET_BIND_SERVICE (10) alone
+/// in the permitted set, and no inheritable capability.
+fn net_bind_service(value: &[u8]) -> bool {
+    let (words, rest) = value.as_chunks::<4>();
+    let words: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
+    rest.is_empty()
+        && matches!(
+            words.as_slice(),
+            [0x0200_0001, 0x400, 0, 0, 0] | [0x0300_0001, 0x400, 0, 0, 0, 0]
+        )
 }
 
 #[cfg(test)]
@@ -984,5 +1066,223 @@ pub(crate) mod tests {
             entry("etc/x", b'0', 0o644, b""),
         ];
         assert!(lower(&empty).is_ok());
+    }
+
+    pub(crate) const BINARY: &[u8] = b"fake tadoru of amd64\n";
+
+    /// The value of `setcap cap_net_bind_service=+ep`.
+    const NET_BIND_SERVICE: [u8; 20] = [1, 0, 0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// The last layer as the last COPY of the build writes it.
+    pub(crate) fn binary_layer() -> Entries {
+        vec![
+            entry("usr/", b'5', 0o755, b""),
+            entry("usr/bin/", b'5', 0o755, b""),
+            entry("pax", b'x', 0, &pax(&[(CAPABILITY, &NET_BIND_SERVICE)])),
+            entry(BINARY_PATH, b'0', 0o755, BINARY),
+        ]
+    }
+
+    fn binary(entries: &Entries) -> Result<String, Error> {
+        read(
+            Arch::Amd64,
+            3,
+            false,
+            &tar_of(entries),
+            Role::Binary(BINARY),
+        )
+    }
+
+    #[test]
+    fn the_binary_layer_passes_plain_and_gzip_with_the_diff_id_of_its_tar() {
+        let bytes = tar_of(&binary_layer());
+        let id = format!("sha256:{:x}", Sha256::digest(&bytes));
+        assert_eq!(binary(&binary_layer()).ok(), Some(id.clone()));
+        let packed = read(Arch::Amd64, 3, true, &gzip(&bytes), Role::Binary(BINARY));
+        assert_eq!(packed.ok(), Some(id));
+    }
+
+    #[test]
+    fn an_entry_after_or_beside_the_binary_is_refused() {
+        let after = [
+            entry("usr/bin/other", b'0', 0o644, b"x"),
+            (header(b"alias", b'1', 0, 0o644, 0, true), Vec::new()),
+            entry("usr/bin", b'2', 0o777, b""),
+            entry("usr/bin/.wh.tadoru", b'0', 0o644, b""),
+        ];
+        for extra in after {
+            let mut entries = binary_layer();
+            entries.push(extra);
+            let refused = binary(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageBinaryLayer { .. })),
+                "{refused:?}"
+            );
+        }
+        for extra in [
+            entry("etc/x", b'0', 0o644, b"x"),
+            entry("usr/sbin/", b'5', 0o755, b""),
+        ] {
+            let mut entries = binary_layer();
+            entries.insert(2, extra);
+            let refused = binary(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageBinaryLayer { .. })),
+                "{refused:?}"
+            );
+        }
+        let mut after = tar_of(&binary_layer());
+        after.push(1);
+        let refused = read(Arch::Amd64, 3, false, &after, Role::Binary(BINARY));
+        assert!(
+            matches!(&refused, Err(Error::ImageTar { why, .. }) if why.contains("follow the end")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_canonical_or_another_header_is_refused_in_the_binary_layer() {
+        let changes: [(usize, Raw); 9] = [
+            (0, entry("./usr/", b'5', 0o755, b"")),
+            (1, entry("usr/bin", b'5', 0o755, b"")),
+            (3, entry("usr//bin/tadoru", b'0', 0o755, BINARY)),
+            (3, entry("usr/bin/./tadoru", b'0', 0o755, BINARY)),
+            // A directory of the old format, and the binary as a contiguous file.
+            (0, (header(b"usr/", b'5', 0, 0o755, 0, false), Vec::new())),
+            (3, entry(BINARY_PATH, b'7', 0o755, BINARY)),
+            // A second PAX record, a GNU long name, and an x header without the ustar magic.
+            (
+                2,
+                entry(
+                    "pax",
+                    b'x',
+                    0,
+                    &pax(&[(CAPABILITY, &NET_BIND_SERVICE), ("mtime", b"0")]),
+                ),
+            ),
+            (2, entry("long", b'L', 0, b"usr/bin/tadoru\0")),
+            (
+                2,
+                (
+                    header(b"pax", b'x', 57, 0, 0, false),
+                    pax(&[(CAPABILITY, &NET_BIND_SERVICE)]),
+                ),
+            ),
+        ];
+        for (at, changed) in changes {
+            let mut entries = binary_layer();
+            if let Some(slot) = entries.get_mut(at) {
+                *slot = changed;
+            }
+            let refused = binary(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageBinaryLayer { .. })),
+                "{at}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_owner_mode_capability_and_bytes_of_the_binary_are_checked() {
+        let with = |file: Raw, records: &[(&str, &[u8])]| {
+            let mut entries = binary_layer();
+            entries[2] = entry("pax", b'x', 0, &pax(records));
+            entries[3] = file;
+            binary(&entries)
+        };
+        let cap: &[(&str, &[u8])] = &[(CAPABILITY, &NET_BIND_SERVICE)];
+        let owner = (
+            header(
+                BINARY_PATH.as_bytes(),
+                b'0',
+                BINARY.len(),
+                0o755,
+                1000,
+                true,
+            ),
+            BINARY.to_vec(),
+        );
+        for (file, found) in [
+            (owner, "mode 755, owner 1000:0"),
+            (
+                entry(BINARY_PATH, b'0', 0o775, BINARY),
+                "mode 775, owner 0:0",
+            ),
+            (
+                entry(BINARY_PATH, b'0', 0o4755, BINARY),
+                "mode 4755, owner 0:0",
+            ),
+        ] {
+            let refused = with(file, cap);
+            assert!(
+                matches!(&refused, Err(Error::ImageBinaryFacts { found: text, .. }) if text == found),
+                "{refused:?}"
+            );
+        }
+        let mut more = NET_BIND_SERVICE;
+        more[4] = 1;
+        for records in [&[][..], &[(CAPABILITY, &more[..])]] {
+            let mut entries = binary_layer();
+            entries.remove(2);
+            if let [(key, value)] = records {
+                entries.insert(2, entry("pax", b'x', 0, &pax(&[(key, value)])));
+            }
+            let refused = binary(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageCapability { .. })),
+                "{refused:?}"
+            );
+        }
+        for bytes in [&b"fake tadoru of arm64\n"[..], b"fake tadoru of amd64!\n"] {
+            let refused = with(entry(BINARY_PATH, b'0', 0o755, bytes), cap);
+            assert!(
+                matches!(&refused, Err(Error::ImageBinaryDiffers { .. })),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_directories_of_the_binary_layer_are_both_there_with_mode_755_and_owner_0() {
+        let changes: [(usize, Raw); 3] = [
+            (0, entry("usr/", b'5', 0o000, b"")),
+            (1, entry("usr/bin/", b'5', 0o777, b"")),
+            (
+                1,
+                (header(b"usr/bin/", b'5', 0, 0o755, 1000, true), Vec::new()),
+            ),
+        ];
+        for (at, changed) in changes {
+            let mut entries = binary_layer();
+            entries[at] = changed;
+            let refused = binary(&entries);
+            assert!(
+                matches!(&refused, Err(Error::ImageBinaryLayer { .. })),
+                "{refused:?}"
+            );
+        }
+        let mut without = binary_layer();
+        without.remove(1);
+        let refused = binary(&without);
+        assert!(
+            matches!(&refused, Err(Error::ImageBinaryLayer { .. })),
+            "{refused:?}"
+        );
+        let mut other = binary_layer();
+        other[0].0 = sealed(other[0].0, |block| block[263..265].copy_from_slice(b"xx"));
+        let refused = binary(&other);
+        assert!(
+            matches!(&refused, Err(Error::ImageBinaryLayer { .. })),
+            "{refused:?}"
+        );
+        let mut late = binary_layer();
+        late[3].0 = sealed(late[3].0, |block| {
+            block[136..143].copy_from_slice(b"abcdefg")
+        });
+        let refused = binary(&late);
+        assert!(
+            matches!(&refused, Err(Error::ImageTar { why, .. }) if why.contains("mtime")),
+            "{refused:?}"
+        );
     }
 }

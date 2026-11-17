@@ -514,6 +514,11 @@ pub enum Error {
     ImageConfig { arch: &'static str, found: String },
 
     #[error(
+        "the last layer of the {arch} image holds {found}; it must hold usr/, usr/bin/ and the file usr/bin/tadoru alone, in ustar headers, as one COPY of the binary as the last step of the build writes it"
+    )]
+    ImageBinaryLayer { arch: &'static str, found: String },
+
+    #[error(
         "layer {layer} of the {arch} image is not a tar that the check and a container runtime read the same: {why}"
     )]
     ImageTar {
@@ -542,6 +547,21 @@ pub enum Error {
         found: String,
         expected: String,
     },
+
+    #[error(
+        "/usr/bin/tadoru in the {arch} image has {found}, and it must have mode 755 and owner 0:0"
+    )]
+    ImageBinaryFacts { arch: &'static str, found: String },
+
+    #[error(
+        "/usr/bin/tadoru in the {arch} image has the capabilities {found}, and it must have cap_net_bind_service=+ep alone; run setcap in a stage of the build platform"
+    )]
+    ImageCapability { arch: &'static str, found: String },
+
+    #[error(
+        "/usr/bin/tadoru in the {arch} image differs from the binary of the {arch} archive; the image must take the binaries of the release build"
+    )]
+    ImageBinaryDiffers { arch: &'static str },
 
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {

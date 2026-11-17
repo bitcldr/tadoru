@@ -4,7 +4,9 @@
 //! image index, and the digest of that descriptor is the digest that GHCR must report, not the
 //! digest of `index.json`. The image index names the images of linux/amd64 and linux/arm64 alone,
 //! every blob has the digest and the size that its descriptor names, and each layer has the diff ID
-//! that the config names (`layer.rs`).
+//! that the config names. The last layer of each image holds `/usr/bin/tadoru` alone: the binary
+//! of the archive of its architecture, byte for byte, with `cap_net_bind_service=+ep`
+//! (`layer.rs`).
 //!
 //! An attestation manifest of BuildKit is refused, not skipped. It is an entry of the image index,
 //! so it is part of the digest that the release publishes (ADR-358), and a release publishes no
@@ -134,7 +136,7 @@ pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> 
             found: platforms.join(", "),
         });
     }
-    for &(arch, _) in binaries {
+    for &(arch, archive_binary) in binaries {
         let wanted = format!("linux/{}", arch.name());
         let Some(descriptor) = index
             .manifests
@@ -175,10 +177,16 @@ pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> 
             }
             Some(found) => found.diff_ids,
         };
+        let last = manifest.layers.len().checked_sub(1);
         for (index, (layer, expected)) in manifest.layers.iter().zip(diff_ids).enumerate() {
             let bytes = blob(&blobs, &mut named, layer, &[LAYER_GZIP, LAYER_TAR])?;
+            let role = if Some(index) == last {
+                Role::Binary(archive_binary)
+            } else {
+                Role::Lower
+            };
             let gzip = layer.media_type == LAYER_GZIP;
-            let found = layer::read(arch, index, gzip, bytes, Role::Lower)?;
+            let found = layer::read(arch, index, gzip, bytes, role)?;
             if found != expected {
                 return Err(Error::ImageDiffId {
                     arch: arch.name(),
@@ -187,6 +195,12 @@ pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> 
                     expected,
                 });
             }
+        }
+        if last.is_none() {
+            return Err(Error::ImageBinaryLayer {
+                arch: arch.name(),
+                found: "no layer".to_owned(),
+            });
         }
     }
     if let Some(unnamed) = blobs.keys().find(|digest| !named.contains(*digest)) {
@@ -311,7 +325,7 @@ fn platform(descriptor: &Descriptor) -> String {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::layer::tests::{mixed_names, tar_of};
+    use crate::layer::tests::{binary_layer, hiding_dir, mixed_names, tar_of};
 
     type Value = serde_json::Value;
 
@@ -641,6 +655,66 @@ mod tests {
         let refused = check(&edited(|image| image.layers.insert(0, layer)), &BINARIES);
         assert!(
             matches!(&refused, Err(Error::ImageTar { arch: "amd64", layer: 0, why }) if why.contains("both")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_binary_without_the_capability_is_refused() {
+        let refused = check(&fixture("nocap"), &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageCapability { arch: "arm64", found }) if found == "none"),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_binary_that_differs_from_its_archive_is_refused() {
+        let refused = check(&fixture("differ"), &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageBinaryDiffers { arch: "arm64" })),
+            "{refused:?}"
+        );
+        let swapped = [(Arch::Amd64, BINARIES[1].1), (Arch::Arm64, BINARIES[0].1)];
+        let refused = check(&fixture("good"), &swapped);
+        assert!(
+            matches!(&refused, Err(Error::ImageBinaryDiffers { arch: "amd64" })),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_layer_after_the_binary_layer_is_refused() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_size(1);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "etc/x", &b"x"[..])
+            .expect("entry");
+        let later = (LAYER_TAR.to_owned(), tar.into_inner().expect("layer"));
+        let refused = check(&edited(|image| image.layers.push(later)), &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageBinaryLayer { arch: "amd64", found }) if found.starts_with("etc/x")),
+            "{refused:?}"
+        );
+        let none = check(&edited(|image| image.layers.clear()), &BINARIES);
+        assert!(
+            matches!(&none, Err(Error::ImageBinaryLayer { arch: "amd64", found }) if found == "no layer"),
+            "{none:?}"
+        );
+    }
+
+    #[test]
+    fn a_directory_that_hides_a_header_in_the_binary_layer_is_refused() {
+        let mut entries = binary_layer();
+        entries[1] = hiding_dir("usr/bin/");
+        let layer = (LAYER_TAR.to_owned(), tar_of(&entries));
+        let refused = check(
+            &edited(|image| *image.layers.last_mut().expect("layer") = layer),
+            &BINARIES,
+        );
+        assert!(
+            matches!(&refused, Err(Error::ImageTar { arch: "amd64", layer: 3, why }) if why.contains("has a size")),
             "{refused:?}"
         );
     }
