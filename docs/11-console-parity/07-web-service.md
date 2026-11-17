@@ -363,7 +363,11 @@ that asks while one runs waits for it, with at most one waiting.
   both. The reader tries each against the MAC, and uses the form that passes for every KDF of PKCS
   #12 of the file. PBES2 takes the empty text as no bytes.
 - A secret that is set but unreadable, such as a file with the wrong mode, is no empty password. The
-  source is refused with "the secret of this file is unreadable", and the health says why.
+  source is refused with "the secret of this file is unreadable", and the health says why. As built
+  (task 15a), the refusal reads "node.toml: tls_pkcs12_file names PATH, and its password
+  secrets/node/tls_pkcs12_password is unreadable: FAULT", where FAULT is the sentence of the word
+  that the health gives, such as "the mode of the file is not 0600". It comes before the file is
+  opened, so no empty password is tried in its place.
 
 **The reader (decision 329).** A reader of our own, in `config/src/pkcs12.rs`, over the parts of
 RustCrypto (ADR-001). As built, it parses the file in place with the reader of `der`. It takes the
@@ -1355,6 +1359,25 @@ brackets.
         `reload: failed`, the old certificate serves, and the health names it
       - a reload held between its last check of the generation of the secret and its publish,
         while a write of the secret commits: it does not publish [about 400]
+
+  The plan pass of decisions 692 and 693 split it into four commits, which land as one stack after
+  task 10:
+  - [x] 15a. `tadoru`: the read of a PKCS #12 file into a buffer of `MAX_FILE` + 1 bytes that is
+        wiped, through the checks of a key file, with the password borrowed. One judge for every
+        source: the PEM files, an issuance of ACME and a PKCS #12 file, so `issued` takes the floor
+        of RSA too. Dormant until 15b. Tests: the buffer, its wipe with a clear key in it, RSA of
+        1024 and 2047 bits, a key that does not match its leaf, an unreadable password that opens
+        no file, the checks of the descriptor, and an issuance of RSA under the floor.
+  - [ ] 15b. `config` and `tadoru`: the setting, its checks, the source, the read of the preflight
+        and of the watch with the password and its generation, and the guard of the publish.
+        `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/troubleshooting.md`.
+        Until 15d, a write of the password tries nothing and answers `reload: none`.
+  - [ ] 15c. `tadoru`: the order of the reads of a file source, the commit that keeps a newer read
+        or what serves where the password moved, and one read of a PKCS #12 file at a time, with
+        the watch first after a release.
+  - [ ] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
+        the refusal `CannotServe` and the reason `refused`, and the recovery of a start through task
+        10.
 - [ ] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,
       the order of a commit, the two generations kept, and the checks at a start, with no source
       yet. `manual/troubleshooting.md`. Tests:
