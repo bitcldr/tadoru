@@ -478,6 +478,9 @@ mod cut;
 mod escapes;
 mod expiry_sweep;
 pub mod export;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod file_limit;
 mod freeze;
 pub(crate) mod hand_edit;
 #[cfg(all(test, unix))]
@@ -2579,6 +2582,52 @@ impl ConfigManager {
         })
     }
 
+    /// Whether a command may stage the set `files` by its count ([`MAX_FILES`]). A set past it
+    /// is admitted where it holds no more files than the generation `current` records in the
+    /// ledger: a server that an older build left with more keeps its size or shrinks, so its
+    /// checkpoints, its moves of serials and its edits by hand go on, and it never grows (decision
+    /// 683). A rollback has the same room (decision 696, which replaces the strict rollback of
+    /// 683): the count of the running generation comes from its record, which a damaged directory
+    /// does not change, so a rollback stays the way out of such a server. The record is read only
+    /// for a set past the count.
+    fn admit_files(
+        &self,
+        payload: &Payload,
+        current: Option<u64>,
+        files: &FileSet,
+    ) -> Result<(), CommandError> {
+        let count = files.len();
+        if count <= MAX_FILES || as_an_older_build() {
+            return Ok(());
+        }
+        let running = match current {
+            Some(revision) => self
+                .recorded_generation(revision)?
+                .map(|generation| generation.manifest.len()),
+            None => None,
+        };
+        if running.is_some_and(|running| count <= running) {
+            return Ok(());
+        }
+        let problem = match (payload, running) {
+            (Payload::Rollback { to }, _) => format!(
+                "revision {to} holds {count} files, more than the files that run now, and a \
+                 configuration holds {MAX_FILES} at most, so a rollback cannot put it back"
+            ),
+            (_, Some(running)) if running > MAX_FILES => format!(
+                "would hold {count} files, and a configuration holds {MAX_FILES} at most. The \
+                 {running} files that run now can keep their count or shrink: remove files until \
+                 fewer than {MAX_FILES} are left"
+            ),
+            _ => format!("would hold {count} files, and a configuration holds {MAX_FILES} at most"),
+        };
+        Err(CommandError::Invalid(ConfigError::invalid(
+            &self.roots.config.path,
+            "configuration",
+            problem,
+        )))
+    }
+
     /// The second step of a save: whether the set `next`, made from revision `current`, is one
     /// that this server can run as revision `revision`, and the snapshot that it serves. It runs
     /// every refusal of the set: the freeze of a zone, `validate`, the rule of a new negative
@@ -2600,6 +2649,7 @@ impl ConfigManager {
     ) -> Result<Judged, CommandError> {
         let NextSet {
             files,
+            deletions,
             checkpoint,
             put_back_stops,
             base_node,
@@ -2619,6 +2669,9 @@ impl ConfigManager {
         // earlier line with a warning and refuses an LF case of a later one, so the first such line
         // is the one named (review RECC-001).
         escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
+        // The count of a new set, before the checks that read it: lower than the count that a
+        // recorded set holds, which `validate` applies (task 10e).
+        self.admit_files(&command.payload, current, files)?;
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut checked = validate(files, &self.roots, revision)?;
         #[cfg(test)]
@@ -2895,6 +2948,19 @@ impl ConfigManager {
                     && self.witness_wait_of(zone).is_none()
             })
             .collect();
+        // The record that the stage writes, at its bound, with the marks it records: a dry run
+        // refuses what the save refuses, before anything is written (task 10e).
+        let bound = crate::generation::record_bound(
+            revision,
+            current,
+            crate::generation::manifest_of(files),
+            deletions,
+            &marks,
+        )?;
+        crate::generation::admit_record(
+            &self.roots.state.path.join(crate::generation::DIRECTORY),
+            bound,
+        )?;
         // The room of the set once each zone with updates is checkpointed, on the files and the
         // zones that this generation serves (ADR-096).
         let room = match run {
@@ -3332,8 +3398,26 @@ impl ConfigManager {
 /// writes into, and a mistake there must not become an unbounded walk.
 const MAX_DEPTH: usize = 4;
 
-/// How many files a configuration may hold.
-const MAX_FILES: usize = 10_000;
+/// How many files a new configuration may hold: the set that a command is about to stage, and the
+/// set that a restore makes active (task 10e of `11-console-parity/02-allow-and-block-lists.md`).
+/// The record of a generation names each file, and the ledger holds 1 MiB of it
+/// (`state::MAX_GENERATION_BYTES`). What is measured is this: 2,000 files whose paths are 71
+/// bytes or less with no character that TOML escapes, at most as many deletions, and 200 zones at
+/// their most marks, hold there. A longer path takes more of the record, a list file that a source
+/// names with a long `path` or a file of a zone with a long name too, and then the bound of the
+/// record decides ([`crate::generation::record_bound`]), so a set of fewer files can be refused
+/// (decision 680).
+///
+/// A set that an older build recorded with more is read by [`MAX_FILES_READ`], and a command may
+/// keep its size or shrink it, and never grow it ([`ConfigManager::admit_files`], decisions 683
+/// and 696).
+pub const MAX_FILES: usize = 2_000;
+
+/// How many files a set that is already recorded may hold, as the walk, a start, a recovery and the
+/// read-back of a stage read it, and as a restore takes a set that the record of its archive holds.
+/// An older build admitted 10,000, and a server that runs such a set must still start (decisions
+/// 681 and 696).
+const MAX_FILES_READ: usize = 10_000;
 
 /// How large it may be in total: 256 MiB. A command and a start read a generation into memory
 /// whole, so this is a bound on memory. It holds one million records of about 50 octets each, with
@@ -3359,6 +3443,11 @@ use crate::{kind_of_file, max_bytes_of};
 /// checked only the bytes accepted an archive of twenty thousand files, and then every change an
 /// operator made was refused. Review found it.
 ///
+/// The count here is that of a set already recorded ([`MAX_FILES_READ`]). A new set meets the
+/// lower count of [`MAX_FILES`] as well: in the judgment of a command
+/// ([`ConfigManager::admit_files`]), and in a restore ([`admit_restored`]), with the room that
+/// decisions 683 and 696 give a set that an older build recorded.
+///
 /// `size` is the file's length rather than its content, so a caller can answer from a directory
 /// entry and refuse before it reads anything.
 pub fn set_within_bounds<'a>(
@@ -3369,11 +3458,11 @@ pub fn set_within_bounds<'a>(
     let mut count = 0usize;
     for (path, size) in files {
         count += 1;
-        if count > MAX_FILES {
+        if count > MAX_FILES_READ {
             return Err(ConfigError::invalid(
                 root,
                 "configuration",
-                format!("would hold more than {MAX_FILES} files"),
+                format!("would hold more than {MAX_FILES_READ} files"),
             ));
         }
         if path.components().count() > MAX_DEPTH {
@@ -3425,6 +3514,103 @@ pub fn snapshot_in(
 ) -> Result<crate::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
     validate(&files, roots, revision)
+}
+
+/// Whether a restore may make `files` the active set, before it replaces anything. `name` is the
+/// generation in the archive, such as `generations/7`, which the words name, and `record` is what
+/// the ledger of the archive records for it, where the archive carries a ledger whose record reads.
+///
+/// The count: [`MAX_FILES`], or [`MAX_FILES_READ`] where `record` names each file of the set, as a
+/// start takes a set that an older build recorded (decision 696). The caller checks that the
+/// generation matches its record before anything is replaced.
+///
+/// The record of the adoption that follows, at its bound. The adoption reads the marks of the
+/// journals only once the files are in place, so the bound counts each zone of the set at its
+/// most: the longest marks of a journal and one move of its serial by the gate. It also carries
+/// each move of `record` that no projection here has landed, so the bound counts every move of
+/// `record` too (review FL-X-001). An adoption commits no thaw and deletes nothing, and its
+/// revision and its parent are counted at the longest number. So this can refuse a restore whose
+/// record fits, and it never admits one whose record does not (decision 682).
+///
+/// # Errors
+///
+/// A set past its count, a record past the ledger's bound, and a record that TOML cannot write.
+pub fn admit_restored(
+    name: &Path,
+    files: &FileSet,
+    record: Option<&ConfigGeneration>,
+) -> Result<(), ConfigError> {
+    let count = files.len();
+    let recorded = record.is_some_and(|record| {
+        let named: BTreeSet<&Path> = record
+            .manifest
+            .iter()
+            .map(|entry| entry.path.as_path())
+            .collect();
+        files.keys().all(|path| named.contains(path.as_path()))
+    });
+    if count > MAX_FILES && !recorded {
+        return Err(ConfigError::invalid(
+            name,
+            "configuration",
+            format!(
+                "holds {count} files, and a restored configuration holds {MAX_FILES} at most where \
+                 the ledger of the archive does not record them"
+            ),
+        ));
+    }
+    let most = crate::generation::JournalMark {
+        journal: [u8::MAX; 16],
+        sequence: u64::MAX,
+        checksum: [u8::MAX; 32],
+    };
+    let zones: BTreeSet<String> = files
+        .keys()
+        .filter_map(|path| {
+            let mut parts = path.components();
+            match (parts.next(), parts.next(), parts.next()) {
+                (
+                    Some(std::path::Component::Normal(top)),
+                    Some(std::path::Component::Normal(zone)),
+                    Some(_),
+                ) if top == crate::zones::DIR => zone.to_str().map(str::to_string),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut moves: Vec<crate::generation::MoveRecord> = zones
+        .iter()
+        .map(|zone| crate::generation::MoveRecord {
+            zone: zone.clone(),
+            serial_before: u32::MAX,
+            serial_after: u32::MAX,
+            replaced: [u8::MAX; 32],
+        })
+        .collect();
+    if let Some(record) = record {
+        moves.extend(record.moves.iter().cloned());
+    }
+    let marks = crate::generation::Marks {
+        zones: zones
+            .iter()
+            .map(|zone| crate::generation::ZoneMarks {
+                zone: zone.clone(),
+                base: most,
+                head: most,
+            })
+            .collect(),
+        unmarked: Vec::new(),
+        thaws: Vec::new(),
+        moves,
+    };
+    let bound = crate::generation::record_bound(
+        u64::MAX,
+        Some(u64::MAX),
+        crate::generation::manifest_of(files),
+        &[],
+        &marks,
+    )?;
+    crate::generation::admit_record(name, bound)
 }
 
 /// Read a directory tree into a file set.
@@ -3596,11 +3782,11 @@ fn collect_into(
             Kind::File(len) => len,
         };
 
-        if *count >= MAX_FILES {
+        if *count >= MAX_FILES_READ {
             return Err(ConfigError::invalid(
                 root,
                 "configuration",
-                format!("holds more than {MAX_FILES} files"),
+                format!("holds more than {MAX_FILES_READ} files"),
             ));
         }
         // Before the read below, from the size the directory entry already knows. One file
@@ -7572,6 +7758,35 @@ thread_local! {
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
+    /// Whether the judgment of a command on this thread admits a set of any count, as a build before
+    /// task 10e did, so a test can make the larger set that such a build left behind.
+    static AS_AN_OLDER_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the judgment of each command on this thread admit a set of any count, as a build before
+/// [`MAX_FILES`] did, while `on` holds. For a test of a server, a recovery or an archive that such a
+/// build left with more files.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn admit_any_count_for_tests(on: bool) {
+    AS_AN_OLDER_BUILD.with(|older| older.set(on));
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn admit_any_count_for_tests() {}
+
+/// Whether a test asked for the count of an older build on this thread.
+fn as_an_older_build() -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    return AS_AN_OLDER_BUILD.with(std::cell::Cell::get);
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+    false
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
     /// The point of the next crash that a test asked for on this thread.
     pub(crate) static CRASH_BEFORE: std::cell::Cell<Option<CrashBefore>> = const {
         std::cell::Cell::new(None)
@@ -11110,14 +11325,14 @@ mod tests {
     }
 
     /// The walk hands each file over as it reads it, and can still refuse the whole directory
-    /// after: here the file past `MAX_FILES`, after it handed over `MAX_FILES` of them. So a
-    /// visitor acts only on `Ok`, and `read_set` gives no set. A directory at the bound walks.
+    /// after: here the file past `MAX_FILES_READ`, after it handed over `MAX_FILES_READ` of them.
+    /// So a visitor acts only on `Ok`, and `read_set` gives no set. A directory at the bound walks.
     #[test]
     fn the_walk_can_refuse_after_it_handed_files_over() {
         let dir = tempfile::tempdir().unwrap();
         let blocklists = dir.path().join("blocklists");
         std::fs::create_dir_all(&blocklists).unwrap();
-        for at in 0..MAX_FILES {
+        for at in 0..MAX_FILES_READ {
             std::fs::write(blocklists.join(format!("l{at}.txt")), "").unwrap();
         }
         let mut seen = 0usize;
@@ -11126,7 +11341,7 @@ mod tests {
             Ok(())
         })
         .expect("a directory at the bound");
-        assert_eq!(seen, MAX_FILES);
+        assert_eq!(seen, MAX_FILES_READ);
 
         std::fs::write(blocklists.join("one-more.txt"), "").unwrap();
         let mut seen = 0usize;
@@ -11136,7 +11351,7 @@ mod tests {
         })
         .expect_err("one file past the bound");
         assert_eq!(
-            seen, MAX_FILES,
+            seen, MAX_FILES_READ,
             "the files it handed over before it refused"
         );
         assert!(error.to_string().contains("holds more than"), "{error}");

@@ -593,6 +593,10 @@ impl Generations {
                 // saying so, and a generation checked only at startup is one
                 // found to be broken at the worst moment.
                 verify(&staging, &generation)?;
+                // The record itself, before the rename, so a record that the ledger cannot hold
+                // leaves no revision behind. The judgment of a command checked its bound already;
+                // this holds every other stage, a test's too (task 10e).
+                admit_record(&self.root, generation.to_bytes()?.len())?;
                 Ok(generation)
             });
 
@@ -741,12 +745,7 @@ impl Generations {
             if !linked {
                 write_and_flush(&target, contents)?;
             }
-            manifest.push(FileEntry {
-                path: path.clone(),
-                bytes: contents.len() as u64,
-                digest: digest_of(contents),
-                scope: *scope,
-            });
+            manifest.push(entry_of(path, contents, *scope));
         }
 
         // Every directory entry, deepest first, then the staging root. A file
@@ -1444,6 +1443,75 @@ fn has_acl(_: &Path, _: &str) -> bool {
 
 pub(crate) fn digest_of(contents: &[u8]) -> [u8; 32] {
     Sha256::digest(contents).into()
+}
+
+/// The entry of one file in the manifest of a generation, as the stage records it.
+fn entry_of(path: &Path, contents: &[u8], scope: Scope) -> FileEntry {
+    FileEntry {
+        path: path.to_path_buf(),
+        bytes: contents.len() as u64,
+        digest: digest_of(contents),
+        scope,
+    }
+}
+
+/// The manifest that a stage of `files` records, with no file written: for the bound of a record
+/// before the stage ([`record_bound`]).
+pub(crate) fn manifest_of(files: &FileSet) -> Vec<FileEntry> {
+    files
+        .iter()
+        .map(|(path, (contents, scope))| entry_of(path, contents, *scope))
+        .collect()
+}
+
+/// The size of the record that a stage of revision `revision` after `parent` writes, with every
+/// field as the stage fills it but the nonce, which is random. The nonce is counted at
+/// `[255; 16]`, which TOML writes at its longest, so the bound is never below the record and at
+/// most 32 bytes above it. A dry run and a save judge a set by it alike (task 10e of
+/// `11-console-parity/02-allow-and-block-lists.md`).
+///
+/// # Errors
+///
+/// A record that TOML cannot write, such as one of a path that is not text.
+pub(crate) fn record_bound(
+    revision: u64,
+    parent: Option<u64>,
+    manifest: Vec<FileEntry>,
+    deletions: &[PathBuf],
+    marks: &Marks,
+) -> Result<usize, ConfigError> {
+    let record = ConfigGeneration {
+        revision,
+        parent_revision: parent,
+        manifest,
+        deletions: deletions.to_vec(),
+        journals: marks.zones.clone(),
+        unmarked: marks.unmarked.clone(),
+        thaws: marks.thaws.clone(),
+        moves: marks.moves.clone(),
+        nonce: Some([u8::MAX; 16]),
+    };
+    record.to_bytes().map(|bytes| bytes.len())
+}
+
+/// Whether a record of `bytes` fits the column of the ledger that holds it
+/// (`state::MAX_GENERATION_BYTES`). `store` is the directory of the generations, which the words
+/// name. The ledger refuses a longer record too, but only after the stage, as a fault of the store
+/// rather than of the set.
+pub(crate) fn admit_record(store: &Path, bytes: usize) -> Result<(), ConfigError> {
+    if bytes <= state::MAX_GENERATION_BYTES {
+        return Ok(());
+    }
+    Err(ConfigError::invalid(
+        store,
+        "generation",
+        format!(
+            "would need a record of up to {bytes} bytes, and the ledger records {} for one \
+             revision at most. Hold fewer files, or give the files that the server does not read \
+             shorter paths",
+            state::MAX_GENERATION_BYTES
+        ),
+    ))
 }
 
 /// A path a file set is allowed to name.

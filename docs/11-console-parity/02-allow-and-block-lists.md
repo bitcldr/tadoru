@@ -1486,11 +1486,33 @@ AB-A-021).
         data directory, and a change of the API that recovery finishes. The test near the bound of
         256 MiB runs in the suite `bounds` of the extended checks. `manual/configuration.md`,
         `manual/cli.md` and `manual/troubleshooting.md`
-- [ ] 10e. `config`: the file limit of the config root agrees with what holds (decision 645). The
-      staged record of 1 MiB binds near 4,700 files before `MAX_FILES` (10,000), and an adoption
-      past it is refused with "what was staged is ... bytes, over the 1048576 allowed". The plan of
-      the task picks between raising the staged cap and lowering `MAX_FILES` and its text, with its
-      cost. [about 100]
+- [ ] 10e. `config` and `tadoru`: the file limit of the config root agrees with what holds (decision
+      645). The staged record of 1 MiB binds near 4,700 files before `MAX_FILES` (10,000), and an
+      adoption past it is refused with "what was staged is ... bytes, over the 1048576 allowed". The
+      plan of the task picks between raising the staged cap and lowering `MAX_FILES` and its text,
+      with its cost. As built (decisions 680 to 683 and 696, plan pass FL-P-001 to FL-P-006, reviews
+      FL-A-001 to FL-A-009, FL-X-001 and FL-X-002): the record grows with each path, six bytes for
+      each character that TOML escapes, and with each deletion, so no count alone agrees with a
+      bound of bytes. A new set holds 2,000 files (`command::MAX_FILES`): the set of a command and
+      of its dry run, in the judgment, and the active set of a restore. What is measured is that
+      2,000 files of paths of 71 bytes or less with no escape fit in 1 MiB with as many deletions
+      and 200 zones at their most marks. A long list path or name of a zone file takes more. A set
+      that is already recorded keeps the count of 10,000 (`MAX_FILES_READ`): the walk, a start, a
+      recovery and the read-back of a stage, so a server that an older build left with more still
+      starts. Such a set may keep its count or shrink, so its checkpoints, the moves of its serials
+      and its edits go on, and it never grows (decision 683). A rollback has the same room, from
+      the count that the ledger records for the running generation, so it stays the way out of a
+      damaged one (decision 696). The judgment builds the record of the set with its deletions and
+      its marks, the nonce at its longest, and refuses one past `state::MAX_GENERATION_BYTES`, so a
+      dry run and a save refuse alike, both up to 32 bytes early. The stage checks its real record
+      once more before the rename. A restore checks its active set before its mark: 2,000 files,
+      or up to 10,000 that the ledger of the archive records (decision 696), and a bound with each
+      zone at its longest marks and one move, and each move of that record, which the adoption
+      carries (decision 682, review FL-X-001). So it fails safe: it can refuse an archive whose
+      record fits, and never takes one that does not. A generation of the history past 2,000 files
+      still travels in an archive. The digests of the set are made in the judgment and again in the
+      stage, which a later change can share (review FL-A-009). Tests in `command/file_limit.rs`,
+      `tadoru/src/cli.rs` and `crates/api`. `manual/troubleshooting.md`
 - [x] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
       the pass changes (review AB-C-002, Zeus decision 260). `load` takes the `ConfigManager`,
       and reads the list file of the running revision with `file_of`. It serves the stored set of

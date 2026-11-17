@@ -93,6 +93,43 @@ They are the way out of a bad configuration. They take effect, and the log says
 `A rollback, a restore or the recovery of a staged revision activates all the same`, with the same
 names. Each update that grows a zone is then refused until there is room again.
 
+## Too many files
+
+A new configuration holds 2,000 files at most. The server keeps a record of each revision, which
+names each of its files and the files that it deletes, and holds 1 MiB. 2,000 files fit in it with
+as many deletions and 200 zones, where each path is 71 bytes or less with no control character. A
+longer path takes more of the record, and so does a list file that a source names with a long
+`path`, or a file of a zone with a long name. Then the record can fill before the count:
+
+```
+tadoru config: ./data/state/generations, setting generation: would need a record of up to 1100000 bytes, and the ledger records 1048576 for one revision at most. Hold fewer files, or give the files that the server does not read shorter paths
+```
+
+| The refusal says                                               | What to change                                                                       |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `would hold 2001 files, and a configuration holds 2000 at most` | Remove files from the config root, such as notes the server does not read            |
+| `The 2500 files that run now can keep their count or shrink`   | The server holds more than 2,000 files from an older build. Edit and delete as before. A change that adds a file is taken where it also deletes one, and otherwise once fewer than 2,000 are left |
+| `so a rollback cannot put it back`                             | The revision holds more files than the revision that runs, and more than 2,000. Choose a revision of 2,000 files or fewer, or one of no more files than run now |
+| `would need a record of up to`                                 | Remove files, or give files shorter paths. A list file that a source names moves with its `path`, so change both in one change. Names with control characters take six bytes for each of them |
+| `a restored configuration holds 2000 at most where the ledger of the archive does not record them` | The archive carries no ledger that records its files. Restore an archive with its ledger, or one of 2,000 files or fewer |
+
+A dry run and a save refuse the same changes, before anything is written. Both count the random
+part of the record at its longest, so both can refuse a change that is up to 32 bytes from the
+bound.
+
+A server that an older build left with more than 2,000 files starts and serves as before. Its
+checkpoints, the moves of its serials and an edit of a file go on, because they keep the count. A
+rollback to a revision of no more files than run now goes on too, and it is the way out where the
+running files are damaged. Deleting files from the config root takes them out one by one.
+
+A restore takes an archive whose ledger records the files of its active configuration, up to
+10,000, as a start does. So a server that an older build left can restore its own backup. Without
+such a record, it refuses an active configuration of more than 2,000 files. It also refuses an
+archive whose next record can pass 1 MiB, before it replaces anything. The check counts each zone
+at the longest marks that a zone can take, and each move of a serial that the archive records, so
+it can refuse an archive whose record fits, and it never takes one that does not. An older revision
+in the archive with more files travels with it.
+
 ## A file name the configuration skips
 
 The config root skips what an editor leaves behind, so a change cannot write a file under such a
