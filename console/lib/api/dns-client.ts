@@ -13,6 +13,7 @@ export type DnsClientReply = Gen.DnsClientReply
 export type DnsClientMessage = Gen.DnsClientMessage
 export type DnsClientRecord = Gen.DnsClientRecord
 export type DnsClientAttempt = Gen.DnsClientAttempt
+export type DnsClientEdns = Gen.DnsClientEdns
 export type DnsClientTransport = Gen.DnsClientTransport
 
 // The client sends the forgery token of the session, as for every change.
