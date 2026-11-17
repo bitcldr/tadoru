@@ -22,6 +22,7 @@ use config::{ConfigManager, Owner, Payload, Roots};
 
 pub use rewrite::{RewriteStore, rewrite};
 
+mod blocklist_import;
 mod restore_witness;
 mod rewrite;
 mod witness;
@@ -106,7 +107,8 @@ pub enum BlocklistCommand {
     /// Read a file of names or of blocker patterns in, as one revision.
     ///
     /// `allow` and `block` read a plain list of names into the manual entries. `regex` reads a
-    /// blocker regex list into the `[[regex]]` rules.
+    /// blocker regex list into the `[[regex]]` rules. A running server takes the import over its
+    /// socket. With none, this takes the state root and writes the revision itself.
     Import {
         /// Where the lines go: one of the two name lists, or the pattern rules.
         #[arg(value_enum)]
@@ -6445,12 +6447,18 @@ fn say_attempt(id: &blocklist::SourceId, attempt: &blocklist::record::Attempt) {
 const PASS_WAY_OUT: &str = "The pass belongs to whoever owns the state root. Ask the running \
                             server instead, or stop the process that holds it";
 
-/// What an import says when it holds neither the socket nor the lock.
-///
-/// The import does not go through the socket yet, so the way out is not the one a `config`
-/// command offers. Sending somebody to a path that the import does not take is worse than saying
-/// stop.
-const IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
+/// What an import says when it holds neither the socket nor the lock. A running server is asked
+/// over its socket instead (`blocklist_import`), so the holder is a server that is starting,
+/// another command, or a server over these roots whose socket is in another runtime directory
+/// (review IC-A-004). The words name the socket that was probed.
+fn import_way_out(roots: &Roots) -> String {
+    format!(
+        "Nothing answers on {}, so a server that is starting, or another command, holds it. Wait \
+         for it to finish, then run this again. Or a server runs over these roots with its socket \
+         in another runtime directory: give that directory as --runtime-dir",
+        roots.runtime.path.join(crate::socket::SOCKET).display()
+    )
+}
 
 /// The most an import reads, which is what one configuration file holds.
 ///
@@ -6474,7 +6482,26 @@ const MAX_IMPORT_BYTES: u64 = config::MAX_FILE_BYTES;
 /// bound on the body, the lock, the agreement between the checkout and the running generation,
 /// and the one revision at the end. Two copies of that would drift
 /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+///
+/// A running server takes the import over its socket, with a key of the run, and the work below is
+/// the path where nothing answers there (`11-console-parity/02-allow-and-block-lists.md` task 27).
+/// The socket of the runtime directory chooses the server, whatever the roots of the config and
+/// the state say. They choose where the path with no server writes.
 fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
+    import_after(roots, which, from, answering(roots))
+}
+
+/// `import` after the probe of the socket answered `probed`. A probe that cannot judge the socket
+/// is a refusal, and takes no lock.
+fn import_after(
+    roots: &Roots,
+    which: Place,
+    from: &str,
+    probed: Result<Option<crate::socket::Running>, String>,
+) -> Result<(), String> {
+    if let Some(server) = probed? {
+        return blocklist_import::import_online(&server, roots, which, from);
+    }
     // A file is read before the lock is taken, and standard input after it. Two different
     // reasons. A pipe cannot be rewound, so a refusal after reading one consumes somebody's
     // only copy of the list, which is why `apply` claims first. A file can be read again, and
@@ -6482,7 +6509,7 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
     // review of a version that claimed first in both cases.
     let (body, claim) = match from {
         "-" => {
-            let claim = claim(roots, IMPORT_WAY_OUT)?;
+            let claim = claim(roots, &import_way_out(roots))?;
             let body = bounded(&mut std::io::stdin().lock(), "standard input")?;
             (body, claim)
         }
@@ -6490,17 +6517,13 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
             let mut file =
                 std::fs::File::open(Path::new(path)).map_err(|error| format!("{path}: {error}"))?;
             let body = bounded(&mut file, path)?;
-            (body, claim(roots, IMPORT_WAY_OUT)?)
+            (body, claim(roots, &import_way_out(roots))?)
         }
     };
     // Read before the lock is consulted for anything else, so a file this build cannot take
     // costs nothing but the read. The count is what the report says, and it is the count of
     // what the file held rather than of what landed.
-    let read = match which {
-        Place::Allow => Lines::Names(Which::Allow, names_in(&body, from)?),
-        Place::Block => Lines::Names(Which::Block, names_in(&body, from)?),
-        Place::Regex => Lines::Rules(rules_in(&body, from)?),
-    };
+    let read = lines_of(which, &body, from)?;
 
     // The base is the file in the config root, and the check below makes sure that this is
     // also what the configuration holds. So which of the two it reads decides nothing. A file
@@ -6603,6 +6626,16 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// What the file `from`, with the bytes `body`, holds for `which`, or the first line that the
+/// import cannot take, as the message the command prints.
+fn lines_of(which: Place, body: &[u8], from: &str) -> Result<Lines, String> {
+    Ok(match which {
+        Place::Allow => Lines::Names(Which::Allow, names_in(body, from)?),
+        Place::Block => Lines::Names(Which::Block, names_in(body, from)?),
+        Place::Regex => Lines::Rules(rules_in(body, from)?),
+    })
 }
 
 /// What an import read, which decides the reader and the words of the report.
@@ -10114,6 +10147,8 @@ mod tests {
         super::import_zone(roots, zone, name, None, from)
     }
 
+    /// `blocklist import` against a running server, and the choice of the path (11.02 task 27).
+    mod blocklist_import;
     /// The options of `zone change` that replace a set and set the notes of a record (11.01 task 26a).
     mod change_notes;
     mod change_run;

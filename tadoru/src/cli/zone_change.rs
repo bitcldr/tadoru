@@ -10,7 +10,7 @@ use super::{Roots, asking, problem_type, random_key, records_refused, say, zone_
 use crate::socket::{Answer, Running};
 
 /// How many times one run sends its change, or reads the version, the first try included.
-const CHANGE_TRIES: usize = 4;
+pub(super) const CHANGE_TRIES: usize = 4;
 
 /// How long a run waits between two tries.
 #[derive(Clone, Copy)]
@@ -446,15 +446,15 @@ pub(super) fn sent(
     .map_err(|gave| gave.words(id, "the change"))
 }
 
-/// Why a run stopped sending.
-struct Gave {
+/// Why a run stopped sending. `tadoru blocklist import` reads it too.
+pub(super) struct Gave {
     /// The words of the last try.
-    last: String,
+    pub(super) last: String,
     /// Whether the change can have landed: a try lost its answer, a 500 came, or a 503 names
     /// this run's own change.
-    landed: bool,
+    pub(super) landed: bool,
     /// The seconds that the server asks for, where that is more than the run waits.
-    wait: Option<u64>,
+    pub(super) wait: Option<u64>,
 }
 
 impl Gave {
@@ -535,7 +535,7 @@ fn judge(result: Result<Answer, String>, landed: &mut bool) -> Verdict {
 /// Try `once` up to [`CHANGE_TRIES`] times. A 503, a 500 that no row keeps and a lost answer ask
 /// for another try. The wait is what the server names, from the floor to the cap. Where it names
 /// more, the run stops. The answer comes back with whether the change can have landed.
-fn tries(
+pub(super) fn tries(
     waits: Waits,
     report: &mut dyn FnMut(&str),
     again: &str,

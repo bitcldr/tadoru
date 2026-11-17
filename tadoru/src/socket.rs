@@ -232,8 +232,6 @@ impl Running {
     ///
     /// An answer that does not come within the deadline is said in plain words, the time alone,
     /// because the caller says what to read and what to run next (review IC-X-002).
-    // No caller until the import of a list file over the socket, the next commit.
-    #[allow(dead_code)]
     pub async fn change_keyed_bytes(
         &self,
         method: &str,

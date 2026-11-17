@@ -194,7 +194,7 @@ If you arrive from another server with a file of names, read the file in. Typing
 not a migration.
 
 ```bash
-# The server must be stopped for an import. Both directions are in cli.md.
+# A running server takes the import over its socket. Both directions are in cli.md.
 tadoru blocklist import allow ./allowlist.txt
 ```
 
@@ -283,9 +283,9 @@ changes nothing.
 
 ## Importing your own entries through the API
 
-`POST /api/blocking/import` does what `tadoru blocklist import` does, while the server runs. The
-query `into` names where the file goes: `allow` or `block` for a file of names, and `regex` for a
-file of patterns. `$TOKEN` is a token of `operator` or `admin`. On the machine, the socket takes
+`POST /api/blocking/import` does what `tadoru blocklist import` does, and the command sends to it
+while the server runs. The query `into` names where the file goes: `allow` or `block` for a file
+of names, and `regex` for a file of patterns. `$TOKEN` is a token of `operator` or `admin`. On the machine, the socket takes
 the request with no token from root and from the user that the server runs as.
 
 ```bash
