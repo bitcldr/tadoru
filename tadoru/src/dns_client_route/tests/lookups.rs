@@ -44,6 +44,7 @@ fn addresses_of(name: &Name<'static>, addresses: &[&str]) -> Lookup {
         rcode: Rcode::NOERROR,
         answers,
         authorities: Vec::new(),
+        timed_out: false,
     }
 }
 
@@ -52,6 +53,7 @@ fn code(rcode: Rcode) -> Lookup {
         rcode,
         answers: Vec::new(),
         authorities: Vec::new(),
+        timed_out: false,
     }
 }
 
@@ -1075,6 +1077,196 @@ async fn a_silent_upstream_is_a_timeout_of_the_lookup() {
     assert!(!problem.contains("rebinding"), "{problem}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     drop(silent);
+}
+
+/// The route joins lookups of AAAA and A of a silent upstream that other questions started. Their
+/// resolutions run out of their deadline of 400 ms before the cut of the route, which reads a
+/// deadline of 10 s, so its own cut cannot come first. The query is `timeout`, its problem says that
+/// no upstream answered in time, and the upstream saw no question of the route: it joined (task
+/// 15c, review CN-Y-001). Break: read a lookup that ran out of time as its SERVFAIL.
+#[tokio::test]
+async fn a_joined_resolution_that_runs_out_of_time_is_a_timeout() {
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let upstream = Upstream::udp([silent.local_addr().unwrap()]);
+    let service = forwarding_to(upstream, Duration::from_millis(400), false);
+    let name = Name::from_text("dns.example.com").unwrap();
+    let others: Vec<_> = [RecordType::AAAA, RecordType::A]
+        .into_iter()
+        .map(|qtype| {
+            let (service, name) = (service.clone(), name.clone());
+            tokio::spawn(async move { service.flatten_lookup(&name, qtype).await })
+        })
+        .collect();
+    let mut buffer = [0u8; 512];
+    for _ in 0..2 {
+        tokio::time::timeout(BOUND, silent.recv_from(&mut buffer))
+            .await
+            .expect("the two questions reach the upstream")
+            .unwrap();
+    }
+    let (network, calls, _) = counted();
+    let (lookup, _) = real(&service);
+    let (control, _publish) = start_on(
+        Vec::new(),
+        starting(),
+        budget(),
+        lookup,
+        || Duration::from_secs(10),
+        network,
+    );
+    let answered = reply_to(
+        &control,
+        named("dns.example.com", json!({"timeout_ms": 3000})),
+    )
+    .await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Timeout, "{answered:?}");
+    let problem = answered.problem.unwrap();
+    assert!(
+        problem.contains("no upstream answered in time"),
+        "{problem}"
+    );
+    assert!(!problem.contains("did not end in 3000 ms"), "{problem}");
+    assert!(!problem.contains("rebinding"), "{problem}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for other in others {
+        tokio::time::timeout(BOUND, other).await.unwrap().unwrap();
+    }
+    assert!(
+        silent.try_recv_from(&mut buffer).is_err(),
+        "the route asked nothing of its own"
+    );
+}
+
+/// A reload shortened the deadline of a resolution after the route read it: the route reads
+/// 10 s, and the service has 400 ms. The lookup answers SERVFAIL by its own deadline before the cut
+/// of the route, and the query is `timeout`, not `unresolved` (task 15c). Break: read a lookup that
+/// ran out of time as its SERVFAIL.
+#[tokio::test]
+async fn a_deadline_shortened_after_the_read_is_a_timeout() {
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let upstream = Upstream::udp([silent.local_addr().unwrap()]);
+    let service = forwarding_to(upstream, Duration::from_millis(400), false);
+    let (network, _, _) = counted();
+    let (lookup, _) = real(&service);
+    let (control, _publish) = start_on(
+        Vec::new(),
+        starting(),
+        budget(),
+        lookup,
+        || Duration::from_secs(10),
+        network,
+    );
+    let answered = reply_to(
+        &control,
+        named("dns.example.com", json!({"timeout_ms": 3000})),
+    )
+    .await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Timeout, "{answered:?}");
+    let problem = answered.problem.unwrap();
+    assert!(
+        problem.contains("no upstream answered in time"),
+        "{problem}"
+    );
+    drop(silent);
+}
+
+/// A validating service whose upstream answers A and AAAA of the host name at once, signed, and
+/// never answers a chain question. The chase of each reply runs out of the resolution deadline of
+/// 400 ms, which a reload set after the route read 10 s, and neither type answers NXDOMAIN. The
+/// query is `timeout`, with no hint of the rebinding check (task 15c, review CR-X-001). Break:
+/// answer the deadline of a chase with `Unjudged::Unknown` in `pipeline`.
+#[tokio::test]
+async fn a_chase_that_runs_out_of_time_is_a_timeout() {
+    let root = resolver::testing::Signed::around_now(".");
+    let example = resolver::testing::Signed::around_now("example");
+    let ttl = Ttl::new(300).unwrap();
+    let owner = Name::from_text("dns.example").unwrap();
+    let a = example.sign(vec![Record::new(
+        owner.clone(),
+        Class::IN,
+        ttl,
+        RData::A([192, 0, 2, 7].into()),
+    )]);
+    let aaaa = example.sign(vec![Record::new(
+        owner,
+        Class::IN,
+        ttl,
+        RData::Aaaa("2001:db8::7".parse().unwrap()),
+    )]);
+    let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let local = socket.local_addr().unwrap();
+    let chain_asked = Arc::new(AtomicUsize::new(0));
+    let chain_count = Arc::clone(&chain_asked);
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+            let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                continue;
+            };
+            let Some(question) = query.questions.first() else {
+                continue;
+            };
+            let records = match question.qtype {
+                RecordType::A => a.clone(),
+                RecordType::AAAA => aaaa.clone(),
+                _ => {
+                    chain_count.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+            };
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.answers = records;
+            let mut out = Vec::new();
+            reply.write(&mut out).unwrap();
+            let _ = socket.send_to(&out, from).await;
+        }
+    });
+    let clock = tadoru_core::ClockGate::new(
+        std::time::UNIX_EPOCH,
+        tokio::time::Instant::now().into_std(),
+        Duration::ZERO,
+    );
+    clock.witness();
+    let validator = Arc::new(resolver::Validator {
+        anchors: Arc::new(resolver::Anchors::new(root.anchor())),
+        chain: Arc::new(resolver::Chain::default()),
+        clock: Arc::new(clock),
+        grace_names: Vec::new(),
+        negative: Arc::default(),
+        support: resolver::Support::default(),
+        failure_ttl: Duration::from_secs(60),
+        aggressive: true,
+    });
+    let service = forwarding_to(Upstream::udp([local]), Duration::from_millis(400), false);
+    service.reload(
+        service.revision() + 1,
+        pipeline::Settings {
+            dnssec: Some(validator),
+            deadline: Duration::from_secs(10),
+            ..service.settings()
+        },
+    );
+    let (network, calls, _) = counted();
+    let (lookup, _) = real(&service);
+    let (control, _publish) = start_on(
+        Vec::new(),
+        starting(),
+        budget(),
+        lookup,
+        || Duration::from_secs(10),
+        network,
+    );
+    let answered = reply_to(&control, named("dns.example", json!({"timeout_ms": 3000}))).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Timeout, "{answered:?}");
+    let problem = answered.problem.unwrap();
+    assert!(
+        problem.contains("no upstream answered in time"),
+        "{problem}"
+    );
+    assert!(!problem.contains("NXDOMAIN"), "{problem}");
+    assert!(!problem.contains("rebinding"), "{problem}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(chain_asked.load(Ordering::SeqCst) > 0, "the chase asked");
 }
 
 /// AAAA cut and A NXDOMAIN: the NXDOMAIN says that the name holds nothing, so the query is

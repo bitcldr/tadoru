@@ -1051,6 +1051,28 @@ route reads nothing of it but its status code and its content type.
 `forwarders` refuses a name, because the forwarder is the resolver that looks the name up. The DNS
 client is not that resolver. It can ask this server.
 
+**As built in task 15c (review CN-Y-001, Zeus decision 710).** The cut of the route comes before the
+deadline of a lookup. A lookup can still answer SERVFAIL by a deadline first. It can join a shared
+resolution that started earlier, or a reload can shorten the deadline after the route read it. So
+`pipeline::Lookup::Answered` carries `timed_out`, true only with SERVFAIL, where nothing answered in
+time:
+
+- the last attempt of a forward timed out
+- the deadline of the resolution, or of its question, was spent
+- a walk ran out of its deadline
+- the chase of a reply ran out of its deadline before a verdict, because its chain questions went
+  unanswered (`Unjudged::Late`, review CR-X-001), also in a later half of a chase across routes
+- the deadline of the query cut the lookup
+
+A shared resolution sends a clone of its answer to each waiter, so a waiter keeps the fact. The task
+reads such a type as `OfType::TimedOut`. The query is then `timeout`, with "no upstream answered in
+time" and no hint of the rebinding check. An NXDOMAIN of the other type still makes it
+`unresolved`. A failure that the failure cache gives back carries no `timed_out`. So a name that
+timed out a moment ago reads as `unresolved`, with the hint that names that cause. A chain question
+that times out on its own attempt while the chase still has time leaves the chase unjudged with no
+`timed_out` yet, and the query `unresolved` with that hint: task 15d keeps that cause (review
+CR-Y-001).
+
 ### The answer
 
 `200` with `DnsClientReply`. The schema names each field, and no field holds raw octets of a reply
@@ -1576,7 +1598,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
             resolution (`DnsService::lookup_deadline`), the reads of the clock around it, and an
             NXDOMAIN before the cut, with their tests (reviews CN-A-002, CN-X-002 and CN-A-006, Zeus
             decision 708)
-- [ ] 15c. `pipeline` and `tadoru`: a lookup of the server keeps the fact that its resolution ran
+- [x] 15c. `pipeline` and `tadoru`: a lookup of the server keeps the fact that its resolution ran
       out of its deadline, so the query of the DNS client is `timeout` and not `unresolved` where it
       joins an older shared resolution that ends before the cut of the route (review CN-Y-001, Zeus
       decision 710). The cut of task 15b2 starts with the query, and a joined resolution can end
@@ -1586,6 +1608,16 @@ route, so the route lands with its whole behavior (review DC-P-014).
         `timeout`
       - a reload that shortens the resolution deadline between the read of the route and the
         lookup: `timeout`
+- [ ] 15d. `pipeline` and `tadoru`: a chain question of the chase that times out on its own short
+      attempt, while the chase still has time, keeps that cause, so the chase that it leaves
+      unjudged says `timed_out` and the query is `timeout` and not `unresolved` (review CR-Y-001,
+      Zeus decision 723). Today `ask_unjudged` drops the error of the chain question, and the
+      chase ends `Unjudged::Unknown`. A conclusive verdict such as Bogus, and a failure that is no
+      timeout, stay false. Tests, each with one attempt of 200 ms, no retry and a resolution
+      deadline of 5 s, and the answer signed while every DS and DNSKEY question stays silent:
+      - `pipeline`: the lookup of the server answers SERVFAIL with `timed_out`, also where the
+        chain question goes through another forward
+      - `tadoru`: through the route, the query is `timeout`, with no hint of the rebinding check
 - [ ] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
       a credential on the socket, and each answer of the table. `manual/api.md`,
       `manual/dns-client.md` (new, with its rows in `manual/README.md` and `README.md`),

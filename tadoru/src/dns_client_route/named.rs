@@ -48,6 +48,11 @@ pub(super) enum OfType {
     Skipped,
     /// The lookup did not end in the time of one attempt.
     Cut,
+    /// SERVFAIL, because nothing answered in time: the last attempt timed out, or a deadline of the
+    /// resolution, of its question, of the chase of its reply or of the query ran out. The
+    /// resolution can be an older one that the lookup joined (task 15c, reviews CN-Y-001,
+    /// CR-X-001 and CR-A-007).
+    TimedOut,
 }
 
 impl OfType {
@@ -62,6 +67,7 @@ impl OfType {
                 "not looked up, because the server had no room for background work".to_owned()
             }
             Self::Cut => format!("did not end in {} ms", allowance.as_millis()),
+            Self::TimedOut => "SERVFAIL, because no upstream answered in time".to_owned(),
         }
     }
 }
@@ -82,7 +88,7 @@ impl Looked {
             .into_iter()
             .filter_map(|of| match of {
                 OfType::Addresses(addresses) => Some(addresses.iter()),
-                OfType::NoAddress(_) | OfType::Skipped | OfType::Cut => None,
+                OfType::NoAddress(_) | OfType::Skipped | OfType::Cut | OfType::TimedOut => None,
             })
             .flatten()
             .map(IpAddr::to_canonical);
@@ -95,13 +101,13 @@ impl Looked {
     }
 
     /// Whether a query with no address is a `timeout` rather than `unresolved`: either lookup was
-    /// cut, and neither answered NXDOMAIN. An NXDOMAIN says that the name holds no record of any
-    /// type (RFC 8020), so the cut of the other type does not change the word (review CN-A-006).
+    /// cut or ran out of time, and neither answered NXDOMAIN. An NXDOMAIN says that the name holds
+    /// no record of any type (RFC 8020), so the cut of the other type does not change the word
+    /// (review CN-A-006).
     pub(super) fn timed_out(&self) -> bool {
         let nxdomain = OfType::NoAddress(Rcode::NXDOMAIN);
-        (self.six == OfType::Cut || self.four == OfType::Cut)
-            && self.six != nxdomain
-            && self.four != nxdomain
+        let late = |of: &OfType| matches!(of, OfType::Cut | OfType::TimedOut);
+        (late(&self.six) || late(&self.four)) && self.six != nxdomain && self.four != nxdomain
     }
 
     /// The problem of a lookup that gave no address: what each type gave, and where either
@@ -172,6 +178,9 @@ where
 pub(super) fn read(name: &Name<'static>, qtype: RecordType, found: Lookup) -> OfType {
     let answers = match found {
         Lookup::Skipped => return OfType::Skipped,
+        Lookup::Answered {
+            timed_out: true, ..
+        } => return OfType::TimedOut,
         Lookup::Answered { rcode, .. } if rcode != Rcode::NOERROR => {
             return OfType::NoAddress(rcode);
         }
@@ -241,6 +250,7 @@ mod tests {
             rcode: Rcode::NOERROR,
             answers,
             authorities: Vec::new(),
+            timed_out: false,
         }
     }
 
@@ -281,6 +291,7 @@ mod tests {
                 RData::A("192.0.2.1".parse().unwrap()),
             )],
             authorities: Vec::new(),
+            timed_out: false,
         };
         assert_eq!(
             read(&target, RecordType::A, failed),
@@ -357,6 +368,51 @@ mod tests {
         assert_eq!(
             nx.problem(allowance),
             "the host name gave no address: AAAA did not end in 100 ms, A NXDOMAIN"
+        );
+    }
+
+    /// A SERVFAIL that came because nothing answered in time reads as `TimedOut`, and makes the
+    /// query a `timeout` with no hint of the rebinding check. An NXDOMAIN of the other type still
+    /// wins, and a plain SERVFAIL stays `NoAddress` (task 15c, review CN-Y-001). Break: read a
+    /// `timed_out` lookup as its code.
+    #[test]
+    fn a_lookup_that_ran_out_of_time_is_a_timeout() {
+        let target = name("dns.example.test");
+        let late = Lookup::Answered {
+            rcode: Rcode::SERVFAIL,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            timed_out: true,
+        };
+        assert_eq!(read(&target, RecordType::A, late), OfType::TimedOut);
+        let failed = Lookup::Answered {
+            rcode: Rcode::SERVFAIL,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            timed_out: false,
+        };
+        assert_eq!(
+            read(&target, RecordType::A, failed),
+            OfType::NoAddress(Rcode::SERVFAIL)
+        );
+        let allowance = Duration::from_millis(3000);
+        let both = Looked {
+            six: OfType::TimedOut,
+            four: OfType::TimedOut,
+        };
+        assert!(both.timed_out());
+        assert_eq!(
+            both.problem(allowance),
+            "the lookup of the host name did not end in time: AAAA SERVFAIL, because no upstream \
+             answered in time, A SERVFAIL, because no upstream answered in time"
+        );
+        let nx = Looked {
+            six: OfType::TimedOut,
+            four: OfType::NoAddress(Rcode::NXDOMAIN),
+        };
+        assert!(
+            !nx.timed_out(),
+            "an NXDOMAIN wins over a lookup out of time"
         );
     }
 
