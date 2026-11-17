@@ -8,6 +8,15 @@ Writing is batched through a bounded queue, so a burst larger than the queue dro
 rather than slowing the answers down. The read says how many it dropped inside the range
 you asked for.
 
+A query log kept in memory, on a tmpfs, has a guard of memory. While the log runs a statement, the
+guard reads the resident size of the whole server process. Where that size grew by more than a
+quarter of the room of the log since the pass of the writer or the open of the reader began, the
+guard stops the statement. It stops writes as well as reads.
+So under memory pressure, from a busy cache or from a burst of long rows waiting in the queue of
+the log, a batch of rows can be stopped. Its rows are dropped and counted under `write_failed` in
+`dns_querylog_dropped_total`, with the line `could not write query log rows`, and a read of their
+range reports them as dropped. A query log on the disk has no such guard.
+
 ## While the log opens
 
 The server opens the query log beside its start, and answers DNS before the log is open. On most

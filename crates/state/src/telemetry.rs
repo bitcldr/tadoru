@@ -2002,17 +2002,6 @@ impl QueryLog {
             .map_err(|_| StoreError::failed("waiting for a folding pass", &Gone))?
     }
 
-    /// [`Self::fold`] for the tests, with a deadline for its send and for its answer, so a writer
-    /// that does not answer fails the test rather than hanging it (review SR-L-003). `None` where
-    /// the deadline passed.
-    #[cfg(test)]
-    pub(crate) fn fold_within(&self, deadline: Duration) -> Option<Result<Folded, StoreError>> {
-        if let Err(error) = self.stage.usable() {
-            return Some(Err(error));
-        }
-        fold_by(&self.rows, deadline)
-    }
-
     /// Clear a column in every row that carries it, and say how many changed.
     ///
     /// This **waits**, unlike `record`, and it is called from a blocking thread. It
