@@ -140,6 +140,7 @@ mod redact_fold_tests;
 mod redact_room_tests;
 #[cfg(test)]
 mod redact_walk_tests;
+mod reset;
 #[cfg(all(test, target_os = "linux"))]
 mod reset_tests;
 mod room;
@@ -199,6 +200,10 @@ pub(crate) mod gate {
         ScrubChunk,
         Scrubbed,
         Reader,
+        BeforeReset,
+        BetweenRemovals,
+        BeforeMarker,
+        AfterRemovals,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -222,6 +227,7 @@ pub use mount::{Asked, IdFrom, Off};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Place, Room, Root, Storage, StoreId, Unfit};
 pub use placing::OldCopy;
+pub use reset::Emptied;
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
@@ -1428,6 +1434,8 @@ struct Stage {
     /// The lines of a stall that came, for the tests.
     #[cfg(test)]
     lines: AtomicU64,
+    /// Why a store in memory started empty at this start (task 16e).
+    emptied: std::sync::OnceLock<Emptied>,
 }
 
 impl Stage {
@@ -1442,6 +1450,7 @@ impl Stage {
             told: std::sync::Mutex::new((None, None)),
             #[cfg(test)]
             lines: AtomicU64::new(0),
+            emptied: std::sync::OnceLock::new(),
         }
     }
 
@@ -1588,6 +1597,17 @@ impl Stage {
         }
         gate::reach(gate::Point::Commit, path);
         commit()
+    }
+
+    /// Run a step of a reset of a store in memory, unless a stop gave up on the open: then nothing
+    /// more is removed or made. The check and the step hold the lock that the stop takes to give
+    /// up, as [`Stage::commit_unless_given_up`] does (review SR-P-004).
+    fn remove_unless_given_up(&self, step: reset::Step<'_>) -> Result<(), reset::Stopped> {
+        let _held = self.locked();
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(reset::Stopped::GivenUp);
+        }
+        step()
     }
 
     /// Whether a read or a piece of work may go to the database now.
@@ -2362,6 +2382,13 @@ impl TelemetryStore {
         }
     }
 
+    /// Why a store in memory started empty at this start: a migration that did not fit its room,
+    /// or a reset that a stop left, which this start finished (task 16e). The health of task 19
+    /// gives it beside `ready`.
+    pub fn emptied(&self) -> Option<Emptied> {
+        self.stage.emptied.get().copied()
+    }
+
     /// Why a copy of the store may be at another place than the one that runs: a
     /// `telemetry.place` that does not read, or a change whose old copy waits for its deletion.
     /// The store can run, or be off, beside it.
@@ -2849,14 +2876,23 @@ fn open_in_thread(
     let moved = || Off::Moved {
         path: path.parent().unwrap_or(path).to_path_buf(),
     };
-    // In memory, the empty file is made through the held directory, so SQLite opens it with no
-    // create.
+    // In memory, a reset that a stop or a crash left is finished first, and the empty file is made
+    // through the held directory, so SQLite opens it with no create.
+    let mut emptied = None;
     if let Some(held) = file.held() {
         if held.check().is_err() {
             return turned_off(stage, moved());
         }
-        if let Err(problem) = held.make_file() {
-            return turned_off(stage, Off::Unopenable { problem });
+        if let Some(left) = reset::found(held) {
+            if let Err(stopped) =
+                reset::remove_store(held, &|step| stage.remove_unless_given_up(step))
+            {
+                return reset_stopped(stage, held, stopped);
+            }
+            emptied = Some(left);
+        }
+        if let Err(stopped) = make_unless_given_up(stage, held) {
+            return reset_stopped(stage, held, stopped);
         }
     }
     gate::reach(gate::Point::BeforeOpen, path);
@@ -2897,9 +2933,7 @@ fn open_in_thread(
         })?;
         in_memory(connection, path, held.room(), watch.as_ref())
     };
-    // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
-    // its time too (`10-web-console/06-query-log.md`, "After the copy").
-    let opened = match file.held() {
+    let open = || match file.held() {
         None => open_committing_with(
             path,
             Durability::Relaxed,
@@ -2915,8 +2949,43 @@ fn open_in_thread(
             &steps,
             &|connection| within(held, connection),
         ),
+    };
+    let mut opened = open();
+    // In memory, a migration that does not fit the room drops the store, which starts empty at the
+    // new version (decision 8). The connection that the step refused is closed already.
+    if let (Some(held), Err(StoreError::NoRoom { needed, free, .. })) = (file.held(), &opened)
+        && !stage.cancelled.load(Ordering::Relaxed)
+    {
+        let reason = Emptied::Room {
+            migration: admit::writer::take_refused_step().unwrap_or(0),
+            needed: *needed,
+            free: *free,
+        };
+        // The marker, each removal and the new file each run under the lock that a stop takes to
+        // give up, so none comes after a stop gave up (reviews SR-X-007 and SR-A-007).
+        gate::reach(gate::Point::BeforeMarker, path);
+        let begun = stage.remove_unless_given_up(&|| {
+            reset::begin(held, reason).map_err(|problem| reset::Stopped::Refused {
+                name: reset::MARKER,
+                problem,
+            })
+        });
+        if let Err(stopped) = begun {
+            return reset_stopped(stage, held, stopped);
+        }
+        if let Err(stopped) = reset::remove_store(held, &|step| stage.remove_unless_given_up(step))
+        {
+            return reset_stopped(stage, held, stopped);
+        }
+        if let Err(stopped) = make_unless_given_up(stage, held) {
+            return reset_stopped(stage, held, stopped);
+        }
+        emptied = Some(reason);
+        opened = open();
     }
-    .inspect(|connection| {
+    // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
+    // its time too (`10-web-console/06-query-log.md`, "After the copy").
+    let opened = opened.inspect(|connection| {
         room::give_back(connection, path, &|| {
             stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed)
         });
@@ -2928,6 +2997,31 @@ fn open_in_thread(
         return turned_off(stage, moved());
     }
     if opened.is_ok() {
+        if let (Some(held), Some(reason)) = (file.held(), emptied) {
+            tracing::warn!(
+                reason = %reason,
+                directory = %held.path().display(),
+                "the query log in memory starts empty at the new version, and its rows and \
+                 statistics are gone"
+            );
+            let _ = stage.emptied.set(reason);
+            // A store that reaches `Ready` never has a marker: the next start would drop the rows
+            // that it took. So a marker that does not go turns telemetry off for this start
+            // (reviews SR-X-001 and SR-A-006).
+            if let Err(problem) = reset::end(held) {
+                drop(opened);
+                return turned_off(
+                    stage,
+                    Off::StoreFile {
+                        path: held.path().join(reset::MARKER),
+                        problem: format!(
+                            "the marker of the reset could not be removed, so the store does not \
+                             open: {problem}"
+                        ),
+                    },
+                );
+            }
+        }
         before_ready();
     }
     match opened {
@@ -2978,6 +3072,38 @@ fn open_in_thread(
             }
             None
         }
+    }
+}
+
+/// Make the empty file of the store under the lock that a stop takes to give up, so no file is
+/// made after a stop gave up on the open (review SR-X-007).
+fn make_unless_given_up(stage: &Stage, held: &mount::Held) -> Result<(), reset::Stopped> {
+    gate::reach(gate::Point::AfterRemovals, &held.path().join(FILE));
+    stage.remove_unless_given_up(&|| {
+        held.make_file().map_err(|problem| reset::Stopped::Refused {
+            name: FILE,
+            problem,
+        })
+    })
+}
+
+/// A reset that did not run to its end: a stop gave up, and nothing more is removed, or a file of
+/// the store refused it, and the log is off with its reason. The marker stays, so the next start
+/// finishes it.
+fn reset_stopped(stage: &Stage, held: &mount::Held, stopped: reset::Stopped) -> Option<Connection> {
+    match stopped {
+        reset::Stopped::GivenUp => {
+            tracing::debug!("the stop gave up on the open during a reset of the query log");
+            stage.reach(Lifecycle::Failed);
+            None
+        }
+        reset::Stopped::Refused { name, problem } => turned_off(
+            stage,
+            Off::StoreFile {
+                path: held.path().join(name),
+                problem,
+            },
+        ),
     }
 }
 

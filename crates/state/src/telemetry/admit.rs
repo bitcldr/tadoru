@@ -511,6 +511,7 @@ pub(crate) mod writer {
     thread_local! {
         static ROOM: Cell<Option<Room>> = const { Cell::new(None) };
         static UNMEASURED: RefCell<Option<Unmeasured>> = const { RefCell::new(None) };
+        static REFUSED_STEP: Cell<Option<u32>> = const { Cell::new(None) };
     }
 
     pub(crate) fn set(room: Room) {
@@ -529,6 +530,15 @@ pub(crate) mod writer {
 
     pub(crate) fn take_unmeasured() -> Option<Unmeasured> {
         UNMEASURED.with(|slot| slot.borrow_mut().take())
+    }
+
+    /// Keep the version of a step of a migration that had too little room.
+    pub(crate) fn note_refused_step(version: u32) {
+        REFUSED_STEP.with(|slot| slot.set(Some(version)));
+    }
+
+    pub(crate) fn take_refused_step() -> Option<u32> {
+        REFUSED_STEP.with(Cell::take)
     }
 
     /// The budget of this thread's writer: that of its room in memory, or that of the disk.
