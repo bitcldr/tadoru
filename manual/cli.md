@@ -1409,7 +1409,11 @@ The one name today is `tls_pkcs12_password`.
 `tadoru secret set tls_pkcs12_password < password.txt`. It removes one final line break, `\n` or
 `\r\n`. The value is 1 to 1024 bytes of UTF-8, with no NUL and no other line break.
 
-Standard input that is a terminal is refused. Pipe the value in from a file.
+On a terminal, `secret set` asks for the value. It turns the echo off before the question shows, so
+the value is not shown, and it reads one line. Ctrl-C cancels: nothing is written, and the command
+ends with exit code 130. Ctrl-Z stops the command with the echo back on, and `fg` asks again, with
+nothing kept of what was typed before. A `kill -9` of the command leaves the terminal with its echo
+off. Then `stty echo` puts it back.
 
 `secret clear` removes the file. A secret that is not set is no error: the command says so, and
 ends with exit code 0.
@@ -1419,8 +1423,9 @@ Both need the state root to themselves:
 - They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
   user, over a state root of `tadoru`, they refuse, because a file of another owner stops the next
   start again.
-- They take the lock of the state root before they read the value, and hold it until they end. A server
-  that runs makes them refuse, with the route that does the change.
+- They take the lock of the state root before they read the value, and hold it until they end. So a
+  start of the server while `secret set` waits for the value is refused. A server that runs makes
+  them refuse, with the route that does the change.
 - They refuse a state root with no `owner.sqlite`. A start of the server makes the state root and
   that file, also a start that fails, such as one that a password stops. So on a new installation,
   start the server once first.

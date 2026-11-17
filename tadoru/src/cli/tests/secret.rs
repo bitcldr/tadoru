@@ -541,3 +541,7 @@ fn directory_at_the_name(roots: &Roots) -> String {
 /// The write of a value, its reader, and the start that reads it.
 #[path = "secret_value.rs"]
 mod value;
+
+/// The terminal and its signals.
+#[path = "secret_terminal.rs"]
+mod terminal;
