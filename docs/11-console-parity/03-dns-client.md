@@ -1272,6 +1272,35 @@ The route is in `routes::router`, in `PATHS`, and in the OpenAPI document with a
 that names every answer. `info.version` moves once for the phase, at its last task that changes a
 type.
 
+**As built in task 16.** The handler is `api::dns_client::route::ask_server`. Its order:
+
+1. `auth::writer` proves the caller again after the body, which the guard read after its own proof.
+   So an account that lost its role while its body arrived gets `403 forbidden`, and a revoked
+   credential gets `401`, with no ask (review CR-P-002). `writer` never reads the word of the
+   kernel.
+2. `DnsClientQuery::read` and `check` read the body.
+3. `DnsClientControl::ask` asks the task, and `Unconverted::convert` converts the reply.
+
+The problem types are the shared ones where the guard or the reader of a body answers:
+`unreadable-body` for broken JSON (400) and for a body that is not a query (422),
+`wrong-content-type` (415), `forbidden` for a viewer and `forgery-token` for a session without its
+token (403), and `unauthenticated` (401) (review CR-P-001). The guard counts the 10 seconds of the
+body from the head, as for the upload of a list, through `dns_client::PATH` (review CR-P-003). Each
+request holds at most 16 KiB of the shared protected budget of the bodies until the handler returns
+(review CR-P-007).
+
+The `200` answer shows the host name, the name of the certificate and the path of a DoH server as
+the caller wrote them, and a path can hold a token (review CR-A-003). A host name whose every
+address the rule refuses is `200` with the outcome `refused`, and counts, because the task accepts
+before the lookup (reviews CR-X-002 and CR-A-004). The tag of the route is `DNS client` (review
+CR-A-002).
+
+The actor of a session is the name of its account. The actor of a bearer token is `token:` and its
+identifier, which `auth::bearer_id` reads through the parser of the proof, so a request with a
+token and a session cookie names the token (Zeus decision 713). A conversion that fails writes one
+`error` line with no field of the query, and answers 503 (review CR-P-006). The task of the channel
+that is gone writes one `error` line too.
+
 ### What an operator sees
 
 - The console asks a server and shows the answer, its response code, its sections and the time it
@@ -1620,7 +1649,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - `pipeline`: the lookup of the server answers SERVFAIL with `timed_out`, also where the
         chain question goes through another forward
       - `tadoru`: through the route, the query is `timeout`, with no hint of the rebinding check
-- [ ] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
+- [x] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
       a credential on the socket, and each answer of the table. `manual/api.md`,
       `manual/dns-client.md` (new, with its rows in `manual/README.md` and `README.md`),
       `manual/troubleshooting.md` and `manual/accounts.md`. Tests:
@@ -1642,7 +1671,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
         708)
       - [x] 16a. `tadoru`: the rule of names of decision 708 in `log_ended` and `log_refused`, with
             the Design of "The log and the metric" (review CR-P-005)
-      - [ ] 16b. `api`: the route, its guard row with the 10 seconds of the body from the head, its
+      - [x] 16b. `api`: the route, its guard row with the 10 seconds of the body from the head, its
             document and every page of the manual, in one commit (reviews CR-P-001 to CR-P-007,
             Zeus decision 713)
 - [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A

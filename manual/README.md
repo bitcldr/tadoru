@@ -20,6 +20,7 @@ neither one pretends to be the other.
 | [Blocking](blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients](clients.md)                           | Name a client, and which entry wins                             |
 | [Local Zones](zones.md)                         | Write a zone this server answers itself                         |
+| [The DNS client](dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
 | [DNSSEC](dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
 | [Encrypted DNS](encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
 | [The query log](query-log.md)                   | Reading the query log, privacy and retention                    |

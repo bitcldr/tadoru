@@ -12,6 +12,7 @@ mod convert;
 mod message;
 mod reply;
 mod request;
+pub(crate) mod route;
 
 pub use control::{
     Accepted, Admitted, Answered, Charged, DnsClientActor, DnsClientAsk, DnsClientControl, Expired,
@@ -29,3 +30,4 @@ pub use reply::{
     DnsClientReply, DnsClientServer, DnsClientTransport, Unanswered, Unconverted,
 };
 pub use request::{DnsClientQuery, DnsClientRequest, QueryRefusal, RequestEdns};
+pub use route::PATH;

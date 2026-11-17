@@ -5366,3 +5366,28 @@ The attempt fails as `protocol`, with the reason `a DATA frame cut by the end of
 connection to that server closes, and the query is not sent to that server again. Other queries
 that wait for an answer on that connection fail as `protocol` too. Nothing needs a restart. Where
 the message repeats, the server of that forwarder is broken: take it out of `forwarders`.
+
+## A query of the DNS client that is refused
+
+`POST /api/dns-client` asks one DNS server one question for an operator or an admin
+([The DNS client](dns-client.md)). The route answers `200` for every query that it asked, whatever
+the server answered, and `outcome` says how the query ended. These answers are the refusals of the
+route itself:
+
+| Answer                       | Means                                                                                     | What to do                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 422 `unusable-query`         | A field that the checks refuse. `setting` names the field                                 | Fix that field. The detail says the rule, and never repeats the text of `server`               |
+| 422 `target-refused`         | The rule of the target refuses every address of the server, such as a loopback address    | Ask another address. A DNS listener of this server on loopback passes for its own transport    |
+| 429 `dns-client-busy`        | Another query of the DNS client is running. One runs at a time for the whole server       | Ask again after the second of `Retry-After`                                                    |
+| 429 `dns-client-rate`        | The DNS client took 60 queries in the last minute                                         | Ask again after the seconds of `Retry-After`                                                   |
+| 503 `dns-client-unavailable` | The DNS client did not answer. Its task is not there, failed, or did not take the query in 1 second. Or the query did not answer in 16 seconds, or its reply did not convert | Read the server log for the line of the failure, and ask again. A restart starts a task that stopped |
+
+A target that the rule refuses writes one line at `warn`, with each address and its rule:
+
+```
+WARN tadoru::dns_client_route: the DNS client refused a target actor="operator" transport="udp" port=5353 refused=127.0.0.1 is loopback
+```
+
+A refused target sends nothing, and does not count in the 60 of a minute. A host name is
+different. The route takes its query before the lookup, so the query counts. Where the rule refuses
+every address of the lookup, the answer is `200` with the outcome `refused`.

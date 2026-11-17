@@ -10,7 +10,7 @@ sessions have one lifecycle, so they live in one place.
 | Role       | Can do                                                                                                                                                                                             |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `admin`    | Anything, including the accounts and setting somebody else's password                                                                                                                              |
-| `operator` | Changes settings, rolls back, changes zones and their records, reads the configuration, the query log, the statistics and the recent lines of the log, clears the query log, and flushes the cache |
+| `operator` | Changes settings, rolls back, changes zones and their records, reads the configuration, the query log, the statistics and the recent lines of the log, clears the query log, flushes the cache, and asks any DNS server through the DNS client |
 | `viewer`   | Reads the configuration, the zones and their records, the query log, the statistics and the cache                                                                                                  |
 
 There will not be a fourth.
@@ -30,6 +30,10 @@ The secrets of the node, such as the password of a PKCS #12 file, have three rou
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. All three want
 a token or a session, on the socket too, and no route returns a value. The log names the account
 of each change, never the value.
+
+The DNS client, `POST /api/dns-client`, needs an operator or an admin, with a token or a session on
+the socket too. It makes this server send a question to a server that the caller names, so a
+viewer cannot ask, and the limits of [The DNS client](dns-client.md) hold for every caller.
 
 The recent lines of the log, `GET /api/logs`, need an operator or an admin, with a token or a
 session on the socket too. The lines hold the names of accounts, the addresses of clients and the

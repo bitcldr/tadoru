@@ -3419,6 +3419,72 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+## DNS client
+
+### POST /api/dns-client
+
+Ask one DNS server one question, as an operator.
+
+The role is `operator` or `admin`, and a session sends its forgery token. The word of the kernel
+on the socket proves nobody here, so the socket needs a token too. The body is the
+question and the server alone, 16 KiB at most. A server can be an address, an entry in the form
+of `forwarders`, or a host name, which this server looks up and pins to one address.
+
+One query runs at a time for the whole server, and 60 run in any minute. Where `server` names
+addresses and the rule refuses each of them, such as a loopback or link-local address other than
+a DNS listener of this server, the answer is `422 target-refused`, and the query counts nothing.
+A host name is looked up after the server took the query, so a host name whose every address
+the rule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do
+not stop a slow scan of a private network, and they cannot see where a network translates an
+address: the manual page `dns-client.md` says what they do not do.
+
+The answer is `200` whatever the server answered. `outcome` says how the query ended, and each
+attempt says how it ended. The words of `outcome` and of an attempt are the set of this version:
+a later version can add one, so a client shows a word it does not know as another outcome. Each
+record of the message that a zone can hold has a `zone_line` for `POST /api/zones/{id}/records`.
+
+A refusal of a field is `422 unusable-query`, and its `setting` names the field. No refusal, no
+`Debug` and no line of the log holds the text of `server`. The `200` answer does show parts of it
+as the caller wrote them: the host name, the name of the certificate and the path of a DoH
+server. A path can hold a token, so a client that keeps or logs the answer treats `server` of
+the answer as it treats what it sent.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated request and ignored for a bearer token |
+| body | `checking_disabled` | boolean | no | The CD bit, `false` by default. |
+| body | `class` | string | no | `IN`, the default, or `CH`. |
+| body | `dnssec` | boolean | no | The DO bit of the OPT record, `false` by default. It needs `edns`. |
+| body | `edns` | boolean | no | Whether the query carries an OPT record, `true` by default. |
+| body | `name` | string | yes | The name, in ASCII. An internationalized name is sent as its A-label. |
+| body | `payload_size` | integer | no | The payload size of the OPT record, 512 to 4096, 1232 by default. It needs `edns`. |
+| body | `recursion` | boolean | no | The RD bit, `true` by default. |
+| body | `server` | string | yes | The server: an address with a port or without, an entry of `forwarders` that starts with `tcp://`, `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a scheme. |
+| body | `tcp_after_truncation` | boolean | no | Whether a UDP reply with TC is asked again over TCP, `true` by default. |
+| body | `timeout_ms` | integer | no | The time of one attempt in milliseconds, 100 to 5000, 3000 by default. |
+| body | `transport` | string | no | `udp`, `tcp`, `tls`, `https`, `quic` or `h3`. `udp` by default, or the transport of the scheme of `server`, which it must agree with. |
+| body | `type` | string | no | A type by its name, as `TYPE` and its number, or by its number alone. `A` by default. AXFR, IXFR, OPT, TKEY, TSIG, MAILA and MAILB are refused. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`DnsClientReply`](#schema-dnsclientreply) as `application/json` | The query was asked, whatever the server answered. `outcome` says how it ended |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body does not read as JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not an object of the fields of a query, or names a field that a query does not take (`unreadable-body`). A field that the checks refuse (`unusable-query`), whose `setting` names the field. The rule of the target refuses every address that `server` names (`target-refused`, with `setting` `server`): nothing was sent, and nothing counts in the limit. A host name whose every address the rule refuses is not this answer: it answers 200 with the outcome `refused`, and counts |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another query of the DNS client is running (`dns-client-busy`, with `Retry-After: 1`). The DNS client took 60 queries in the last minute (`dns-client-rate`, with `Retry-After` in seconds). Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers the DNS client, the task of the query failed or did not take it within 1 second, the query did not answer by its deadline, or the conversion of its reply failed (`dns-client-unavailable`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"name":"www.example.com","server":"tls://dns.example (192.0.2.53)","type":"AAAA"}' \
+  http://localhost/api/dns-client
+```
+
 ## Blocking
 
 ### GET /api/blocking/catalog
@@ -4882,6 +4948,219 @@ What a client that found this server by one plain address can do, by the certifi
 
 One of `verified`, `opportunistic`, `none`.
 
+<a id="schema-dnsclientattempt"></a>
+
+### DnsClientAttempt
+
+One exchange over one transport.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `age` | integer | no | The `Age` header of a DoH reply. The TTLs of the message stay as the server sent them. |
+| `content_type` | string | no | The content type of a DoH reply, where it named one. |
+| `dropped_datagrams` | integer | no | The datagrams that came back over UDP and did not answer. |
+| `elapsed_us` | integer | yes | The microseconds of the attempt. That of the last attempt is "the time it took". |
+| `handshake_us` | integer | no | The microseconds of the handshake of TLS or QUIC, which `elapsed_us` holds. |
+| `outcome` | [`DnsClientAttemptOutcome`](#schema-dnsclientattemptoutcome) | yes |  |
+| `problem` | string | no | What went wrong, for an outcome other than `answered`. |
+| `size` | integer | no | The octets of the reply that came. |
+| `status` | integer | no | The status of a DoH reply. |
+| `transport` | [`DnsClientTransport`](#schema-dnsclienttransport) | yes |  |
+
+<a id="schema-dnsclientattemptoutcome"></a>
+
+### DnsClientAttemptOutcome
+
+How one attempt ended.
+
+One of `answered`, `timeout`, `unreachable`, `refused`, `tls`, `http`, `malformed`, `local`.
+
+<a id="schema-dnsclientcounts"></a>
+
+### DnsClientCounts
+
+The four counts of the header, as the server wrote them. A reply that is `too-large` keeps
+them. The additional count holds the OPT record.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `additional` | integer | yes |  |
+| `answer` | integer | yes |  |
+| `authority` | integer | yes |  |
+| `question` | integer | yes |  |
+
+<a id="schema-dnsclientedns"></a>
+
+### DnsClientEdns
+
+The OPT record of the reply (RFC 6891).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `dnssec_ok` | boolean | yes | The DO bit. |
+| `extended_errors` | array of [`DnsClientExtendedError`](#schema-dnsclientextendederror) | yes | The Extended DNS Errors that read, in their order (RFC 8914). |
+| `options` | array of [`DnsClientOption`](#schema-dnsclientoption) | yes | Every other option, in its order, by its code and its length. An option of code 15 that does not read as an Extended DNS Error is here too. |
+| `payload_size` | integer | yes |  |
+| `version` | integer | yes |  |
+
+<a id="schema-dnsclientextendederror"></a>
+
+### DnsClientExtendedError
+
+One Extended DNS Error.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | integer | yes | The INFO-CODE. |
+| `name` | string | no | The name that the registry gives the code, where this server knows it. |
+| `text` | string | yes | The extra text, empty where the option carries none. |
+
+<a id="schema-dnsclientflags"></a>
+
+### DnsClientFlags
+
+The flags of the header (RFC 1035 section 4.1.1, RFC 4035 section 3.2).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `aa` | boolean | yes |  |
+| `ad` | boolean | yes |  |
+| `cd` | boolean | yes |  |
+| `qr` | boolean | yes |  |
+| `ra` | boolean | yes |  |
+| `rd` | boolean | yes |  |
+| `tc` | boolean | yes |  |
+
+<a id="schema-dnsclientmessage"></a>
+
+### DnsClientMessage
+
+The message of the last attempt that answered.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `additional` | array of [`DnsClientRecord`](#schema-dnsclientrecord) | yes | The additional section, without the OPT record, which is `edns`. Empty in a reply that is `too-large`. |
+| `answer` | array of [`DnsClientRecord`](#schema-dnsclientrecord) | yes | The answer section. Empty in a reply that is `too-large`. |
+| `authority` | array of [`DnsClientRecord`](#schema-dnsclientrecord) | yes | The authority section. Empty in a reply that is `too-large`. |
+| `counts` | [`DnsClientCounts`](#schema-dnsclientcounts) | yes |  |
+| `edns` | [`DnsClientEdns`](#schema-dnsclientedns) | no | The OPT record. Absent where the reply has none, and in a reply that is `too-large`. |
+| `flags` | [`DnsClientFlags`](#schema-dnsclientflags) | yes |  |
+| `id` | integer | yes | The ID of the reply. |
+| `opcode` | string | yes | The opcode, such as `QUERY`, or `OPCODE7` for one with no name. |
+| `question` | array of [`DnsClientQuestion`](#schema-dnsclientquestion) | yes | The questions. Empty in a reply that is `too-large`. |
+| `rcode` | string | yes | The response code, with the extended code of the OPT record joined in, such as `NOERROR`, `BADVERS` or `RCODE23`. |
+
+<a id="schema-dnsclientoption"></a>
+
+### DnsClientOption
+
+One option of the OPT record that is not an Extended DNS Error.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | integer | yes |  |
+| `length` | integer | yes | The octets of its value. |
+
+<a id="schema-dnsclientoutcome"></a>
+
+### DnsClientOutcome
+
+How the query ended: the outcome of its attempts, or one of the query itself.
+
+One of `answered`, `timeout`, `unreachable`, `refused`, `tls`, `http`, `malformed`, `local`, `unresolved`, `too-large`.
+
+<a id="schema-dnsclientquery"></a>
+
+### DnsClientQuery
+
+The body of `POST /api/dns-client`. [`DnsClientQuery::read`] reads it.
+
+`server` and `name` are required, and their refusal names them. Every other field can be left
+out, or be `null`, which reads as left out. A field that this body does not name is refused, and
+so is a value of the wrong JSON type: both answer `422 unreadable-body`, as every body of the
+API, with words that repeat no part of the body.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `checking_disabled` | boolean | no | The CD bit, `false` by default. |
+| `class` | string | no | `IN`, the default, or `CH`. |
+| `dnssec` | boolean | no | The DO bit of the OPT record, `false` by default. It needs `edns`. |
+| `edns` | boolean | no | Whether the query carries an OPT record, `true` by default. |
+| `name` | string | yes | The name, in ASCII. An internationalized name is sent as its A-label. |
+| `payload_size` | integer | no | The payload size of the OPT record, 512 to 4096, 1232 by default. It needs `edns`. |
+| `recursion` | boolean | no | The RD bit, `true` by default. |
+| `server` | string | yes | The server: an address with a port or without, an entry of `forwarders` that starts with `tcp://`, `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a scheme. |
+| `tcp_after_truncation` | boolean | no | Whether a UDP reply with TC is asked again over TCP, `true` by default. |
+| `timeout_ms` | integer | no | The time of one attempt in milliseconds, 100 to 5000, 3000 by default. |
+| `transport` | string | no | `udp`, `tcp`, `tls`, `https`, `quic` or `h3`. `udp` by default, or the transport of the scheme of `server`, which it must agree with. |
+| `type` | string | no | A type by its name, as `TYPE` and its number, or by its number alone. `A` by default. AXFR, IXFR, OPT, TKEY, TSIG, MAILA and MAILB are refused. |
+
+<a id="schema-dnsclientquestion"></a>
+
+### DnsClientQuestion
+
+One question.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `class` | string | yes | The class, such as `IN` or `CH`. |
+| `name` | string | yes | The name, in the case that the server wrote, escaped as a zone file escapes it. |
+| `type` | string | yes | The type, such as `AAAA` or `TYPE65280`. |
+
+<a id="schema-dnsclientrecord"></a>
+
+### DnsClientRecord
+
+One record of a section.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `class` | string | yes | The class, such as `IN` or `CH`. |
+| `data` | string | yes | The data in its presentation form. Data of a class other than IN is in the generic form of RFC 3597 (decision 495). |
+| `not_addable` | [`NotAddableReason`](#schema-notaddablereason) | no | Why the record has no `zone_line`. Absent where it has one. |
+| `owner` | string | yes | The owner, in the case that the server wrote, escaped as a zone file escapes it. |
+| `ttl` | integer | yes | The TTL that the server sent, as a resolver reads it. A DoH reply keeps its TTLs, and its `Age` is in the attempt. A value of the wire with its top bit set reads as 0 (RFC 2181 section 8), here and in `zone_line`, and `wire_ttl` holds it. |
+| `type` | string | yes | The type, such as `MX` or `TYPE65280`. |
+| `wire_ttl` | integer | no | The TTL field as the wire holds it, where its top bit is set and `ttl` reads it as 0. The server broke RFC 2181 section 8 there. Absent for every other record. |
+| `zone_line` | string | no | The line of the record for `add` of `POST /api/zones/{id}/records`, where a zone can hold the record. Absent otherwise, and `not_addable` says why. |
+
+<a id="schema-dnsclientreply"></a>
+
+### DnsClientReply
+
+What the route answers with `200`: the server, the outcome, each attempt, and the message.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `attempts` | array of [`DnsClientAttempt`](#schema-dnsclientattempt) | yes |  |
+| `message` | [`DnsClientMessage`](#schema-dnsclientmessage) | no | The message of the last attempt that answered. For `too-large`, its header part and its counts alone, with no question, no record and no `edns`. Absent where no attempt answered, where the octets do not read (`malformed`), and where no time was left to convert it (`timeout`). |
+| `outcome` | [`DnsClientOutcome`](#schema-dnsclientoutcome) | yes |  |
+| `problem` | string | no | What went wrong with the query itself, where the attempts do not say it. Absent where the query answered, and where the problem of the last attempt is the whole story. - `too-large`: the bound that the reply passed, such as "the text of the reply passes 1 MiB". - `malformed` from the conversion: why the octets do not read. - `timeout` of the conversion: "no time was left to convert the reply". - `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each address (task 15). |
+| `server` | [`DnsClientServer`](#schema-dnsclientserver) | yes |  |
+
+<a id="schema-dnsclientserver"></a>
+
+### DnsClientServer
+
+The server that the query went to.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | no | The address that the query went to. Absent where no query left. |
+| `certificate_name` | string | no | The name that the certificate must hold, for `tls`, `https`, `quic` and `h3`. |
+| `host_name` | string | no | The host name that the request named, where it named one. |
+| `path` | string | no | The path of a DoH server. |
+| `port` | integer | yes |  |
+| `resolved` | array of string | yes | Every address that the lookup of the host name gave. Empty where the request named an address. |
+
+<a id="schema-dnsclienttransport"></a>
+
+### DnsClientTransport
+
+A transport of the DNS client.
+
+One of `udp`, `tcp`, `tls`, `https`, `quic`, `h3`.
+
 <a id="schema-dnssechealth"></a>
 
 ### DnssecHealth
@@ -5740,6 +6019,14 @@ What `GET /api/node/secrets` answers: every name of the closed set, in its order
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `secrets` | array of [`NodeSecretEntry`](#schema-nodesecretentry) | yes |  |
+
+<a id="schema-notaddablereason"></a>
+
+### NotAddableReason
+
+Why a record of a reply does not go into a zone (`zone::NotAddable`).
+
+One of `class`, `soa`, `signer-type`, `opt`, `not-data`, `data`.
 
 <a id="schema-noteitem"></a>
 

@@ -152,6 +152,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
+        .route("/dns-client", post(crate::dns_client::route::ask_server))
         .route(
             "/zones",
             get(crate::zones::list).post(crate::zone_changes::create),
@@ -236,6 +237,7 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/export",
     "/api/cache",
     "/api/cache/flush",
+    "/api/dns-client",
     "/api/zones",
     "/api/zones/{id}",
     "/api/zones/{id}/records",
@@ -8031,6 +8033,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::search::search,
         crate::cache::browse,
         crate::cache::flush,
+        crate::dns_client::route::ask_server,
         crate::zones::list,
         crate::zones::one,
         crate::zone_changes::create,
@@ -8131,6 +8134,22 @@ pub(crate) fn now_seconds() -> i64 {
         crate::search::SearchMatch,
         crate::search::SearchBypass,
         crate::search::SearchDecision,
+        crate::dns_client::DnsClientQuery,
+        crate::dns_client::DnsClientReply,
+        crate::dns_client::DnsClientServer,
+        crate::dns_client::DnsClientOutcome,
+        crate::dns_client::DnsClientAttempt,
+        crate::dns_client::DnsClientAttemptOutcome,
+        crate::dns_client::DnsClientTransport,
+        crate::dns_client::DnsClientMessage,
+        crate::dns_client::DnsClientFlags,
+        crate::dns_client::DnsClientQuestion,
+        crate::dns_client::DnsClientRecord,
+        crate::dns_client::DnsClientEdns,
+        crate::dns_client::DnsClientExtendedError,
+        crate::dns_client::DnsClientOption,
+        crate::dns_client::DnsClientCounts,
+        crate::dns_client::NotAddableReason,
         crate::cache::CacheView,
         crate::cache::CacheEntry,
         crate::cache::EntryKind,
@@ -15393,9 +15412,8 @@ mod tests {
         // The three enums of a transport of the answers: of a row of the query log, of an attempt
         // of the DNS client, and of an entry of the catalog of forwarders. Each writes `h3` for
         // HTTP/3, the word of the rows and the metrics (decision 678), and not `http3`, which
-        // `rename_all` makes of the variant. The document holds the two of the routes that exist;
-        // the route of the DNS client comes with 03 task 16. Break: leave out the `rename` of one.
-        for schema in ["QueryTransport", "ForwarderTransport"] {
+        // `rename_all` makes of the variant. Break: leave out the `rename` of one.
+        for schema in ["QueryTransport", "DnsClientTransport", "ForwarderTransport"] {
             let words = &document["components"]["schemas"][schema]["enum"];
             assert_eq!(*words, serde_json::json!(labels), "{schema}");
         }
