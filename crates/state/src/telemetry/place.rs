@@ -3,7 +3,7 @@
 //! "Statistics in memory").
 //!
 //! Values alone. The checks of a mount and the start of the store at its place are in `mount.rs`,
-//! and read these. The file `telemetry.place` comes later.
+//! and read these. The file `telemetry.place` is in `place_file.rs`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -136,6 +136,11 @@ impl StoreId {
     /// The id of these 16 octets. The start draws them at random.
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
+    }
+
+    /// A new id, drawn at random, for a state root that has none yet (task 16).
+    pub fn random() -> Self {
+        Self(rand::random())
     }
 
     /// The 16 octets of the id.

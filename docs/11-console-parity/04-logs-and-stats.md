@@ -1057,6 +1057,23 @@ As built (task 15b, Zeus decision 617):
   `telemetry.place` keeps one (task 16). So the server that ships runs the store on the disk. No
   debug hook reaches memory mode either, and no manual page changes before task 19.
 
+As built (task 16a, Zeus decision 662):
+
+- `state::telemetry::place_file` reads and writes `telemetry.place`. The text is a subset of TOML in
+  one form: `version`, `root`, `id`, `device`, `inode` and `boot`, the five keys of a cleanup where
+  one waits, and `complete = true` last. A text reads only where it is byte for byte the text that
+  the writer writes for its values, the two lines of its header included, so a torn or edited file
+  reads as damage, each prefix of a text among them. That proves the form, not the author (review
+  SR-P-008). The header is part of version 1, and a test holds its words (review SR-A-013).
+- `boot` is the boot of Linux, from `/proc/sys/kernel/random/boot_id`, or `unknown`, for the place
+  and for a cleanup (Zeus decision 672). `Cleanup::may_delete_in` takes an equal identity as the
+  old directory only in the boot that the cleanup recorded, so a deletion of task 17 meets no
+  directory that a new tmpfs gave the same device and inode.
+- A link at the name, or anything that is not a regular file, is damage. A refusal of the system is
+  a read that failed. Only a missing name is a missing file.
+- The write is that of `aging.clock`, and its error says on which side of the rename it stopped.
+  `remove_leftover` removes a `.new` that a crash left. Nothing calls them yet.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1654,6 +1671,66 @@ top. The estimate of each is in brackets.
         (review LG-A-004)
       - an `#[ignore]` test on a `tmpfs` of 16 MiB, which needs root, for the check of a release
         [about 350]
+- [x] 16a. `state`: `telemetry.place` as a value and a file, 1 of 9 (task 16 is split into 16a to
+      16e2, Zeus decisions 662, 664, 665 and 672, decision 623). Its one text, which ends with
+      `complete = true` and records the boot beside each identity, its read, its atomic write, the
+      `.new` that a crash left, and `StoreId::random`. No caller yet, and no new value of the
+      health. Tests: the whole text, each damage and each prefix of a text read as damage (reviews
+      SR-P-008 and SR-A-013), a later version is named as one, the property test of the one text, a
+      write that fails or crashes on either side of its rename, and an equal identity in another
+      boot that deletes nothing [about 580]
+- [ ] 16b. `state` and `tadoru`: the start reads and writes the place, 2 of 9: the id from the
+      file, a missing file at an upgrade, a damaged one, a reboot, and a change that records its
+      cleanup and deletes nothing (decision 662). The health gains `old_copy` and the reasons
+      `place_unread` and `place_unwritten`. Tests: each row of the table of the start, a damaged
+      file on the disk and in memory (nothing deleted), a reboot, an equal identity in another
+      boot, and through the binary on the disk (review LG-A-010) [about 490]
+- [ ] 16c. `state`: the memory of a store in memory, 3 of 9: `temp_store = MEMORY` with the
+      temporary files of a redaction counted in memory, `journal_size_limit` and
+      `wal_autocheckpoint` at an eighth of the room, the guard of each statement on the resident
+      size of the process, and at most four readers (review SR-P-007, decision 665). No new value
+      of the health. Tests: the pragmas, a sort past its guard by its peak, a fifth reader and the
+      wake of one that waits, and a guard whose measure fails [about 470]
+- [ ] 16d1. `state`: the measure and the bounds of the rows in memory, 4 of 9 (task 16d is
+      split into 16d1 to 16d4, decision 623): the measure with the growth that a checkpoint owes,
+      the bound of a row, of a batch and of a delete, the reserve of min(4 MiB, room / 16) (Zeus
+      decision 664), and the admission, with no caller yet. No new value of the health. Tests: the
+      reserve and the steps of each room, the reserve that a write that grows keeps, the owed
+      growth on the mount, the property test of the bounds on random rows, and a deterministic
+      worst case [about 540]
+- [ ] 16d2. `state`: the rows in memory within the room, 5 of 9: the batch cut by its bound,
+      each piece and the record of drops admitted, `full`, a measure that fails, `SQLITE_FULL`, and
+      the drain of a stop. The health gains `full` and `unmeasured`. Tests: a pinned snapshot that
+      stops the writer at the room (review LG-C-003), `SQLITE_FULL` from SQLite inside a batch,
+      each measure that fails (review SR-P-006), a mount with too little free room, the drain of a
+      stop with no room (review SR-X-002), the lines of a stall that flips, and an `#[ignore]` test
+      on a real `tmpfs` of 16 MiB [about 400]
+- [ ] 16d3. `state`: the fold in memory within the room, 6 of 9: the bound of a publication by
+      the cells of its rows, new and deleted (reviews SR-X-005, SR-A-002 and SR-K-001), a fold of
+      the writer admitted by it (review SR-X-004), and a pass that shrinks to the room left and
+      waits its interval (review SR-X-006). Tests: the bound of a fold of the writer, of a
+      publication that replaces large lists, and of the longest names into new trees, and a fold
+      that shrinks and goes on [about 470]
+- [ ] 16d4. `state`: the writes in memory that give room back, 7 of 9: each step of the prune,
+      of the buckets, of the cut of the lists, of the give-back and of the scrub admitted with its
+      bound (reviews SR-X-003, SR-A-001 and SR-A-003), an oldest hour cut in chunks (review
+      SR-K-002), no move of pages after a failed checkpoint, and `Full::Checkpoint` (review
+      SR-K-003), and a refused publication of the fold that has the prune free its room (Zeus
+      decision 690). Tests: every path under a sampler of the files (review SR-P-001), a store
+      that keeps up with its rows with a pass of the prune after each turn (review SR-K-004), a
+      room cut below the cut of its oldest hour, a checkpoint that fails, a step that moves no
+      page, and a busy hour at the bound of the least room [about 590]
+- [ ] 16e1. `state`: the measure of a migration and of a redaction in memory, 8 of 9: the smaller
+      of the mount and the room left, and a measure that fails refuses the step and keeps every row
+      (`Off::Unmeasured`). The guard of the writer counts each step of a migration from its start.
+      Tests: a measure that fails before a migration, and the room of a step [about 200]
+- [ ] 16e2. `state`: a migration that does not fit, 9 of 9: the marker `telemetry.reset` before
+      the first removal, the marker, each removal and the new file under the lock of the stage, and
+      a marker that does not go keeps telemetry off (reviews LG-A-004, SR-P-004, SR-P-005, SR-X-001
+      and SR-X-007). The health gains the store started empty. Tests: a copy that does not fit, a
+      stop during the reset, before the marker and after the removals, a crash at each point of the
+      reset, side files with no main file, a file of the store with a second name, and a marker
+      that does not go [about 500]
 - [ ] 17. `tadoru`: a change of the place, by the eight steps, with the pending cleanup of
       `telemetry.place`, the checks of owner and identity, and the state of each failure. Tests:
       - a change each way: the new store opens before the old copy goes, and the cleanup is cleared
