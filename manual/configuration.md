@@ -151,7 +151,8 @@ An entry of either list follows the rules of `listen`, but takes no device. A po
 `console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the
 network that reaches the API. An address and port of one list cannot be in the other list, or in
 `listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or `metrics_listen`. An
-address in either list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+address in either list needs `tls_certificate_file` and `tls_private_key_file`, `tls_pkcs12_file`,
+or `acme_names`.
 
 Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in
 quotes still reads, as an empty list or a list of one.
@@ -277,6 +278,7 @@ the revision that adds it is applied, and stops when a revision removes it. No r
 | `tls_listen`           | `[]`    | Addresses       | Where to answer DNS over TLS, on TCP for every entry  |
 | `tls_certificate_file` | none    | An absolute path | The certificate chain as a PEM file, the leaf first  |
 | `tls_private_key_file` | none    | An absolute path | The private key of that leaf as a PEM file           |
+| `tls_pkcs12_file`      | none    | An absolute path | A PKCS #12 file with the chain and its key, in place of the two files |
 
 An entry of `tls_listen` follows the rules of `listen`, and a port left out defaults to 853.
 Port 53 is refused, because it carries plain DNS. An address and port that `listen` also names is
@@ -288,8 +290,10 @@ to another, use two revisions. Remove it from the first list in one revision, an
 second in the next. In one revision, the old listener still holds the port when the new one binds
 it, so the revision is refused with `cannot listen on ...`.
 
-An address in `tls_listen` needs both files. A revision that names one file without the other is
-refused, and so is one that names an address and no files. The server reads both files where they
+An address in `tls_listen` needs a certificate: both files, or `tls_pkcs12_file`. A revision that
+names one file without the other is refused, and so is one that names an address and no
+certificate. A revision that names `tls_pkcs12_file` beside either PEM file is refused, because one
+certificate serves every name. The server reads both files where they
 are. It never copies the key, so a backup of the server does not hold it.
 
 The server reads both files whenever `node.toml` names them, with or without `tls_listen`, and
@@ -304,6 +308,16 @@ server is stopped is judged at the next start. The rules are these:
 - The certificate file holds at least one certificate, the leaf first. The key file holds one key,
   the key of that leaf.
 - The key is ECDSA P-256, ECDSA P-384, Ed25519, or RSA of 2048 to 4096 bits.
+
+`tls_pkcs12_file` names one PKCS #12 file in place of the two files, such as a file that Windows
+or a router exports. It takes the rules of the key file, and holds 64 KiB at most. Its password is
+the secret `tls_pkcs12_password` of the node, which `PUT /api/node/secrets/tls_pkcs12_password`
+sets, and which no file of the configuration holds. Where no password is set, the server tries the
+empty one. Set the password first, then name the file: a revision whose file the password does not
+open is refused. [Encrypted DNS](encrypted-dns.md#a-certificate-from-a-pkcs-12-file) shows the
+steps, and [Troubleshooting](troubleshooting.md#a-pkcs-12-file-the-server-will-not-take) each
+refusal. The server reads the file at each revision, at the look every 30 seconds where it changed,
+and every hour. A change of the password reads it again at once.
 
 The expiry date is not a rule. A server with an expired certificate serves it, and the client
 refuses it.
@@ -406,8 +420,9 @@ The server refuses these values:
 - An entry of `acme_dns01_skip` that is not an IP address, or that has a port, or is `0.0.0.0` or
   `::`, or is written twice. More than 16 entries, and a list with another `acme_challenge` than
   `"dns-01"`.
-- `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One certificate
-  serves every name, so it comes from the files or from ACME, not both.
+- `acme_names` together with `tls_certificate_file`, `tls_private_key_file` or
+  `tls_pkcs12_file`. One certificate serves every name, so it comes from the files or from ACME,
+  not both.
 - `acme_names` with `acme_terms_agreed = false`. Only you can agree to the terms.
 - `acme_names` with no address in `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`,
   `console_listen` or `api_listen`. A certificate that nothing serves spends a limit of the

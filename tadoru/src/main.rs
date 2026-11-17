@@ -854,9 +854,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     state::prune_lock::PruneLock::make(&roots.state.path)?;
     // The secrets of the node, read under the owner lock and before the first revision applies,
     // with each temporary file of a stopped write removed (`07-web-service.md`, ADR-343). An
-    // unreadable secret is a warning and an entry of the health, never a stop.
+    // unreadable secret is a warning and an entry of the health, never a stop. The listeners and
+    // the secret task share the one book: a PKCS #12 file reads its password from it, and the
+    // first revision reads what this start read.
     let secret_files = secrets::Files::new(roots.state.path.clone());
-    let secret_book = secrets::open(&secret_files);
+    let secret_book = Arc::new(secrets::SecretBook::new(secrets::open(&secret_files)));
 
     // What proves a caller (`10-auth-tokens.md`). Opened here because two things
     // need it: the API, and the setup token this start may have to write.
@@ -977,6 +979,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         MAX_UDP_PAYLOAD,
         runtime.handle().clone(),
         roots.runtime.path.clone(),
+        Arc::clone(&secret_book),
     );
     let trust = trust_store::TrustStore::load();
     // The connections of the encrypted forwarders, for the whole run, so a revision that keeps an
@@ -6209,6 +6212,7 @@ mod tests {
             MAX_UDP_PAYLOAD,
             runtime.handle().clone(),
             config_root.to_path_buf(),
+            crate::secrets::SecretBook::unset(),
         );
         let clock = clock::gate(std::time::Duration::ZERO);
         Reload {

@@ -350,6 +350,7 @@ async fn each_list_binds_its_sockets_to_the_device_of_the_entry() {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let addresses = [(); 6].map(|()| free_address());
@@ -390,6 +391,7 @@ async fn a_device_that_does_not_exist_refuses_the_revision() {
         1232,
         tokio::runtime::Handle::current(),
         std::env::temp_dir(),
+        crate::secrets::SecretBook::unset(),
     );
     let service = DnsService::new();
     let (served, new) = (free_address(), free_address());
@@ -446,6 +448,7 @@ async fn a_new_device_of_a_served_address_keeps_the_socket() {
         1232,
         tokio::runtime::Handle::current(),
         std::env::temp_dir(),
+        crate::secrets::SecretBook::unset(),
     );
     let service = DnsService::new();
     let (plain, on_lo) = (free_address(), free_address());
@@ -516,8 +519,12 @@ fn a_probe_in_a_namespace_refuses_what_the_kernel_refuses() {
         },
         || {
             let runtime = runtime();
-            let (listeners, _stopping) =
-                Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
             let service = DnsService::new();
             let (served, new) = (free_address(), free_address());
             let link: SocketAddr = format!("[fe80::2]:{}", free_address().port())
@@ -622,8 +629,12 @@ fn a_device_that_waits_is_not_probed_again() {
         },
         || {
             let runtime = runtime();
-            let (listeners, _stopping) =
-                Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
             let service = DnsService::new();
             let served = free_address();
             apply(
@@ -684,8 +695,12 @@ fn a_query_on_another_device_is_refused() {
         || {
             let peer = Peer::start();
             let runtime = runtime();
-            let (listeners, _stopping) =
-                Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
             let service = DnsService::new();
             let (other, own): (SocketAddr, SocketAddr) = (
                 "10.9.0.1:5300".parse().unwrap(),

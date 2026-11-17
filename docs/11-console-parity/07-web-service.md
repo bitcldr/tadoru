@@ -367,7 +367,11 @@ that asks while one runs waits for it, with at most one waiting.
   (task 15a), the refusal reads "node.toml: tls_pkcs12_file names PATH, and its password
   secrets/node/tls_pkcs12_password is unreadable: FAULT", where FAULT is the sentence of the word
   that the health gives, such as "the mode of the file is not 0600". It comes before the file is
-  opened, so no empty password is tried in its place.
+  opened, so no empty password is tried in its place. As built (task 15b), this refusal, and a
+  refusal of the MAC or of a safe under a second password, end with the way to set the password:
+  "Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the server stopped,
+  with tadoru secret set tls_pkcs12_password". A start that the password stops has no API, so it
+  needs the command of task 10.
 
 **The reader (decision 329).** A reader of our own, in `config/src/pkcs12.rs`, over the parts of
 RustCrypto (ADR-001). As built, it parses the file in place with the reader of `der`. It takes the
@@ -1420,7 +1424,7 @@ brackets.
         of RSA too. Dormant until 15b. Tests: the buffer, its wipe with a clear key in it, RSA of
         1024 and 2047 bits, a key that does not match its leaf, an unreadable password that opens
         no file, the checks of the descriptor, and an issuance of RSA under the floor.
-  - [ ] 15b. `config` and `tadoru`: the setting, its checks, the source, the read of the preflight
+  - [x] 15b. `config` and `tadoru`: the setting, its checks, the source, the read of the preflight
         and of the watch with the password and its generation, and the guard of the publish.
         `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/troubleshooting.md`.
         Until 15d, a write of the password tries nothing and answers `reload: none`.

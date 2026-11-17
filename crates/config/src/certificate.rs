@@ -1,8 +1,9 @@
-//! Where the certificate of the encrypted listeners comes from: two files the operator names, or
-//! an ACME authority that the server orders it from (`08-encrypted-transports/06-acme.md`).
+//! Where the certificate of the encrypted listeners comes from: two PEM files the operator names,
+//! a PKCS #12 file the operator names, or an ACME authority that the server orders it from
+//! (`08-encrypted-transports/06-acme.md`, `11-console-parity/07-web-service.md`).
 //!
 //! One certificate serves every name and every encrypted listener, so it comes from one source.
-//! The checked type makes that one value: no code holds both at once.
+//! The checked type makes that one value: no code holds two at once.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -31,8 +32,11 @@ const DNS01_OWNER: &str = "_acme-challenge.";
 /// Where the certificate of the encrypted listeners comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateSource<'a> {
-    /// Two files the operator names.
+    /// Two PEM files the operator names.
     Files(&'a TlsFiles),
+    /// A PKCS #12 file the operator names, which holds the chain and its key. Its password is a
+    /// secret of the node, which the binary reads (`11-console-parity/07-web-service.md`).
+    Pkcs12(&'a Path),
     /// An ACME authority, which the server orders the certificate from and renews it with.
     Acme(&'a Acme),
 }
@@ -241,18 +245,22 @@ fn dns01_skip(
 pub(crate) fn active(
     file: &Path,
     settings: &AcmeSettings,
-    files: Option<&TlsFiles>,
+    files: Option<&'static str>,
     listeners: &Listeners,
 ) -> Result<Option<Acme>, ConfigError> {
     if settings.names.is_empty() {
         return Ok(None);
     }
-    if files.is_some() {
+    // The setting that names a file of the certificate, `tls_certificate_file` or
+    // `tls_pkcs12_file`.
+    if let Some(named) = files {
         return Err(ConfigError::invalid(
             file,
             "acme_names",
-            "names a certificate to order, and tls_certificate_file names one to read. One \
-             certificate serves every name, so name the files or acme_names, not both",
+            format!(
+                "names a certificate to order, and {named} names one to read. One certificate \
+                 serves every name, so name the files or acme_names, not both"
+            ),
         ));
     }
     if !settings.terms_agreed {

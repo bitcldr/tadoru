@@ -139,6 +139,7 @@ pub struct Node {
     listen: Vec<ListenEntry>,
     tls_listen: Vec<ListenEntry>,
     tls_files: Option<TlsFiles>,
+    tls_pkcs12_file: Option<std::path::PathBuf>,
     acme_settings: crate::certificate::AcmeSettings,
     acme: Option<crate::certificate::Acme>,
     https_listen: Vec<ListenEntry>,
@@ -316,6 +317,12 @@ impl Node {
         self.tls_files.as_ref()
     }
 
+    /// The PKCS #12 file of the certificate, or `None` where the file names none. Never named
+    /// beside [`Node::tls_files`] or ACME.
+    pub fn tls_pkcs12_file(&self) -> Option<&Path> {
+        self.tls_pkcs12_file.as_deref()
+    }
+
     /// The ACME entries, where `acme_names` names a name and every rule between the entries holds.
     pub fn acme(&self) -> Option<&crate::certificate::Acme> {
         self.acme.as_ref()
@@ -326,16 +333,18 @@ impl Node {
         self.acme_settings.challenge
     }
 
-    /// Where the certificate of the encrypted listeners comes from: the files, ACME, or neither.
-    /// Never both, and never neither while an encrypted listener holds an address
-    /// (`08-encrypted-transports/06-acme.md`).
+    /// Where the certificate of the encrypted listeners comes from: the PEM files, the PKCS #12
+    /// file, ACME, or none. Never two, and never none while an encrypted listener holds an address
+    /// (`08-encrypted-transports/06-acme.md`, `11-console-parity/07-web-service.md`).
     pub fn certificate_source(&self) -> Option<crate::certificate::CertificateSource<'_>> {
         use crate::certificate::CertificateSource;
-        match (&self.tls_files, &self.acme) {
-            (Some(files), _) => Some(CertificateSource::Files(files)),
-            (None, Some(acme)) => Some(CertificateSource::Acme(acme)),
-            (None, None) => None,
+        if let Some(files) = &self.tls_files {
+            return Some(CertificateSource::Files(files));
         }
+        if let Some(file) = &self.tls_pkcs12_file {
+            return Some(CertificateSource::Pkcs12(file));
+        }
+        self.acme.as_ref().map(CertificateSource::Acme)
     }
 
     /// The addresses that answer DNS over HTTPS (`08-encrypted-transports/02-doh.md`). Never
@@ -690,6 +699,7 @@ impl Node {
         Rule::of("tls_listen", &[]).with_applies(Applies::SometimesAfterRestart),
         Rule::of("tls_certificate_file", &[]),
         Rule::of("tls_private_key_file", &[]),
+        Rule::of("tls_pkcs12_file", &[]),
         Rule::of(
             "acme_names",
             &[Limit::MostItems(crate::certificate::MAX_NAMES)],
@@ -1041,6 +1051,20 @@ impl Node {
             Some(name) => header_name(file, "http_client_header", name)?,
         };
         let http_help_page = raw.http_help_page.unwrap_or(defaults.http_help_page);
+        let pem_named = raw.tls_certificate_file.is_some() || raw.tls_private_key_file.is_some();
+        let tls_pkcs12_file = match raw.tls_pkcs12_file {
+            None => None,
+            Some(_) if pem_named => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "tls_pkcs12_file",
+                    "names a PKCS #12 file, and tls_certificate_file or tls_private_key_file \
+                     names a PEM file. One certificate serves every name, so name the PEM files \
+                     or tls_pkcs12_file, not both",
+                ));
+            }
+            Some(path) => Some(absolute_path(file, "tls_pkcs12_file", &path)?),
+        };
         let tls_files = match (raw.tls_certificate_file, raw.tls_private_key_file) {
             (None, None) => None,
             (Some(certificate), Some(private_key)) => Some(TlsFiles {
@@ -1088,7 +1112,11 @@ impl Node {
         let acme = crate::certificate::active(
             file,
             &acme_settings,
-            tls_files.as_ref(),
+            match (&tls_files, &tls_pkcs12_file) {
+                (Some(_), _) => Some("tls_certificate_file"),
+                (None, Some(_)) => Some("tls_pkcs12_file"),
+                (None, None) => None,
+            },
             &crate::certificate::Listeners {
                 tls_over_tcp: !tls_listen.is_empty() || !https_listen.is_empty(),
                 any_tls: !tls_listen.is_empty()
@@ -1104,7 +1132,7 @@ impl Node {
                     .find(|door| door.port() == HTTPS_PORT),
             },
         )?;
-        let certified = tls_files.is_some() || acme.is_some();
+        let certified = tls_files.is_some() || tls_pkcs12_file.is_some() || acme.is_some();
         for (setting, addresses, protocol) in [
             ("tls_listen", &tls_at, "DNS over TLS"),
             ("https_listen", &https_at, "DNS over HTTPS"),
@@ -1123,7 +1151,8 @@ impl Node {
                     setting,
                     format!(
                         "names an address, and {protocol} needs a certificate. Name \
-                         tls_certificate_file and tls_private_key_file, or acme_names"
+                         tls_certificate_file and tls_private_key_file, tls_pkcs12_file, or \
+                         acme_names"
                     ),
                 ));
             }
@@ -1326,6 +1355,7 @@ impl Node {
             listen,
             tls_listen,
             tls_files,
+            tls_pkcs12_file,
             acme_settings,
             acme,
             https_listen,
@@ -1410,6 +1440,7 @@ impl Default for Node {
             // No DNS over TLS until the operator names an address and a certificate.
             tls_listen: Vec::new(),
             tls_files: None,
+            tls_pkcs12_file: None,
             acme_settings: crate::certificate::AcmeSettings::default(),
             acme: None,
             https_listen: Vec::new(),
@@ -2418,6 +2449,11 @@ impl From<&Node> for raw::Node {
                 .tls_files
                 .as_ref()
                 .map(|files| files.private_key.display().to_string()),
+            // No default, so the default file names it in prose and writes no key.
+            tls_pkcs12_file: node
+                .tls_pkcs12_file
+                .as_ref()
+                .map(|file| file.display().to_string()),
             acme_names: Some(node.acme_settings.names.clone()),
             acme_directory: Some(node.acme_settings.directory.clone()),
             acme_terms_agreed: Some(node.acme_settings.terms_agreed),
@@ -2927,6 +2963,76 @@ mod tests {
         assert_eq!(files.private_key(), Path::new("/etc/tadoru/tls/key.pem"));
         assert!(parse("").unwrap().tls_listen().is_empty());
         assert!(parse("").unwrap().tls_files().is_none());
+    }
+
+    /// A PKCS #12 file is a source of its own: it serves a TLS listener alone, reads back as it
+    /// was written, and is an absolute path (`11-console-parity/07-web-service.md`).
+    /// Break: leave the file out of `certified`, or out of `raw::Node::from`.
+    #[test]
+    fn a_pkcs12_file_is_a_source_of_the_certificate() {
+        let text = r#"
+            tls_listen = ["192.168.1.2"]
+            tls_pkcs12_file = "/etc/tadoru/tls/server.p12"
+        "#;
+        let node = parse(text).unwrap();
+        assert_eq!(
+            node.tls_pkcs12_file(),
+            Some(Path::new("/etc/tadoru/tls/server.p12"))
+        );
+        assert_eq!(
+            node.certificate_source(),
+            Some(crate::CertificateSource::Pkcs12(Path::new(
+                "/etc/tadoru/tls/server.p12"
+            )))
+        );
+        assert!(node.tls_files().is_none());
+        let written = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(
+            written.contains(r#"tls_pkcs12_file = "/etc/tadoru/tls/server.p12""#),
+            "{written}"
+        );
+        assert_eq!(parse(&written).unwrap(), node);
+        assert!(parse("").unwrap().tls_pkcs12_file().is_none());
+
+        let relative = parse(r#"tls_pkcs12_file = "server.p12""#).unwrap_err();
+        assert_eq!(relative.setting.as_deref(), Some("tls_pkcs12_file"));
+    }
+
+    /// One revision names one source, so a PKCS #12 file beside either PEM file, or beside
+    /// `acme_names`, is refused, and each refusal names the setting to edit.
+    /// Break: drop the check of the PEM files, or name no file to `certificate::active`.
+    #[test]
+    fn a_pkcs12_file_beside_another_source_is_refused() {
+        let file = r#"tls_pkcs12_file = "/etc/tadoru/tls/server.p12""#;
+        for pem in [
+            r#"tls_certificate_file = "/etc/tadoru/tls/chain.pem""#,
+            r#"tls_private_key_file = "/etc/tadoru/tls/key.pem""#,
+            CERTIFICATE,
+        ] {
+            let refused =
+                parse(&format!("tls_listen = [\"192.168.1.2\"]\n{file}\n{pem}")).unwrap_err();
+            assert_eq!(refused.setting.as_deref(), Some("tls_pkcs12_file"), "{pem}");
+            assert!(
+                refused
+                    .to_string()
+                    .contains("name the PEM files or tls_pkcs12_file"),
+                "{refused}"
+            );
+        }
+        let refused = parse(&format!(
+            "tls_listen = [\"192.168.1.2\"]\n{file}\nacme_names = [\"dns.example.net\"]\n\
+             acme_terms_agreed = true\nacme_challenge = \"dns-01\""
+        ))
+        .unwrap_err();
+        assert_eq!(refused.setting.as_deref(), Some("acme_names"));
+        assert!(
+            refused
+                .to_string()
+                .contains("tls_pkcs12_file names one to read"),
+            "{refused}"
+        );
+        let missing = parse(r#"tls_listen = ["192.168.1.2"]"#).unwrap_err();
+        assert!(missing.to_string().contains("tls_pkcs12_file"), "{missing}");
     }
 
     /// The six ACME entries reach the checked type, with the names in lower case and without a
@@ -4957,6 +5063,7 @@ mod tests {
         "tls_listen = [\"127.0.0.1:853@lo\"]",
         "tls_certificate_file = \"/etc/tadoru/tls/other.pem\"",
         "tls_private_key_file = \"/etc/tadoru/tls/other.pem\"",
+        "tls_pkcs12_file = \"/etc/tadoru/tls/other.p12\"",
         "acme_names = [\"doh.example.com\"]",
         "acme_directory = \"letsencrypt-staging\"",
         "acme_terms_agreed = true",
@@ -5022,6 +5129,10 @@ mod tests {
                 "https_listen = [\"127.0.0.1:443\"]\n\
                  tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
                  tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n"
+            }
+            "tls_pkcs12_file" => {
+                "tls_listen = [\"127.0.0.1:853\"]\n\
+                 tls_pkcs12_file = \"/etc/tadoru/tls/server.p12\"\n"
             }
             "http_listen" => "http_listen = [\"127.0.0.1:8080\"]\n",
             "quic_listen" => {
