@@ -1417,6 +1417,13 @@ struct Stage {
     /// Why a copy of the store may be at another place: as the file says at the start, then as the
     /// start recorded it once the store opened (task 16b).
     old_copy: std::sync::Mutex<Option<OldCopy>>,
+    /// Why the writer of a store in memory writes no row now (task 16d).
+    stall: std::sync::Mutex<Option<admit::Stall>>,
+    /// When the lines of a stall that begins and of one that ends came last.
+    told: std::sync::Mutex<(Option<Instant>, Option<Instant>)>,
+    /// The lines of a stall that came, for the tests.
+    #[cfg(test)]
+    lines: AtomicU64,
 }
 
 impl Stage {
@@ -1427,6 +1434,10 @@ impl Stage {
             cancelled: std::sync::atomic::AtomicBool::new(false),
             off: std::sync::OnceLock::new(),
             old_copy: std::sync::Mutex::new(None),
+            stall: std::sync::Mutex::new(None),
+            told: std::sync::Mutex::new((None, None)),
+            #[cfg(test)]
+            lines: AtomicU64::new(0),
         }
     }
 
@@ -1434,6 +1445,51 @@ impl Stage {
     fn turn_off(&self, off: Off) {
         let _ = self.off.set(off);
         self.reach(Lifecycle::Failed);
+    }
+
+    /// Keep why the writer of a store in memory writes no row, or that it writes again, with a
+    /// line where that changes.
+    ///
+    /// Each of the two lines comes once a minute at most, so a store at the edge of its room does
+    /// not log at each pass (review SR-A-005).
+    fn stall(&self, next: Option<admit::Stall>) {
+        let mut stall = self
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut told = self
+            .told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = |at: &mut Option<Instant>| {
+            let due = at.is_none_or(|at| at.elapsed() >= STALL_LINE_EVERY);
+            if due {
+                *at = Some(Instant::now());
+                #[cfg(test)]
+                self.lines.fetch_add(1, Ordering::Relaxed);
+            }
+            due
+        };
+        match (&*stall, &next) {
+            (None, Some(next)) if due(&mut told.0) => tracing::warn!(
+                reason = %next,
+                "the query log in memory writes no row now, and counts each row that it drops. DNS \
+                 answers"
+            ),
+            (Some(_), None) if due(&mut told.1) => {
+                tracing::info!("the query log in memory writes rows again");
+            }
+            _ => {}
+        }
+        *stall = next;
+    }
+
+    /// Whether the writer of a store in memory writes no row now.
+    fn stalled(&self) -> bool {
+        self.stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     fn keep_old_copy(&self, old_copy: Option<OldCopy>) {
@@ -1553,6 +1609,9 @@ impl Drop for OpeningGuard {
         self.0.reach(Lifecycle::Failed);
     }
 }
+
+/// How often each line of a stall of a store in memory comes at most.
+const STALL_LINE_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a stop waits for a database that still opens. Past it, the stop gives up: the step
 /// of the migration that runs then does not commit, a give-back of free pages after it ends at its
@@ -1825,6 +1884,17 @@ impl QueryLog {
             .map_err(|_| StoreError::failed("waiting for a folding pass", &Gone))?
     }
 
+    /// [`Self::fold`] for the tests, with a deadline for its send and for its answer, so a writer
+    /// that does not answer fails the test rather than hanging it (review SR-L-003). `None` where
+    /// the deadline passed.
+    #[cfg(test)]
+    pub(crate) fn fold_within(&self, deadline: Duration) -> Option<Result<Folded, StoreError>> {
+        if let Err(error) = self.stage.usable() {
+            return Some(Err(error));
+        }
+        fold_by(&self.rows, deadline)
+    }
+
     /// Clear a column in every row that carries it, and say how many changed.
     ///
     /// This **waits**, unlike `record`, and it is called from a blocking thread. It
@@ -1888,6 +1958,10 @@ enum Loss {
     LogOff,
     /// A batch did not commit.
     WriteFailed,
+    /// A store in memory had no room for the batch (task 16d).
+    StoreFull,
+    /// A store in memory could not measure its room (task 16d).
+    StoreUnmeasured,
 }
 
 impl Loss {
@@ -1896,6 +1970,8 @@ impl Loss {
             Self::QueueFull => names::QUEUE_FULL,
             Self::LogOff => names::LOG_OFF,
             Self::WriteFailed => names::WRITE_FAILED,
+            Self::StoreFull => names::STORE_FULL,
+            Self::StoreUnmeasured => names::STORE_UNMEASURED,
         }
     }
 
@@ -2193,6 +2269,7 @@ impl TelemetryStore {
                     };
                     write_rows(
                         connection, &waiting, &dropped, &limits, &privacy, &live, &at, &stopping,
+                        &stage,
                     );
                 })
         };
@@ -2250,6 +2327,35 @@ impl TelemetryStore {
     /// not settle, a directory that moved, an open that failed, or a writer that did not start.
     pub fn off(&self) -> Option<Off> {
         self.stage.off.get().cloned()
+    }
+
+    /// Why the writer of a store in memory writes no row now, for want of room: the health of task
+    /// 19 gives it as `full`. It ends at the end of a pass whose writes all went, once a measure
+    /// finds the room again.
+    pub fn full(&self) -> Option<Full> {
+        match &*self
+            .stage
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(admit::Stall::Full(full)) => Some(full.clone()),
+            _ => None,
+        }
+    }
+
+    /// Why the writer of a store in memory could not measure its room, and so writes no row: the
+    /// health of task 19 gives it as `unmeasured`.
+    pub fn unmeasured(&self) -> Option<Unmeasured> {
+        match &*self
+            .stage
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(admit::Stall::Unmeasured(unmeasured)) => Some(unmeasured.clone()),
+            _ => None,
+        }
     }
 
     /// Why a copy of the store may be at another place than the one that runs: a
@@ -2515,8 +2621,18 @@ fn write_rows(
     live: &Live,
     file: &mount::StoreFile,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
+    stage: &Stage,
 ) {
     let path = file.path();
+    let sink = Sink {
+        connection: &connection,
+        dropped,
+        privacy,
+        live,
+        memory: file.held(),
+        stage,
+        refused: std::cell::Cell::new(false),
+    };
     let mut batch = Vec::with_capacity(BATCH);
     let mut pruning = prune::Pruning::new().holding(file.clone());
     // Due at once, so a restart catches up whatever the last run left, and a dashboard opened a
@@ -2545,8 +2661,10 @@ fn write_rows(
                 // The batch first, so a redaction never runs before rows that were
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
-                    write_and_clear(&connection, &mut batch, dropped, privacy, live);
-                    do_work(&connection, work, privacy, &mut scrub, &mut folding, path);
+                    sink.write(&mut batch);
+                    if let Some(work) = sink.refuse_a_fold(work) {
+                        do_work(&connection, work, privacy, &mut scrub, &mut folding, path);
+                    }
                     pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
@@ -2559,18 +2677,24 @@ fn write_rows(
 
         #[cfg(test)]
         let wrote = batch.len();
-        write_and_clear(&connection, &mut batch, dropped, privacy, live);
+        sink.write(&mut batch);
 
         // Whatever the query path dropped since the last pass, written down once
         // rather than per row: the row that was dropped is gone, and what a reader
-        // needs is that this interval has a hole in it and how big.
-        if let Some(window) = dropped.take()
-            && let Err(error) = record_drops(&connection, window)
-        {
-            // Put it back, so the next pass tries again rather than losing the
-            // fact that rows were lost.
-            tracing::warn!(%error, lost = window.lost, "could not record dropped rows");
-            dropped.put_back(window);
+        // needs is that this interval has a hole in it and how big. In memory it waits while the
+        // store has no room for a write that grows.
+        if let Some(window) = dropped.take() {
+            match sink.admits(admit::batch_bound()) {
+                Err(_) => dropped.put_back(window),
+                Ok(()) => {
+                    if let Err(error) = record_drops(&connection, window) {
+                        // Put it back, so the next pass tries again rather than losing the
+                        // fact that rows were lost.
+                        tracing::warn!(%error, lost = window.lost, "could not record dropped rows");
+                        dropped.put_back(window);
+                    }
+                }
+            }
         }
 
         // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
@@ -2587,7 +2711,7 @@ fn write_rows(
         let due = pruning.due() || asked.is_some();
         #[cfg(not(test))]
         let due = pruning.due();
-        if due {
+        if due && sink.may_give_room_back(path) {
             pruning.run_beside(&connection, retention, path, folding.held_log());
         }
         #[cfg(test)]
@@ -2597,13 +2721,20 @@ fn write_rows(
 
         // The folding: every five minutes, so a dashboard is at most that far behind. A thread
         // of its own reads the pass on a snapshot, and the writer writes what it read (ADR-325).
-        if folding.turn_if(&connection, privacy, !scrub.holds_the_fold()) {
+        if folding.turn_if(
+            &connection,
+            privacy,
+            !scrub.holds_the_fold() && !stage.stalled(),
+        ) {
             pruning.lists_changed();
         }
 
         // After the answer of a redaction, never before it: the answer says that the values are
         // cleared, and the scrub of the file follows (ADR-324, plan pass SD-P-001).
-        scrub.run(&connection, path);
+        if sink.may_give_room_back(path) {
+            scrub.run(&connection, path);
+        }
+        after_a_stall(&sink, path);
 
         if stopping.load(Ordering::Relaxed) {
             // Told to stop. Whatever is already on the queue is written first, in
@@ -2617,16 +2748,7 @@ fn write_rows(
             //
             // The pass that reads ends first, so no thread of this writer outlives it.
             folding.stop();
-            drain(
-                &connection,
-                waiting,
-                dropped,
-                privacy,
-                live,
-                &mut scrub,
-                &mut folding,
-                path,
-            );
+            drain(&sink, waiting, &mut scrub, &mut folding, path);
             return;
         }
 
@@ -2963,15 +3085,35 @@ fn write_and_clear(
     privacy: &Privacy,
     live: &Live,
 ) {
+    write_and_clear_as(connection, batch, dropped, privacy, live, false);
+}
+
+/// [`write_and_clear`], and whether SQLite found the mount full. In memory such rows count as
+/// `store_full`, and on the disk as `write_failed`, as before.
+fn write_and_clear_as(
+    connection: &Connection,
+    batch: &mut Vec<QueryRow>,
+    dropped: &Arc<Dropped>,
+    privacy: &Privacy,
+    live: &Live,
+    in_memory: bool,
+) -> bool {
     if batch.is_empty() {
-        return;
+        return false;
     }
     let count = batch.len();
+    let mut full = false;
     match write_batch(connection, batch, privacy, live) {
         Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
         Err(error) => {
-            tracing::error!(%error, rows = count, "could not write query log rows");
-            Loss::WriteFailed.count(count as u64);
+            full = in_memory && batch_was_full(&error);
+            match full {
+                true => Loss::StoreFull.count(count as u64),
+                false => {
+                    tracing::error!(%error, rows = count, "could not write query log rows");
+                    Loss::WriteFailed.count(count as u64);
+                }
+            }
             // Recorded against the interval the rows were about, which is what a
             // reader asking about that interval needs to know.
             for row in batch.iter() {
@@ -2980,6 +3122,203 @@ fn write_and_clear(
         }
     }
     batch.clear();
+    full
+}
+
+/// Where the writer writes its rows: its connection, what it counts, and in memory the held
+/// directory and the stage that keeps why it writes no row (task 16d, `telemetry::admit`).
+struct Sink<'a> {
+    connection: &'a Connection,
+    dropped: &'a Arc<Dropped>,
+    privacy: &'a Privacy,
+    live: &'a Live,
+    memory: Option<&'a mount::Held>,
+    stage: &'a Stage,
+    /// Whether a write of this pass was refused, so the stall stays to the end of the pass.
+    refused: std::cell::Cell<bool>,
+}
+
+impl Sink<'_> {
+    /// At the end of a pass of the writer: a stall ends only where no write of the pass was
+    /// refused and a measure finds the room, so `full` does not flip within a pass (review
+    /// SR-A-005).
+    fn end_pass(&self) {
+        let refused = self.refused.replace(false);
+        if let Some(held) = self.memory
+            && !refused
+            && self.stage.stalled()
+            && admit::check(
+                held,
+                self.connection,
+                admit::batch_bound(),
+                admit::Kind::Grows,
+            ) == admit::Admission::Admitted
+        {
+            self.stage.stall(None);
+        }
+    }
+
+    /// Write the batch, and empty it. In memory it goes in pieces whose bound fits the reserve,
+    /// each one admitted before it is written, and each refused one lost and counted.
+    fn write(&self, batch: &mut Vec<QueryRow>) {
+        let Some(held) = self.memory else {
+            write_and_clear(
+                self.connection,
+                batch,
+                self.dropped,
+                self.privacy,
+                self.live,
+            );
+            return;
+        };
+        let reserve = admit::reserve(held.room());
+        let mut piece = Vec::with_capacity(batch.len());
+        let mut bound = admit::batch_bound();
+        for row in batch.drain(..) {
+            let row_bound = admit::row_bound(&row);
+            if !piece.is_empty() && bound.saturating_add(row_bound) > reserve {
+                self.write_piece(held, &mut piece, bound);
+                bound = admit::batch_bound();
+            }
+            bound = bound.saturating_add(row_bound);
+            piece.push(row);
+        }
+        self.write_piece(held, &mut piece, bound);
+    }
+
+    fn write_piece(&self, held: &mount::Held, piece: &mut Vec<QueryRow>, bound: u64) {
+        if piece.is_empty() {
+            return;
+        }
+        if let Err(loss) = self.admits(bound) {
+            let loss = loss.map_or(Loss::StoreFull, |_| Loss::StoreUnmeasured);
+            loss.count(piece.len() as u64);
+            for row in piece.iter() {
+                self.dropped.record(row.at);
+            }
+            piece.clear();
+            return;
+        }
+        let full = write_and_clear_as(
+            self.connection,
+            piece,
+            self.dropped,
+            self.privacy,
+            self.live,
+            true,
+        );
+        if full {
+            self.refused.set(true);
+            self.stage.stall(Some(admit::Stall::Full(Full::Sqlite)));
+            checkpoint_without_waiting(self.connection, &held.path().join(FILE));
+        }
+    }
+
+    /// Whether a write that grows the store by `bound` may go now. On the disk it may. In memory
+    /// the measure decides, and keeps why it may not. The error is `Some` for a measure that
+    /// failed, and `None` for a store with no room.
+    fn admits(&self, bound: u64) -> Result<(), Option<StoreError>> {
+        let Some(held) = self.memory else {
+            return Ok(());
+        };
+        match admit::check(held, self.connection, bound, admit::Kind::Grows) {
+            admit::Admission::Admitted => Ok(()),
+            admit::Admission::Full(full) => {
+                self.refused.set(true);
+                self.stage.stall(Some(admit::Stall::Full(full)));
+                Err(None)
+            }
+            admit::Admission::Unmeasured(unmeasured) => {
+                let error = StoreError::Failed {
+                    operation: "measuring the room of the query log in memory",
+                    problem: unmeasured.to_string(),
+                };
+                self.refused.set(true);
+                self.stage.stall(Some(admit::Stall::Unmeasured(unmeasured)));
+                Err(Some(error))
+            }
+        }
+    }
+
+    /// Whether a write that gives room back may go now: the prune, the give-back of free pages and
+    /// the scrub. In memory only where no reader holds the log, so its frames go back at its
+    /// checkpoint, and where the measure leaves it one reserve. On the disk always.
+    fn may_give_room_back(&self, path: &Path) -> bool {
+        let Some(held) = self.memory else {
+            return true;
+        };
+        !room::held_now(self.connection, path)
+            && admit::check(
+                held,
+                self.connection,
+                admit::reserve(held.room()),
+                admit::Kind::Frees,
+            ) == admit::Admission::Admitted
+    }
+
+    /// A fold of the writer that a store in memory has no room for is answered, and not done. Any
+    /// other work is given back to be done.
+    fn refuse_a_fold(&self, work: Work) -> Option<Work> {
+        let Work::Fold { done } = work else {
+            return Some(work);
+        };
+        let Some(held) = self.memory else {
+            return Some(Work::Fold { done });
+        };
+        match self.admits(admit::reserve(held.room())) {
+            Ok(()) => Some(Work::Fold { done }),
+            Err(error) => {
+                let _ = done.send(Err(error.unwrap_or(StoreError::Failed {
+                    operation: "folding the query log",
+                    problem: String::from("the query log in memory has no room for it now"),
+                })));
+                None
+            }
+        }
+    }
+}
+
+/// At the end of a pass of the writer of a store in memory: the stall ends where it may, and while
+/// the writer writes no row, a checkpoint with no wait each pass gives the log back once no reader
+/// holds it.
+fn after_a_stall(sink: &Sink<'_>, path: &Path) {
+    sink.end_pass();
+    if sink.memory.is_some() && sink.stage.stalled() {
+        checkpoint_without_waiting(sink.connection, path);
+    }
+}
+
+/// Ask the writer behind `rows` for a fold, and wait for its answer until `deadline` has passed:
+/// `None` where the queue took no work or the writer gave no answer by then.
+#[cfg(test)]
+fn fold_by(
+    rows: &std::sync::mpsc::SyncSender<Work>,
+    deadline: Duration,
+) -> Option<Result<Folded, StoreError>> {
+    let began = Instant::now();
+    let (done, answer) = std::sync::mpsc::channel();
+    let mut work = Work::Fold { done };
+    loop {
+        match rows.try_send(work) {
+            Ok(()) => break,
+            Err(std::sync::mpsc::TrySendError::Full(back)) if began.elapsed() < deadline => {
+                work = back;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return None,
+        }
+    }
+    answer
+        .recv_timeout(deadline.saturating_sub(began.elapsed()))
+        .ok()
+}
+
+/// The operation of a batch that SQLite refused for a full mount.
+const FULL_BATCH: &str = "writing a query log batch to a full mount";
+
+/// Whether a batch failed because SQLite found the mount full.
+fn batch_was_full(error: &StoreError) -> bool {
+    matches!(error, StoreError::Failed { operation, .. } if *operation == FULL_BATCH)
 }
 
 /// Do one piece of work that is not a row.
@@ -3285,15 +3624,14 @@ fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreEr
 /// counted as dropped, which is what the counter is for.
 #[allow(clippy::too_many_arguments)]
 fn drain(
-    connection: &Connection,
+    sink: &Sink<'_>,
     waiting: &std::sync::mpsc::Receiver<Work>,
-    dropped: &Arc<Dropped>,
-    privacy: &Privacy,
-    live: &Live,
     scrub: &mut scrub::Scrub,
     folding: &mut folding::Folding,
     path: &Path,
 ) {
+    let (connection, dropped, privacy, live) =
+        (sink.connection, sink.dropped, sink.privacy, sink.live);
     for _ in 0..DRAIN_PASSES {
         let mut batch = Vec::with_capacity(BATCH);
         // Counted by what this took off the queue, not by what went into the batch.
@@ -3311,9 +3649,13 @@ fn drain(
                 // A redaction asked for as the server stops is still done, because
                 // somebody asking for a value to go does not mean "unless you are
                 // busy".
+                // The rows before it go through the checks of the sink, as in a pass, and a fold
+                // through the check of its room (review SR-X-002).
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
-                    write_and_clear(connection, &mut batch, dropped, privacy, live);
-                    do_work(connection, work, privacy, scrub, folding, path);
+                    sink.write(&mut batch);
+                    if let Some(work) = sink.refuse_a_fold(work) {
+                        do_work(sink.connection, work, sink.privacy, scrub, folding, path);
+                    }
                     empty = false;
                 }
                 Err(_) => break,
@@ -3326,6 +3668,12 @@ fn drain(
             return;
         }
 
+        // In memory, each piece admitted as in a pass. A piece with no room is lost: the stop
+        // does not wait for room.
+        if sink.memory.is_some() {
+            sink.write(&mut batch);
+            continue;
+        }
         let count = batch.len();
         match write_batch(connection, &batch, privacy, live) {
             Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
@@ -3456,13 +3804,23 @@ fn write_batch(
     connection
         .execute_batch("BEGIN")
         .map_err(|error| StoreError::failed("starting a query log batch", &error))?;
+    #[cfg(test)]
+    admit::hook::before_a_batch(connection);
+    let failed = |error: rusqlite::Error| {
+        let operation = match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DiskFull) => FULL_BATCH,
+            _ => "writing a query log batch",
+        };
+        StoreError::failed(operation, &error)
+    };
     let written = match write(connection) {
-        Ok(()) => connection
-            .execute_batch("COMMIT")
-            .map_err(|error| StoreError::failed("writing a query log batch", &error)),
+        Ok(()) => connection.execute_batch("COMMIT").map_err(|error| {
+            let _ = connection.execute_batch("ROLLBACK");
+            failed(error)
+        }),
         Err(error) => {
             let _ = connection.execute_batch("ROLLBACK");
-            Err(StoreError::failed("writing a query log batch", &error))
+            Err(failed(error))
         }
     };
     if written.is_err() {
@@ -4055,6 +4413,10 @@ pub mod names {
     pub const LOG_OFF: &str = "log_off";
     /// A batch did not commit.
     pub const WRITE_FAILED: &str = "write_failed";
+    /// A store in memory had no room for the batch, or SQLite found its mount full (task 16d).
+    pub const STORE_FULL: &str = "store_full";
+    /// A store in memory could not measure its room (task 16d).
+    pub const STORE_UNMEASURED: &str = "store_unmeasured";
     /// How much disk the query log takes.
     pub const BYTES: &str = "dns_querylog_bytes";
     /// 1 while the query log owes a scrub of its files after a redaction or a start, and 0 once it
@@ -5315,12 +5677,12 @@ mod tests {
 
     /// The counters a test reads, by name and labels, for a recorder installed on its thread.
     #[derive(Default)]
-    struct Tally {
+    pub(super) struct Tally {
         counts: std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicU64>>>,
     }
 
     impl Tally {
-        fn of(&self, key: &str) -> u64 {
+        pub(super) fn of(&self, key: &str) -> u64 {
             self.counts
                 .lock()
                 .unwrap()
@@ -5449,13 +5811,21 @@ mod tests {
                 .unwrap();
         }
 
+        let (dropped, privacy, live) = (Arc::default(), Privacy::default(), Live::default());
+        let stage = Stage::new(Lifecycle::Ready);
+        let sink = Sink {
+            connection: &connection,
+            dropped: &dropped,
+            privacy: &privacy,
+            live: &live,
+            memory: None,
+            stage: &stage,
+            refused: std::cell::Cell::new(false),
+        };
         metrics::with_local_recorder(&tally, || {
             drain(
-                &connection,
+                &sink,
                 &waiting,
-                &Arc::default(),
-                &Privacy::default(),
-                &Live::default(),
                 &mut scrub::Scrub::owed_at_start(),
                 &mut folding::Folding::new(
                     &dir.path().join(FILE),
