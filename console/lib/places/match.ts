@@ -1,6 +1,8 @@
 // The match of the search box: which places a query finds, in what order,
 // and in which group. The design is in docs/01-foundation/09-search.md,
-// under "The match" (ADR-064).
+// under "The match" (ADR-064, ADR-077).
+
+import { type Prepared, prepare, single } from "fuzzysort"
 
 import type { Place, PlaceKind } from "./table.ts"
 
@@ -30,6 +32,17 @@ const SCORE = {
 // most words of a long help start with one or two letters of any query.
 const HELP_LEAST = 3
 
+// A word that no rule above matches can still match fuzzily: fuzzysort finds
+// its letters in their order in the label or the key, such as "sl" in
+// "Server log". Its score runs from 0 to 1, where 1 is the whole text. The
+// entries of the box score 0.55 or more where each letter starts a word or
+// the letters run together, and 0.4 or less where they hide inside words.
+// So a fuzzy match counts from 0.5. A group keeps its best ten fuzzy
+// matches, which cuts the long tail of a short query, such as the 21 of
+// "aa". docs/01-foundation/09-search.md gives the counts.
+const FUZZY_LEAST = 0.5
+const FUZZY_LIMIT = 10
+
 // The text in lower case and without accents, so "Zone" matches "zones" and
 // "e" matches "é".
 export function fold(text: string): string {
@@ -51,6 +64,9 @@ type Folded = {
   keyParts: string[]
   trailWords: string[]
   helpWords: string[]
+  // The label and the key, prepared for fuzzysort. A key that is "" is not
+  // there, so it matches nothing.
+  fuzzy: Prepared[]
 }
 
 function folded(place: Place): Folded {
@@ -63,6 +79,7 @@ function folded(place: Place): Folded {
     keyParts: key === "" ? [] : key.split(/[._]/),
     trailWords: place.trail.flatMap(wordsOf),
     helpWords: wordsOf(place.help),
+    fuzzy: [place.label, place.key].filter((text) => text !== "").map((text) => prepare(text)),
   }
 }
 
@@ -79,46 +96,70 @@ function wordScore(place: Folded, word: string): number {
   return 0
 }
 
-// The score of the place for the query, or 0 where one word matches no part.
-function placeScore(place: Folded, words: readonly string[], whole: string): number {
+// The best fuzzy score of the word in the label or the key, or 0 under
+// FUZZY_LEAST.
+function fuzzyScore(place: Folded, word: string): number {
+  const best = Math.max(0, ...place.fuzzy.map((target) => single(word, target)?.score ?? 0))
+  return best < FUZZY_LEAST ? 0 : best
+}
+
+// The score of the place for the query, or null where one word matches no
+// part. fuzzy says that a word matched only fuzzily.
+type Scored = { place: Place; score: number; fuzzy: boolean }
+
+function placeScore(place: Folded, words: readonly string[], whole: string): Scored | null {
   let total = 0
+  let fuzzy = false
   for (const word of words) {
-    const score = wordScore(place, word)
-    if (score === 0) return 0
+    let score = wordScore(place, word)
+    if (score === 0) {
+      score = fuzzyScore(place, word)
+      if (score === 0) return null
+      fuzzy = true
+    }
     total += score
   }
   const key = place.key !== "" && place.key === whole
   if (key || place.label === whole) total += SCORE.queryWhole
   if (key || place.label.startsWith(whole)) total += SCORE.queryStart
-  return total
+  return { place: place.place, score: total, fuzzy }
 }
 
 // The groups of the results for the query. With no query, the pages alone,
 // in the order of the sidebar. Else each place whose every word of the query
-// matches, highest score first. A tie keeps the order of the table. A group
+// matches. In each group, the matches of the rules come first, highest score
+// first. Then come the best FUZZY_LIMIT places where a word matched only
+// fuzzily, highest score first. A tie keeps the order of the table. A group
 // with no result is not in the answer.
 export function searchPlaces(places: readonly Place[], query: string): PlaceGroup[] {
   const typed = fold(query).trim().replace(/\s+/g, " ")
-  if (typed === "") return grouped(places.filter((place) => place.kind === "page"))
+  if (typed === "") {
+    return grouped(places.filter((place) => place.kind === "page").map((place) => ({ place, score: 0, fuzzy: false })))
+  }
   // A word loses a final dot, so "home.lan." finds the zone home.lan. The
   // word "." stays, so it finds the root zone.
   const words = typed.split(" ").map((word) => (word.length > 1 && word.endsWith(".") ? word.slice(0, -1) : word))
   const whole = words.join(" ")
   const found = places
-    .map((place) => ({ place, score: placeScore(folded(place), words, whole) }))
-    .filter((entry) => entry.score > 0)
+    .map((place) => placeScore(folded(place), words, whole))
+    .filter((entry) => entry !== null)
     .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.place)
   return grouped(found)
 }
 
-function grouped(places: readonly Place[]): PlaceGroup[] {
-  const groups: PlaceGroup[] = [
-    { value: "pages", items: places.filter((place) => place.kind === "page" || place.kind === "tab") },
-    { value: "settings", items: places.filter((place) => place.kind === "setting") },
-    { value: "zones", items: places.filter((place) => place.kind === "zone") },
-  ]
-  return groups.filter((group) => group.items.length > 0)
+const GROUPS = ["pages", "settings", "zones"] as const
+
+function inGroup(place: Place, value: PlaceGroup["value"]): boolean {
+  if (value === "pages") return place.kind === "page" || place.kind === "tab"
+  return value === "settings" ? place.kind === "setting" : place.kind === "zone"
+}
+
+function grouped(found: readonly Scored[]): PlaceGroup[] {
+  return GROUPS.map((value): PlaceGroup => {
+    const mine = found.filter((entry) => inGroup(entry.place, value))
+    const fuzzy = mine.filter((entry) => entry.fuzzy).slice(0, FUZZY_LIMIT)
+    return { value, items: [...mine.filter((entry) => !entry.fuzzy), ...fuzzy].map((entry) => entry.place) }
+  }).filter((group) => group.items.length > 0)
 }
 
 // What the box says under the results about the read of the zones:

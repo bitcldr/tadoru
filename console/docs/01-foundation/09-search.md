@@ -79,8 +79,9 @@ of the list:
   no key of `common.json`, and the box shows it in the mono face, as the Zones page does.
 - The trail is the group and the label of the Zones page, "Serve > Zones".
 - The address is the page of the zone, `/zones/<id>/`.
-- The zones sort by name, as on the Zones page. The box shows each zone that matches, with no
-  limit, because the list scrolls.
+- The zones sort by name, as on the Zones page. The box shows each zone that the rules of the
+  words match, with no limit, because the list scrolls. A zone that matches only fuzzily counts
+  in the limit of the fuzzy matches of its group (see "The match").
 
 While the first read runs, the pages and the settings match as before. Under the list, a line says
 "Reading the zones", in place of the line of no result. If the read fails and the box has no list,
@@ -132,11 +133,33 @@ when it comes in, and the first result keeps the highlight.
   A key that is the whole query adds both, so the query `name` puts the setting `name` before
   a label such as "Name minimization".
 - The results of a group sort by the score, highest first. A tie keeps the order of the table.
+- A word that no part matches by these rules can still match fuzzily (ADR-077). The function
+  `single` of [fuzzysort](https://github.com/farzher/fuzzysort) 4 looks for the letters of the
+  word, in their order, in the label and in the key. So "sl" finds "Server log", and "qlog" finds
+  "Query log". The help and the trail do not match fuzzily, because a long text holds most
+  letters in some order. A place with no key, such as a page or a zone, matches by its label
+  alone.
+- fuzzysort gives a score from 0 to 1, where 1 is the whole text. A fuzzy match counts from 0.5.
+  It adds its score to the place, as a word of the rules adds its score.
+- In each group, the places that the rules match come first, by their score. After them come the
+  places where at least one word matched only fuzzily, by their score, and at most ten of them.
+  A tie keeps the order of the table. So an exact name and a label that starts with the query
+  always rank above a fuzzy match, and a zone never moves a page or a setting.
 
 A zone scores with the same rules, by its label and its trail. So "home.lan" and "home" find the
 zone home.lan, a zone that is the whole query comes first, and "zones" lists each zone. A word of
 the query loses its final dot, so "home.lan." finds home.lan too (decision 294). The word "."
 alone keeps its dot, so it finds the root zone first.
+
+The threshold and the limit come from the real places of an admin, 174 of them, for each query
+of two letters and each of three letters that ends in "e", 1352 queries in all. For a place that
+the rules do not match, fuzzysort gave no score between 0.40 and 0.55. A score of 0.55 or more
+came where each letter starts a word or the letters run together, such as "sl" in "Server log"
+(0.72). A score of 0.4 or less came where the letters hide inside words, such as "sl" in
+"Resolving" (0.35), and 23,338 of the 24,378 fuzzy scores were there. So 0.5 sits in the gap. At 0.5,
+963 of the 1352 queries add no fuzzy match, and 1338 add 8 or fewer.
+Only 7 queries add more than 10, at most 21 for "aa". The limit of ten cuts that tail and keeps
+the list short.
 
 So a word of the label always ranks above a word of the help alone. A key typed whole, such as
 `zones.ns_ttl`, puts its setting first. A one-letter query matches many places, and the list
@@ -259,15 +282,15 @@ The mark is the neutral `accent`, because a state color marks a state and nothin
 
 ### The code
 
-| File                              | Holds                                                  |
-| --------------------------------- | ------------------------------------------------------ |
-| `lib/places/table.ts`             | `Place`, `placesFor`, `zonePlaces` and each address    |
-| `lib/places/match.ts`             | `searchPlaces`, the scores, `zonesNote`, `enterKey`    |
-| `lib/api/zones.ts`                | `zonesQuery`, the list of zones with the time of read  |
-| `lib/places/shortcut.ts`          | `isApple`, `opensSearch` and `MODAL_PARTS`             |
-| `components/shell/search-box.tsx` | The button, the shortcut and the box                   |
-| `features/settings/find.ts`       | `settingStep` and the ids of a setting                 |
-| `features/settings/use-find.ts`   | The hook that acts on `?setting=` in the settings form |
+| File                              | Holds                                                                |
+| --------------------------------- | -------------------------------------------------------------------- |
+| `lib/places/table.ts`             | `Place`, `placesFor`, `zonePlaces` and each address                  |
+| `lib/places/match.ts`             | `searchPlaces`, the scores, the fuzzy match, `zonesNote`, `enterKey` |
+| `lib/api/zones.ts`                | `zonesQuery`, the list of zones with the time of read                |
+| `lib/places/shortcut.ts`          | `isApple`, `opensSearch` and `MODAL_PARTS`                           |
+| `components/shell/search-box.tsx` | The button, the shortcut and the box                                 |
+| `features/settings/find.ts`       | `settingStep` and the ids of a setting                               |
+| `features/settings/use-find.ts`   | The hook that acts on `?setting=` in the settings form               |
 
 `settingId` moves from `features/settings/field.tsx` to `features/settings/find.ts`, because a
 pure file gives the ids, and a pure file cannot import a component.
@@ -312,6 +335,11 @@ screen reader only.
       The maintainer chose to keep this task (decision 262).
 - [x] The look of the box, after a picture of the maintainer: the frame, the field of the input,
       the icon of each kind, the result with the highlight and the footer (decision 323).
+- [x] The fuzzy match of fuzzysort, so "sl" finds "Server log" (decision 684, ADR-077). As
+      built: `searchPlaces` keeps the rules of the words, and a word that no rule matches gets the
+      score of `single` of fuzzysort 4.0.2 in the label or the key, from 0.5. The fuzzy matches
+      come after the matches of the rules in each group, at most ten, as "The match" says. The
+      box itself did not change.
 
 ## Testing
 
@@ -344,6 +372,12 @@ screen reader only.
   and of an unknown key.
 - `tests/lib/leave-guard.test.ts`: a move that adds or takes out `?setting=` does not ask.
 - `tests/lib/places/words.test.ts` holds `common.json` to the table of words.
+- `tests/lib/places/match.test.ts` also holds the fuzzy match: "sl" finds Server log and Search
+  lists, after the setting whose label has a word that starts with "sl". A match of the rules and
+  an exact name rank before a fuzzy match. A fuzzy score under 0.5 gives no group, so the box shows
+  the line of no result. Each word of the query must match, by the rules or fuzzily. A group keeps its
+  ten best fuzzy matches, in the order of the table for a tie, with no limit on the matches of
+  the rules. A place with no key, such as a zone, matches by its label alone.
 - `tests/lib/places/match.test.ts` also holds the words of the footer: `enterKey` gives "Open
   the page", "Open the tab", "Open the setting" or "Open the zone" by the kind of the result.
 - `tests/components/search-box-look.test.ts` holds the classes of the look to the source: the
@@ -386,3 +420,7 @@ screen reader only.
     that says what Enter does, and a thick frame with a soft shadow (decision 323). The
     maintainer chose an icon by the kind of the result in place of one arrow for all (decision
     327), and the part of Escape in the footer, so the footer is never empty (decision 328).
+11. The maintainer asked on 2026-11-16 for a fuzzy match with fuzzysort, so that "sl" finds
+    "Server log" (decision 684). ADR-077 records the new package. The lane kept the rules of the
+    words and added fuzzysort for a word that they do not match. So each choice of decisions 262,
+    294 and ADR-067 stays as it was.

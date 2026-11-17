@@ -145,6 +145,11 @@ name in the file, such as `zones.ns_ttl`. The words can come in any order. Case 
 not count. A word of one or two letters does not search the short text or the help. The box finds
 a zone by its name, such as `home.lan` or `home.lan.`, and opens the page of the zone.
 
+The box also finds a label or a name in the file that holds the letters of a word in the order
+that you type them, where each letter starts a word, or follows the letter before it. So `sl` finds
+"Server log" and `qlog` finds "Query log", but `fwd` does not find "Forwarders". These results come
+after the results that match the words, at most ten in each group.
+
 The results are in three groups, "Pages", "Settings" and "Zones". "Pages" holds the pages and
 their tabs. The
 best match of each group comes first. Under each result, a gray line names the places above it,

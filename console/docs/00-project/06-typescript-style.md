@@ -254,7 +254,7 @@ names, and Node then loads its file.
 - It imports other code with a relative path that ends in `.ts`, such as
   `../../lib/drafts/key.ts`. Node does not know the `@/` alias. Tests import the same way.
 - It imports no `react`, `react-dom`, `react-i18next` or `@tanstack/react-*` package, no `.tsx`
-  file and no hook. `@tanstack/query-core`, `date-fns` and `sonner` are allowed. An `import type`
+  file and no hook. `@tanstack/query-core`, `date-fns`, `fuzzysort` and `sonner` are allowed. An `import type`
   of `@tanstack/react-query`, such as its `QueryKey`, is allowed.
 - It uses no `enum` and no parameter property. Type stripping removes types only, and these two
   make code.

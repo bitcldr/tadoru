@@ -147,6 +147,78 @@ test("the help counts only at the start of its words", () => {
   assert.deepEqual(ids(searchPlaces(places, "swers")), [])
 })
 
+// The fuzzy match of fuzzysort (ADR-077): the letters of a word in their
+// order, such as "sl" for "Server log", where no rule of the words matches.
+test("sl finds Server log, after the label that starts with sl", () => {
+  const groups = searchPlaces(PLACES, "sl")
+  assert.deepEqual(groups[0]?.value, "pages")
+  assert.deepEqual(groups[0]?.items[0]?.id, "page:/logs/")
+  assert.ok(ids(groups).includes("page:/tools/search-lists/"))
+  // "Ask a second server when slow" has a word that starts with sl, so the
+  // rules match it, and it ranks first among the settings.
+  assert.equal(groups.find((each) => each.value === "settings")?.items[0]?.id, "setting:server:hedge")
+  assert.equal(first("qlog"), "page:/queries/")
+})
+
+test("a match of the rules ranks before a fuzzy match", () => {
+  const places = [
+    place("fuzzy", { label: "Server log" }),
+    place("inside", { label: "Islands" }),
+    place("start", { label: "Slow answers" }),
+  ]
+  assert.deepEqual(ids(searchPlaces(places, "sl")), ["start", "inside", "fuzzy"])
+  // The exact name ranks before a fuzzy match, which comes first in the table.
+  const exact = [place("fuzzy", { label: "S L" }), place("exact", { label: "Sl" })]
+  assert.deepEqual(ids(searchPlaces(exact, "sl")), ["exact", "fuzzy"])
+})
+
+test("a fuzzy score under the threshold gives the line of no result", () => {
+  // The letters of these words are inside the words of the label, not at
+  // their starts, so fuzzysort scores them about 0.3.
+  const places = [place("a", { label: "Resolving" }), place("b", { label: "Forwarders" })]
+  assert.deepEqual(searchPlaces(places, "rsl"), [])
+  assert.deepEqual(searchPlaces(places, "fwdr"), [])
+  assert.deepEqual(searchPlaces(PLACES, "srvlg"), [])
+})
+
+test("each word of the query must match, by the rules or fuzzily", () => {
+  const places = [place("log", { label: "Server log" }), place("ttl", { label: "Short time to live" })]
+  assert.deepEqual(ids(searchPlaces(places, "sl server")), ["log"])
+  assert.deepEqual(ids(searchPlaces(places, "sl qqq")), [])
+})
+
+test("a group keeps its ten best fuzzy matches, best first, a tie in the order of the table", () => {
+  const many = Array.from({ length: 12 }, (_, index) => place(`s${index}`, { label: `Sa la ${index}` }))
+  // "S L" scores higher than "Sa la 0" to "Sa la 9", which tie, and "Sa la 10"
+  // and "Sa la 11" score less, because their labels are longer.
+  const places = [...many, place("best", { label: "S L" }), place("rule", { label: "Slow" })]
+  const found = ids(searchPlaces(places, "sl"))
+  assert.deepEqual(found, ["rule", "best", ...many.slice(0, 9).map((each) => each.id)])
+  // The limit does not cut the matches of the rules.
+  const ruled = Array.from({ length: 12 }, (_, index) => place(`r${index}`, { label: `Slow ${index}` }))
+  assert.equal(ids(searchPlaces(ruled, "sl")).length, 12)
+  // Each group has its own limit, so a zone never moves a page out.
+  const pages = many.map((each) => ({ ...each, kind: "page" as const }))
+  const zones = many.map((each) => ({ ...each, id: `z${each.id}`, kind: "zone" as const }))
+  const groups = searchPlaces([...pages, ...zones], "sl")
+  assert.deepEqual(
+    groups.map((each) => [each.value, each.items.length]),
+    [
+      ["pages", 10],
+      ["zones", 10],
+    ],
+  )
+})
+
+test("a place with no key matches fuzzily by its label alone", () => {
+  const places = [
+    place("label", { label: "Server log", key: "" }),
+    place("none", { label: "Other", key: "" }),
+    place("key", { label: "Other", key: "server_log" }),
+  ]
+  assert.deepEqual(ids(searchPlaces(places, "sl")), ["label", "key"])
+})
+
 const WITH_ZONES = [
   ...PLACES,
   ...zonePlaces(
@@ -193,6 +265,10 @@ test("the group Zones comes after the pages and the settings", () => {
   assert.deepEqual(values, ["pages", "settings", "zones"])
   // The word of the trail finds each zone, in the order of the names.
   assert.deepEqual(group("zones", "zones"), ["zone:root", "zone:home-lan", "zone:lab-test", "zone:lan"])
+})
+
+test("a zone, which has no key, matches fuzzily by its name", () => {
+  assert.deepEqual(group("hl", "zones"), ["zone:home-lan"])
 })
 
 test("no query gives no zone", () => {

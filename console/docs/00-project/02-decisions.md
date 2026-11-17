@@ -2396,3 +2396,41 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - The form drawer gives its first focus to a choice box too, as it did to a select.
   - `forms.choice.search`, `forms.choice.searchOf` and `forms.choice.none` are the words of every
     box. The list and its search box take the name of the field, so a screen reader names them.
+
+## ADR-077: The search box matches a word fuzzily with fuzzysort, after the rules of the words (extends point 3 of ADR-064)
+
+- **Context:** The search box of the shell matches a word of the query at the start of a word of
+  the label, inside the label, in the key, the trail or the help (ADR-064, ADR-067). So "sl" found
+  no "Server log", because no word of it starts with "sl". On 2026-11-16 the maintainer asked for
+  [fuzzysort](https://github.com/farzher/fuzzysort), so that "sl" finds "Server log" (decision
+  684). The console had no fuzzy match, and `06-typescript-style.md` asks for a reason for each
+  new package.
+- **Decision:**
+  1. `fuzzysort` 4 is a dependency of the console. `lib/places/match.ts` imports `prepare` and
+     `single` of it, and no other file does.
+  2. The rules of the words stay as they are. A word that no rule matches gets the score of
+     `single` in the label and in the key, from 0 to 1. A score under 0.5 is no match. The help and
+     the trail do not match fuzzily.
+  3. In each group, the places that the rules match come first, by their score. Then come at most
+     ten places where a word matched only fuzzily, by their score. A tie keeps the order of the
+     table. `docs/01-foundation/09-search.md` gives the counts behind 0.5 and ten.
+- **Why fuzzysort:** the maintainer named it. It ranks a match at the starts of words and a run of
+  letters above letters that hide inside words, which is the line between "sl" in "Server log"
+  (0.72) and "sl" in "Resolving" (0.35). It has no dependency of its own. Its license is MIT. Its
+  code that the build keeps adds 8,985 bytes to `out/assets/index-*.js`, 4,022 bytes with gzip.
+  It runs in the browser on the strings that it gets, with no network, no storage and no timer
+  for `single`. It is an ES module, so the tests of Node load it with no build step.
+- **Why version 4:** it is the current major version and an ES module, and it removes Latin
+  accents, as `fold` does. Its score runs from 0 to 1, as in version 3, with 1 for the whole text.
+  `shadcn` brings version 3.1.0 for its command line, which the build does not hold.
+- **Options rejected:**
+  - fuzzysort in place of the rules. It cannot score the help by the starts of its words, the key
+    typed whole, or a zone with its final dot, which ADR-067 and decision 294 hold.
+  - `go` of fuzzysort for the limit. Its heap does not keep the order of the table for a tie.
+  - A threshold of 0.3, which would find "fwd" in "Forwarders". It also adds about 45 places for
+    "sl", such as "Resolving", because most labels hold two letters in some order.
+  - A limit for all groups together. A zone that matches fuzzily could then push out a page.
+- **Consequences:**
+  - The box finds more places for a short query. The matches of the rules keep their rank.
+  - `prepare` makes a target of fuzzysort with no cache, so the cache of fuzzysort holds only
+    the queries, at most 512 of them.
