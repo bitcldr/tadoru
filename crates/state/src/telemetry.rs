@@ -207,6 +207,7 @@ pub(crate) mod gate {
         BetweenRemovals,
         BeforeMarker,
         AfterRemovals,
+        AfterRecord,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -261,15 +262,17 @@ pub const BATCH_WAIT: Duration = Duration::from_millis(500);
 /// would put the pruning cost on the query path.
 pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
+/// How often the writer looks again at an old copy that a change of place left, so the report and
+/// the pending record end soon after a person deletes the copy (task 17).
+pub const OLD_COPY_EVERY: Duration = Duration::from_secs(60);
+
 /// An old copy that is still there, or a pending record whose end did not write yet (step 7
 /// owed, review PC-X-005): its record, the report that the log told last, and when the writer
 /// looked.
 #[derive(Debug)]
 struct Watching {
-    #[allow(dead_code, reason = "the look once a minute of task 17c reads it")]
     watch: old_copy::Watch,
     told: Option<OldCopy>,
-    #[allow(dead_code, reason = "the look once a minute of task 17c reads it")]
     last: Instant,
 }
 
@@ -1442,8 +1445,8 @@ struct Stage {
     /// Why a copy of the store may be at another place: as the file says at the start, then as the
     /// start recorded it once the store opened (task 16b), then as each look found it (task 17).
     old_copy: std::sync::Mutex<Option<OldCopy>>,
-    /// The pending record of an old copy that is still there, or whose end is owed, and the
-    /// report that the log told last (task 17).
+    /// The pending record of an old copy that is still there, or whose end is owed, which the
+    /// writer looks at again once a minute while it runs, the log on or off (task 17).
     watching: std::sync::Mutex<Option<Watching>>,
     /// Why the writer of a store in memory writes no row now (task 16d).
     stall: std::sync::Mutex<Option<admit::Stall>>,
@@ -1533,8 +1536,8 @@ impl Stage {
 
     /// Look at the old copy of `watch`, say what changed, and keep the report for the health
     /// (steps 6 to 8 of "A change of the place", task 17). Where the copy is gone, a look after
-    /// the open ends the pending record (step 7). An end that does not write stays owed, for the
-    /// look once a minute of task 17c. A look writes nothing at the old place.
+    /// the open ends the pending record (step 7). An end that does not write stays owed, and the
+    /// next look tries it again. A look writes nothing at the old place.
     fn look_at_old_copy(&self, watch: old_copy::Watch) {
         let mut watching = self
             .watching
@@ -1557,6 +1560,40 @@ impl Stage {
                 told: kept,
                 last: Instant::now(),
             });
+        }
+    }
+
+    /// Look again at an old copy that is still there, or at a record whose end is owed, once
+    /// [`OLD_COPY_EVERY`] passed since the last look, on the writer thread, which is the one writer
+    /// of `telemetry.place`. It runs while the log is off too (review PC-X-006).
+    fn look_again_at_old_copy(&self) {
+        let due = {
+            let watching = self
+                .watching
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &*watching {
+                None => return,
+                #[cfg(test)]
+                Some(watching) if old_copy::look_now::take(&watching.watch.state_root) => {
+                    Some((watching.watch.clone(), true))
+                }
+                Some(watching) if watching.last.elapsed() >= OLD_COPY_EVERY => {
+                    Some((watching.watch.clone(), false))
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some((watch, asked)) = due {
+            #[cfg(test)]
+            let state_root = watch.state_root.clone();
+            self.look_at_old_copy(watch);
+            #[cfg(test)]
+            if asked {
+                old_copy::look_now::looked(&state_root);
+            }
+            #[cfg(not(test))]
+            let _ = asked;
         }
     }
 
@@ -2342,7 +2379,7 @@ impl TelemetryStore {
                             match place_in_thread(&places, &stage, &stopping, &limits, &file) {
                                 Some(opened) => opened,
                                 None => {
-                                    count_while_off(&waiting, &dropped, &stopping);
+                                    count_while_off(&waiting, &dropped, &stopping, &stage);
                                     return;
                                 }
                             }
@@ -2837,6 +2874,8 @@ fn write_rows(
             scrub.run(&connection, path);
         }
         after_a_stall(&sink, &mut folding, path);
+        // An old copy that a change left, once a minute while it is there (task 17).
+        stage.look_again_at_old_copy();
 
         if stopping.load(Ordering::Relaxed) {
             // Told to stop. Whatever is already on the queue is written first, in
@@ -2916,7 +2955,10 @@ fn place_in_thread(
     let record = || {
         if let Some(keeping) = &prepared.keeping {
             match placing::record(keeping, &placed) {
-                Some(watch) => stage.look_at_old_copy(watch),
+                Some(watch) => {
+                    gate::reach(gate::Point::AfterRecord, &asked.state_root.join(FILE));
+                    stage.look_at_old_copy(watch);
+                }
                 None => stage.no_old_copy(),
             }
         }
@@ -3276,6 +3318,7 @@ fn count_while_off(
     waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Dropped,
     stopping: &std::sync::atomic::AtomicBool,
+    stage: &Stage,
 ) {
     let lose = |work: Work| match work {
         Work::Row(row) => {
@@ -3295,6 +3338,8 @@ fn count_while_off(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        // An old copy that the start reported before its open failed (review PC-X-006).
+        stage.look_again_at_old_copy();
         if stopping.load(Ordering::Relaxed) {
             // What is on the queue now, and no more, as `drain` does: a sender that keeps
             // sending must not hold the stop open.

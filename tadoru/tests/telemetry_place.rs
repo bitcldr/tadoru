@@ -90,6 +90,25 @@ impl Roots {
 
     /// Start the server and wait for its socket. Gives the server and the address of DNS.
     fn start(&self) -> (Server, String) {
+        self.start_with(&[])
+    }
+
+    /// [`Roots::start`] with variables for the server, such as those of a gate.
+    fn start_with(&self, variables: &[(&str, std::ffi::OsString)]) -> (Server, String) {
+        self.start_in(None, variables)
+    }
+
+    /// [`Roots::start`] from the parent of the roots, with the two roots given as relative paths.
+    fn start_relative(&self) -> (Server, String) {
+        self.start_in(self.dir.parent(), &[])
+    }
+
+    /// Start the server, from `relative` with relative roots where it is given.
+    fn start_in(
+        &self,
+        relative: Option<&Path>,
+        variables: &[(&str, std::ffi::OsString)],
+    ) -> (Server, String) {
         let listen = format!("127.0.0.1:{}", port());
         std::fs::write(
             self.dir.join("config").join("node.toml"),
@@ -97,16 +116,31 @@ impl Roots {
         )
         .expect("node.toml can be written");
         let log = std::fs::File::create(self.dir.join("server.log")).expect("the log can be made");
-        let mut server = Server {
-            process: Command::new(BINARY)
+        let mut command = Command::new(BINARY);
+        match relative {
+            Some(from) => {
+                let name = self.dir.file_name().expect("a name");
+                command
+                    .current_dir(from)
+                    .arg("--data-dir")
+                    .arg(name)
+                    .arg("--runtime-dir")
+                    .arg(Path::new(name).join("run"))
+            }
+            None => command
                 .arg("--data-dir")
                 .arg(&self.dir)
                 .arg("--runtime-dir")
-                .arg(&self.runtime)
-                .stdout(Stdio::from(log.try_clone().expect("the log twice")))
-                .stderr(log)
-                .spawn()
-                .expect("the server starts"),
+                .arg(&self.runtime),
+        };
+        command
+            .stdout(Stdio::from(log.try_clone().expect("the log twice")))
+            .stderr(log);
+        for (name, value) in variables {
+            command.env(name, value);
+        }
+        let mut server = Server {
+            process: command.spawn().expect("the server starts"),
         };
         let socket = self.runtime.join("api.sock");
         self.wait("its socket", || {
@@ -326,6 +360,163 @@ fn a_damaged_place_deletes_nothing_and_the_log_runs_on_the_disk() {
     assert!(
         log.contains("telemetry.place does not read")
             && log.contains("telemetry-0123456789abcdef0123456789abcdef"),
+        "{log}"
+    );
+    drop(server);
+}
+
+/// Plant the record of a store in memory that a change to the disk leaves: `telemetry-<id>` in the
+/// runtime root with an old store in it, and `telemetry.place` that names it, with its identity
+/// and the boot of this machine, as a start in memory writes it. No key of `node.toml` asks for
+/// memory before task 19, so this stands for the start in memory. Gives the directory.
+fn plant_a_store_in_memory(roots: &Roots) -> PathBuf {
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    drop(server);
+    let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
+    let id: state::telemetry::StoreId = id_of(&text).parse().expect("an id");
+    let old = roots.runtime.join(id.directory_name());
+    std::fs::create_dir(&old).expect("the directory in memory");
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700)).expect("its mode");
+    std::fs::write(old.join("telemetry.sqlite"), b"old rows").expect("an old store");
+    std::fs::write(old.join("telemetry.sqlite-wal"), b"old log").expect("its log");
+    let directory = std::fs::metadata(&old).expect("the directory");
+    state::telemetry::place_file::write(
+        &roots.state(),
+        &state::telemetry::place_file::Recorded {
+            place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+            identity: (directory.dev(), directory.ino()),
+            boot: state::telemetry::place_file::BootId::current(),
+            cleanup: None,
+        },
+    )
+    .expect("the record of a store in memory");
+    old
+}
+
+/// The bytes of each file of the old store, by name.
+fn old_bytes(old: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(old)
+        .expect("the old directory")
+        .map(|entry| {
+            let entry = entry.expect("an entry");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).expect("a file"),
+            )
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// A change from memory to the disk (task 17, ADR-363): the start opens the store on the disk,
+/// keeps the old copy byte for byte, warns with its absolute directory and its files, as plain
+/// values of the text log, and answers DNS. Once a person deletes the copy, the next start ends
+/// the record with no warning. Break: end the record of a copy that is there.
+#[test]
+fn a_change_to_the_disk_reports_the_old_copy_and_keeps_it() {
+    let roots = Roots::new("place-old-copy");
+    let old = plant_a_store_in_memory(&roots);
+    let kept = old_bytes(&old);
+
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    roots.wait("the warning of the old copy", || {
+        roots
+            .log()
+            .contains("the old copy of the query log is still at its old place")
+    });
+    let log = roots.log();
+    assert!(
+        log.contains(&format!("directory={} ", old.display())),
+        "{log}"
+    );
+    assert!(log.contains("telemetry.sqlite-wal ("), "{log}");
+    assert!(!log.contains("rm "), "{log}");
+    let text = std::fs::read_to_string(roots.place()).expect("the record");
+    assert!(text.contains("root = \"state\"\n"), "{text}");
+    assert!(text.contains("cleanup_root = \"runtime\"\n"), "{text}");
+    drop(server);
+    assert_eq!(old_bytes(&old), kept);
+
+    std::fs::remove_dir_all(&old).expect("a person deletes the copy");
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait_for_the_row();
+    let text = std::fs::read_to_string(roots.place()).expect("the record");
+    assert!(!text.contains("cleanup_root"), "{text}");
+    assert!(
+        !roots
+            .log()
+            .contains("the old copy of the query log is still at its old place")
+    );
+    drop(server);
+}
+
+/// A real crash right after step 5 (task 17): the gate across processes holds the writer after the
+/// record of the change, and the test kills the server. The record holds the pending record, the
+/// old copy is whole, and the next start reports it. Break: look before the record.
+#[cfg(debug_assertions)]
+#[test]
+fn a_crash_after_the_record_of_a_change_reports_the_copy_at_the_next_start() {
+    use state::telemetry::gate;
+
+    let roots = Roots::new("place-crash");
+    let old = plant_a_store_in_memory(&roots);
+    let kept = old_bytes(&old);
+    let held = roots.dir.join("gate");
+    std::fs::write(&held, b"").expect("the gate can be made");
+    let mut asked = std::ffi::OsString::from("after-record:");
+    asked.push(&held);
+    let (server, _) = roots.start_with(&[
+        (gate::VARIABLE, asked),
+        (gate::ROOT, roots.state().into_os_string()),
+    ]);
+    roots.wait("the writer at the gate", || {
+        gate::reached_marker(&held).exists()
+    });
+    drop(server);
+    let text = std::fs::read_to_string(roots.place()).expect("the record");
+    assert!(text.contains("cleanup_root = \"runtime\"\n"), "{text}");
+    assert!(
+        !roots
+            .log()
+            .contains("the old copy of the query log is still at its old place")
+    );
+    assert_eq!(old_bytes(&old), kept);
+
+    let (server, listen) = roots.start();
+    assert_eq!(ask(&listen), 3);
+    roots.wait("the warning of the old copy", || {
+        roots
+            .log()
+            .contains("the old copy of the query log is still at its old place")
+    });
+    drop(server);
+    assert_eq!(old_bytes(&old), kept);
+}
+
+/// A server started with relative roots reports the absolute directory of the old copy, so the
+/// path names it from any working directory (reviews PC-X-002 and PC-A-006). Break: report the
+/// path as the start was given it.
+#[test]
+fn a_relative_root_reports_an_absolute_directory() {
+    let roots = Roots::new("place-relative");
+    let old = plant_a_store_in_memory(&roots);
+    let (server, listen) = roots.start_relative();
+    assert_eq!(ask(&listen), 3);
+    roots.wait("the warning of the old copy", || {
+        roots
+            .log()
+            .contains("the old copy of the query log is still at its old place")
+    });
+    let log = roots.log();
+    assert!(old.is_absolute());
+    assert!(
+        log.contains(&format!("directory={} ", old.display())),
         "{log}"
     );
     drop(server);
