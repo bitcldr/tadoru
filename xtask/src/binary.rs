@@ -1,6 +1,7 @@
 //! `check-binary`, step 3 of "The build" in `docs/18-ops-polish/01-packaging-final.md`: each
 //! binary is a 64-bit little-endian Linux program of its target, with the glibc loader of that
-//! target, and needs no `GLIBC_` symbol version above 2.31 (ADR-359). GNU `readelf` reads the ELF (executable and linkable
+//! target, needs only the shared libraries of glibc and of the unwinder, and needs no `GLIBC_`
+//! symbol version above 2.31 (ADR-359). GNU `readelf` reads the ELF (executable and linkable
 //! format) file, so the helper parses no binary format itself. Each section of the needs is read
 //! whole, against the counts that readelf prints, and any line that is not as expected fails the
 //! check, so another output format of `readelf` never passes.
@@ -20,6 +21,7 @@ pub fn check(dir: &Path, version: &str, sha: &str) -> Result<(), Error> {
         let args = [
             "--file-header",
             "--program-headers",
+            "--dynamic",
             "--version-info",
             "--wide",
             &path,
@@ -48,6 +50,17 @@ fn unchecked_line(actions: Option<&str>) -> Result<(), Error> {
         _ => Ok(()),
     }
 }
+
+/// The shared libraries that a binary may need: glibc's, the unwinder of GCC, and the loader of
+/// its target.
+const LIBRARIES: [&str; 6] = [
+    "libc.so.6",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "libgcc_s.so.1",
+];
 
 /// What the `readelf` text of the binary of `arch` must say.
 fn check_readelf(arch: Arch, text: &str) -> Result<(), Error> {
@@ -100,6 +113,20 @@ fn check_readelf(arch: Arch, text: &str) -> Result<(), Error> {
         arch: arch.name(),
         why,
     };
+    let libraries = libraries(text).map_err(unreadable)?;
+    let loader_name = interpreter.rsplit('/').next().unwrap_or(interpreter);
+    if let Some(other) = libraries
+        .iter()
+        .find(|name| !LIBRARIES.contains(name) && **name != loader_name)
+    {
+        return Err(Error::BinaryLibrary {
+            arch: arch.name(),
+            name: (*other).to_owned(),
+        });
+    }
+    if !libraries.contains(&"libc.so.6") {
+        return Err(unreadable("it needs no libc.so.6".to_owned()));
+    }
     let mut needs = versions(text).map_err(unreadable)?;
     needs.retain(|name| name.starts_with("GLIBC_"));
     if needs.is_empty() {
@@ -134,6 +161,33 @@ fn sections<'a>(text: &'a str, heading: &str) -> Result<Vec<(usize, Vec<&'a str>
         found.push((count, body));
     }
     Ok(found)
+}
+
+/// The `NEEDED` libraries of the dynamic section, which must hold as many rows as it declares.
+fn libraries(text: &str) -> Result<Vec<&str>, String> {
+    let mut libraries = Vec::new();
+    for (count, body) in sections(text, "Dynamic section at offset ")? {
+        let rows = body.get(1..).unwrap_or_default();
+        if !body
+            .first()
+            .is_some_and(|line| line.trim_start().starts_with("Tag "))
+        {
+            return Err("the dynamic section has no table".to_owned());
+        }
+        if rows.len() != count || rows.iter().any(|row| !row.trim_start().starts_with("0x")) {
+            return Err(format!(
+                "the dynamic section declares {count} rows and holds {rows:?}"
+            ));
+        }
+        for row in rows.iter().filter(|row| row.contains("(NEEDED)")) {
+            let name = row
+                .split_once("Shared library: [")
+                .and_then(|(_, rest)| rest.strip_suffix(']'))
+                .ok_or_else(|| format!("the row {row:?} names no library"))?;
+            libraries.push(name);
+        }
+    }
+    Ok(libraries)
 }
 
 /// The symbol versions of every version needs section, each library and each version read in
@@ -217,7 +271,7 @@ fn check_version_line(line: &str, version: &str, sha: &str) -> Result<(), Error>
 mod tests {
     use super::*;
 
-    /// `readelf --file-header --program-headers --version-info --wide` of a program of
+    /// `readelf --file-header --program-headers --dynamic --version-info --wide` of a program of
     /// each target, built with `cargo zigbuild` for glibc 2.31: the output of llvm-readelf,
     /// converted by hand into the form that GNU readelf prints.
     const AMD64: &str = include_str!("../tests/readelf/amd64.txt");
@@ -346,6 +400,16 @@ mod tests {
                 "'.gnu.version_r' contains entries",
                 "no count",
             ),
+            (
+                "0x5d4d0 contains 27",
+                "0x5d4d0 contains 28",
+                "declares 28 rows",
+            ),
+            (
+                "Shared library: [libdl.so.2]",
+                "Shared library: libdl.so.2",
+                "names no library",
+            ),
         ];
         for (from, to, why) in cases {
             let text = AMD64.replace(from, to);
@@ -356,6 +420,23 @@ mod tests {
                 "{to}: {found}"
             );
         }
+    }
+
+    #[test]
+    fn a_shared_library_off_the_list_is_refused() {
+        let need = |name: &str| AMD64.replace("[libdl.so.2]", &format!("[{name}]"));
+        for name in ["libgcc_s.so.1", "libm.so.6", "librt.so.1"] {
+            assert_eq!(refused(Arch::Amd64, &need(name)), "passed");
+        }
+        for name in ["libssl.so.3", "ld-linux-aarch64.so.1"] {
+            let why = refused(Arch::Amd64, &need(name));
+            assert!(
+                why.contains(&format!("the shared library {name},")),
+                "{why}"
+            );
+        }
+        let no_libc = refused(Arch::Arm64, &ARM64.replace("[libc.so.6]", "[libm.so.6]"));
+        assert!(no_libc.contains("needs no libc.so.6"), "{no_libc}");
     }
 
     #[test]

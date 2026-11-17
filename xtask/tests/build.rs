@@ -298,9 +298,9 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         "just build-console\ncargo-zigbuild zigbuild --release --locked -p tadoru --bin tadoru \
          --features console --target x86_64-unknown-linux-gnu.2.31 \
          --target aarch64-unknown-linux-gnu.2.31 --target-dir target\n\
-         readelf --file-header --program-headers --version-info --wide \
+         readelf --file-header --program-headers --dynamic --version-info --wide \
          ./target/x86_64-unknown-linux-gnu/release/tadoru\n\
-         readelf --file-header --program-headers --version-info --wide \
+         readelf --file-header --program-headers --dynamic --version-info --wide \
          ./target/aarch64-unknown-linux-gnu/release/tadoru\n"
     );
     // readelf prints its text untranslated.
