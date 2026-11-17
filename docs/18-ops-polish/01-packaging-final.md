@@ -246,7 +246,11 @@ approval for all external contributors" and turns the attestation steps on.
 
 ### Go-live
 
-1. Tasks 1 to 20 are on main, and runner01 is rebuilt from a clean image.
+1. Tasks 1 to 20 are on main, and runner01 is rebuilt from a clean image. runner01 runs Debian 13 or Ubuntu
+   24.04 or later, because the helper is built on `ubuntu-24.04`. It has the labels `self-hosted, Linux, X64`,
+   rustup, mise 2026.11.8 or later, GNU `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner
+   user may use, with network access to the pinned BuildKit and base images. Its cargo config holds no
+   `rustflags` and no `[profile]`.
 2. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
 3. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
    uploads, then fails. "Re-run failed jobs" finishes it with the same artifacts. A re-run of `publish` alone
