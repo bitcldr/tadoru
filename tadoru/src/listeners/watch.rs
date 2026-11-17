@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use config::TlsFiles;
+use tadoru_core::NodeSecret;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -45,8 +45,9 @@ pub(super) enum Watched {
     /// the first refusal of what this read saw, which the log writes as a warning.
     Refused { refusal: String, first: bool },
     /// Nothing was stored: what was read belongs to a revision or a source that no longer runs,
-    /// whose successor read its own files at its preflight, or no certificate from files serves,
-    /// as before the first commit or under ACME.
+    /// whose successor read its own files at its preflight, or to a password of a PKCS #12 file
+    /// that a write of the secret replaced. Or no certificate from files serves, as before the
+    /// first commit or under ACME.
     Stale,
 }
 
@@ -109,24 +110,27 @@ impl Listeners {
     /// loaded and judged. The generation is read before the files, so a change of source while
     /// they are read makes the result stale. `None` where the revision names no files, or where
     /// `look` reads the metadata alone and it gives no reason to read the files.
+    ///
+    /// A PKCS #12 file is read with the password of the book of now, and the reading carries its
+    /// generation, which the store checks.
     pub(super) fn read_certificate(&self, live: &config::Live, look: Look) -> Option<Reading> {
         let generation = self.source_generation();
         let snapshot = live.snapshot();
-        let files = snapshot.node.tls_files()?;
-        if look == Look::Metadata && !self.moved(files) {
+        let source = certificates::Source::of(&snapshot.node)?;
+        if look == Look::Metadata && !self.moved(source) {
             return None;
         }
         Some(Reading {
             revision: snapshot.revision,
             generation,
-            seen: certificates::see(files),
+            seen: certificates::see_source(source, &self.secrets.load()),
         })
     }
 
     /// Whether the files need a read: a certificate from files serves, and a read is pending or
     /// the metadata of a path is not what the last read saw. The metadata is read before the lock.
-    fn moved(&self, files: &TlsFiles) -> bool {
-        let now = certificates::Observed::of(files);
+    fn moved(&self, source: certificates::Source<'_>) -> bool {
+        let now = certificates::Observed::of_source(source);
         let slots = self.slots();
         slots
             .served
@@ -140,11 +144,21 @@ impl Listeners {
     /// revision and the source they came from still run and the content changed. A read that
     /// failed is stored as the problem of the certificate that keeps serving, and leaves a read
     /// pending.
+    ///
+    /// A read of a PKCS #12 file stores only where the generation of its password still holds,
+    /// and the whole store runs under the read lock of the book of the secrets, after the
+    /// publishing lock and the slots (ADR-343 point 7). So a read that took the old password
+    /// writes nothing after a write of the secret, not even a refusal.
     pub(super) fn store_certificate(&self, live: &config::Live, reading: Reading) -> Watched {
         let Reading {
             revision,
             generation,
-            seen: certificates::Seen { observed, loaded },
+            seen:
+                certificates::Seen {
+                    observed,
+                    loaded,
+                    secret,
+                },
         } = reading;
         live.while_current(|current| {
             if current.revision != revision {
@@ -164,43 +178,69 @@ impl Listeners {
             let Some(content) = target.current.as_ref().map(|current| current.content) else {
                 return Watched::Stale;
             };
-            let outcome = match loaded {
-                Err(refused) => Err(refused.to_string()),
-                Ok(loaded) if loaded.content == content => Ok(Watched::Same),
-                Ok(loaded) => {
-                    let leaf = loaded.leaf();
-                    Configurations::of(loaded.key).map(|configurations| {
-                        target.store(configurations);
-                        if let Some(current) = target.current.as_mut() {
-                            current.content = loaded.content;
-                            current.validity = loaded.validity;
-                            current.leaf = leaf;
-                        }
-                        Watched::Served
-                    })
+            #[cfg(test)]
+            tests::held(tests::Hold::BeforeBook);
+            let Some(secret) = secret else {
+                return self.store_read(target, observed, loaded, content);
+            };
+            self.secrets
+                .while_current(NodeSecret::TlsPkcs12Password, secret, |_| {
+                    self.store_read(target, observed, loaded, content)
+                })
+                .unwrap_or(Watched::Stale)
+        })
+    }
+
+    /// Store what one read found in `target`, which serves `content` now, and write the health.
+    /// [`Listeners::store_certificate`] calls it under its locks, once every check passed.
+    fn store_read(
+        &self,
+        target: &mut super::Served,
+        observed: certificates::Observed,
+        loaded: Result<certificates::Loaded, certificates::Refusal>,
+        content: [u8; 32],
+    ) -> Watched {
+        #[cfg(test)]
+        tests::held(tests::Hold::InStore);
+        let outcome = match loaded {
+            Err(refused) => Err(refused.to_string()),
+            Ok(loaded) if loaded.content == content => Ok(Watched::Same),
+            Ok(loaded) => {
+                let leaf = loaded.leaf();
+                if let Some(current) = target.current.as_ref() {
+                    certificates::log_notes(&current.file, &loaded.notes);
+                }
+                Configurations::of(loaded.key).map(|configurations| {
+                    target.store(configurations);
+                    if let Some(current) = target.current.as_mut() {
+                        current.content = loaded.content;
+                        current.validity = loaded.validity;
+                        current.leaf = leaf;
+                    }
+                    Watched::Served
+                })
+            }
+        };
+        let mut watched = Watched::Stale;
+        if let Some(current) = target.current.as_mut() {
+            current.problem = outcome.as_ref().err().cloned();
+            let watch = &mut current.watch;
+            watch.observed = observed;
+            watch.pending = outcome.is_err();
+            watched = match outcome {
+                Ok(watched) => {
+                    watch.warned = None;
+                    watched
+                }
+                Err(refusal) => {
+                    let first = watch.warned != Some(observed);
+                    watch.warned = Some(observed);
+                    Watched::Refused { refusal, first }
                 }
             };
-            let mut watched = Watched::Stale;
-            if let Some(current) = target.current.as_mut() {
-                current.problem = outcome.as_ref().err().cloned();
-                let watch = &mut current.watch;
-                watch.observed = observed;
-                watch.pending = outcome.is_err();
-                watched = match outcome {
-                    Ok(watched) => {
-                        watch.warned = None;
-                        watched
-                    }
-                    Err(refusal) => {
-                        let first = watch.warned != Some(observed);
-                        watch.warned = Some(observed);
-                        Watched::Refused { refusal, first }
-                    }
-                };
-            }
-            self.report_on(Some(target));
-            watched
-        })
+        }
+        self.report_on(Some(target));
+        watched
     }
 
     /// After the commit of a revision stored what its preflight read, keep what that read saw as

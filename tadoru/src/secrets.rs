@@ -82,8 +82,26 @@ impl Book {
 pub(crate) struct SecretBook(RwLock<Arc<Book>>);
 
 impl SecretBook {
-    fn new(book: Book) -> Self {
+    /// The book that [`open`] read, behind its lock, for the secret task and for each reader.
+    pub(crate) fn new(book: Book) -> Self {
         Self(RwLock::new(Arc::new(book)))
+    }
+
+    /// A book where no secret is set, for a test that reads no secret.
+    #[cfg(test)]
+    pub(crate) fn unset() -> Arc<Self> {
+        Arc::new(Self::new(Book {
+            entries: NodeSecret::ALL.map(|_| Entry {
+                generation: 0,
+                held: Held::Unset,
+            }),
+        }))
+    }
+
+    /// Whether a writer could take the lock now. A test of a publish asks it under the read lock.
+    #[cfg(test)]
+    pub(crate) fn writable(&self) -> bool {
+        self.0.try_write().is_ok()
     }
 
     /// The book of now.
@@ -105,8 +123,9 @@ impl SecretBook {
     }
 
     /// Put `held` in place for `secret`, move its generation alone, and answer the new
-    /// generation and the problems of the new book.
-    fn publish(&self, secret: NodeSecret, held: Held) -> (u64, Vec<SecretProblem>) {
+    /// generation and the problems of the new book. The secret task is its one caller outside
+    /// the tests.
+    pub(crate) fn publish(&self, secret: NodeSecret, held: Held) -> (u64, Vec<SecretProblem>) {
         let mut book = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = Book::clone(&book);
         let entry = &mut next.entries[secret.index()];
@@ -415,7 +434,7 @@ impl Stopper {
 pub(crate) fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
-    book: Book,
+    book: Arc<SecretBook>,
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     spawn_with(runtime, files, book, |_| {})
 }
@@ -423,11 +442,10 @@ pub(crate) fn spawn(
 fn spawn_with(
     runtime: &tokio::runtime::Handle,
     files: Files,
-    book: Book,
+    book: Arc<SecretBook>,
     shape: impl FnOnce(&mut Inner),
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
-    let health = Arc::new(ArcSwap::from_pointee(book.problems()));
-    let book = Arc::new(SecretBook::new(book));
+    let health = Arc::new(ArcSwap::from_pointee(book.load().problems()));
     let mut inner = Inner {
         files,
         book: Arc::clone(&book),

@@ -23,14 +23,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use config::TlsFiles;
-use config::pkcs12::{MAX_FILE, Unopened};
+use config::pkcs12::{LeftOut, MAX_FILE, Unopened};
 use rustix::fs::{Mode, OFlags};
 use rustls::SignatureAlgorithm;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::sign::CertifiedKey;
 use sha2::{Digest, Sha256};
-use tadoru_core::{Secret, SecretFault};
+use tadoru_core::{NodeSecret, Secret, SecretFault};
+
+use crate::secrets::{Book, Held};
 use zeroize::Zeroize;
 
 /// The largest file this module reads. A chain of four certificates is under 8 KiB, so a
@@ -48,6 +50,20 @@ const RSA_BITS: usize = 2048;
 
 /// The setting that names a PKCS #12 file.
 const PKCS12_SETTING: &str = "tls_pkcs12_file";
+
+/// How to set the password of a PKCS #12 file, after a refusal that the password causes. A start
+/// that the password stops has no API, so the command with the server stopped is named too.
+const PASSWORD_HINT: &str = ". Set the password with PUT /api/node/secrets/tls_pkcs12_password, or \
+                             with the server stopped, with tadoru secret set tls_pkcs12_password";
+
+/// The hint of [`PASSWORD_HINT`] for a refusal of the reader that the password can cause: the MAC,
+/// or a safe or a key under a second password. Nothing for the other refusals.
+fn password_hint(unopened: &Unopened) -> &'static str {
+    match unopened {
+        Unopened::Refused | Unopened::Undecrypted => PASSWORD_HINT,
+        _ => "",
+    }
+}
 
 /// What the digest of a PKCS #12 file starts with, so it never equals the digest of PEM files.
 const PKCS12_TAG: &[u8] = b"pkcs12\0";
@@ -141,11 +157,15 @@ pub(crate) enum Refusal {
     Pkcs12TooLarge { path: PathBuf },
     #[error(
         "node.toml: tls_pkcs12_file names {}, and its password \
-         secrets/node/tls_pkcs12_password is unreadable: {fault}",
+         secrets/node/tls_pkcs12_password is unreadable: {fault}{PASSWORD_HINT}",
         path.display()
     )]
     SecretUnreadable { path: PathBuf, fault: SecretFault },
-    #[error("node.toml: tls_pkcs12_file names {}, which does not open: {unopened}", path.display())]
+    #[error(
+        "node.toml: tls_pkcs12_file names {}, which does not open: {unopened}{}",
+        path.display(),
+        password_hint(unopened)
+    )]
     Pkcs12Unopened { path: PathBuf, unopened: Unopened },
     #[error(
         "node.toml: tls_pkcs12_file names {}, {}",
@@ -204,10 +224,6 @@ struct Judged {
 /// The password that a read of a PKCS #12 file takes: the secret `tls_pkcs12_password` as the
 /// book of the secrets holds it, borrowed.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "task 15b of 07-web-service.md reads the book")
-)]
 pub(crate) enum Password<'a> {
     /// No password is set, so the reader takes the empty text, in both of its forms.
     Unset,
@@ -215,6 +231,44 @@ pub(crate) enum Password<'a> {
     /// The secret is there, or may be, and is not read. It is no empty password, so the file is
     /// not opened.
     Unreadable(SecretFault),
+}
+
+impl<'a> Password<'a> {
+    /// The password that the book holds, borrowed from it.
+    pub(crate) fn of(held: &'a Held) -> Self {
+        match held {
+            Held::Unset => Self::Unset,
+            Held::Set { value, .. } => Self::Set(value),
+            Held::Unreadable(fault) => Self::Unreadable(*fault),
+        }
+    }
+}
+
+/// The files of a source of the certificate that the server reads: the two PEM files, or one
+/// PKCS #12 file.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Pem(&'a TlsFiles),
+    Pkcs12(&'a Path),
+}
+
+impl<'a> Source<'a> {
+    /// The source of files that `node` names, or `None` where it names ACME or no source.
+    pub(crate) fn of(node: &'a config::Node) -> Option<Self> {
+        match node.certificate_source()? {
+            config::CertificateSource::Files(files) => Some(Self::Pem(files)),
+            config::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12(file)),
+            config::CertificateSource::Acme(_) => None,
+        }
+    }
+
+    /// The file that the health report names: the chain of the PEM files, or the PKCS #12 file.
+    pub(crate) fn file(self) -> &'a Path {
+        match self {
+            Self::Pem(files) => files.certificate(),
+            Self::Pkcs12(file) => file,
+        }
+    }
 }
 
 /// The key that a handshake signs with, and a digest of the files it came from.
@@ -229,6 +283,16 @@ pub(crate) struct Loaded {
     pub(crate) content: [u8; 32],
     /// When the leaf starts and expires, for the health report and the expiry gauge.
     pub(crate) validity: tadoru_core::Validity,
+    /// The certificates of a PKCS #12 file that are not on its chain, which the publish of a new
+    /// content logs. Empty for the other sources.
+    pub(crate) notes: Vec<LeftOut>,
+}
+
+/// Log each note of a PKCS #12 file, once its content serves, after the file that it came from.
+pub(crate) fn log_notes(file: &Path, notes: &[LeftOut]) {
+    for note in notes {
+        tracing::info!(file = %file.display(), %note, "a certificate of the PKCS #12 file does not serve");
+    }
 }
 
 impl Loaded {
@@ -259,6 +323,13 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
+    /// The stamp of the path now, by `stat`, or `None` where it does not stat.
+    fn at(path: &Path) -> Option<Self> {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| Self::of(&metadata))
+    }
+
     fn of(metadata: &std::fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),
@@ -282,14 +353,21 @@ impl Observed {
     /// The metadata of the two PEM paths now, by `stat`, which opens no file and reads no key. A
     /// path that does not stat is `None`.
     pub(crate) fn of(files: &TlsFiles) -> Self {
-        let stamp = |path: &Path| {
-            std::fs::metadata(path)
-                .ok()
-                .map(|metadata| Stamp::of(&metadata))
-        };
         Self {
-            certificate: stamp(files.certificate()),
-            key: stamp(files.private_key()),
+            certificate: Stamp::at(files.certificate()),
+            key: Stamp::at(files.private_key()),
+        }
+    }
+
+    /// The metadata of the paths of `source` now, by `stat`. The PKCS #12 file is in
+    /// `certificate`, with no `key`.
+    pub(crate) fn of_source(source: Source<'_>) -> Self {
+        match source {
+            Source::Pem(files) => Self::of(files),
+            Source::Pkcs12(file) => Self {
+                certificate: Stamp::at(file),
+                key: None,
+            },
         }
     }
 }
@@ -301,6 +379,9 @@ pub(crate) struct Seen {
     /// moves during the read is seen as the file that the read took.
     pub(crate) observed: Observed,
     pub(crate) loaded: Result<Loaded, Refusal>,
+    /// The generation of the password that the read of a PKCS #12 file took, from the book that
+    /// it held. `None` for the PEM files, which read no secret.
+    pub(crate) secret: Option<u64>,
 }
 
 /// Read both files and build the key that a handshake signs with.
@@ -314,7 +395,26 @@ pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
 pub(crate) fn see(files: &TlsFiles) -> Seen {
     let mut observed = Observed::default();
     let loaded = load_noting(files, &mut observed);
-    Seen { observed, loaded }
+    Seen {
+        observed,
+        loaded,
+        secret: None,
+    }
+}
+
+/// Read the files of `source` and build the key that a handshake signs with. A PKCS #12 file takes
+/// the password `tls_pkcs12_password` of `book`, and the read notes its generation. The caller
+/// holds `book` to the end of the read, so the password is borrowed and not copied.
+pub(crate) fn see_source(source: Source<'_>, book: &Book) -> Seen {
+    match source {
+        Source::Pem(files) => see(files),
+        Source::Pkcs12(file) => {
+            let entry = book.entry(NodeSecret::TlsPkcs12Password);
+            let mut seen = see_pkcs12(file, Password::of(&entry.held));
+            seen.secret = Some(entry.generation);
+            seen
+        }
+    }
 }
 
 /// Read both files and build the key, with the stamp of each file that opened in `observed`.
@@ -387,6 +487,7 @@ fn load_noting(files: &TlsFiles, observed: &mut Observed) -> Result<Loaded, Refu
         key: certified,
         content,
         validity,
+        notes: Vec::new(),
     })
 }
 
@@ -428,22 +529,20 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
         key: certified,
         content,
         validity,
+        notes: Vec::new(),
     })
 }
 
 /// Read the PKCS #12 file at `path` with `password`, build the key that a handshake signs with,
 /// and note the metadata of the descriptor that the read opened.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "task 15b of 07-web-service.md reads tls_pkcs12_file"
-    )
-)]
 pub(crate) fn see_pkcs12(path: &Path, password: Password<'_>) -> Seen {
     let mut observed = Observed::default();
     let loaded = load_pkcs12(path, password, &mut observed.certificate);
-    Seen { observed, loaded }
+    Seen {
+        observed,
+        loaded,
+        secret: None,
+    }
 }
 
 /// Read the PKCS #12 file at `path` with `password` and build the key, with its stamp in `stamp`.
@@ -515,6 +614,7 @@ fn load_pkcs12(
         key: certified,
         content,
         validity,
+        notes: opened.left_out().to_vec(),
     })
 }
 
@@ -1495,6 +1595,35 @@ pub(crate) mod tests {
             message.contains("secrets/node/tls_pkcs12_password is unreadable"),
             "{message}"
         );
+    }
+
+    /// A refusal that the password causes ends with the way to set it, also at a start, when no
+    /// API runs. A refusal of the file itself does not.
+    /// Break: give the hint to every refusal of the reader, or to none.
+    #[test]
+    fn a_refusal_of_the_password_says_how_to_set_it() {
+        let hint = "Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the \
+                    server stopped, with tadoru secret set tls_pkcs12_password";
+        let unset = opened_p12("p256.p12", Password::Unset)
+            .unwrap_err()
+            .to_string();
+        assert!(unset.ends_with(hint), "{unset}");
+        let unreadable = opened_p12("p256.p12", Password::Unreadable(SecretFault::WrongMode))
+            .unwrap_err()
+            .to_string();
+        assert!(unreadable.ends_with(hint), "{unreadable}");
+        let password = secret();
+        let mismatch = opened_p12("mismatch.p12", Password::Set(&password))
+            .unwrap_err()
+            .to_string();
+        assert!(!mismatch.contains("Set the password"), "{mismatch}");
+        let dir = tempfile::tempdir().unwrap();
+        let large = placed(dir.path(), "large.p12", &[0x30, 0x80, 0, 0], 0o600);
+        let ber = see_pkcs12(&large, Password::Set(&password))
+            .loaded
+            .unwrap_err()
+            .to_string();
+        assert!(!ber.contains("Set the password"), "{ber}");
     }
 
     /// No refusal and no `Debug` of a read holds a byte of the password.

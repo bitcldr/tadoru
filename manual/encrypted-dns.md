@@ -27,8 +27,8 @@ certbot, the forward on your router, and a phone. Each setting has its row in "D
 - A host name that resolves to your home address from outside, such as `dns.example.net`. A phone
   checks that the certificate names the host name it was given, so an address alone does not work.
 - A certificate for that name, and its private key, as two PEM files. certbot makes both, and the
-  next part shows how. The server can also get the certificate itself, as "A certificate from
-  ACME" below shows.
+  next part shows how. A PKCS #12 file serves too, as "A certificate from a PKCS #12 file" below
+  shows. The server can also get the certificate itself, as "A certificate from ACME" below shows.
 - Port 853 over TCP forwarded from your router to the machine that runs the server.
 
 ## The settings
@@ -122,6 +122,54 @@ The container runs as uid 65532, so the owner rule passes through root, which ow
 `--group-add` gives that user the group you granted above. Port 853 is below 1024, so it needs the
 same right as port 53. The binary in the image carries it, and `--cap-add` keeps it allowed where a
 setup drops the rest.
+
+## A certificate from a PKCS #12 file
+
+Windows and many routers export a certificate and its key as one PKCS #12 file, often named
+`.p12` or `.pfx`, under a password. `tls_pkcs12_file` names that file in place of
+`tls_certificate_file` and `tls_private_key_file`. The password is a secret of the node: it is
+never in `node.toml`, and no route gives it back.
+
+1. Put the file where the server reads it, owned by root or by `tadoru`, with nothing for other
+   users and no write for its group:
+
+   ```bash
+   sudo install -o root -g tadoru -m 0640 server.p12 /etc/tadoru/tls/server.p12
+   ```
+
+2. Set the password, with an admin token, before you name the file. A revision whose file the
+   password does not open is refused. The value goes in the body, read from the terminal so that
+   it stays out of the shell history:
+
+   ```bash
+   read -rs -p 'Password of the file: ' PASS && echo
+   printf '{"value": "%s"}' "$PASS" | curl -s -X PUT --unix-socket $S \
+     -H "authorization: Bearer $TOK" -H 'content-type: application/json' \
+     --data-binary @- http://localhost/api/node/secrets/tls_pkcs12_password
+   unset PASS
+   ```
+
+   A password that holds `"` or `\` needs those escaped in the JSON. With the server stopped,
+   `tadoru secret set tls_pkcs12_password` reads the value from the terminal instead.
+
+3. Name the file in `node.toml`:
+
+   ```toml
+   tls_listen = ["192.168.1.2:853"]
+   tls_pkcs12_file = "/etc/tadoru/tls/server.p12"
+   ```
+
+The server reads the file where it is, and checks its MAC with the password before anything else.
+It takes the defaults of OpenSSL 3, and of OpenSSL 1.1 with its key under Triple DES.
+[A PKCS #12 file the server will not take](troubleshooting.md#a-pkcs-12-file-the-server-will-not-take)
+lists each file that it refuses and how to write it again.
+
+A new file at the path serves at the next look, as a renewed PEM file does. A new password reads
+the file again at once: the server tries the value on the file first, and a value that does not
+open it is refused with 422, so the old one stays. Where the file and the password both change, set
+the password after the new file is in place. The answer says what the reload did, as
+[A change of a secret of the node that is refused](troubleshooting.md#a-change-of-a-secret-of-the-node-that-is-refused)
+explains.
 
 ## A certificate from ACME
 

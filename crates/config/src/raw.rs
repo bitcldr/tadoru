@@ -49,7 +49,8 @@ pub struct Node {
     /// Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
     /// without one to default to 853. The rules of `listen` apply, the device included, and port
     /// 53 is refused as well. An address and port in `listen` cannot also be here. Empty by
-    /// default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
+    /// default. A non-empty list needs a certificate: `tls_certificate_file` and
+    /// `tls_private_key_file`, or `tls_pkcs12_file`.
     pub tls_listen: Option<Vec<String>>,
     /// The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
     /// absolute path. None by default. It goes with `tls_private_key_file`, and one without the
@@ -59,11 +60,20 @@ pub struct Node {
     /// by default. The server reads the key in place and never copies it, so a backup of the
     /// server does not carry it.
     pub tls_private_key_file: Option<String>,
+    /// A PKCS #12 file that holds the certificate chain and its key, in place of the two PEM
+    /// files: an absolute path. None by default. It cannot go with `tls_certificate_file`,
+    /// `tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key
+    /// file: owned by root or the user that runs the server, with no bit for other users and no
+    /// group write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the
+    /// node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no
+    /// password is set, the server tries the empty one.
+    pub tls_pkcs12_file: Option<String>,
     /// The names on the certificate that the server gets and renews from an ACME authority, such
     /// as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice
     /// are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be
     /// `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with
-    /// `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
+    /// `tls_certificate_file` or `tls_pkcs12_file`, and it needs `acme_terms_agreed` and a TLS
+    /// listener.
     pub acme_names: Option<Vec<String>>,
     /// The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a
     /// directory. The default is `"letsencrypt"`.
@@ -91,8 +101,8 @@ pub struct Node {
     /// Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
     /// TLS. An address with a port after it, or without one to default to 443. The rules of
     /// `listen` apply, the device included. An address and port in `listen`, `tls_listen` or
-    /// `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and
-    /// `tls_private_key_file`.
+    /// `http_listen` cannot also be here. Empty by default. A non-empty list needs a certificate:
+    /// `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.
     pub https_listen: Option<Vec<String>>,
     /// Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
     /// An address with a port after it, or without one to default to 8053. The rules of `listen`
@@ -127,13 +137,14 @@ pub struct Node {
     /// An address with a port after it, or without one to default to 853. The rules of `listen`
     /// apply, the device included, and port 53 is refused as well. An address and port in
     /// `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
-    /// needs `tls_certificate_file` and `tls_private_key_file`.
+    /// needs a certificate: `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.
     pub quic_listen: Option<Vec<String>>,
     /// Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of
     /// DNS over TLS. An address with a port after it, or without one to default to 443. The rules
     /// of `listen` apply, the device included. An address and port in `listen` or `quic_listen`
     /// cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by
-    /// default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
+    /// default. A non-empty list needs a certificate: `tls_certificate_file` and
+    /// `tls_private_key_file`, or `tls_pkcs12_file`.
     pub http3_listen: Option<Vec<String>>,
     /// The idle timeout every QUIC listener announces, in seconds. A connection with no traffic
     /// for this long closes, or sooner where the client announces less. 5 to 300, and 30 by
@@ -214,7 +225,8 @@ pub struct Node {
     /// Where to serve the web console and the management API, over TLS, on one origin. An address
     /// with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
     /// entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
-    /// non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+    /// non-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,
+    /// `tls_pkcs12_file`, or `acme_names`.
     /// A binary built without the console refuses a non-empty list.
     pub console_listen: Option<Vec<String>>,
     /// Where to serve the management API alone, over TLS, for a script on another host. An address

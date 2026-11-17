@@ -69,7 +69,7 @@ pub(super) fn started(root: &Path) -> Running {
     let (secrets, stopper, health) = spawn_with(
         &tokio::runtime::Handle::current(),
         files.clone(),
-        book,
+        Arc::new(SecretBook::new(book)),
         |inner| inner.script = Some(hook),
     );
     Running {
@@ -374,7 +374,11 @@ async fn an_unreadable_secret_is_in_the_health_until_a_write() {
     put(dir.path(), b"old", 0o600);
     let files = Files::new(dir.path().to_owned());
     let book = open(&files);
-    let (secrets, stopper, health) = spawn(&tokio::runtime::Handle::current(), files, book);
+    let (secrets, stopper, health) = spawn(
+        &tokio::runtime::Handle::current(),
+        files,
+        Arc::new(SecretBook::new(book)),
+    );
     assert!(health.load().is_empty());
     assert_eq!(
         value(secrets.book().load().entry(SECRET)),

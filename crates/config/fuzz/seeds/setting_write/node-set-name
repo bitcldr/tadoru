@@ -51,6 +51,14 @@
 #:
 #: The server reads both files in place. It never copies the key, so a backup of
 #: the server does not hold it.
+#:
+#: In place of the two files, tls_pkcs12_file can name one PKCS #12 file that
+#: holds the chain and its key, such as a file that Windows or a router exports.
+#: It has no default either, and it cannot go with the two files. Its password is
+#: a secret of the node, which the API sets and this file never holds. Set the
+#: password first, then name the file. For example:
+#:
+#:     tls_pkcs12_file = "/etc/tadoru/tls/server.p12"
 
 # tls_listen = []
 
@@ -60,8 +68,8 @@
 #: are refused, and so is a wildcard such as *.example.net, unless
 #: acme_challenge = "dns-01". Empty by default, which turns ACME off.
 #:
-#: A name here cannot go with tls_certificate_file, because one certificate
-#: serves every name. It needs an encrypted listener above or below, and
+#: A name here cannot go with tls_certificate_file or tls_pkcs12_file, because
+#: one certificate serves every name. It needs an encrypted listener above or below, and
 #: acme_terms_agreed = true. Try acme_directory = "letsencrypt-staging" first:
 #: its limits are higher, and a phone does not trust what it issues.
 

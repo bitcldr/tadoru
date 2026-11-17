@@ -2255,14 +2255,56 @@ change of a file. It also reads them every hour, for a file system that does not
 certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
 works too. `chain.pem` holds no leaf, and its key never matches.
 
+## A PKCS #12 file the server will not take
+
+The server reads the file that `tls_pkcs12_file` names, with the password
+`tls_pkcs12_password`, at each revision, at each look of the watch where it changed, and every
+hour. A file or a password that fails refuses the revision, and the old revision keeps serving. At
+a start, it stops the start. In the watch, the old certificate keeps serving, and the health report
+names the refusal. The line names the setting and the file:
+
+```
+tadoru: ./data/config, setting configuration: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the server stopped, with tadoru secret set tls_pkcs12_password
+```
+
+The file takes the rules of a key file: root or the account that runs the server owns it, it gives
+nothing to other users and no write to its group, and it holds 64 KiB at most. The refusals of
+`which does not open`, `which is not a regular file`, `which uid ... owns` and `with mode ...` are
+those of the table above.
+
+| The refusal says                                         | What to change                                                                                       |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `its password ... is unreadable`                         | The file of the password, as [A secret of the node that is unreadable](#a-secret-of-the-node-that-is-unreadable) says, or set it again |
+| `the password does not open the file`                    | The password. A start that it stops: [A start that a secret of the node stops](#a-start-that-a-secret-of-the-node-stops) |
+| `the MAC matches the password, but the encrypted content` | The file: a safe or the key is under a second password. Export it again with one password           |
+| `which is larger than 65536 bytes`                       | The path. A chain and its key take a few KiB                                                         |
+| `it is in BER`                                           | Write the file again in DER, with the command that the line gives                                    |
+| `it has no MAC`                                          | Export the file again with a MAC: drop `-nomac`                                                      |
+| `its MAC is not HMAC`, `a safe or a key is encrypted with` | Export the file again with the defaults of OpenSSL 3                                               |
+| `its key is under RC2-40`                                | Write the file again, with the command that the line gives                                           |
+| `asks for ... iterations`, `more than ... iterations in all`, `a salt of` | Export the file again with fewer iterations: 100,000 at most for each KDF          |
+| `it holds no key`, `keys, and a PKCS #12 file of a certificate holds one` | Export the certificate with its one key                                            |
+| `two leaves`, `does not order`, `comes back to certificate` | Export the leaf with its own chain alone                                                          |
+| `a bag of type`, `a certificate of type`                 | Export the file again with certificates and a key alone                                              |
+| `whose key is not a kind the server signs with`          | The key. Use ECDSA P-256 or RSA of 2048 bits or more                                                 |
+| `whose key is RSA of ... bits`                           | The key. RSA needs 2048 bits or more                                                                 |
+| `whose key is not the key of its leaf`                   | The file holds the key of another certificate. Export the leaf with its own key                      |
+
+A certificate of the file that is not on the chain of its leaf does not serve, and the log says so
+at `info`, once each time a new content serves.
+
+A PKCS #12 file cannot go with `tls_certificate_file`, `tls_private_key_file` or `acme_names`. One
+certificate serves every name, so the revision names one source.
+
 ## A secret of the node that is unreadable
 
 A secret of the node is a file under `secrets/node/` of the state root, such as
 `secrets/node/tls_pkcs12_password`. A start reads each one. It reads a file only where the file is
 a regular file of the account that runs the server, with mode 0600, in directories `secrets/` and
 `secrets/node/` of that account with mode 0700. A file that fails is not read. The secret then
-counts as unreadable, not as not set. No setting reads a secret of the node yet. The start goes on,
-and the log shows one warning for each such secret:
+counts as unreadable, not as not set. A revision that names `tls_pkcs12_file` is then refused, and
+a start with one stops: the server does not try the empty password in place of an unreadable one.
+Without a source that reads it, the start goes on. The log shows one warning for each such secret:
 
 ```
 WARN tadoru::secrets: a secret of the node is unreadable, so it counts as unreadable and not as not set: the mode of the file is not 0600 secret=tls_pkcs12_password file=secrets/node/tls_pkcs12_password reason="wrong_mode"

@@ -280,6 +280,7 @@ mod through_the_listeners {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         )
         .0
     }

@@ -168,6 +168,8 @@ enum Certificate {
         validity: tadoru_core::Validity,
         leaf: rustls::pki_types::CertificateDer<'static>,
         configurations: Configurations,
+        /// The certificates of a PKCS #12 file left off its chain, logged once this serves.
+        notes: Vec<config::pkcs12::LeftOut>,
     },
     /// The certificate comes from ACME, for these entries. Where the entries are the ones served,
     /// what serves stays. Otherwise every slot empties, and the listeners refuse every handshake
@@ -265,12 +267,17 @@ struct Slots {
     source: Option<SourceKey>,
 }
 
-/// What names a source of the certificate: the two file paths, or the ACME entries.
+/// What names a source of the certificate: the two PEM paths, the PKCS #12 path, or the ACME
+/// entries. A change of the password of the PKCS #12 file is no new source: the generation of the
+/// secret guards it (`11-console-parity/07-web-service.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceKey {
     Files {
         certificate: std::path::PathBuf,
         key: std::path::PathBuf,
+    },
+    Pkcs12 {
+        file: std::path::PathBuf,
     },
     Acme(AcmeEntries),
 }
@@ -282,6 +289,9 @@ impl SourceKey {
             config::CertificateSource::Files(files) => Some(Self::Files {
                 certificate: files.certificate().to_path_buf(),
                 key: files.private_key().to_path_buf(),
+            }),
+            config::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12 {
+                file: file.to_path_buf(),
             }),
             config::CertificateSource::Acme(acme) => Some(Self::Acme(AcmeEntries {
                 names: acme.names().to_vec(),
@@ -646,6 +656,9 @@ pub struct Listeners {
     /// The DNS listeners that serve now, for the rule of the target of the DNS client
     /// (`11-console-parity/03-dns-client.md`). Each task that serves DNS holds its lease.
     dns: Arc<DnsLeases>,
+    /// The secrets of the node, for the password of a PKCS #12 file. The secret task writes them,
+    /// and each read of the file takes the password and its generation from here.
+    secrets: Arc<crate::secrets::SecretBook>,
 }
 
 impl Listeners {
@@ -653,6 +666,7 @@ impl Listeners {
         max_udp_payload: u16,
         runtime: tokio::runtime::Handle,
         runtime_dir: std::path::PathBuf,
+        secrets: Arc<crate::secrets::SecretBook>,
     ) -> (Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<String>) {
         // The defaults of `node.toml`, which the first commit replaces before any HTTP listener
         // runs. The header name is a constant, so it is a valid one.
@@ -684,6 +698,7 @@ impl Listeners {
                 serves: Arc::default(),
                 api: tokio::sync::watch::Sender::new(None),
                 dns: DnsLeases::new(),
+                secrets,
             }),
             stopping,
         )
@@ -879,7 +894,8 @@ impl Listeners {
     /// set only serves what passed. The read notes the metadata of what it opened, which the watch
     /// compares with the paths from the commit on (`11-console-parity/07-web-service.md`).
     pub(crate) fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
-        let seen = snapshot.node.tls_files().map(certificates::see);
+        let seen = certificates::Source::of(&snapshot.node)
+            .map(|source| certificates::see_source(source, &self.secrets.load()));
         self.certificate_seen(snapshot, seen)
     }
 
@@ -904,7 +920,10 @@ impl Listeners {
                 directory: acme.directory().to_owned(),
             }));
         }
-        let Some(certificates::Seen { observed, loaded }) = seen else {
+        let Some(certificates::Seen {
+            observed, loaded, ..
+        }) = seen
+        else {
             return Ok(Certificate::Unnamed);
         };
         let loaded = loaded.map_err(|refused| refused.to_string())?;
@@ -933,6 +952,7 @@ impl Listeners {
             read,
             validity: loaded.validity,
             leaf: loaded.leaf(),
+            notes: loaded.notes,
             configurations: Configurations::of(loaded.key)?,
         })
     }
@@ -986,10 +1006,8 @@ impl Listeners {
         };
 
         // Before the listeners, so a new TLS listener starts on the certificate of this revision.
-        let file = snapshot
-            .node
-            .tls_files()
-            .map(|files| files.certificate().to_path_buf());
+        let file =
+            certificates::Source::of(&snapshot.node).map(|source| source.file().to_path_buf());
         let read = certificate.read();
         let lives = self.publish(certificate, file, SourceKey::of(&snapshot.node));
         if let Some(read) = read {
@@ -1356,9 +1374,11 @@ impl Listeners {
                     validity,
                     leaf,
                     configurations,
+                    notes,
                 },
                 Some(file),
             ) => {
+                certificates::log_notes(&file, &notes);
                 // A store rather than a new pointer, so the listeners that run keep reading it and
                 // the next handshake meets the new certificate.
                 let target = served.get_or_insert_with(|| Served::empty(None));
@@ -2186,12 +2206,11 @@ pub(crate) mod tests {
             loaded: Option<certificates::Loaded>,
         ) -> Result<(), String> {
             let seen = loaded.map(|loaded| certificates::Seen {
-                observed: snapshot
-                    .node
-                    .tls_files()
-                    .map(certificates::Observed::of)
+                observed: certificates::Source::of(&snapshot.node)
+                    .map(certificates::Observed::of_source)
                     .unwrap_or_default(),
                 loaded: Ok(loaded),
+                secret: None,
             });
             let certificate = self.certificate_seen(snapshot, seen)?;
             self.bind_checked(snapshot, certificate)
@@ -2274,6 +2293,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let first = free_address();
@@ -2329,6 +2349,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let address = free_address();
@@ -2354,6 +2375,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let (kept, added) = (free_address(), free_address());
@@ -2386,6 +2408,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = held.local_addr().unwrap();
@@ -2406,6 +2429,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let running = free_address();
@@ -2551,9 +2575,20 @@ pub(crate) mod tests {
     pub(crate) async fn leaf_over_tls(
         address: SocketAddr,
     ) -> Option<rustls::pki_types::CertificateDer<'static>> {
+        leaf_over_tls_trusting(address, &[]).await
+    }
+
+    /// [`leaf_over_tls`], by a client that also trusts `more`, such as the test CA of `make.sh`.
+    pub(crate) async fn leaf_over_tls_trusting(
+        address: SocketAddr,
+        more: &[rustls::pki_types::CertificateDer<'static>],
+    ) -> Option<rustls::pki_types::CertificateDer<'static>> {
         let mut roots = rustls::RootCertStore::empty();
         for which in 0..2 {
             roots.add(made(which).leaf.clone()).unwrap();
+        }
+        for root in more {
+            roots.add(root.clone()).unwrap();
         }
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -2592,6 +2627,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let plain = free_address();
@@ -2633,6 +2669,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2670,6 +2707,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2714,6 +2752,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2765,6 +2804,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2811,6 +2851,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2879,6 +2920,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2932,6 +2974,7 @@ pub(crate) mod tests {
                 1232,
                 tokio::runtime::Handle::current(),
                 std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
             );
             let service = DnsService::new();
             let dir = tempfile::tempdir().unwrap();
@@ -3007,6 +3050,7 @@ pub(crate) mod tests {
                 1232,
                 tokio::runtime::Handle::current(),
                 std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
             );
             let service = DnsService::new();
             let https = free_address();
@@ -3240,6 +3284,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             runtime_dir.path().to_path_buf(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -3276,6 +3321,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -3320,6 +3366,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -3725,6 +3772,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -3763,6 +3811,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let (plain, http, door) = (free_address(), free_address(), free_address());
@@ -3957,6 +4006,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let plain = free_address();
@@ -4035,6 +4085,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let (first, added) = (free_address(), free_address());
@@ -4080,6 +4131,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let plain = free_address();
@@ -4165,6 +4217,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let plain = free_address();
@@ -4212,6 +4265,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let (plain, tls, https, http) = (
@@ -4287,8 +4341,12 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (listeners, _stopping) =
-            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            runtime.handle().clone(),
+            std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
+        );
         let service = DnsService::new();
         let address = free_address();
         let serving = listening_with(1, &[address], 2);
@@ -4375,8 +4433,12 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (listeners, _stopping) =
-            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            runtime.handle().clone(),
+            std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
+        );
         let service = DnsService::new();
         let (first, second) = (free_address(), free_address());
         let before = open();
@@ -4433,6 +4495,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -4581,6 +4644,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -4635,6 +4699,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -4706,6 +4771,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -4789,6 +4855,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -4822,6 +4889,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -4860,6 +4928,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -4963,6 +5032,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -5019,6 +5089,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -5077,6 +5148,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let plain = free_address();
@@ -5151,6 +5223,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -5202,6 +5275,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -5311,6 +5385,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -5361,6 +5436,7 @@ pub(crate) mod tests {
                 1232,
                 tokio::runtime::Handle::current(),
                 std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
             );
             let service = DnsService::new();
             let dir = tempfile::tempdir().unwrap();
@@ -5459,6 +5535,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let sinks = listeners.acme_sinks(no_zones());
         let (certificate, key) =
@@ -5492,6 +5569,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let encrypted = Encrypted::free();
@@ -5766,8 +5844,12 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let _entered = runtime.enter();
-        let (listeners, _stopping) =
-            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            runtime.handle().clone(),
+            std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (chain, key) = placed_pair(dir.path(), 0);
@@ -5844,8 +5926,12 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let entered = runtime.enter();
-        let (listeners, _stopping) =
-            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            runtime.handle().clone(),
+            std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (chain, key) = placed_pair(dir.path(), 0);
@@ -5880,6 +5966,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -5922,6 +6009,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -5965,6 +6053,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -6061,6 +6150,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -6093,6 +6183,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
@@ -6161,6 +6252,7 @@ pub(crate) mod tests {
             1232,
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
         );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
