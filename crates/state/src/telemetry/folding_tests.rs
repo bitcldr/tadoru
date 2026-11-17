@@ -1362,6 +1362,14 @@ pub(super) mod prune_now {
         ran
     }
 
+    /// Keep the ask of the file at `path` for its next turn.
+    pub(in crate::telemetry) fn put_back(path: &Path, done: Sender<()>) {
+        ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((path.to_path_buf(), 0, done));
+    }
+
     /// The ask of the file at `path`, where the turn wrote enough rows.
     pub(in crate::telemetry) fn take(path: &Path, wrote: usize) -> Option<Sender<()>> {
         let mut asked = ASKED

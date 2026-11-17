@@ -161,6 +161,173 @@ fn a_fold_of_the_writer_admits_the_bound_of_what_it_publishes() {
     assert_eq!(folded.hours, 24);
 }
 
+/// SR-L-001: a fold of the writer that the room refuses holds the data lower (Zeus decision 690).
+/// An admitted fold whose write then fails leaves the watermark and that aim as they were; a retry
+/// that commits clears the aim. Break: clear the aim at the admission.
+#[test]
+fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
+    let roots = roots();
+    let (_fake, placed, connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let privacy = everything();
+    rows_in_hours(&connection, &privacy, 24, 300);
+    let room = held.room();
+    let measure = admit::measure(held, &connection).unwrap();
+    hook::give_taken(
+        held.path(),
+        room.bytes() - admit::reserve(room) - admit::reserve(room) - measure.taken,
+    );
+    let parts = (
+        Arc::default(),
+        privacy,
+        Live::default(),
+        Stage::new(Lifecycle::Ready),
+    );
+    let sink = sink_of(&connection, held, &parts);
+    admit::writer::clear_data_aim();
+    let before = watermark_of(&connection).unwrap();
+    assert!(aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).is_err());
+    let aim = admit::writer::data_aim();
+    assert!(aim.is_some(), "a refused fold set no aim");
+    hook::untake(held.path());
+    fail_a_fold::arm();
+    assert!(aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).is_err());
+    assert_eq!(watermark_of(&connection).unwrap(), before);
+    assert_eq!(
+        admit::writer::data_aim(),
+        aim,
+        "a fold that did not commit cleared the aim"
+    );
+    let folded = aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).unwrap();
+    assert_eq!(folded.hours, 24);
+    assert_eq!(admit::writer::data_aim(), None);
+}
+
+/// Zeus decision 690, driven on one thread so that no scheduler decides it (review of the landing
+/// run b28): at the least room, 16 MiB, with the data near its bound of 12 MiB, the publication of a
+/// busy hour of 1,500 names needs more room than the store has left. Each turn does what a pass of
+/// the writer does, in its order: 256 rows, the prune, and the publication of the fold. A refused
+/// publication holds the data lower by what it lacks, the prune frees it, and the next publication
+/// fits. The turns are the same at each run: the rows of one fixed hour, no reader, no timer. Under
+/// that load the last 40 of 130 turns hold no two refusals in a row and at least 15 publications
+/// that wrote hours, no row is lost, written down or waiting, and the prune keeps nine tenths of
+/// the most rows. Break: no aim for a refused fold.
+#[test]
+fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
+    let roots = roots();
+    let _fake = fake::give(
+        &roots.runtime,
+        Some(TMPFS),
+        Some(Figures {
+            blocks: 1 << 20,
+            free: 512 * MIB,
+        }),
+        mount::AfterMake::Nothing,
+    );
+    let room = Room::new(16).unwrap();
+    let placed = mount::settle(&Asked {
+        storage: Storage::Memory,
+        room,
+        id: IdFrom::Given(ID),
+        retention: retention(),
+        state_root: roots.state.clone(),
+        runtime_root: roots.runtime.clone(),
+    })
+    .unwrap();
+    let held = placed.file.held().unwrap();
+    held.make_file().unwrap();
+    let path = placed.file.path().to_path_buf();
+    let connection = crate::open::open_committing_with(
+        &path,
+        Durability::Relaxed,
+        Freed::ZeroedInPlace,
+        MIGRATIONS,
+        &crate::open::Steps {
+            prepare: &|_, _| Ok(()),
+            commit: &|commit| commit(),
+        },
+    )
+    .unwrap();
+    in_memory(&connection, &path, room, None).unwrap();
+    admit::steps::hold(placed.file.held_shared());
+    admit::writer::clear_data_aim();
+    let limits = Limits::new(retention());
+    limits.set(retention());
+    limits.bound(room);
+    let mut pruning = prune::Pruning::new().holding(placed.file.clone());
+    let parts = (
+        Arc::default(),
+        everything(),
+        Live::default(),
+        Stage::new(Lifecycle::Ready),
+    );
+    let sink = sink_of(&connection, held, &parts);
+    // One hour two hours back, so every row of the 130 turns lies in it, and the prune by age
+    // takes none.
+    let hour = (now_millis() / HOUR_MS - 2) * HOUR_MS;
+    let (mut refused, mut published, mut most) = (0, 0, 0);
+    let (mut run, mut longest) = (0, 0);
+    for turn in 0..130 {
+        let mut rows: Vec<QueryRow> = (0..256)
+            .map(|n| QueryRow {
+                name: Some(format!(
+                    "{:04}{}.example.",
+                    (turn * 256 + n) % 1_500,
+                    "n".repeat(190)
+                )),
+                ..QueryRow::new(
+                    hour + i64::from(turn) * 256 + i64::from(n),
+                    1,
+                    0,
+                    Source::Forwarded,
+                )
+            })
+            .collect();
+        sink.write(&mut rows);
+        if sink.may_give_room_back(&path) {
+            pruning.run_beside(&connection, &limits, &path, None);
+        }
+        let folded = aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f));
+        sink.end_pass();
+        let kept: i64 = connection
+            .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+            .unwrap();
+        most = most.max(kept);
+        if turn >= 90 {
+            match folded {
+                Ok(folded) if folded.hours > 0 => {
+                    published += 1;
+                    run = 0;
+                }
+                Ok(_) => run = 0,
+                Err(_) => {
+                    refused += 1;
+                    run += 1;
+                    longest = longest.max(run);
+                }
+            }
+        }
+        let taken = admit::measure(held, &connection).unwrap().taken;
+        assert!(taken <= room.bytes(), "turn {turn}: {taken}");
+    }
+    admit::steps::hold(None);
+    assert!(
+        refused > 0,
+        "no publication was refused, so the room was never short"
+    );
+    assert!(
+        published >= 15,
+        "{published} of the last 40 turns published"
+    );
+    assert!(longest <= 1, "{longest} turns in a row were refused");
+    // The record of drops is the writer loop's: here every lost row stays counted in the sink.
+    assert_eq!(parts.0.total(), 0, "rows were lost for want of room");
+    let kept: i64 = connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert!(kept * 10 >= most * 9, "{kept} rows of {most}");
+}
+
 /// The growth of the log and the pending growth of the main file that `write` leaves, with no
 /// checkpoint after its commit, which would fold the log in and hide its peak.
 fn growth_of(connection: &Connection, path: &Path, write: impl FnOnce()) -> u64 {

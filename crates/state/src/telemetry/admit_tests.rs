@@ -846,6 +846,350 @@ fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
     assert_eq!(dropped.total(), 4);
 }
 
+/// SR-K-003: a checkpoint that fails, as on a full mount, leaves the log in the measure. No page
+/// moves on it, so the files never pass the room, the writer stops with `Full::Checkpoint`, and once
+/// a checkpoint works again the store writes rows again. Breaks: move pages after a failed
+/// checkpoint, and give no reason for it.
+#[test]
+fn a_checkpoint_that_fails_stops_the_writer_within_the_room_and_its_end_lets_it_go_on() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let mut telemetry = TelemetryStore::start_unplaced(retention(30));
+    telemetry.store.reload(retention(30), true, true);
+    telemetry.writer.place(asked(&roots, 16));
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    room::failing::fail(&directory(&roots));
+    let mut at = now_millis();
+    let began = Instant::now();
+    while !matches!(telemetry.store.full(), Some(Full::Checkpoint { .. })) {
+        assert!(
+            began.elapsed() < OUTER,
+            "no full by a checkpoint, at {:?}",
+            telemetry.store.full()
+        );
+        for _ in 0..40 {
+            telemetry.log.record(long(at));
+            at += 1;
+            assert!(
+                taken(&roots) <= room(16).bytes(),
+                "the files passed the room"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    room::failing::clear(&directory(&roots));
+    wait_until("the end of full", || telemetry.store.full().is_none());
+    let reader = telemetry.store.reader().unwrap();
+    let before = reader.count().unwrap();
+    telemetry
+        .log
+        .record(QueryRow::new(at, 1, 0, Source::Forwarded));
+    wait_until("a row after the checkpoint worked", || {
+        reader.count().unwrap() > before
+    });
+    assert!(taken(&roots) <= room(16).bytes());
+}
+
+/// SR-K-003, step by step: the give-back after a step moves no page where the checkpoint before it
+/// failed, nor where a fresh measure has no room for the chunk, and moves them once both allow it.
+/// Break: take a failed checkpoint for no reader, as `held_now` does.
+#[test]
+fn a_step_back_moves_no_page_after_a_failed_checkpoint_or_without_room() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    admit::steps::hold(placed.file.held_shared());
+    admit::writer::set(held.room());
+    connection
+        .execute_batch(
+            "CREATE TABLE ballast (b BLOB); INSERT INTO ballast VALUES (zeroblob(2097152)); \
+             DROP TABLE ballast;",
+        )
+        .unwrap();
+    let free = || pragma_number(&connection, "freelist_count");
+    let before = free();
+    assert!(before > 100, "{before}");
+    room::failing::fail(&directory(&roots));
+    step_back(&connection, placed.file.path());
+    assert_eq!(free(), before, "pages moved after a failed checkpoint");
+    room::failing::clear(&directory(&roots));
+    // The log folded in first, so the measure of the step finds what this one does.
+    room::checkpoint_now(&connection, placed.file.path());
+    let taken = admit::measure(held, &connection).unwrap().taken;
+    hook::give_taken(held.path(), room(16).bytes() - taken);
+    step_back(&connection, placed.file.path());
+    assert_eq!(free(), before, "pages moved with no room for the chunk");
+    hook::untake(held.path());
+    step_back(&connection, placed.file.path());
+    assert!(free() < before, "no page moved once both allowed it");
+    admit::steps::hold(None);
+}
+
+/// SR-K-002: a room cut from 64 MiB to 16 MiB, with an oldest hour of lists of about 6 MB, whose
+/// delete in one step does not fit the room left. The hour goes in chunks of its rows, or the rows
+/// give way by size meanwhile, so rows go on: the last ten turns lose no row, and the files stay
+/// within the room. Break: answer `Cut` for a cut that could take no hour, as before.
+#[test]
+fn a_room_cut_below_the_cut_of_the_oldest_hour_lets_rows_go_on() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    // The store as a room of 64 MiB left it: rows of now, and the lists of an hour before them.
+    let dir = directory(&roots);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let now = now_millis();
+    {
+        let connection =
+            crate::open::open(&dir.join(FILE), Durability::Relaxed, MIGRATIONS).unwrap();
+        let rows: Vec<QueryRow> = (0..1_400).map(|n| long(now + n)).collect();
+        write_batch(&connection, &rows, &everything(), &Live::default()).unwrap();
+        let hour = (now / HOUR_MS - 2) * HOUR_MS;
+        let mut insert = connection
+            .prepare(
+                "INSERT INTO stats_domains (hour, name, queries, blocked) VALUES (?1, ?2, 1, 0)",
+            )
+            .unwrap();
+        for n in 0..1_000 {
+            insert
+                .execute(params![hour, format!("{n:04}{}", "d".repeat(1_000))])
+                .unwrap();
+        }
+        drop(insert);
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+    }
+    assert!(
+        taken(&roots) > 11 * MIB,
+        "the store takes {}",
+        taken(&roots)
+    );
+    // A bound of 8 MiB, so the files have the room of a fold at the bound, and a share of 2 MiB.
+    let mut telemetry = TelemetryStore::start_unplaced(retention(8));
+    telemetry.store.reload(retention(8), true, true);
+    telemetry.writer.place(Asked {
+        retention: retention(8),
+        ..asked(&roots, 16)
+    });
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready,
+        "{:?}",
+        telemetry.store.off()
+    );
+    // Turns of 256 rows, each ended by a pass of the prune that ran. The last ten turns lose no row.
+    let path = dir.join(FILE);
+    let reader = telemetry.store.reader().unwrap();
+    let mut at = now + 10_000;
+    let mut kept_from = 0;
+    for turn in 0..40 {
+        if turn == 30 {
+            kept_from = at;
+        }
+        for _ in 0..256 {
+            at += 1;
+            telemetry.log.record(QueryRow {
+                name: Some(format!("{at:016x}{}.example.", "n".repeat(180))),
+                ..QueryRow::new(at, 1, 0, Source::Forwarded)
+            });
+        }
+        let _ = fold(&telemetry.log);
+        folding_tests::prune_now::ask(&path, 0)
+            .recv_timeout(OUTER)
+            .unwrap_or_else(|_| panic!("turn {turn}: no pass of the prune ran"));
+        assert!(
+            taken(&roots) <= room(16).bytes(),
+            "the files passed the room"
+        );
+    }
+    let kept: i64 = reader
+        .connection
+        .query_row(
+            "SELECT count(*) FROM queries WHERE at > ?1",
+            [kept_from],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 10 * 256, "{:?}", telemetry.store.full());
+}
+
+/// SR-A-001: the prune by size keeps up in memory. A store at 16 MiB with a bound of 4 MiB, fed
+/// 256 rows a turn far past its bound, reaches a steady state: no row is lost for want of room,
+/// the store is never `full`, and its files stay within the room. Each turn ends with a pass of the
+/// prune that ran, so no more than one turn of rows comes between two passes, and the test does not
+/// hang on the order of the threads (review SR-K-004). In the steady state a turn removes about
+/// its 256 rows in its few passes, far more than one chunk of `Budget::rows` a pass. Break: one
+/// delete chunk a pass.
+#[test]
+fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let mut telemetry = TelemetryStore::start_unplaced(retention(4));
+    telemetry.store.reload(retention(4), true, true);
+    telemetry.writer.place(asked(&roots, 16));
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    let path = directory(&roots).join(FILE);
+    let reader = telemetry.store.reader().unwrap();
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0xa001);
+    // Rows of now, so the prune by age takes none of them, and the prune by size does the work.
+    let mut at = now_millis();
+    let mut most = 0;
+    for turn in 0..80 {
+        let before = reader.count().unwrap();
+        for _ in 0..256 {
+            at += 1;
+            telemetry.log.record(QueryRow {
+                name: Some(format!(
+                    "{:016x}{}.example.",
+                    rng.random::<u64>(),
+                    "n".repeat(180)
+                )),
+                client: Some(IpAddr::from([10, 0, rng.random(), rng.random()])),
+                ..QueryRow::new(at, 1, 0, Source::Forwarded)
+            });
+        }
+        // The answer of a fold, published or refused for room, comes after the rows before it,
+        // so the turn is written.
+        let _ = fold(&telemetry.log);
+        folding_tests::prune_now::ask(&path, 0)
+            .recv_timeout(OUTER)
+            .unwrap_or_else(|_| panic!("turn {turn}: no pass of the prune ran"));
+        let removed = (before + 256).saturating_sub(reader.count().unwrap());
+        most = most.max(removed);
+        assert_eq!(telemetry.store.full(), None, "turn {turn}");
+        assert!(taken(&roots) <= room(16).bytes(), "turn {turn}");
+    }
+    // A turn has a pass for its rows, one for the fold and one for the ask: three chunks at most
+    // where a pass deletes one.
+    let chunk = Budget::memory(room(16)).rows.unsigned_abs();
+    assert!(
+        most > 8 * chunk,
+        "a turn removed {most} rows at most, chunks of {chunk}"
+    );
+    let lost: i64 = reader
+        .connection
+        .query_row("SELECT COALESCE(SUM(lost), 0) FROM drops", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(lost, 0);
+    assert_eq!(telemetry.log.dropped(), 0);
+}
+
+/// SR-P-001, SR-X-003 and SR-A-003, the test of every path: a store near its room, with 40 hours
+/// of folded buckets and long lists, a reader that pins a snapshot by a read, rows past the room,
+/// a fold of the writer, a lower `stats_retention_days` that lets every hour go at once, the end of
+/// the reader, the prune that follows, and a stop. A sampler reads the files all along, and they
+/// never pass the room. Break: admit the whole prune at once, with one statement for the hourly
+/// buckets.
+#[test]
+fn every_path_that_writes_stays_within_the_room() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let mut telemetry = TelemetryStore::start_unplaced(retention(6));
+    telemetry.store.reload(retention(6), true, true);
+    telemetry.writer.place(asked(&roots, 16));
+    assert_eq!(
+        telemetry.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    let now = now_millis();
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x5a01);
+    // Rows over 40 hours, each hour with 100 names of its own, about 630 octets each, folded into
+    // buckets and long lists: some 5 MB of lists, which a delete of all of them at once writes to
+    // the log.
+    for hour in 0..40 {
+        for n in 0..100 {
+            telemetry.log.record(QueryRow {
+                name: Some(format!(
+                    "h{hour}-{n}-{:08x}-{}.example.",
+                    rng.random::<u32>(),
+                    "l".repeat(600)
+                )),
+                ..QueryRow::new(now - (41 - hour) * HOUR_MS + n, 1, 0, Source::Forwarded)
+            });
+        }
+        let _ = fold(&telemetry.log);
+    }
+    while fold(&telemetry.log).is_ok_and(|folded| folded.more) {}
+
+    let sampling = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let most = Arc::new(AtomicU64::new(0));
+    let sampler = {
+        let (sampling, most, dir) = (Arc::clone(&sampling), Arc::clone(&most), directory(&roots));
+        std::thread::spawn(move || {
+            while sampling.load(Ordering::Relaxed) {
+                let taken: u64 = [
+                    "telemetry.sqlite",
+                    "telemetry.sqlite-wal",
+                    "telemetry.sqlite-shm",
+                ]
+                .iter()
+                .map(|name| std::fs::metadata(dir.join(name)).map_or(0, |m| m.blocks() * 512))
+                .sum();
+                most.fetch_max(taken, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+
+    // Long rows bring the files near the room.
+    for n in 0..1_500 {
+        telemetry.log.record(long(now + n));
+    }
+    let _ = fold(&telemetry.log);
+    let reader = telemetry.store.reader().unwrap();
+    reader.connection.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .connection
+        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    for n in 0..1_000 {
+        telemetry.log.record(long(now + 2_000 + n));
+    }
+    let _ = fold(&telemetry.log);
+    // Every hour of the buckets and the lists is past the new retention.
+    let short = Retention {
+        stats_max_age: Duration::from_secs(60),
+        ..retention(6)
+    };
+    telemetry.store.reload(short, true, true);
+    let _ = fold(&telemetry.log);
+    reader.connection.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    for round in 0..40 {
+        telemetry.log.record(long(now + 4_000 + round));
+        let _ = fold(&telemetry.log);
+    }
+    let left: i64 = telemetry
+        .store
+        .reader()
+        .unwrap()
+        .connection
+        .query_row(
+            "SELECT count(*) FROM stats_domains WHERE hour < ?1",
+            [now - HOUR_MS],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(telemetry);
+    sampling.store(false, Ordering::Relaxed);
+    sampler.join().unwrap();
+    let most = most.load(Ordering::Relaxed);
+    assert!(most <= room(16).bytes(), "the files took {most} octets");
+    assert_eq!(
+        left, 0,
+        "the prune of the buckets left rows of the old hours"
+    );
+}
+
 /// SR-A-005: a store at the edge of its room that flips between a stall and none at each pass logs
 /// each of the two lines once a minute at most. Break: log at each change.
 #[test]

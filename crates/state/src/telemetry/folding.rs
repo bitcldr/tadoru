@@ -574,6 +574,7 @@ impl Folding {
         };
         if matches!(written, Ok(Published::Written)) {
             self.hours = (self.hours * 2).min(super::HOURS_PER_PASS);
+            super::admit::writer::clear_data_aim();
         }
         match written {
             Ok(Published::Written) => {
@@ -657,6 +658,10 @@ impl Folding {
         let read_hours = u64::try_from(read.folds.len().max(1)).unwrap_or(1);
         let fit = usize::try_from(read_hours.saturating_mul(left) / bound.max(1)).unwrap_or(1);
         self.hours = fit.min(self.hours.saturating_sub(1)).max(1);
+        // Where not one hour fits, the prune frees what it lacks first (Zeus decision 690).
+        if fit == 0 {
+            super::aim_for_a_fold(connection, held, bound / read_hours);
+        }
         self.refused_for_room = true;
         Some("the query log in memory has no room for it now")
     }

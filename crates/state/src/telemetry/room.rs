@@ -524,6 +524,12 @@ pub(super) enum Checkpointed {
 /// `MIGRATION_WAIT`, and a checkpoint in `TRUNCATE` mode waits that long for a reader to end.
 pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpointed {
     let wal_bytes = || super::wal_bytes(path);
+    #[cfg(test)]
+    if failing::checkpoint(connection, path) {
+        return Checkpointed::Failed {
+            wal_bytes: wal_bytes(),
+        };
+    }
     // A wait that cannot be read cannot be set back, so there is no checkpoint. Setting it to 0
     // left the connection with no wait. Review found it (BA-09).
     let Ok(wait) = connection.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))
@@ -547,6 +553,79 @@ pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpoint
         _ => Checkpointed::Failed {
             wal_bytes: wal_bytes(),
         },
+    }
+}
+
+/// A checkpoint that fails, for the tests, by the directory of the store: as a checkpoint that
+/// meets a full mount, the one of SQLite after each commit fails too, so the log keeps growing.
+/// Once cleared, the next checkpoint runs, and the automatic one comes back.
+#[cfg(test)]
+pub(crate) mod failing {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use rusqlite::Connection;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Armed {
+        /// Each checkpoint fails. `saved` is the automatic checkpoint of the connection, once it is
+        /// turned off.
+        Fails { saved: Option<i64> },
+        /// Cleared: the next checkpoint runs, and sets the automatic one back first.
+        Cleared { saved: Option<i64> },
+    }
+
+    static ARMED: Mutex<Vec<(PathBuf, Armed)>> = Mutex::new(Vec::new());
+
+    fn lock() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Armed)>> {
+        ARMED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn fail(directory: &Path) {
+        lock().push((directory.to_path_buf(), Armed::Fails { saved: None }));
+    }
+
+    pub(crate) fn clear(directory: &Path) {
+        for (_, armed) in lock().iter_mut().filter(|(armed, _)| armed == directory) {
+            if let Armed::Fails { saved } = *armed {
+                *armed = Armed::Cleared { saved };
+            }
+        }
+    }
+
+    /// Whether the checkpoint of the store at `path` fails now.
+    pub(super) fn checkpoint(connection: &Connection, path: &Path) -> bool {
+        let directory = path.parent().unwrap_or(path);
+        let mut armed = lock();
+        let Some(index) = armed.iter().position(|(armed, _)| armed == directory) else {
+            return false;
+        };
+        match armed[index].1 {
+            Armed::Cleared { saved } => {
+                armed.remove(index);
+                if let Some(pages) = saved {
+                    let _ = connection.query_row(
+                        &format!("PRAGMA wal_autocheckpoint = {pages}"),
+                        [],
+                        |_| Ok(()),
+                    );
+                }
+                false
+            }
+            Armed::Fails { saved: Some(_) } => true,
+            Armed::Fails { saved: None } => {
+                let saved = connection
+                    .query_row("PRAGMA wal_autocheckpoint", [], |row| row.get::<_, i64>(0))
+                    .ok();
+                let _ = connection.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()));
+                armed[index].1 = Armed::Fails {
+                    saved: saved.or(Some(1000)),
+                };
+                true
+            }
+        }
     }
 }
 
@@ -683,7 +762,17 @@ fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> G
                 stays_bytes: stays_bytes(),
             };
         }
-        if let Err(error) = incremental_vacuum(connection, GIVE_BACK_PAGES) {
+        // In memory each chunk is admitted against a fresh measure, after a checkpoint that cut
+        // the log (review SR-K-003).
+        if super::admit::steps::in_memory()
+            && !super::admit::steps::may_move_pages(connection, path)
+        {
+            return GaveBack::Unfolded {
+                stays_bytes: stays_bytes(),
+            };
+        }
+        let pages = GIVE_BACK_PAGES.min(super::admit::writer::budget().pages);
+        if let Err(error) = incremental_vacuum(connection, pages) {
             tracing::warn!(
                 %error,
                 stays_bytes = stays_bytes(),
