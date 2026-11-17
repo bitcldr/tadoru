@@ -41,6 +41,7 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.0",
     "date-fns": "^4.4.0",
+    "fuzzysort": "^4.0.2",
     "i18next": "^26.4.7",
     "react": "19.3.0",
     "react-dom": "19.3.0",
