@@ -441,6 +441,78 @@ pub enum Error {
     )]
     ArchiveNotCanonical { archive: String },
 
+    #[error("cannot read {what}: {source}")]
+    ImageRead {
+        what: String,
+        source: std::io::Error,
+    },
+
+    #[error(
+        "the image archive holds the entry {name:?}, and an OCI layout holds oci-layout, index.json and blobs/sha256/ alone, each once"
+    )]
+    ImageEntry { name: String },
+
+    #[error("the image archive lacks {name}; export the image with --output type=oci")]
+    ImageMissing { name: &'static str },
+
+    #[error("oci-layout of the image names the layout version {found:?}, and it must be 1.0.0")]
+    ImageLayout { found: String },
+
+    #[error("{name} of the image is not the JSON of its OCI type: {source}")]
+    ImageJson {
+        name: String,
+        source: serde_json::Error,
+    },
+
+    #[error("the blob {name} of the image does not have the digest of its name")]
+    ImageBlobDigest { name: String },
+
+    #[error("the image names the blob {digest}, and the archive does not hold it")]
+    ImageBlobMissing { digest: String },
+
+    #[error("the image names the blob {digest} of {size} bytes, and the blob has {found}")]
+    ImageBlobSize {
+        digest: String,
+        size: u64,
+        found: usize,
+    },
+
+    #[error("the image archive holds the blob {digest}, which no descriptor names")]
+    ImageBlobUnnamed { digest: String },
+
+    #[error(
+        "index.json of the image names a {found}, and it must name one image index; build linux/amd64 and linux/arm64 in one buildx build"
+    )]
+    ImageTop { found: String },
+
+    #[error(
+        "index.json of the image names {count} descriptors, and it must name one; export the image with one name at most"
+    )]
+    ImageTopCount { count: usize },
+
+    #[error("{name} of the image has the schema version {found}, and it must be 2")]
+    ImageSchema { name: String, found: u64 },
+
+    #[error("the blob {digest} of the image has the media type {found}, and it must be {expected}")]
+    ImageMediaType {
+        digest: String,
+        found: String,
+        expected: String,
+    },
+
+    #[error(
+        "the image index names the attestation manifest {digest}, which a release does not publish; build with --provenance=false --sbom=false"
+    )]
+    ImageAttestation { digest: String },
+
+    #[error(
+        "the image index names the platforms {found}, and it must name linux/amd64 and linux/arm64 alone"
+    )]
+    ImagePlatforms { found: String },
+
+    #[error("the config of the {arch} image names the platform {found}")]
+    ImageConfig { arch: &'static str, found: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

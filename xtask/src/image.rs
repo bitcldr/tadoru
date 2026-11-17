@@ -1,0 +1,398 @@
+//! The image part of `check-payload`, step 6 of "The build" in
+//! `docs/18-ops-polish/01-packaging-final.md`. The payload holds the image as the OCI archive that
+//! BuildKit exports with `--output type=oci`: a tar of an OCI image layout. `index.json` names one
+//! image index, and the digest of that descriptor is the digest that GHCR must report, not the
+//! digest of `index.json`. The image index names the images of linux/amd64 and linux/arm64 alone,
+//! and every blob has the digest and the size that its descriptor names.
+//!
+//! An attestation manifest of BuildKit is refused, not skipped. It is an entry of the image index,
+//! so it is part of the digest that the release publishes (ADR-358), and a release publishes no
+//! attestation while the repository is private. The build turns it off with `--provenance=false`
+//! and `--sbom=false`. Layers are gzip or plain tar: BuildKit writes gzip by default, and a zstd
+//! layer is refused rather than read with a new dependency of the helper.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
+
+use crate::build::Arch;
+use crate::error::Error;
+
+/// The name of the image in the payload.
+pub fn file(version: &str) -> String {
+    format!("tadoru-{version}-image.tar")
+}
+
+const INDEX: &str = "application/vnd.oci.image.index.v1+json";
+const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+const CONFIG: &str = "application/vnd.oci.image.config.v1+json";
+const LAYER_GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+const LAYER_TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Index {
+    schema_version: u64,
+    media_type: Option<String>,
+    manifests: Vec<Descriptor>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Descriptor {
+    media_type: String,
+    digest: String,
+    size: u64,
+    platform: Option<Platform>,
+    #[serde(default)]
+    annotations: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Platform {
+    os: String,
+    architecture: String,
+    variant: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    schema_version: u64,
+    media_type: Option<String>,
+    config: Descriptor,
+    layers: Vec<Descriptor>,
+}
+
+#[derive(Deserialize)]
+struct Config {
+    os: String,
+    architecture: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Layout {
+    image_layout_version: String,
+}
+
+/// Checks the OCI archive `bytes` against the binary of each archive, and gives the digest of the
+/// image index that `index.json` names.
+pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> {
+    let (top, blobs) = read_layout(bytes)?;
+    let top_file = |name: &'static str| top.get(name).ok_or(Error::ImageMissing { name });
+    let layout: Layout = json("oci-layout", top_file("oci-layout")?)?;
+    if layout.image_layout_version != "1.0.0" {
+        return Err(Error::ImageLayout {
+            found: layout.image_layout_version,
+        });
+    }
+    let named_by_top: Index = json("index.json", top_file("index.json")?)?;
+    schema("index.json", named_by_top.schema_version)?;
+    of_type("index.json", named_by_top.media_type.as_deref(), INDEX)?;
+    let [descriptor] = named_by_top.manifests.as_slice() else {
+        return Err(Error::ImageTopCount {
+            count: named_by_top.manifests.len(),
+        });
+    };
+    if descriptor.media_type != INDEX {
+        return Err(Error::ImageTop {
+            found: descriptor.media_type.clone(),
+        });
+    }
+    let mut named = BTreeSet::new();
+    let digest = descriptor.digest.clone();
+    let index: Index = json(&digest, blob(&blobs, &mut named, descriptor, &[INDEX])?)?;
+    schema(&digest, index.schema_version)?;
+    of_type(&digest, index.media_type.as_deref(), INDEX)?;
+    if let Some(entry) = index
+        .manifests
+        .iter()
+        .find(|entry| entry.annotations.contains_key("vnd.docker.reference.type"))
+    {
+        return Err(Error::ImageAttestation {
+            digest: entry.digest.clone(),
+        });
+    }
+    let mut platforms: Vec<String> = index.manifests.iter().map(platform).collect();
+    platforms.sort_unstable();
+    if platforms != ["linux/amd64", "linux/arm64"] {
+        return Err(Error::ImagePlatforms {
+            found: platforms.join(", "),
+        });
+    }
+    for &(arch, _) in binaries {
+        let wanted = format!("linux/{}", arch.name());
+        let Some(descriptor) = index
+            .manifests
+            .iter()
+            .find(|entry| platform(entry) == wanted)
+        else {
+            return Err(Error::ImagePlatforms { found: wanted });
+        };
+        let manifest: Manifest = json(
+            &descriptor.digest,
+            blob(&blobs, &mut named, descriptor, &[MANIFEST])?,
+        )?;
+        schema(&descriptor.digest, manifest.schema_version)?;
+        of_type(&descriptor.digest, manifest.media_type.as_deref(), MANIFEST)?;
+        let config = &manifest.config;
+        let config: Config = json(&config.digest, blob(&blobs, &mut named, config, &[CONFIG])?)?;
+        if (config.os.as_str(), config.architecture.as_str()) != ("linux", arch.name()) {
+            return Err(Error::ImageConfig {
+                arch: arch.name(),
+                found: format!("{}/{}", config.os, config.architecture),
+            });
+        }
+        for layer in &manifest.layers {
+            blob(&blobs, &mut named, layer, &[LAYER_GZIP, LAYER_TAR])?;
+        }
+    }
+    if let Some(unnamed) = blobs.keys().find(|digest| !named.contains(*digest)) {
+        return Err(Error::ImageBlobUnnamed {
+            digest: unnamed.clone(),
+        });
+    }
+    Ok(digest)
+}
+
+/// A schema version of an index or a manifest is 2.
+fn schema(name: &str, found: u64) -> Result<(), Error> {
+    if found == 2 {
+        return Ok(());
+    }
+    Err(Error::ImageSchema {
+        name: name.to_owned(),
+        found,
+    })
+}
+
+/// The files `oci-layout` and `index.json`, and the blobs by digest, each blob checked against its
+/// name. Any other entry but the two directories of the blobs is refused.
+type Files = BTreeMap<String, Vec<u8>>;
+fn read_layout(bytes: &[u8]) -> Result<(Files, Files), Error> {
+    let broken = |source| Error::ImageRead {
+        what: "the image archive".to_owned(),
+        source,
+    };
+    let (mut top, mut blobs) = (Files::new(), Files::new());
+    let mut tar = tar::Archive::new(bytes);
+    for entry in tar.entries().map_err(broken)? {
+        let mut entry = entry.map_err(broken)?;
+        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        let kind = entry.header().entry_type();
+        if kind.is_dir() && ["blobs/", "blobs/sha256/"].contains(&name.as_str()) {
+            continue;
+        }
+        if kind != tar::EntryType::Regular {
+            return Err(Error::ImageEntry { name });
+        }
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).map_err(broken)?;
+        let (files, key) = match name.strip_prefix("blobs/sha256/") {
+            Some(hex) if format!("{:x}", Sha256::digest(&content)) == hex => {
+                (&mut blobs, format!("sha256:{hex}"))
+            }
+            Some(_) => return Err(Error::ImageBlobDigest { name }),
+            None if ["index.json", "oci-layout"].contains(&name.as_str()) => {
+                (&mut top, name.clone())
+            }
+            None => return Err(Error::ImageEntry { name }),
+        };
+        if files.insert(key, content).is_some() {
+            return Err(Error::ImageEntry { name });
+        }
+    }
+    Ok((top, blobs))
+}
+
+/// The blob of `descriptor`, which has one of the media types `types` and the size of the blob.
+fn blob<'a>(
+    blobs: &'a Files,
+    named: &mut BTreeSet<String>,
+    descriptor: &Descriptor,
+    types: &[&'static str],
+) -> Result<&'a [u8], Error> {
+    let digest = &descriptor.digest;
+    if !types.contains(&descriptor.media_type.as_str()) {
+        return Err(Error::ImageMediaType {
+            digest: digest.clone(),
+            found: descriptor.media_type.clone(),
+            expected: types.join(" or "),
+        });
+    }
+    let bytes = blobs.get(digest).ok_or_else(|| Error::ImageBlobMissing {
+        digest: digest.clone(),
+    })?;
+    if bytes.len() as u64 != descriptor.size {
+        return Err(Error::ImageBlobSize {
+            digest: digest.clone(),
+            size: descriptor.size,
+            found: bytes.len(),
+        });
+    }
+    named.insert(digest.clone());
+    Ok(bytes)
+}
+
+/// The `mediaType` inside the blob `digest` is `expected`.
+fn of_type(digest: &str, found: Option<&str>, expected: &'static str) -> Result<(), Error> {
+    if found == Some(expected) {
+        return Ok(());
+    }
+    Err(Error::ImageMediaType {
+        digest: digest.to_owned(),
+        found: found.unwrap_or("none").to_owned(),
+        expected: expected.to_owned(),
+    })
+}
+
+fn json<T: DeserializeOwned>(name: &str, bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|source| Error::ImageJson {
+        name: name.to_owned(),
+        source,
+    })
+}
+
+/// `os/architecture`, with a variant other than the `v8` of arm64.
+fn platform(descriptor: &Descriptor) -> String {
+    let Some(platform) = &descriptor.platform else {
+        return "no platform".to_owned();
+    };
+    let name = format!("{}/{}", platform.os, platform.architecture);
+    match (platform.architecture.as_str(), platform.variant.as_deref()) {
+        (_, None) | ("arm64", Some("v8")) => name,
+        (_, Some(variant)) => format!("{name}/{variant}"),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    type Value = serde_json::Value;
+
+    /// The binaries of the archives, as `tests/oci/make.sh` writes them into the images.
+    const BINARIES: [(Arch, &[u8]); 2] = [
+        (Arch::Amd64, b"fake tadoru of amd64\n"),
+        (Arch::Arm64, b"fake tadoru of arm64\n"),
+    ];
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/tests/oci/{name}.tar", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).expect("fixture")
+    }
+
+    /// The files of the OCI archive `bytes`, in their order, without the directories.
+    fn files(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut tar = tar::Archive::new(bytes);
+        let mut found = Vec::new();
+        for entry in tar.entries().expect("entries") {
+            let mut entry = entry.expect("entry");
+            let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+            let mut content = Vec::new();
+            entry.read_to_end(&mut content).expect("content");
+            if !name.ends_with('/') {
+                found.push((name, content));
+            }
+        }
+        found
+    }
+
+    /// The OCI archive of `files`.
+    fn archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+        let mut out = tar::Builder::new(Vec::new());
+        for (name, bytes) in files {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o444);
+            out.append_data(&mut header, name, bytes.as_slice())
+                .expect("entry");
+        }
+        out.into_inner().expect("archive")
+    }
+
+    /// The archive `bytes` with the file `name` replaced by `change` of it.
+    fn rewritten(bytes: &[u8], name: &str, change: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
+        let mut files = files(bytes);
+        let file = files.iter_mut().find(|file| file.0 == name).expect("file");
+        file.1 = change(std::mem::take(&mut file.1));
+        archive(&files)
+    }
+
+    fn file_of(bytes: &[u8], name: &str) -> Vec<u8> {
+        let files = files(bytes);
+        files
+            .into_iter()
+            .find(|file| file.0 == name)
+            .expect("file")
+            .1
+    }
+
+    /// `good.tar` with `index.json` changed by `change`.
+    fn top_changed(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        rewritten(&fixture("good"), "index.json", |content| {
+            let mut top: Value = serde_json::from_slice(&content).expect("json");
+            change(&mut top);
+            top.to_string().into_bytes()
+        })
+    }
+
+    #[test]
+    fn the_digest_is_the_digest_of_the_image_index_that_index_json_names() {
+        let good = fixture("good");
+        let digest = check(&good, &BINARIES).expect("passes");
+        let index_json = file_of(&good, "index.json");
+        let top: Value = serde_json::from_slice(&index_json).expect("json");
+        assert_eq!(top["manifests"][0]["digest"], digest.as_str());
+        let hex = digest.strip_prefix("sha256:").expect("sha256");
+        let blob = file_of(&good, &format!("blobs/sha256/{hex}"));
+        assert_eq!(format!("{:x}", Sha256::digest(&blob)), hex);
+        assert_ne!(format!("{:x}", Sha256::digest(&index_json)), hex);
+        // index.json naming another digest, and a blob one byte off its name.
+        let other = "0".repeat(64);
+        let moved =
+            top_changed(|top| top["manifests"][0]["digest"] = format!("sha256:{other}").into());
+        let refused = check(&moved, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageBlobMissing { digest }) if digest.ends_with(&other)),
+            "{refused:?}"
+        );
+        let changed = rewritten(&good, &format!("blobs/sha256/{hex}"), |mut content| {
+            content.push(b'\n');
+            content
+        });
+        let refused = check(&changed, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageBlobDigest { name }) if name.ends_with(hex)),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn one_or_three_platforms_are_refused() {
+        let one = check(&fixture("one"), &BINARIES);
+        assert!(
+            matches!(&one, Err(Error::ImageTop { found }) if found == MANIFEST),
+            "{one:?}"
+        );
+        let three = check(&fixture("three"), &BINARIES);
+        assert!(
+            matches!(&three, Err(Error::ImagePlatforms { found }) if found == "linux/amd64, linux/arm64, linux/riscv64"),
+            "{three:?}"
+        );
+    }
+
+    #[test]
+    fn an_attestation_manifest_is_refused() {
+        let refused = check(&fixture("attest"), &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageAttestation { .. })),
+            "{refused:?}"
+        );
+    }
+}
