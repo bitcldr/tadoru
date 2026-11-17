@@ -446,6 +446,8 @@ The ring "Transports" works as the ring "Record types" does. Its parts show how 
 
 - "UDP" and "TCP": plain DNS, which anybody on the network can read.
 - "DoT", "DoH" and "DoQ": DNS over TLS, over HTTPS and over QUIC, which are encrypted.
+- "DoH3": DNS over HTTPS on HTTP/3, which is encrypted too. It stands beside "DoH". An hour that
+  an older Tadoru release counted holds these queries in "DoH", and none in "DoH3".
 - "Other": a transport that a later Tadoru release counts and this console does not know yet. Its
   box gives the name and the number of queries of each such transport.
 
@@ -456,8 +458,9 @@ where the server answers it, and the port that an address there takes where it n
 - "UDP" and "TCP": "DNS addresses", port 5300. Devices ask on port 53, so give the address that
   they use with port 53.
 - "DoT": "DNS over TLS addresses", port 853.
-- "DoH": "DNS over HTTPS addresses", port 443, and "DNS over HTTP/3 addresses", UDP port 443. A
-  proxy can also send it to the "Plain HTTP addresses", port 8053, or to the local socket.
+- "DoH": "DNS over HTTPS addresses", port 443. A proxy can also send it to the "Plain HTTP
+  addresses", port 8053, or to the local socket.
+- "DoH3": "DNS over HTTP/3 addresses", UDP port 443.
 - "DoQ": "DNS over QUIC addresses", UDP port 853.
 
 The hole gives the number of queries that the ring counts. An older Tadoru release did not record

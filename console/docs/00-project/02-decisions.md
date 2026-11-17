@@ -2434,3 +2434,47 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - The box finds more places for a short query. The matches of the rules keep their rank.
   - `prepare` makes a target of fuzzysort with no cache, so the cache of fuzzysort holds only
     the queries, at most 512 of them.
+
+## ADR-078: A seventh gray, `category-6`, for the donut of transports, with DoH3 as its own part (extends ADR-060)
+
+- **Context:** Server 11.05 task 21 gives DNS over HTTPS on HTTP/3 its own transport, `h3`, and
+  `HourTransports` of `GET /api/stats/hourly` gains the required field `h3`. The donut of
+  transports then has six parts and Other: UDP, TCP, DoT, DoH, DoH3 and DoQ. ADR-060 gives five
+  shades and the gray of Other, so one part has no shade. On 2026-11-17 decision 700 chose a new
+  token, in place of a shade that two parts share or a pattern.
+- **Decision:**
+  1. A token `--category-6` in `app/globals.css`, `#d3d3d3` in the light theme and `#434343` in
+     the dark theme, with `--color-category-6` for Tailwind. It sits between `category-5` and
+     `category-other`, so the ramp still grows lighter in the light theme and darker in the dark
+     theme, in the order of the ring.
+  2. The transports keep one order on the ring: UDP, TCP, DoT, DoH, DoH3, DoQ and Other. DoH3
+     follows DoH, so the two parts of DNS over HTTPS stand side by side. DoH3 takes `category-5`,
+     and DoQ moves from `category-5` to `category-6`.
+  3. Only the donut of transports takes `category-6`. The record types, the response codes and the
+     sources keep the tokens of ADR-059 and ADR-060.
+- **Contrast** (WCAG ratios; the donut stands on the page background, white in the light theme
+  and `oklch(0.145 0 0)`, about `#0a0a0a`, in the dark theme):
+
+  | Pair                                      | Light | Dark |
+  | ----------------------------------------- | ----- | ---- |
+  | `category-6` and the background           | 1.50  | 2.00 |
+  | `category-5` and `category-6`             | 1.12  | 1.23 |
+  | `category-6` and `category-other`         | 1.11  | 1.24 |
+  | `category-other` and the background       | 1.35  | 1.61 |
+  | `category-5` and `category-other`, before | 1.24  | 1.52 |
+
+  The closest pair before was `category-5` and `category-other`. The new neighbors, 1.12 and 1.11
+  in the light theme and 1.23 and 1.24 in the dark theme, are closer than any pair before.
+  Decision 700 accepts this, because the legend, the numbers, the tips and the gaps of the ring
+  name each part, as ADR-060 says. The new shade stands further from the background than the
+  gray of Other.
+
+- **Options rejected:**
+  - DoH3 in the shade of DoH. Two parts side by side would then differ by their gap alone.
+  - A pattern on one part. The page has no pattern, and the design system gives none.
+  - DoH3 after DoQ, so that DoQ keeps its shade. The two parts of DNS over HTTPS would then stand
+    apart in the legend and on the ring.
+  - A new spacing of the whole ramp. It changes the shades of the record types and the response
+    codes too, which gain no part.
+- **Consequences:** DoQ is a step lighter in the light theme and a step darker in the dark theme
+  than before. A further transport needs a further shade, or goes to Other.

@@ -18,8 +18,8 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
       its field before a revision exists. Note: phase 04 built it as a follow-up, with no new
       button (ADR-036).
 - [ ] The forwarders field adds a public forwarder from a picker, over each transport that the
-      server speaks (needs catalog profiles that offer `tcp://`, `quic://` or `h3://`, and `h3` in
-      `ForwarderTransport`, server 11.05 task 21).
+      server speaks (needs catalog profiles that offer `tcp://`, `quic://` or `h3://`, server
+      11.05).
 - [x] The Blocklists page uploads a list file, adds an allow list, adds a known list from a
       picker, and shows the time of the next refresh. Note: tasks 5c, 6, 7a and 7b of
       `03-blocklists.md` give the upload, the accept of a smaller list, and the row of an

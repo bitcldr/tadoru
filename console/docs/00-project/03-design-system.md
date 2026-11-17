@@ -58,11 +58,14 @@ transports each keep one order on the ring, with the tokens below. Each theme ha
 | `category-3`     | `#858585` | `#9a9a9a` |
 | `category-4`     | `#adadad` | `#737373` |
 | `category-5`     | `#c8c8c8` | `#505050` |
+| `category-6`     | `#d3d3d3` | `#434343` |
 | `category-other` | `#dedede` | `#353535` |
 
 The donut "How answered" keeps its six sources (ADR-059). Cached and Blocked keep the chart
 colors, `series-cached` and `series-blocked`. Authoritative, Written by this server, Forwarded and
 Resolved take `category-1`, `category-2`, `category-5` and `category-4`.
+Only the transports take `category-6`, for DoQ, because DoH3 gives them a sixth part besides
+Other (ADR-078).
 The legends, numbers, tips and separators identify the parts when gray shades are close.
 Crimson keeps its meaning for blocked or failed queries. The chart of queries keeps its existing colors.
 

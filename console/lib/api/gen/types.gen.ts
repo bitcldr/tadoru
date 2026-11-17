@@ -1882,7 +1882,7 @@ export type ForwarderStated = 'yes' | 'no' | 'unknown';
 /**
  * The transport of an entry of `forwarders`.
  */
-export type ForwarderTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
+export type ForwarderTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic' | 'h3';
 
 /**
  * The entries of `forwarders` that reach a service over one transport.
@@ -2130,7 +2130,13 @@ export type Hour = {
  */
 export type HourTransports = {
     /**
-     * DNS over HTTPS, `doh.sock` included.
+     * DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which
+     * counted those questions in `https`.
+     */
+    h3: number;
+    /**
+     * DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before
+     * 11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too.
      */
     https: number;
     /**
@@ -4121,7 +4127,7 @@ export type QueryStepPurpose = 'answer' | 'lookup' | 'chain' | 'probe';
 /**
  * The transport that a query came over, as the `transport` of a row of the query log holds it.
  */
-export type QueryTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
+export type QueryTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic' | 'h3';
 
 /**
  * One name or client in a top list.

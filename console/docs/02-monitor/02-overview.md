@@ -633,21 +633,24 @@ names of today.
   number with no name, such as `RCODE23`, and for a name that the console does not describe.
   `namedDonut` and `otherRows` in `features/overview/donuts.ts` hold the rules that the two donuts
   share.
-- `transportsDonut(hours)` sums `transports` into six parts, in this order: UDP, TCP, DoT, DoH, DoQ
-  and Other. Each has a meaning, such as "DNS over TLS, encrypted". `TransportKey` is `keyof
+- `transportsDonut(hours)` sums `transports` into seven parts, in this order: UDP, TCP, DoT, DoH,
+  DoH3, DoQ and Other. DoH3 is `h3`, DNS over HTTPS on HTTP/3, a transport of its own since server
+  11.05 task 21. An hour that an older build counted holds those queries in `https`, and its `h3`
+  is 0. Each has a meaning, such as "DNS over TLS, encrypted". `TransportKey` is `keyof
 HourTransports`, so a transport that a newer server adds fails the type check of
   `TRANSPORT_LOOKS` until it has its look. Until then, and on a console older than its server, such
   a transport goes to Other, in `category-other` (decision 222 of the maintainer). The popover of
   Other gives the name and the count of each such transport, so the page never hides what it
   cannot name.
-- The popover of each of the five transports says first how the transport works, and gives an
+- The popover of each of the six transports says first how the transport works, and gives an
   example of a device that uses it, such as a phone with its "Private DNS" for DoT (decision 241).
   Then it names the settings of the node where the server answers it, by their labels on the page of the node, and the port that an address there takes
   where it names none. `TRANSPORT_LISTENERS` holds them: `listen` with 5300 for UDP and TCP, and
-  devices ask on 53, `tls_listen` with 853, `https_listen` with 443, `http3_listen` with UDP 443 and
-  `http_listen` with 8053 for DoH, the local socket of DoH too, and `quic_listen` with 853. The
-  facts take the ports as values, and a test holds each port to the description of its setting in
-  the OpenAPI document.
+  devices ask on 53, `tls_listen` with 853, `https_listen` with 443 and `http_listen` with 8053
+  for DoH, the local socket of DoH too, `http3_listen` with UDP 443 for DoH3, and `quic_listen`
+  with 853. The popover of DoH ends with a line that says that an hour of an older release holds
+  its queries over HTTP/3 in DoH too. The facts take the ports as values, and a test holds each
+  port to the description of its setting in the OpenAPI document.
 - `TYPES_DONUT`, `CODES_DONUT` and `TRANSPORT_DONUT` hold the looks of a donut with the key of its line of the
   missing queries, and the page spreads them into `Donut`.
 - The hole gives the sum of the parts, the queries that the donut counts. An hour that an older
@@ -657,7 +660,9 @@ HourTransports`, so a transport that a newer server adds fails the type check of
   many: "120 queries have no record type." Where no part has a count, the line takes the place of
   "No queries in this range". `CountedDonut` holds the parts, the hole and `missing`.
 - The colors use the neutral gray ramp of ADR-060, in the same fixed order for the three donuts.
-  The tokens are `category-1` to `category-5` and `category-other`.
+  The tokens are `category-1` to `category-5` and `category-other`. The transports have six parts
+  besides Other, so DoQ takes `category-6`, a shade between `category-5` and `category-other`
+  (ADR-078).
   Each swatch is written out in full in `donuts.ts`, because Tailwind finds only a whole class name.
   A part of 0 leaves the ring, and its neighbors meet. Gray shades can be close.
   The legend with words, numbers, tips and separators identifies each part.
@@ -920,6 +925,8 @@ lists:
 | `overview.transportParts.tls.meaning`          | DNS over TLS, encrypted                                                                                                                                                          |
 | `overview.transportParts.https.label`          | DoH                                                                                                                                                                              |
 | `overview.transportParts.https.meaning`        | DNS over HTTPS, encrypted                                                                                                                                                        |
+| `overview.transportParts.h3.label`             | DoH3                                                                                                                                                                             |
+| `overview.transportParts.h3.meaning`           | DNS over HTTPS on HTTP/3, encrypted                                                                                                                                              |
 | `overview.transportParts.quic.label`           | DoQ                                                                                                                                                                              |
 | `overview.transportParts.quic.meaning`         | DNS over QUIC, encrypted                                                                                                                                                         |
 | `overview.transportParts.other.label`          | Other                                                                                                                                                                            |
@@ -1002,8 +1009,11 @@ The lines of the popovers of the donuts, under the meaning of a part (decisions 
 | `overview.transportParts.https.about`     | DoH sends DNS inside HTTPS, the way a browser loads a web page. Others on the network cannot read it, and it looks like other web traffic.                                                                                                                                                                                                                                                                 |
 | `overview.transportParts.https.example`   | For example, a browser whose secure DNS names the DoH address of this server, or an iPhone with an encrypted DNS profile for this server, asks over DoH.                                                                                                                                                                                                                                                   |
 | `overview.transportParts.https.fact`      | An address of "DNS over HTTPS addresses" in This node that names no port takes port {{https_listen}}.                                                                                                                                                                                                                                                                                                      |
-| `overview.transportParts.https.http3Fact` | Over HTTP/3, an address of "DNS over HTTP/3 addresses" that names no port takes UDP port {{http3_listen}}.                                                                                                                                                                                                                                                                                                 |
 | `overview.transportParts.https.proxyFact` | A proxy can send it to the "Plain HTTP addresses", on port {{http_listen}} where an address names none, or to the local socket.                                                                                                                                                                                                                                                                            |
+| `overview.transportParts.https.olderFact` | An hour that an older Tadoru release counted holds its queries over HTTP/3 here too, and none in DoH3.                                                                                                                                                                                                                                                                                                     |
+| `overview.transportParts.h3.about`        | DoH3 is DoH on HTTP/3, which runs on UDP. It is encrypted like DoH, and it needs no TCP connection first.                                                                                                                                                                                                                                                                                                  |
+| `overview.transportParts.h3.example`      | For example, a browser that asks over DoH moves to DoH3 by itself when "DNS over HTTP/3 addresses" holds the same IP address.                                                                                                                                                                                                                                                                              |
+| `overview.transportParts.h3.fact`         | An address of "DNS over HTTP/3 addresses" in This node that names no port takes UDP port {{http3_listen}}.                                                                                                                                                                                                                                                                                                 |
 | `overview.transportParts.quic.about`      | DoQ sends DNS over QUIC, a newer encrypted transport on UDP. It is quick like UDP and encrypted like DoT.                                                                                                                                                                                                                                                                                                  |
 | `overview.transportParts.quic.example`    | For example, a device or an app that you set up with the DoQ address of this server asks over DoQ.                                                                                                                                                                                                                                                                                                         |
 | `overview.transportParts.quic.fact`       | An address of "DNS over QUIC addresses" in This node that names no port takes UDP port {{quic_listen}}.                                                                                                                                                                                                                                                                                                    |
@@ -1192,6 +1202,16 @@ of help of each group of reasons (server 11.07 task 7):
       the help of `other`. A secret is degraded, because the server runs on, and has no link,
       because no page edits a secret yet (01-new-settings.md keeps the state of a secret off the
       pages).
+- [x] Give DNS over HTTPS on HTTP/3 its own part of the donut of transports, after server 11.05
+      task 21: `HourTransports` of `GET /api/stats/hourly` gains the required field `h3`, and an
+      hour that an older build counted has 0 there and its queries over HTTP/3 in `https`. Run
+      `pnpm api:fetch` and `pnpm api:types` against a server of main. Tests: an hour with `h3`
+      counts in DoH3 and not in Other, a transport that a newer server adds still goes to Other with
+      its name, and DoH3 names `http3_listen` with UDP 443. As built: DoH3 sits between DoH and DoQ,
+      so the two parts of DNS over HTTPS stand side by side, and takes `category-5`. DoQ moves to the
+      new `category-6` (ADR-078). The fact of HTTP/3 moved from the popover of DoH to DoH3, and DoH
+      gained a line on the hours of an older release. The query log shows no transport of a row, and
+      the console has no page of the DNS client yet, so they have no words to change.
 
 ## Testing
 

@@ -63,11 +63,11 @@ Each profile of the answer holds these members (server `11-console-parity/05-res
   yet. Decision 360 asks for it, and the server chooses its name. The sixth row below names it.
 
 The transports are the words of `transport` in `entries`, and of `in_use`. The schema
-`ForwarderTransport` names them: `udp` for a plain entry, `tcp`, `tls`, `https` and `quic`. Task 1
-checked them against the schema, and a test holds each word of the schema to the words of the
-console. The console also knows `h3`, DoH on HTTP/3, which server 11.05 task 21 adds to the
-catalog. A word that the console does not know shows as the server writes it, with the description
-"A transport that this console does not know.". The answer is the list of the profiles, with no
+`ForwarderTransport` names them: `udp` for a plain entry, `tcp`, `tls`, `https`, `quic`, and `h3`
+for DoH on HTTP/3, which server 11.05 task 21 added. Task 1 checked the first five against the
+schema, and a test holds each word of the schema to the words of the console. A word that the
+console does not know shows as the server writes it, with the description "A transport that this
+console does not know.". The answer is the list of the profiles, with no
 object around it.
 
 The forms of an entry:

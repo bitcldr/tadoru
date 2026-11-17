@@ -7799,7 +7799,8 @@
                     "stale": 2,
                     "synthesized": 5,
                     "transports": {
-                      "https": 60,
+                      "h3": 12,
+                      "https": 48,
                       "quic": 0,
                       "tcp": 12,
                       "tls": 160,
@@ -13016,7 +13017,7 @@
       "ForwarderTransport": {
         "type": "string",
         "description": "The transport of an entry of `forwarders`.",
-        "enum": ["udp", "tcp", "tls", "https", "quic"]
+        "enum": ["udp", "tcp", "tls", "https", "quic", "h3"]
       },
       "ForwarderTransportEntries": {
         "type": "object",
@@ -13357,12 +13358,18 @@
       "HourTransports": {
         "type": "object",
         "description": "The questions of one hour by the transport that they came over.\n\nA question with no transport counts in none of them: a question of an older build, and a\nquestion written with `store_clients` off. So the sum can be less than `queries`.",
-        "required": ["udp", "tcp", "tls", "https", "quic"],
+        "required": ["udp", "tcp", "tls", "https", "quic", "h3"],
         "properties": {
+          "h3": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which\ncounted those questions in `https`.",
+            "minimum": 0
+          },
           "https": {
             "type": "integer",
             "format": "int64",
-            "description": "DNS over HTTPS, `doh.sock` included.",
+            "description": "DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before\n11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too.",
             "minimum": 0
           },
           "quic": {
@@ -15383,7 +15390,7 @@
               },
               {
                 "$ref": "#/components/schemas/QueryTransport",
-                "description": "The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),\n`https` (DNS over HTTPS, `doh.sock` included) or `quic` (DNS over QUIC). Absent for a row\nwritten with `store_clients` off, and for a row an older build wrote. It follows\n`store_clients`, because on a network with one client of DNS over HTTPS it names that\nmachine, and the redaction of `client` clears it."
+                "description": "The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),\n`https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC)\nor `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build before 11.05 task 21\nwrote says `https`. Absent for a row\nwritten with `store_clients` off, and for a row an older build wrote. It follows\n`store_clients`, because on a network with one client of DNS over HTTPS it names that\nmachine, and the redaction of `client` clears it."
               }
             ]
           },
@@ -15519,7 +15526,7 @@
       "QueryTransport": {
         "type": "string",
         "description": "The transport that a query came over, as the `transport` of a row of the query log holds it.",
-        "enum": ["udp", "tcp", "tls", "https", "quic"]
+        "enum": ["udp", "tcp", "tls", "https", "quic", "h3"]
       },
       "Rank": {
         "type": "object",

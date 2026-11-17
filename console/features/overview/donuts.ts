@@ -196,7 +196,8 @@ export type TypeKey = "A" | "AAAA" | "HTTPS" | "PTR" | "TXT" | "other"
 
 const TYPE_KEYS: readonly TypeKey[] = ["A", "AAAA", "HTTPS", "PTR", "TXT"]
 
-// The neutral category shades, in their fixed order on the ring (ADR-060), with Other last.
+// The neutral category shades, in their fixed order on the ring (ADR-060), with Other last. Only
+// the transports have six parts besides Other, so only they take the sixth shade (ADR-078).
 // Tailwind finds a class name only when it is written in full, so each swatch is written out.
 const CATEGORY = {
   1: { color: "var(--category-1)", swatch: "bg-category-1" },
@@ -204,6 +205,7 @@ const CATEGORY = {
   3: { color: "var(--category-3)", swatch: "bg-category-3" },
   4: { color: "var(--category-4)", swatch: "bg-category-4" },
   5: { color: "var(--category-5)", swatch: "bg-category-5" },
+  6: { color: "var(--category-6)", swatch: "bg-category-6" },
   other: { color: "var(--category-other)", swatch: "bg-category-other" },
 } as const
 
@@ -318,25 +320,27 @@ export type TransportPart = TransportKey | "other"
 
 // The settings of the node where the server answers each transport, and the port that an address
 // there takes where it names none. The server answers plain DNS on port 5300 by default, not 53.
-// DNS over HTTPS also comes over HTTP/3 and over plain HTTP from a proxy. A test holds each port
-// to the description of its setting in the OpenAPI document.
+// DNS over HTTPS also comes over plain HTTP from a proxy. DNS over HTTPS on HTTP/3 is `h3`, a
+// transport of its own since server 11.05 task 21. A test holds each port to the description of
+// its setting in the OpenAPI document.
 export const TRANSPORT_LISTENERS: Readonly<Record<TransportKey, readonly { setting: string; port: number }[]>> = {
   udp: [{ setting: "listen", port: 5300 }],
   tcp: [{ setting: "listen", port: 5300 }],
   tls: [{ setting: "tls_listen", port: 853 }],
   https: [
     { setting: "https_listen", port: 443 },
-    { setting: "http3_listen", port: 443 },
     { setting: "http_listen", port: 8053 },
   ],
+  h3: [{ setting: "http3_listen", port: 443 }],
   quic: [{ setting: "quic_listen", port: 853 }],
 }
 
 // A transport has a short name, such as DoT, a meaning that says what it is, and the facts of its
 // popover: how it works in plain words, an example of a device that uses it (decision 241), then
-// its settings and their ports. DNS over HTTPS has one fact for each of its three settings.
+// its settings and their ports. DNS over HTTPS has one fact for each of its two settings, and a
+// last one that says that an hour of an older release holds its queries over HTTP/3 too.
 const TRANSPORT_FACTS: Readonly<Partial<Record<TransportKey, readonly string[]>>> = {
-  https: ["about", "example", "fact", "http3Fact", "proxyFact"],
+  https: ["about", "example", "fact", "proxyFact", "olderFact"],
 }
 
 const transportLook = (key: TransportKey, category: { color: string; swatch: string }) => {
@@ -357,7 +361,8 @@ export const TRANSPORT_LOOKS: Readonly<Record<TransportPart, PartLook & { label:
   tcp: transportLook("tcp", CATEGORY[2]),
   tls: transportLook("tls", CATEGORY[3]),
   https: transportLook("https", CATEGORY[4]),
-  quic: transportLook("quic", CATEGORY[5]),
+  h3: transportLook("h3", CATEGORY[5]),
+  quic: transportLook("quic", CATEGORY[6]),
   other: {
     label: phrase("overview.transportParts.other.label"),
     meaning: phrase("overview.transportParts.other.meaning"),
