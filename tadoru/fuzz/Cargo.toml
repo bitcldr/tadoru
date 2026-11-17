@@ -1,0 +1,32 @@
+[package]
+name = "tadoru-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+# The binary has no library, so the target compiles the reader of a page with `#[path]`, as the
+# fuzz targets of `api` do with their oracles. These are the dependencies of `body.rs`,
+# `answer.rs` and the oracle.
+[dependencies]
+libfuzzer-sys = "0.4"
+hyper = { version = "1", default-features = false }
+http-body-util = "0.1"
+serde = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+
+[dependencies.tadoru-core]
+path = "../../crates/core"
+
+[[bin]]
+name = "feed_page"
+path = "fuzz_targets/feed_page.rs"
+test = false
+doc = false
+bench = false

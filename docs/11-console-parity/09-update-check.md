@@ -464,6 +464,26 @@ The module `tadoru/src/release_check.rs`, with the plan review UF-P-001 to UF-P-
   no trait carries them. A probe of the deadlines and a synchronous pause exist only in the tests of
   the binary.
 
+### What task 10 built
+
+The fuzz target `feed_page` in `tadoru/fuzz/`, a fuzz workspace of the binary. The binary has no
+library, so the target compiles `answer.rs`, `body.rs` and the oracle with `#[path]`, as the fuzz
+targets of `api` include their oracles. The other way, to move the reader into a crate that has a
+fuzz workspace, would move `Failure` and `Reason` with it and add a dependency for a reader that
+only the binary calls, so the code stays where it is, and the reader does what it did.
+
+- The oracle is `body/oracle.rs`, which the unit tests and the target share. It holds the rules
+  of `page` against a second reader: it never panics, a body of an array of at most 30 elements
+  nested at most 32 deep is never refused, any other body is refused with the reason `body` and a
+  message of a kind and numbers, and the releases are those that a reader which keeps every member
+  of an object finds in the first 30 elements.
+- `body/regressions.rs` writes the seeds with `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p tadoru
+  seeds`, holds them to their files, and replays `tadoru/fuzz/regressions/feed_page/` and the
+  seeds under `cargo test`. The four files of the directory were written by hand, from the rules
+  of the reader: no crash has been found yet.
+- The target is not in `ci.yml` or `nightly-fuzz.yml`. Their matrices name a crate under `crates/`,
+  and `fuzz_schedule.rs` reads only those. Task 10a adds it.
+
 ### The ADR this feature needs
 
 ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub about once a day for a
@@ -648,15 +668,20 @@ brackets.
       the deviation lines of this file and of `06-acme.md` go. Review RT-C-004, decision 390.
       `http_date` takes the present as a second argument, in seconds since 1970, for the
       two-digit year. [about 150]
-- [ ] 10. `tadoru` and fuzz: a fuzz target of the reader of a page of the feed, in a fuzz workspace
+- [x] 10. `tadoru` and fuzz: a fuzz target of the reader of a page of the feed, in a fuzz workspace
       of the binary, or with the reader moved into a crate that has one. Its seeds, a bounded run
       of 60 seconds, its row in `01-wire-format-and-transports/08-fuzzing.md`, and its directory
-      of regressions under `cargo test`. Decision 591. [about 150]
+      of regressions under `cargo test`. Decision 591. [about 150] Built in a fuzz workspace of the
+      binary, `tadoru/fuzz/`, as "What task 10 built" says. Its place in `ci.yml` and
+      `nightly-fuzz.yml` is task 10a.
+- [ ] 10a. `.github` and `crates/dns-proto/tests/fuzz_schedule.rs`: the two workflows run the
+      target `feed_page` of `tadoru/fuzz/`, and the test that holds the matrices to the fuzz
+      workspaces reads `tadoru/fuzz/` too, as it reads `crates/*/fuzz/`. [about 60]
 
 Notes for Zeus:
 
-- 11 tasks: 2 of docs, 1 of an ADR, 8 of code and tests. Task 10, the fuzz target, is of medium
-  risk. Of high risk: 2 (an ADR), 4 (a reader of
+- 12 tasks: 2 of docs, 1 of an ADR, 9 of code and tests. Task 10, the fuzz target, is of medium
+  risk, and so is task 10a (CI and one test only, about 60 changed lines). Of high risk: 2 (an ADR), 4 (a reader of
   network input moved), 5, 6, 7 and 11 (a request to a third party from a setting, its route, its
   cancellation, and what each role reads). Task 11 comes after task 7, and needs a hook in
   `outbound`, a crate of feature 08. Of medium risk: 1 and 3. Of low risk: 8, a change of
