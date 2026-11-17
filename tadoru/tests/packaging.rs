@@ -286,10 +286,20 @@ fn the_unit_allows_the_families_the_server_uses() {
     );
 }
 
+/// The two images: the one of a developer and a pull request, and the one of a release, which
+/// copies the binaries of the release build into the same layout (ADR-359).
+const DOCKERFILES: [&str; 2] = ["Dockerfile", "release/Release.Dockerfile"];
+
 /// The image runs unprivileged, holds one volume, and keeps the socket out of it.
 #[test]
 fn the_image_runs_as_a_number_with_one_volume() {
-    let file = packaged("Dockerfile");
+    for name in DOCKERFILES {
+        a_number_with_one_volume(name);
+    }
+}
+
+fn a_number_with_one_volume(name: &str) {
+    let file = packaged(name);
     let lines = live(&file);
 
     // The last USER is the one the container runs as, so finding the line anywhere is not enough.
@@ -298,7 +308,7 @@ fn the_image_runs_as_a_number_with_one_volume() {
     assert_eq!(
         last_user.copied(),
         Some("USER 65532:65532"),
-        "the image runs as the numbered nonroot user, because it holds no /etc/passwd"
+        "{name}: the image runs as the numbered nonroot user, because it holds no /etc/passwd"
     );
 
     let volumes: Vec<&&str> = lines
@@ -308,11 +318,11 @@ fn the_image_runs_as_a_number_with_one_volume() {
     assert_eq!(
         volumes.len(),
         1,
-        "one volume holds both roots, and these are {volumes:?}"
+        "{name}: one volume holds both roots, and these are {volumes:?}"
     );
     assert!(
         volumes[0].contains("/data"),
-        "the volume is /data, and this is {:?}",
+        "{name}: the volume is /data, and this is {:?}",
         volumes[0]
     );
 
@@ -324,7 +334,7 @@ fn the_image_runs_as_a_number_with_one_volume() {
             lines.iter().any(|line| line.starts_with("COPY")
                 && line.contains("--chown=65532:65532")
                 && line.ends_with(made)),
-            "nothing copies {made} in owned by 65532, so the server cannot write there"
+            "{name}: nothing copies {made} in owned by 65532, so the server cannot write there"
         );
     }
 
@@ -334,35 +344,162 @@ fn the_image_runs_as_a_number_with_one_volume() {
         !lines.iter().any(|line| line.starts_with("CMD")
             && line.contains("--runtime-dir")
             && line.contains("/data")),
-        "the runtime directory stays out of the data volume"
+        "{name}: the runtime directory stays out of the data volume"
     );
 }
 
 /// The health check runs the binary directly, because distroless has no shell.
 #[test]
 fn the_image_health_check_needs_no_shell() {
-    let file = packaged("Dockerfile");
+    for name in DOCKERFILES {
+        health_check_with_no_shell(name);
+    }
+}
+
+fn health_check_with_no_shell(name: &str) {
+    let file = packaged(name);
     assert!(
         file.contains("gcr.io/distroless/cc-debian12"),
-        "the final stage is distroless, which is what makes the shell rule matter"
+        "{name}: the final stage is distroless, which is what makes the shell rule matter"
     );
 
     let lines = live(&file);
     let at = lines
         .iter()
         .position(|line| line.starts_with("HEALTHCHECK"))
-        .expect("the image declares a HEALTHCHECK, or a supervisor has nothing to read");
+        .unwrap_or_else(|| {
+            panic!("{name}: the image declares a HEALTHCHECK, or a supervisor has nothing to read")
+        });
     // The declaration and the line after it, because the command is usually on a continuation. A
     // version of this test searched for either, so an ordinary CMD passed it with no HEALTHCHECK.
     let text = lines[at..lines.len().min(at + 2)].join(" ");
     assert!(
         text.contains("[\"/usr/bin/tadoru\""),
-        "the health check is the exec form, because there is no shell to parse a string: {text}"
+        "{name}: the health check is the exec form, because there is no shell to parse a string: {text}"
     );
     assert!(
         text.contains("health"),
-        "the health check runs `tadoru health`: {text}"
+        "{name}: the health check runs `tadoru health`: {text}"
     );
+}
+
+/// The instructions of a Dockerfile, each with its continuation lines joined to it.
+fn instructions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open: Option<String> = None;
+    for line in live(text) {
+        let (part, continues) = match line.strip_suffix('\\') {
+            Some(part) => (part.trim_end(), true),
+            None => (line, false),
+        };
+        let joined = match open.take() {
+            Some(start) => format!("{start} {part}"),
+            None => part.to_owned(),
+        };
+        if continues {
+            open = Some(joined);
+        } else {
+            out.push(joined);
+        }
+    }
+    out.extend(open);
+    out
+}
+
+/// The release image compiles nothing and runs nothing on the target platform, so no build runs
+/// under emulation, and its binary is the whole top layer that `cargo xtask release
+/// check-payload` reads (step 5 of "The build" in docs/18-ops-polish/01-packaging-final.md).
+#[test]
+fn the_release_image_runs_nothing_on_its_platform_and_copies_the_binary_last() {
+    let file = packaged("release/Release.Dockerfile");
+    let all = instructions(&file);
+    let mut stage_on_build_platform = None;
+    for line in &all {
+        if line.starts_with("FROM ") {
+            stage_on_build_platform = Some(line.contains("--platform=$BUILDPLATFORM"));
+            // A tag alone moves, so two builds of one commit could start from other bytes.
+            let pinned = line.split_whitespace().any(|word| {
+                word.split_once("@sha256:").is_some_and(|(_, hex)| {
+                    hex.len() == 64
+                        && hex
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
+            });
+            assert!(
+                pinned,
+                "a base of the release image is not pinned by digest: {line}"
+            );
+        }
+        if line.starts_with("RUN ") {
+            assert_eq!(
+                stage_on_build_platform,
+                Some(true),
+                "a stage of the target platform runs a command: {line}"
+            );
+        }
+        assert!(
+            !(line.starts_with("RUN ") && line.contains("cargo")),
+            "the release image compiles nothing: {line}"
+        );
+    }
+    let last_stage = all
+        .iter()
+        .rposition(|line| line.starts_with("FROM "))
+        .expect("the image has a stage");
+    assert!(
+        !all[last_stage].contains("--platform"),
+        "the final stage is of the target platform: {}",
+        all[last_stage]
+    );
+
+    // A filesystem instruction makes a layer, so the binary must be the last of them.
+    let layers = ["COPY ", "ADD ", "RUN ", "WORKDIR "];
+    let last = all
+        .iter()
+        .rfind(|line| layers.iter().any(|kind| line.starts_with(kind)))
+        .expect("the image copies files");
+    let words: Vec<&str> = last.split_whitespace().collect();
+    let paths: Vec<&str> = words[1..]
+        .iter()
+        .copied()
+        .filter(|word| !word.starts_with("--"))
+        .collect();
+    assert!(
+        last.starts_with("COPY ")
+            && words.contains(&"--chown=0:0")
+            && words.contains(&"--chmod=0755")
+            && paths.len() == 2
+            && paths[1] == "/usr/bin/tadoru",
+        "the last layer copies the binary alone, owned by root at 0755: {last}"
+    );
+}
+
+/// The instructions of the final stage of a Dockerfile that set how the container runs.
+fn runtime(name: &str) -> Vec<String> {
+    let all = instructions(&packaged(name));
+    let last_stage = all
+        .iter()
+        .rposition(|line| line.starts_with("FROM "))
+        .expect("the image has a stage");
+    all[last_stage..]
+        .iter()
+        .filter(|line| {
+            ["ENTRYPOINT ", "CMD ", "HEALTHCHECK ", "USER ", "VOLUME "]
+                .iter()
+                .any(|kind| line.starts_with(kind))
+        })
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// The release image starts as the image that packaging.yml proves: the same entry point,
+/// arguments, health check with its timings, user and volume.
+#[test]
+fn the_release_image_runs_as_the_image_of_packaging() {
+    let [built, released] = DOCKERFILES.map(runtime);
+    assert_eq!(released, built, "the two images run another way");
+    assert_eq!(built.len(), 5, "an instruction is missing: {built:?}");
 }
 
 /// The example compose file matches the deployment that works today.
