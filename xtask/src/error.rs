@@ -369,6 +369,11 @@ pub enum Error {
     BinaryNeeds { arch: &'static str, why: String },
 
     #[error(
+        "the {arch} binary needs the shared library {name}, and a release needs glibc's and libgcc_s alone; drop the dependency that links it"
+    )]
+    BinaryLibrary { arch: &'static str, name: String },
+
+    #[error(
         "this host cannot run the amd64 binary, and a release run on GitHub must check its --version line; build on an x86_64 Linux runner"
     )]
     BinaryVersionUnchecked,
