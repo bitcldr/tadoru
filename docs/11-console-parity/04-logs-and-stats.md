@@ -866,8 +866,9 @@ old copy is gone.
   a reboot `/run/tadoru` is new, and a new tmpfs can give a new directory the device and the inode
   of the old one, so an equal identity alone proves nothing. A start knows a reboot by the directory
   that it made where the file named the runtime root, and by a boot that differs. The store of the
-  run before went with the reboot, and there is nothing to delete. The start makes a new store. A
-  cleanup deletes only in the boot and the identity that it recorded (review SR-A-015).
+  run before went with the reboot, and there is nothing to delete. The start makes a new store. The
+  server never deletes an old copy (ADR-363). The look of task 17 takes a directory in memory as the
+  old copy only in the boot and the identity that its record keeps (review SR-A-015).
 - A command that runs with the server stopped, such as `tadoru backup` or `tadoru rewrite`, reads
   the store at the effective place where its identity matches. Where it does not, the command says
   that the store in memory went with a reboot, and works without it.
@@ -1261,35 +1262,52 @@ taken over at the start, as `api::bind` does today.
   `03-config-store-and-api/05-file-watcher.md`. With `05-storage-layout.md`, task 19 changes each.
   The step of the workflow becomes "A stop keeps `/run/tadoru`, and a start takes the stale socket".
 
-**A change of the place (review LG-P-012, decision 6).** A change of `telemetry_storage` moves no
-data. The start after it deletes the copy at the old place. The steps, in order:
+**A change of the place (review LG-P-012, decision 6, ADR-363).** A change of `telemetry_storage`
+moves no data, and the server never deletes the copy at the old place (decision 702 of the
+maintainer, which replaced the deletion of the first design). The steps, in order:
 
 1. Take the lock of the state root, as every start does.
 2. Read the requested place from the active generation. A hand edit that the reconcile refused
    changes nothing.
-3. Read `telemetry.place`, and the identities of both directories. Where the two places are one
-   directory, nothing is deleted. Where the file does not read, nothing is deleted.
+3. Read `telemetry.place`. Where it does not read, nothing is written, and the health gives
+   `old_copy` as not known.
 4. Check the new place, as "The memory mount" says, and open the store there. Where that fails,
-   telemetry is off and nothing is deleted.
-5. Write `telemetry.place` for the new place, atomically, with the pending cleanup of the old
-   place: its word, its id and the identity of its directory.
-6. Only once the write of step 5 is durable, the sync of the state root included, delete the store
-   of the old place. A write whose rename took and whose sync of the directory failed deletes
-   nothing at that start, and the next start, which reads that file back, deletes (Zeus decision
-   662). The deletion: `telemetry.sqlite`, `-wal`, `-shm`, `-journal` and the files
-   of a rewrite (`telemetry.sqlite.rewrite*`), in the directory of this state root alone. The step
-   opens the old directory and holds it. Where its identity is not the one that the cleanup
-   records, the files went with it, such as after a reboot, and nothing is deleted. The step removes
-   each file by name, relative to the held directory. It removes only a regular file that the user
-   of the server owns. The log names each file it deletes.
-7. Once every file is gone, write `telemetry.place` again, atomically, with no pending cleanup.
-8. A deletion that fails leaves the rest, and the cleanup stays pending. The health gives `old_copy`
-   with its place.
+   telemetry is off, and the record stays as it was.
+5. Write `telemetry.place` for the new place, atomically, with the pending record of the old
+   place: its word, its id, the identity of its directory and its boot.
+6. Look at the old place, and only read it: `lstat`, `openat` with no link followed, and `fstat`.
+7. Where the old copy is gone, write `telemetry.place` again, atomically, with no pending record.
+8. Where it is there, the warning of the start names the absolute directory, the files and their
+   room, and gives no command (decision 707): a person checks the directory and deletes the files
+   by hand, with no backup running. The health gives the same as `old_copy`. The server looks
+   again once a minute while it runs, the log on or off, so the report and the record end soon
+   after a person deletes the copy.
 
-A start that finds a pending cleanup runs steps 6 and 7 again, after the new store opens. The next
-start finishes each of these with the old identity that the file still holds: a crash right after
-step 5, a crash during step 6, and a deletion that failed. A crash before step 5 changes nothing:
-the next start begins again.
+A start that finds a pending record looks again, after the new store opens. A crash at any step
+loses no row and no file, since the server writes only `telemetry.place`, as task 16 writes it.
+
+As built (task 17a, plan passes PC-P and PC-Q, reviews PC-X and PC-A, decisions 701 to 703 and
+707, ADR-363):
+
+- `state/src/telemetry/old_copy.rs`. A pure function, `judge`, decides from the facts that the look
+  read:
+  - an old copy in the state root is there while a name of the store is: `telemetry.sqlite`,
+    `-wal`, `-shm`, `-journal`, and the copy of a rewrite with its side files and asides. The
+    recorded identity and boot are not asked (decision 701).
+  - an old copy in the runtime root is gone where both boots are known and differ, and where
+    `telemetry-<id>` is missing, empty, no directory, or of another identity than the record keeps.
+    It is there in the same boot. A boot that is not known on either side is said with it.
+  - a runtime root that is missing, or that is another mount than at the change in the same boot,
+    keeps the record: the copy can still be at its old path (review PC-A-008).
+  - an old place that is, holds, or sits inside the state root or the directory of the store that
+    runs is never reported, by the identities of each directory on their canonical paths
+    (reviews PC-X-001 and PC-A-005). The record ends.
+  - only a name that is not found is absent. Any other refusal is an old place that does not read,
+    and the record stays (reviews PC-X-004 and PC-A-007).
+- The report, `Left`: the directory as an absolute path, from `std::path::absolute`, which follows
+  no link (reviews PC-X-002 and PC-A-006), each name with its room, the room in all, and whether a
+  boot is not known. It gives no command (decision 707).
+- Task 17a adds the look with no caller. Task 17b calls it from the start.
 
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006).**
 
@@ -1304,8 +1322,8 @@ the next start begins again.
   `telemetry.place` for that place, atomically, as the start does. So the next start never deletes a
   store that the restore just installed, and never judges a change of place from a stale file.
 - `tadoru rewrite` takes the store at the effective place, with the checks of ADR-330 on the
-  descriptor and the identity of that directory. A start cleans the leftovers of a rewrite at both
-  places.
+  descriptor and the identity of that directory. A start cleans the leftovers of a rewrite at the
+  effective place alone, and never at an old copy (ADR-363).
 
 `retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
 places.
@@ -1471,7 +1489,7 @@ restart. `telemetry_memory_mib` applies at the next prune, on the effective plac
     line and the reason in the health. A rewrite that does not fit refuses, names the room that it
     needs, and keeps every row.
 11. A crash during a change of place: the steps of "A change of the place" start again at the next
-    start, and an old copy is deleted then.
+    start. The old copy is never deleted, so the next start reports it again (ADR-363).
 12. A reboot in memory mode: the query log and the statistics start empty, and the fold starts its
     watermark again.
 13. A `telemetry.place` that does not read: nothing is deleted, and the health says why.
@@ -1533,7 +1551,8 @@ A339-002). It amends points 1, 2 and 8 of ADR-330, because the rewrite works at 
    holds.
 6. The packaged unit keeps the runtime root from a stop to the next start, so a restart keeps the
    store, and a reboot loses it.
-7. The start after a change opens the new place first, and only then deletes the copy at the old
+7. Superseded by ADR-363, which keeps every old copy and reports it. The text of the draft: the
+   start after a change opens the new place first, and only then deletes the copy at the old
    place, by name, under checks of owner and identity. `telemetry.place` holds the pending
    cleanup, with the old identity, until the old copy is gone. So the next start finishes a crash
    or a failed deletion. `telemetry.place` is written atomically, and a file that does not read
@@ -1558,7 +1577,8 @@ recommended options (Zeus decisions 281 to 287). They are logged for the review 
 5. Statistics in memory: the whole telemetry store on a verified memory mount. The restart, the room
    and the rule of ADR-320 are fixed first (decision 285).
 6. A change of the place: the start deletes the old copy, through the defined steps, with the
-   checks of owner and identity and a state for each failure (decision 286).
+   checks of owner and identity and a state for each failure (decision 286). Decision 702 of the
+   maintainer replaced it: the server reports the old copy and never deletes it (ADR-363).
 7. A runtime root that is not memory: DNS keeps running, telemetry is off, and the health and the
    log say why. No fallback to the disk (decision 287).
 
@@ -1900,25 +1920,40 @@ top. The estimate of each is in brackets.
       stop during the reset, before the marker and after the removals, a crash at each point of the
       reset, side files with no main file, a file of the store with a second name, and a marker
       that does not go [about 500]
-- [ ] 17. `tadoru`: a change of the place, by the eight steps, with the pending cleanup of
-      `telemetry.place`, the checks of owner and identity, and the state of each failure. Tests:
-      - a change each way: the new store opens before the old copy goes, and the cleanup is cleared
-      - a new place that fails: nothing is deleted
-      - one directory for both places, and an alias of it: nothing is deleted
-      - a crash right after step 5: the next start finds the pending cleanup, and deletes the old
-        copy by its recorded identity (review LG-C-001)
-      - a deletion that fails, then a restart: `old_copy`, and the restart finishes it
-      - a change from memory to disk across a reboot: the old identity is gone, nothing is deleted,
-        and the cleanup is cleared [about 400]
+- [ ] 17. `state`: a change of the place, by the eight steps, with the pending record of
+      `telemetry.place`. The server never deletes the old copy, and reports its absolute
+      directory, its files and their room until it is gone, with no command (decisions 702 and
+      707, ADR-363). Task 17 is split into 17a to 17c (decision 623). Tests:
+      - a change each way: the new store opens, the old copy stays byte for byte, and the report
+        comes
+      - a copy deleted by hand, in a path with a space and a `'`: the next start ends the record
+      - only the names of the store, a name that does not read, a new place that fails, and a store
+        that does not open
+      - one directory for both places, an old directory that holds the state root, and one inside
+        it, after a real open: no report (reviews PC-P-008, PC-X-001 and PC-A-005)
+      - a boot that is not known, a link or another directory at the old name, another boot, and a
+        missing runtime root
+      - a step 5 and a step 7 that fail, before and after the rename, and no sweep of an old copy
+      - a look while the server runs and while the log is off, and the binary with a real crash
+        after step 5 and with relative roots
+      - [x] 17a. `state`: the design, and the look at the old place, with no caller [about 590]
+      - [ ] 17b. `state`: ADR-363, the look at the start, the report, the end of the record, and
+        the sweep at the effective place [about 420]
+      - [ ] 17c. `state`: the look once a minute, the end that is owed, the troubleshooting rows,
+        and the binary tests [about 150]
+- [ ] 17d. `state`: record the identity of the runtime root beside the cleanup in `telemetry.place`, a
+      new version of its form, so a runtime root renamed or swapped on the same mount in one boot
+      keeps the record of its old copy (review PC-Y-002, decision 714). Until then such a copy
+      stays, unreported, until a reboot.
 - [ ] 18. `state` and `tadoru`: backup, restore and rewrite at the effective place. `backup::What`
       gains the directory of the store. `telemetry.place` and `logs` join `NODE_NAMES`. A restore
       installs at the effective place of the restored configuration, and writes the place file. A
       rewrite keeps the checks of ADR-330 at that place. In memory mode, a rewrite whose copy does
       not fit refuses, names the room that it needs, and keeps every row (decision 345). A start
-      cleans the leftovers of both places. No archive holds `telemetry-<id>/telemetry.reset`, the
+      cleans the leftovers of a rewrite at the effective place alone (ADR-363). No archive holds `telemetry-<id>/telemetry.reset`, the
       marker of a reset of task 16e, and a restore that installs a store in memory leaves none.
       The identity that `telemetry.place` records can come back after a reboot, since a new tmpfs
-      can give a new directory the device and the inode of the old one (task 16b): the deletion of
+      can give a new directory the device and the inode of the old one (task 16b): the look of
       task 17 and the commands here do not take an equal identity alone as proof of the same
       directory. Tests:
       - a backup, a restore and a start in each mode, and across a change of mode
@@ -1956,6 +1991,10 @@ top. The estimate of each is in brackets.
       - a marker of a reset found beside a whole store, from a stop after the marker and before
         the first removal: the start measures the step again, and keeps the rows where it fits now
         (review SR-A-019) [about 350]
+- [ ] 19a. `state`: bind the id of the store to its state root, so a copied state root cannot
+      report the live store of its original as an old copy, nor share it (decision 703, Q1 of the
+      plan of task 17). Until then `manual/troubleshooting.md` tells a person to check the path
+      before they delete.
 - [ ] 20. Tests and docs: the exit criterion of the phase, and the checks of a release. It changes
       no code that runs. Tests:
       - a server writes lines at each level, `GET /api/logs` gives them by level and by time, and a
@@ -2041,7 +2080,7 @@ Notes for Zeus:
 - **The errors of a resolution go**, and the lines about the server stay.
 - **Statistics in memory are in memory or off.** On a `tmpfs` with room, the store is there and not
   in the state root. With no memory mount, telemetry is off, and nothing of it is on the disk.
-- **A change of place deletes the old copy only after the new one opens.**
+- **A change of place reports the old copy and never deletes it.**
 - **A long line pins no memory.** Lines of 1 MiB and 7 MiB under a held ring keep each allocation in
   its bound.
 - **A filtered poll gives no false gap**, across 20,000 lines that it does not take.
