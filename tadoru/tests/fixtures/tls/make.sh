@@ -35,3 +35,21 @@ openssl asn1parse -genconf rsa-2047.cnf -out rsa-2047.der -noout
 openssl pkey -inform DER -in rsa-2047.der -out rsa-2047.key
 rm rsa-2047.cnf rsa-2047.der
 leaf rsa-2047
+# The PKCS #12 files of `tls_pkcs12_file`, each with the password `secret` but `p256-empty.p12`.
+# OpenSSL 3 writes PBES2 with AES-256-CBC and a MAC of SHA-256 by default.
+leaf rsa-1024 rsa:1024
+p12() {
+  out=$1
+  shift
+  openssl pkcs12 -export -out "$out" "$@"
+}
+p12 p256.p12 -inkey p256.key -in p256.crt -passout pass:secret
+p12 p256-empty.p12 -inkey p256.key -in p256.crt -passout pass:
+p12 p256-keybag.p12 -inkey p256.key -in p256.crt -keypbe NONE -certpbe NONE -passout pass:secret
+p12 rsa-1024.p12 -inkey rsa-1024.key -in rsa-1024.crt -passout pass:secret
+p12 rsa-2047.p12 -inkey rsa-2047.key -in rsa-2047.crt -passout pass:secret
+# The key of the CA beside the P-256 chain. OpenSSL pairs the key with the CA certificate, and the
+# reader takes the P-256 leaf as the leaf, so the key does not match it.
+p12 mismatch.p12 -inkey ca.key -in p256.crt -passout pass:secret
+# The same in the clear: a key bag and safes of type data, so the key is in the file as it is.
+p12 mismatch-keybag.p12 -inkey ca.key -in p256.crt -keypbe NONE -certpbe NONE -passout pass:secret
