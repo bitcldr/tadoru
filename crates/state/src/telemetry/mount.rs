@@ -27,6 +27,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use rustix::fs::{AtFlags, OFlags};
 
+use super::guard::{self, Guard};
 use super::{FILE, Retention, Room, Storage, StoreId, Unfit};
 use crate::error::StoreError;
 
@@ -206,6 +207,10 @@ pub(crate) struct Held {
     /// The canonical path of the directory, with no link in it, which SQLite opens under.
     path: PathBuf,
     identity: (u64, u64),
+    /// The room of the store, `telemetry_memory_mib`.
+    room: Room,
+    /// The places of its readers (`telemetry::guard`).
+    readers: Arc<guard::Readers>,
 }
 
 impl Held {
@@ -250,6 +255,10 @@ impl Held {
     /// The device and the inode of the directory, as the checks saw it.
     pub(crate) fn identity(&self) -> (u64, u64) {
         self.identity
+    }
+
+    pub(crate) fn room(&self) -> Room {
+        self.room
     }
 
     /// Whether this process holds open the file `telemetry.sqlite` of the held directory, and
@@ -301,6 +310,11 @@ impl StoreFile {
         }
     }
 
+    /// The guard of the memory of its statements, where the store is in memory.
+    pub(crate) fn guard(&self) -> Option<Guard> {
+        self.held.as_ref().map(|held| Guard::of(held.room))
+    }
+
     /// Whether the held directory is still the one checked. A store on the disk passes.
     pub(crate) fn check(&self) -> Result<(), StoreError> {
         match &self.held {
@@ -314,7 +328,14 @@ impl StoreFile {
 
     /// A read-only connection with the wait of every connection, checked before and after the
     /// open where a directory is held. A read-only open creates no file of the store.
-    pub(crate) fn read_only(&self) -> Result<Connection, StoreError> {
+    ///
+    /// In memory it takes the place of a reader first, and its connection has `temp_store =
+    /// MEMORY` and the guard of its memory (`telemetry::guard`).
+    pub(crate) fn read_only(&self) -> Result<ReadOnly, StoreError> {
+        let place = match &self.held {
+            Some(held) => Some(guard::Readers::take(&held.readers)?),
+            None => None,
+        };
         self.check()?;
         let opened = match &self.held {
             Some(_) => self.path.clone(),
@@ -331,8 +352,51 @@ impl StoreFile {
         connection
             .busy_timeout(crate::open::BUSY_TIMEOUT)
             .map_err(|error| StoreError::unopenable(&self.path, &error))?;
-        Ok(connection)
+        if let Some(guard) = self.guard() {
+            in_memory(&connection, &self.path)?;
+            guard.watch().install(&connection);
+        }
+        Ok(ReadOnly {
+            connection,
+            _place: place,
+        })
     }
+}
+
+/// A read-only connection of a store, with the place of its reader in memory, which it gives back
+/// after the connection closed.
+#[derive(Debug)]
+pub(crate) struct ReadOnly {
+    connection: Connection,
+    _place: Option<guard::Place>,
+}
+
+/// A connection that a test opened itself, as a reader with no place.
+#[cfg(test)]
+impl From<Connection> for ReadOnly {
+    fn from(connection: Connection) -> Self {
+        Self {
+            connection,
+            _place: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ReadOnly {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+/// `temp_store = MEMORY` on a connection of a store in memory, so SQLite writes no temporary file
+/// on a disk: a sort of a migration, of a read or of a redaction takes memory of the process, which
+/// the guard bounds.
+pub(crate) fn in_memory(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    connection
+        .execute_batch("PRAGMA temp_store = MEMORY")
+        .map_err(|error| StoreError::unopenable(path, &error))
 }
 
 /// A place that passed its checks: the file of the store, and in memory the room that bounds its

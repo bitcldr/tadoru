@@ -684,6 +684,10 @@ fn exact(
         &out_of_time,
     );
     connection.progress_handler(1000, None::<fn() -> bool>);
+    // The guard of the writer's memory back, where its store is in memory.
+    if let Some(watch) = crate::telemetry::guard::writer::get() {
+        watch.install(connection);
+    }
     match measured {
         Ok(found) => Ok(Some(found)),
         Err(_) if out_of_time() => Ok(None),
@@ -901,6 +905,9 @@ pub(in crate::telemetry) enum TempDisk {
     Apart { directory: PathBuf, free: u64 },
     /// Its place or its free space could not be read: the temporary files go unchecked.
     Unknown,
+    /// The store is in memory, with `temp_store = MEMORY`: its temporary files take memory of the
+    /// process, which the guard bounds, and no room of a disk (task 16c).
+    InMemory,
 }
 
 /// The directory where SQLite puts its temporary files, in the order of its unix file system: the
@@ -926,6 +933,11 @@ pub(in crate::telemetry) fn temp_directory() -> Option<PathBuf> {
 /// Whether `directory` is on the file system of the query log at `path`, and its free space where
 /// it is not. A test gives its own answer, so the disk of the host does not decide (RC-A-009).
 pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
+    // A store in memory sorts with `temp_store = MEMORY`, so no temporary file goes to a directory.
+    // The redaction runs on the writer's thread, which holds the guard of a store in memory.
+    if crate::telemetry::guard::writer::get().is_some() {
+        return TempDisk::InMemory;
+    }
     #[cfg(test)]
     return crate::telemetry::gate::reported_temp(path).unwrap_or(TempDisk::Same);
     #[cfg(not(test))]
@@ -1014,7 +1026,7 @@ pub(in crate::telemetry) fn room_of(
     let temp = temp_disk(path);
     let (temp_dir, temp_free) = match &temp {
         TempDisk::Apart { directory, free } => (Some(directory.display().to_string()), Some(*free)),
-        TempDisk::Same | TempDisk::Unknown => (None, None),
+        TempDisk::Same | TempDisk::Unknown | TempDisk::InMemory => (None, None),
     };
     tracing::info!(
         column = column.label(),

@@ -1101,6 +1101,30 @@ As built (task 16b, Zeus decision 662):
 - `TelemetryStore::old_copy()` gives `Unknown` or `Pending`. `Off` gains `PlaceUnread` and
   `PlaceUnwritten`. `full`, `unmeasured` and a store started empty come with 16d and 16e.
 
+As built (task 16c, review SR-P-007, Zeus decision 665):
+
+- In memory every connection of the store has `temp_store = MEMORY`: the writer's from right after
+  the check that SQLite opened the held file, before its migrations, and each reader's, fold's and
+  recount's after its second check. So no sort writes a temporary file on a disk. The measure of a
+  redaction counts no temporary file then (`TempDisk::InMemory`).
+- The writer's connection has `journal_size_limit` and `wal_autocheckpoint` at an eighth of the
+  room, so the write-ahead log is folded in at that size, not at 4 MiB.
+- With `temp_store = MEMORY`, SQLite's sorter keeps a sort whole in the heap. SQLite has no bound
+  of memory for one connection, and its bound of the heap is one for the process, which would fail
+  the writes of `control.sqlite` too. So the store has two bounds of its own
+  (`state/src/telemetry/guard.rs`):
+  - a guard per connection, a progress handler that reads the resident size of the process
+    (`VmRSS` of `/proc/self/status`) and interrupts a statement whose growth of it passes a quarter
+    of the room. A reader counts from its open, and the writer from each of its passes. The measure
+    is of the whole process, so a growth elsewhere, such as a busy cache, can interrupt a read of
+    telemetry. That fails safe, and only telemetry pays (Zeus decision 665). A step of a migration
+    that the guard stops fails, and telemetry is off for that start with every row kept;
+  - at most four readers at once, the routes, the fold and the recount together. A fifth waits 2
+    seconds, then gets an error of the store, and a reader that ends wakes one that waits.
+  - A baseline that does not read is taken at the first check, and a size that does not read
+    stops the statement with a warning (review SR-A-008).
+- The disk keeps every setting of before, and has neither bound.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1715,7 +1739,7 @@ top. The estimate of each is in brackets.
       `place_unread` and `place_unwritten`. Tests: each row of the table of the start, a damaged
       file on the disk and in memory (nothing deleted), a reboot, an equal identity in another
       boot, and through the binary on the disk (review LG-A-010) [about 490]
-- [ ] 16c. `state`: the memory of a store in memory, 3 of 9: `temp_store = MEMORY` with the
+- [x] 16c. `state`: the memory of a store in memory, 3 of 9: `temp_store = MEMORY` with the
       temporary files of a redaction counted in memory, `journal_size_limit` and
       `wal_autocheckpoint` at an eighth of the room, the guard of each statement on the resident
       size of the process, and at most four readers (review SR-P-007, decision 665). No new value
