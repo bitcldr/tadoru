@@ -9,12 +9,134 @@
 //! lower layer may hold any file, but no entry that replaces the root, `usr` or `usr/bin` with
 //! anything else than a directory.
 
-use std::io;
+use std::io::{self, Read};
+
+use sha2::{Digest, Sha256};
 
 use crate::build::Arch;
 use crate::error::Error;
 
+/// The most bytes that one layer may inflate to.
+const MAX_LAYER: u64 = 2 << 30;
+
+/// The most bytes of one extension header: the PAX records or the GNU long name of an entry.
+const MAX_EXTENSION: u64 = 64 << 10;
+
 const BLOCK: usize = 512;
+
+/// A reader of the inflated bytes of a layer that hashes them and fails past `limit` bytes.
+struct Counted<R> {
+    inner: R,
+    hash: Sha256,
+    read: u64,
+    limit: u64,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        let read = buf.get(..count).unwrap_or_default();
+        self.read = self.read.saturating_add(read.len() as u64);
+        if self.read > self.limit {
+            return Err(io::Error::other(format!(
+                "it inflates to more than {} bytes",
+                self.limit
+            )));
+        }
+        self.hash.update(read);
+        Ok(count)
+    }
+}
+
+impl<R: Read> Counted<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            hash: Sha256::new(),
+            read: 0,
+            limit,
+        }
+    }
+
+    /// Reads to the end, and gives the reader under it and the diff ID of all the bytes.
+    fn finish(mut self) -> io::Result<(R, String)> {
+        io::copy(&mut self, &mut io::sink())?;
+        Ok((self.inner, format!("sha256:{:x}", self.hash.finalize())))
+    }
+}
+
+/// Where a layer sits in its image.
+pub enum Role {
+    /// Below the last layer.
+    Lower,
+}
+
+/// Reads the layer `bytes`, gzip or plain, number `index` of the `arch` image, to its end under the
+/// rules of its role, and gives its diff ID: the SHA-256 of its inflated bytes.
+pub fn read(
+    arch: Arch,
+    index: usize,
+    gzip: bool,
+    bytes: &[u8],
+    role: Role,
+) -> Result<String, Error> {
+    let mut layer = Layer { arch, index };
+    if !gzip {
+        let mut stream = Counted::new(bytes, MAX_LAYER);
+        layer.entries(&mut stream, role)?;
+        return stream.finish().map(|(_, id)| id).map_err(|e| layer.io(e));
+    }
+    let mut stream = Counted::new(flate2::bufread::GzDecoder::new(bytes), MAX_LAYER);
+    layer.entries(&mut stream, role)?;
+    // The end of the gzip member checks its CRC and its length.
+    let (decoder, id) = stream.finish().map_err(|e| layer.io(e))?;
+    if !decoder.into_inner().is_empty() {
+        return Err(layer.tar("bytes follow the gzip member".to_owned()));
+    }
+    Ok(id)
+}
+
+/// One entry of a layer, as Go's `archive/tar` reads it: its name after a PAX `path` record or a
+/// GNU long name, its header, and the extension headers in front of it.
+struct Item {
+    name: Vec<u8>,
+    header: Header,
+    #[expect(
+        dead_code,
+        reason = "the check of the last layer reads it, in a later commit of task 12"
+    )]
+    records: Vec<(String, Vec<u8>)>,
+    /// A GNU long name or long link name was in front of it.
+    #[expect(
+        dead_code,
+        reason = "the check of the last layer reads it, in a later commit of task 12"
+    )]
+    gnu: bool,
+    /// Every header of the entry has the ustar magic and version.
+    #[expect(
+        dead_code,
+        reason = "the check of the last layer reads it, in a later commit of task 12"
+    )]
+    ustar: bool,
+}
+
+impl Item {
+    fn kind(&self) -> tar::EntryType {
+        tar::EntryType::new(self.header.kind)
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the check of the last layer reads it, in a later commit of task 12"
+    )]
+    fn describe(&self) -> String {
+        format!(
+            "{} of type {:?}",
+            String::from_utf8_lossy(&self.name),
+            self.kind()
+        )
+    }
+}
 
 /// The fields of a header block that Go's `archive/tar` reads, parsed as it parses them.
 struct Header {
@@ -59,6 +181,140 @@ impl Layer {
             arch: self.arch.name(),
             layer: self.index,
             why,
+        }
+    }
+
+    fn entries(&mut self, stream: &mut impl Read, role: Role) -> Result<(), Error> {
+        match role {
+            Role::Lower => {
+                while let Some(item) = self.next(stream)? {
+                    self.skip(stream, &item.header)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The next header block, or `None` at the end of the archive: two zero blocks, as Go reads it,
+    /// or the end of the stream where a block would start.
+    fn block(&self, stream: &mut impl Read) -> Result<Option<[u8; BLOCK]>, Error> {
+        let mut block = [0; BLOCK];
+        let mut filled = 0;
+        while filled < BLOCK {
+            let rest = block.get_mut(filled..).unwrap_or_default();
+            match stream.read(rest).map_err(|e| self.io(e))? {
+                0 if filled == 0 => return Ok(None),
+                0 => return Err(self.tar("the stream ends inside a header".to_owned())),
+                count => filled += count,
+            }
+        }
+        if block != [0; BLOCK] {
+            return Ok(Some(block));
+        }
+        let mut next = [0; BLOCK];
+        stream.read_exact(&mut next).map_err(|e| self.io(e))?;
+        if next != [0; BLOCK] {
+            return Err(self.tar("a zero block is followed by a header".to_owned()));
+        }
+        Ok(None)
+    }
+
+    /// The next entry, past its extension headers, with its data still to read.
+    fn next(&self, stream: &mut impl Read) -> Result<Option<Item>, Error> {
+        let mut records: Option<Vec<(String, Vec<u8>)>> = None;
+        let mut long_name: Option<Vec<u8>> = None;
+        let mut long_link = false;
+        let mut ustar = true;
+        loop {
+            let Some(block) = self.block(stream)? else {
+                if records.is_some() || long_name.is_some() || long_link {
+                    return Err(self.tar("an extension header ends the archive".to_owned()));
+                }
+                return Ok(None);
+            };
+            let header = self.header(&block)?;
+            ustar &= header.ustar;
+            let size = header.size;
+            let kind = tar::EntryType::new(header.kind);
+            let extension = matches!(
+                kind,
+                tar::EntryType::XHeader | tar::EntryType::GNULongName | tar::EntryType::GNULongLink
+            );
+            if extension {
+                if size > MAX_EXTENSION {
+                    return Err(self.tar(format!(
+                        "an extension header holds {size} bytes, above {MAX_EXTENSION}"
+                    )));
+                }
+                let data = self.data(stream, size)?;
+                let twice = match kind {
+                    tar::EntryType::XHeader => records.replace(self.pax(&data)?).is_some(),
+                    tar::EntryType::GNULongName => long_name.replace(cut(&data)).is_some(),
+                    _ => std::mem::replace(&mut long_link, true),
+                };
+                if twice {
+                    return Err(
+                        self.tar("two extension headers of one kind precede an entry".to_owned())
+                    );
+                }
+                continue;
+            }
+            let plain = matches!(
+                kind,
+                tar::EntryType::Regular
+                    | tar::EntryType::Link
+                    | tar::EntryType::Symlink
+                    | tar::EntryType::Char
+                    | tar::EntryType::Block
+                    | tar::EntryType::Directory
+                    | tar::EntryType::Fifo
+                    | tar::EntryType::Continuous
+            );
+            if !plain {
+                return Err(self.tar(format!("an entry has the type {kind:?}")));
+            }
+            // Go reads no data of these types, whatever their size says.
+            let header_only = matches!(
+                kind,
+                tar::EntryType::Link
+                    | tar::EntryType::Symlink
+                    | tar::EntryType::Char
+                    | tar::EntryType::Block
+                    | tar::EntryType::Directory
+                    | tar::EntryType::Fifo
+            );
+            if header_only && size != 0 {
+                return Err(self.tar(format!("an entry of the type {kind:?} has a size")));
+            }
+            let gnu = long_link || long_name.is_some();
+            let records = records.unwrap_or_default();
+            // Go skips an empty PAX value, and an empty GNU long name. Where both name the entry,
+            // Go takes the GNU one; this check refuses the pair rather than follow that order.
+            let set = |key: &str| records.iter().any(|(k, v)| k == key && !v.is_empty());
+            let long = long_name.filter(|name| !name.is_empty());
+            if (set("path") || set("linkpath")) && (long.is_some() || long_link) {
+                return Err(self.tar("an entry has both a PAX name and a GNU long name".to_owned()));
+            }
+            let path = records
+                .iter()
+                .find(|(key, value)| key == "path" && !value.is_empty());
+            let name = match (path, long) {
+                (Some((_, value)), _) => value.clone(),
+                (None, Some(name)) => name,
+                (None, None) => header.name.clone(),
+            };
+            let base = clean(&name).unwrap_or_default();
+            let base = base.rsplit('/').next().unwrap_or_default();
+            if base.starts_with(".wh.") && size != 0 {
+                return Err(self.tar("a whiteout has a size".to_owned()));
+            }
+            return Ok(Some(Item {
+                name,
+                header,
+                records,
+                gnu,
+                ustar,
+            }));
         }
     }
 
@@ -175,6 +431,37 @@ impl Layer {
         }
         Ok(records)
     }
+
+    /// The `size` bytes of data of an entry, and its padding.
+    fn data(&self, stream: &mut impl Read, size: u64) -> Result<Vec<u8>, Error> {
+        let mut data = Vec::new();
+        stream
+            .take(size)
+            .read_to_end(&mut data)
+            .map_err(|e| self.io(e))?;
+        if (data.len() as u64) < size {
+            return Err(self.tar("the stream ends inside an entry".to_owned()));
+        }
+        self.pad(stream, size)?;
+        Ok(data)
+    }
+
+    /// Skips the data of the entry of `header`, and its padding.
+    fn skip(&self, stream: &mut impl Read, header: &Header) -> Result<(), Error> {
+        let size = header.size;
+        let skipped = io::copy(&mut stream.take(size), &mut io::sink()).map_err(|e| self.io(e))?;
+        if skipped < size {
+            return Err(self.tar("the stream ends inside an entry".to_owned()));
+        }
+        self.pad(stream, size)
+    }
+
+    fn pad(&self, stream: &mut impl Read, size: u64) -> Result<(), Error> {
+        let pad = (BLOCK - (size % BLOCK as u64) as usize) % BLOCK;
+        let mut zeros = [0; BLOCK];
+        let buf = zeros.get_mut(..pad).unwrap_or_default();
+        stream.read_exact(buf).map_err(|e| self.io(e))
+    }
 }
 
 /// A number of a header as Go's `parseNumeric` reads it: base-256 where the first byte has its top
@@ -240,6 +527,23 @@ fn pax_value(key: &str, value: &[u8]) -> bool {
         }
         _ => true,
     }
+}
+
+/// `name` as Go's `filepath.Clean` gives it, relative to the root, or `None` where `..` leaves the
+/// root.
+fn clean(name: &[u8]) -> Option<String> {
+    let name = String::from_utf8_lossy(name);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 /// The bytes before the first NUL, as Go reads a GNU long name.
