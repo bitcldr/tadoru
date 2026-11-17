@@ -4691,6 +4691,18 @@ impl DnsService {
             })
     }
 
+    /// How long a lookup of [`DnsService::flatten_lookup`] can take before it answers SERVFAIL by
+    /// a deadline: the smaller of the deadline of a query and that of a resolution, in the settings
+    /// in force. The DNS client cuts its lookup before it, so a lookup that no upstream answered in
+    /// time reads as a timeout (`11-console-parity/03-dns-client.md`, task 15b, review CN-A-002).
+    pub fn lookup_deadline(&self) -> Duration {
+        let policy = self.policy.load();
+        policy
+            .settings
+            .deadline
+            .min(policy.settings.forwarding.resolution.deadline())
+    }
+
     /// [`DnsService::flatten_lookup`] for an ANAME of the zone `owner`, with the two rules of
     /// `09-authoritative-zones/03-aname.md` checked again on the chain of this lookup (step 3 of
     /// the flattening task). Each zone of an operator that the chain reaches must answer every
