@@ -16,18 +16,20 @@ use tokio::sync::watch;
 
 use super::*;
 
-const ALL: [Transport; 5] = [
+const ALL: [Transport; 6] = [
     Transport::Udp,
     Transport::Tcp,
     Transport::Tls,
     Transport::Https,
     Transport::Quic,
+    Transport::Http3,
 ];
-const STREAMS: [Transport; 4] = [
+const STREAMS: [Transport; 5] = [
     Transport::Tcp,
     Transport::Tls,
     Transport::Https,
     Transport::Quic,
+    Transport::Http3,
 ];
 
 /// The question asked: `www.Example.com` A IN.
@@ -67,7 +69,17 @@ fn server_over(transport: Transport) -> ClientServer {
         Transport::Tls => "tls://dns.example (192.0.2.53)",
         Transport::Https => "https://dns.example/dns-query (192.0.2.53)",
         Transport::Quic => "quic://dns.example (192.0.2.53)",
-        Transport::Http3 => panic!("the DNS client asks over HTTP/3 from 11.05 task 21b"),
+        // The text of `h3://` is refused until 11.05 task 21c, so the target is built from the
+        // entry that `forwarders` reads.
+        Transport::Http3 => {
+            let text = "h3://dns.example/dns-query (192.0.2.53)";
+            let Ok(tadoru_core::Forwarder::Encrypted(entry)) = tadoru_core::Forwarder::parse(text)
+            else {
+                panic!("{text} reads as an entry");
+            };
+            let target = ClientTarget::Encrypted(tadoru_core::ClientEntry::from(entry));
+            return ClientServer::pinned(&target, "192.0.2.53".parse().unwrap()).unwrap();
+        }
     };
     let target = ClientTarget::parse(text, Some(transport)).unwrap();
     ClientServer::pinned(&target, "192.0.2.53".parse().unwrap()).unwrap()
@@ -296,10 +308,11 @@ fn a_plain_query_is_not_padded() {
     }
 }
 
-/// Over DoH and DoQ the query goes with the ID 0 (RFC 8484 section 4.1, RFC 9250 section 4.2.1).
+/// Over DoH, on both versions, and DoQ the query goes with the ID 0 (RFC 8484 section 4.1, RFC 9250
+/// section 4.2.1). Break: the random ID of TCP for HTTP/3.
 #[test]
 fn the_queries_of_doh_and_doq_carry_the_id_zero() {
-    for transport in [Transport::Https, Transport::Quic] {
+    for transport in [Transport::Https, Transport::Quic, Transport::Http3] {
         let sent = sent_over(&query(), transport);
         assert_eq!(sent.id(), 0, "{transport:?}");
         assert_eq!(&sent.octets()[..2], &[0, 0], "{transport:?}");
@@ -324,7 +337,12 @@ fn of_name(length: usize) -> ClientQuery {
 /// ends at 128, and one of 125 goes to 256 (review DC-P-003).
 #[test]
 fn an_encrypted_query_with_edns_is_padded_to_128_octets() {
-    for transport in [Transport::Tls, Transport::Https, Transport::Quic] {
+    for transport in [
+        Transport::Tls,
+        Transport::Https,
+        Transport::Quic,
+        Transport::Http3,
+    ] {
         // 12 + 97 + 4 + 11 = 124 octets before the padding.
         let sent = sent_over(&of_name(97), transport);
         assert_eq!(sent.padding(), QueryPadding::Block);
@@ -443,12 +461,7 @@ fn only_a_udp_query_that_asks_again_has_a_retry_over_tcp() {
         ..query()
     };
     assert!(keep.retry_over_tcp().is_none());
-    for transport in [
-        Transport::Tcp,
-        Transport::Tls,
-        Transport::Https,
-        Transport::Quic,
-    ] {
+    for transport in STREAMS {
         let query = ClientQuery {
             server: server_over(transport),
             ..query()
@@ -1255,7 +1268,7 @@ fn judge_agrees_with_an_oracle_of_the_rules() {
     let mut seen: HashSet<&'static str> = HashSet::new();
     let template = query();
     for _ in 0..20_000 {
-        let transport = ALL[draws.below(5) as usize];
+        let transport = ALL[draws.below(6) as usize];
         let sent = sent_over(&template, transport);
         let id = match draws.chance(8) {
             true => sent.id() ^ (1 + draws.below(0xfffe) as u16),
@@ -1486,7 +1499,7 @@ fn judge_never_panics_on_any_octets() {
     let mut draws = Draws(0xdead_beef_cafe_f00d);
     let template = query();
     for _ in 0..20_000 {
-        let transport = ALL[draws.below(5) as usize];
+        let transport = ALL[draws.below(6) as usize];
         let sent = sent_over(&template, transport);
         let mut octets = match draws.below(4) {
             0 => {

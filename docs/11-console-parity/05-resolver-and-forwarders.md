@@ -1810,7 +1810,10 @@ top. The estimate of each is in brackets.
             the label `h3`, `Transport::is_http` for each rule of DoH (the refusal of an update),
             migration 19 of the query log, the words of the API, and the selection of HTTP/3 in
             the fuzz target `pipeline`. The DNS client still sends no HTTP/3
-      - [ ] 21b. `resolver`: the attempt of the DNS client over HTTP/3, with a target that code
+      - [x] 21b1. `core` and `resolver`: `ClientEncryption::Http3` and the conversions that take
+            every entry, and the endpoint of an attempt over QUIC shared out of the attempt over
+            DoQ, with no change of behavior (review CH-X-007)
+      - [ ] 21b2. `resolver`: the attempt of the DNS client over HTTP/3, with a target that code
             builds
       - [ ] 21c. `core`, `api` and `tadoru`: the forms `tcp://name` and `h3://`, the word `h3` of
             the request, the lease of the HTTP/3 listener, and the lines of feature 03
