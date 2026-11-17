@@ -69,17 +69,7 @@ fn server_over(transport: Transport) -> ClientServer {
         Transport::Tls => "tls://dns.example (192.0.2.53)",
         Transport::Https => "https://dns.example/dns-query (192.0.2.53)",
         Transport::Quic => "quic://dns.example (192.0.2.53)",
-        // The text of `h3://` is refused until 11.05 task 21c, so the target is built from the
-        // entry that `forwarders` reads.
-        Transport::Http3 => {
-            let text = "h3://dns.example/dns-query (192.0.2.53)";
-            let Ok(tadoru_core::Forwarder::Encrypted(entry)) = tadoru_core::Forwarder::parse(text)
-            else {
-                panic!("{text} reads as an entry");
-            };
-            let target = ClientTarget::Encrypted(tadoru_core::ClientEntry::from(entry));
-            return ClientServer::pinned(&target, "192.0.2.53".parse().unwrap()).unwrap();
-        }
+        Transport::Http3 => "h3://dns.example/dns-query (192.0.2.53)",
     };
     let target = ClientTarget::parse(text, Some(transport)).unwrap();
     ClientServer::pinned(&target, "192.0.2.53".parse().unwrap()).unwrap()

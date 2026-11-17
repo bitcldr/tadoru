@@ -136,7 +136,7 @@ body:
 | Field                  | Holds                                                                         | Default |
 | ---------------------- | ----------------------------------------------------------------------------- | ------- |
 | `server`               | The target, in the form of an entry of `forwarders`, or a host name (below)    | Required |
-| `transport`            | `udp`, `tcp`, `tls`, `https` or `quic`                                         | `udp`, or the scheme of `server` |
+| `transport`            | `udp`, `tcp`, `tls`, `https`, `quic` or `h3`                                   | `udp`, or the scheme of `server` |
 | `name`                 | The name, in ASCII. An internationalized name is sent as its A-label          | Required |
 | `type`                 | A type by name or number                                                       | `A`     |
 | `class`                | `IN` or `CH`                                                                   | `IN`    |
@@ -163,7 +163,7 @@ pub enum ClientTarget {
     /// fields of `PlainTarget` are private too.
     Plain(PlainTarget),
     /// An encrypted entry that `Forwarder::parse` reads, with its addresses, of a transport that
-    /// the DNS client sends: `ClientEntry::try_from` is the one way to make one.
+    /// the DNS client sends: `ClientEntry::from` is the one way to make one.
     Encrypted(ClientEntry),
     /// A host name that waits for its lookup: the name, the port, and the transport with the
     /// DoH path. The fields are private, and `parse` is the one way to make one.
@@ -173,9 +173,9 @@ pub enum ClientTarget {
 pub enum ClientTransport { Plain(PlainTransport), Encrypted(ClientEncryption) }
 ```
 
-Since 11.05 task 17, `ClientEntry` and `ClientEncryption` (TLS, HTTPS, QUIC) hold no HTTP/3, which
-the DNS client does not send until 11.05 task 21. A target of HTTP/3 that code builds by hand meets
-`ClientTargetError::Http3NotYet` in the checked conversion, before any `Transport` (decision 659).
+From 11.05 task 17 to task 21, `ClientEntry` and `ClientEncryption` held no HTTP/3 (decision 659).
+Since 11.05 task 21 they hold it, the DNS client asks over HTTP/3, and `ClientTarget::parse` takes
+`h3://` in both forms and `tcp://` with a host name, which is asked over TCP alone.
 
 Task 4a built this shape in place of `Entry(Forwarder)` and a `Named` with an `Option<UrlPath>`.
 `Forwarder::Plain` does not hold the transport, and a plain address can be asked over UDP or TCP.
@@ -185,15 +185,17 @@ rule that a target shares with an entry, so those keep their words, and its own 
 rest.
 
 `ClientTarget::parse(text, transport)` reads `Forwarder::parse` first. Where that fails because the
-text names no address, it reads a host name: `dns.google`, `dns.google:5353`, `tls://dns.google`,
-`https://dns.google/dns-query` or `quic://dns.google:8853`. The route and `tadoru dig` call it, so
-the two read one syntax. The parts keep their rules:
+text names no address, it reads a host name: `dns.google`, `dns.google:5353`, `tcp://dns.google`,
+`tls://dns.google`, `https://dns.google/dns-query`, `quic://dns.google:8853` or
+`h3://dns.google/dns-query`. The route and `tadoru dig` call it, so the two read one syntax. The
+parts keep their rules:
 
-- The default port is 53 for `udp` and `tcp`, 853 for `tls` and `quic`, and 443 for `https`.
+- The default port is 53 for `udp` and `tcp`, 853 for `tls` and `quic`, and 443 for `https` and
+  `h3`.
 - A TLS or QUIC target on port 53 is refused, as RFC 7858 and RFC 9250 keep that port for plain
   DNS. A plain target takes a port from 1 to 65535.
 - A host name follows the rule of the name of a certificate, so `resolver.123` is refused.
-- An `https` target needs its path. A `tls` or `quic` target refuses one.
+- An `https` or `h3` target needs its path. A `tls` or `quic` target refuses one.
 - A path can hold parentheses, so `https://dns.example/dns-query(v1)` is a host name with that
   path. `Forwarder::parse` reads the last parenthesis as the list of addresses. Where that list
   holds no address and the text has no space, the text is read again as a host name. A list that
@@ -205,11 +207,13 @@ the two read one syntax. The parts keep their rules:
 
 The checks, each a `422` that names its field in `setting`:
 
-- `server` reads through `ClientTarget::parse`. It is an address with a port or without one, or
-  `tls://`, `https://` or `quic://` with the name of the certificate and the addresses in
-  parentheses. It can also be a host name with no addresses, alone or after a scheme (decision 4).
+- `server` reads through `ClientTarget::parse`. It is an address with a port or without one,
+  `tcp://` and an address, or `tls://`, `https://`, `quic://` or `h3://` with the name of the
+  certificate and the addresses in parentheses. It can also be a host name with no addresses, alone
+  or after a scheme, `tcp://` included (decision 4, 11.05 task 21).
 - `transport` agrees with `server`. An entry with a scheme takes that transport, so `transport` is
-  absent or the same word. A plain address takes `udp` or `tcp`. An `https` entry needs its path.
+  absent or the same word. A plain address takes `udp` or `tcp`. An `https` or `h3` entry needs its
+  path.
 - An entry names one to eight addresses. The query goes to the first that the rule of the target
   takes, and the answer names it.
 - `name` reads as a name (`dns_proto::Name`), 255 octets at most in its wire form.
@@ -1480,6 +1484,8 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a name that does not resolve, a name that the rebinding check stops, and `Lookup::Skipped`:
         `unresolved`
       - a slow lookup that leaves no time for the attempt: `timeout`
+      - a `tcp://` host name, and an `h3://` host name: each looked up, pinned, and asked over its
+        transport alone (11.05 task 21, decision 679)
 - [ ] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
       a credential on the socket, and each answer of the table. `manual/api.md`,
       `manual/dns-client.md` (new, with its rows in `manual/README.md` and `README.md`),
@@ -1492,6 +1498,9 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a table test of each outcome and each status of the route, 408 and the 503 `busy` included
       - a query whose task panics answers `503 dns-client-unavailable`, and the next query runs
         (moved from task 14, review CT-A-005)
+      - the forms `tcp://` with a host name and `h3://`, and the transport `h3`, in the route, the
+        page and the OpenAPI document, with an answer over HTTP/3 that names `h3` and the status
+        200 (11.05 task 21, decision 679)
 - [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
       function of the binary does five things:
       - it builds a `ClientQuery` from the options
@@ -1504,6 +1513,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - each option builds its field
       - a query against a running server, and one with no server and no config root
       - a certificate for another name: refused
+      - a `tcp://` host name and an `h3://` target, each over its transport (11.05 task 21)
 - [ ] 18. `tadoru`: the command `tadoru dig`, with its flags, the text of the sections with each
       control character escaped, `--json`, and the exit codes, in one commit. `manual/cli.md`, which
       `tadoru/tests/manual.rs` holds to the flags. Tests:
@@ -1511,10 +1521,12 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - an Extended DNS Error whose text holds `ESC` and a line end prints them escaped
       - `--json` prints what the route answers for the same reply
       - the exit code of each outcome
+      - `--transport h3`, and `tadoru dig @h3://...` and `@tcp://name`, in `manual/cli.md` (11.05
+        task 21, decision 679)
 - [ ] 19. Tests and docs: the exit criterion of the phase. It changes no code that runs. Tests:
-      - the route asks a test server over UDP, TCP, DoT, DoH and DoQ, and answers each with the
-        message and the time it took
-      - `tadoru dig` does the same for each transport
+      - the route asks a test server over UDP, TCP, DoT, DoH, DoQ and DoH on HTTP/3, and answers
+        each with the message and the time it took
+      - `tadoru dig` does the same for each transport, `h3` included (11.05 task 21)
       - the `zone_line` of the records of an answer go into a zone through
         `POST /api/zones/{id}/records`
 

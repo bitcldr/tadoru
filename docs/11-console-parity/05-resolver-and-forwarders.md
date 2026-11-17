@@ -976,6 +976,17 @@ Task 21 lands as four commits, after the plan pass of decision 679 and the revie
   and the trailers are read under `http3_cut::guard` of task 26: a DATA frame that the end of the
   stream cut in a later read is `malformed` with the reason of the guard, and the connection closes
   with `H3_FRAME_ERROR` (decision 685, review CH-A-001).
+- **21c, the forms.** `ClientTarget::parse` reads `h3://` in both forms by the rules of `https://`,
+  with no branch of its own, so the transport of the request is compared: `h3://` with `https` is
+  `SchemeDisagrees`. `ClientTargetError::Http3NotYet` is gone. `HttpsWithoutUrl` is
+  `WithoutUrl { scheme }`, for a host name with no scheme and the transport `https` or `h3`.
+  `tcp://` and a host name is a named target over TCP alone, port 53 by default, with the rules of a
+  plain host name; a list of addresses after it keeps `TcpNotAnAddress`. The request reads the word
+  `h3`, and `shown` shows the scheme and the host of a `tcp://` text too. The HTTP/3 listener of the
+  binary leases `h3`, so the rule of the target passes an attempt over `h3` to it on loopback, and
+  an answered attempt over HTTP/3 shows the status 200. The route, `tadoru dig`, the page of the DNS
+  client and their public tests stay in tasks 15 to 19 of `03-dns-client.md`, which name the forms
+  and the transport (decision 679). RFC 9114 stays `partial`: no 0-RTT and no table of QPACK.
 - **The console.** The task of the console that follows 21a shows `h3` as its own category in the
   overview, the hourly chart and the query log, maps `http3_listen` to `h3`, says that an hour
   before the upgrade counts HTTP/3 in `https`, regenerates its types and its fixture, and tests a
@@ -1823,7 +1834,7 @@ top. The estimate of each is in brackets.
         in another order
       - a part of the list: not in use
       - a viewer reads it [about 250]
-- [ ] 21. `core`, `pipeline`, `config`, `state`, `api`, `server`, `resolver` and `tadoru`: the DNS
+- [x] 21. `core`, `pipeline`, `config`, `state`, `api`, `server`, `resolver` and `tadoru`: the DNS
       client of feature 03 takes `tcp://` with a host name and `h3://` as forms of its target, and
       `h3` as a transport, and `Transport::Http3` comes with its arms. A query that arrives over DoH
       on HTTP/3 gets its own label `h3` in the query log, the metrics and the API, apart from
@@ -1843,8 +1854,14 @@ top. The estimate of each is in brackets.
             DoQ, with no change of behavior (review CH-X-007)
       - [x] 21b2. `resolver`: the attempt of the DNS client over HTTP/3, with a target that code
             builds
-      - [ ] 21c. `core`, `api` and `tadoru`: the forms `tcp://name` and `h3://`, the word `h3` of
+      - [x] 21c. `core`, `api` and `tadoru`: the forms `tcp://name` and `h3://`, the word `h3` of
             the request, the lease of the HTTP/3 listener, and the lines of feature 03
+- [ ] 27. `core`, `resolver` and `api`, a follow-up of task 21: `ClientEncryption` and
+      `ClientEntry` mirror `Encryption` and `EncryptedForwarder` since task 21, so fold them into
+      those two: `ClientTarget::Encrypted(EncryptedForwarder)`, `ClientTransport::Encrypted` and
+      `ClientProtocol::Encrypted` of an `Encryption`, with `Encryption::transport`. No change of
+      behavior; the test of `api` that no type of a target has `Deserialize` holds for the types
+      that remain (decision 679, Q2). [about 150]
 - [x] 22. `resolver`, a follow-up of task 15: a QUIC handshake that the client refuses with TLS
       alert 51 (`decrypt_error`) is a failure of the certificate, not of the handshake. rustls sends
       that alert where a root has the name of the issuer but did not sign the certificate

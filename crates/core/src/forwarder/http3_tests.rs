@@ -371,18 +371,34 @@ fn each_other_form_keeps_its_result() {
     );
 }
 
-/// The DNS client refuses an `h3://` target in both forms, and with any transport, after every
-/// check that its `https://` twin passes. A port that does not read and port 0 keep the refusal of
-/// `https`, in both forms (review H3-P-001). A path with parentheses reads as a path, where a list
-/// that is wrong keeps the refusal of the list (review H3-P-002). An address where the name goes
-/// and a name under `onion` keep the refusals of `https` (review H3-C-001). Break: refuse `h3` at
-/// the start of `ClientTarget::parse`, or keep the scheme `https` in `AddressWithNoList`.
+/// The parts of a target that do not name its transport: the port, the path, the addresses and
+/// the name.
+fn same_parts(target: &ClientTarget) -> (u16, Option<String>, Vec<IpAddr>, String) {
+    let name = match target {
+        ClientTarget::Plain(_) => String::new(),
+        ClientTarget::Encrypted(entry) => format!("{:?}", entry.name()),
+        ClientTarget::Named(named) => named.name().as_str().to_owned(),
+    };
+    (
+        target.port(),
+        target.path().map(|path| path.as_str().to_owned()),
+        target.addresses().collect(),
+        name,
+    )
+}
+
+/// The DNS client takes an `h3://` target in both forms, with no transport or `h3`, by every check
+/// of its `https://` twin, and asks it over HTTP/3 (11.05 task 21). Another transport disagrees
+/// with the scheme. A port that does not read and port 0 keep the refusal of `https`, in both
+/// forms (review H3-P-001). A path with parentheses reads as a path, where a list that is wrong
+/// keeps the refusal of the list (review H3-P-002). An address where the name goes and a name under
+/// `onion` keep the refusals of `https` (review H3-C-001). Breaks: read `h3://` as its twin on
+/// HTTP/2, or keep the scheme `https` in `AddressWithNoList`.
 #[test]
-fn the_dns_client_refuses_an_h3_target_in_both_forms() {
+fn the_dns_client_takes_an_h3_target_in_both_forms() {
     let refused = |text: &str, transport: Option<Transport>| {
         ClientTarget::parse(text, transport).expect_err(text)
     };
-    let not_yet = ClientTargetError::Http3NotYet;
     for text in [
         "h3://dns.example/dns-query (192.0.2.1)",
         "h3://dns.example/dns-query",
@@ -393,8 +409,21 @@ fn the_dns_client_refuses_an_h3_target_in_both_forms() {
         "h3://dns.example/dns-query(v1)",
         "h3://dns.example/q()",
     ] {
-        for transport in [None, Some(Transport::Https), Some(Transport::Quic)] {
-            assert_eq!(refused(text, transport), not_yet, "{text} {transport:?}");
+        let twin = ClientTarget::parse(&text.replacen("h3://", "https://", 1), None).unwrap();
+        for transport in [None, Some(Transport::Http3)] {
+            let target = ClientTarget::parse(text, transport).unwrap();
+            assert_eq!(target.transport(), Transport::Http3, "{text} {transport:?}");
+            assert_eq!(same_parts(&target), same_parts(&twin), "{text}");
+        }
+        for transport in [Transport::Https, Transport::Quic] {
+            assert_eq!(
+                refused(text, Some(transport)),
+                ClientTargetError::SchemeDisagrees {
+                    scheme: "h3",
+                    transport
+                },
+                "{text} {transport:?}"
+            );
         }
     }
     for (rest, error) in [
@@ -534,23 +563,18 @@ fn the_dns_client_refuses_an_h3_target_in_both_forms() {
     }
 }
 
-/// The refusal of the DNS client says what to do, follows its target, and shows no part of it. A
-/// path token of a target that reaches the refusal, in both forms, is in neither `Display` nor
-/// `Debug`. A user and a password stop the read earlier, at the port, and stay hidden there too
-/// (review H3-P-005). Decision 659, Q5: the advice holds only where the resolver speaks HTTP/2.
+/// A refusal of an `h3://` target shows no part of it past its host. A path token of a target that a
+/// check refuses, in both forms, is in neither `Display` nor `Debug`. A user and a password stop
+/// the read earlier, at the port, and stay hidden there too (review H3-P-005).
 #[test]
-fn the_refusal_of_h3_says_what_to_do_and_shows_nothing_of_the_entry() {
-    let error = ClientTarget::parse("h3://dns.example/tok3n-a (192.0.2.1)", None).unwrap_err();
-    assert_eq!(error, ClientTargetError::Http3NotYet);
-    assert!(error.follows_entry());
-    assert_eq!(
-        error.to_string(),
-        "asks over HTTP/3, which the DNS client does not send yet. If the resolver supports \
-         HTTP/2, replace the h3:// prefix with https://"
+fn a_refused_h3_target_shows_nothing_of_its_path() {
+    let error = ClientTarget::parse("h3://dns.example:0/tok3n-a (192.0.2.1)", None).unwrap_err();
+    assert_eq!(error, ClientTargetError::Entry(ForwarderError::PortZero));
+    let named = ClientTarget::parse("h3://dns.onion/tok3n-b", None).unwrap_err();
+    assert!(
+        matches!(named, ClientTargetError::UnderOnion(_)),
+        "{named:?}"
     );
-    let named = ClientTarget::parse("h3://dns.example/tok3n-b", None).unwrap_err();
-    assert_eq!(named, ClientTargetError::Http3NotYet);
-    assert!(named.follows_entry());
     for shown in [
         error.to_string(),
         format!("{error:?}"),
@@ -573,10 +597,9 @@ fn the_refusal_of_h3_says_what_to_do_and_shows_nothing_of_the_entry() {
 /// each from a few right and wrong forms, and the rest join pieces of an entry in any order. After
 /// `h3://` each gives the result of the same text after `https://`, where an `https` entry that
 /// reads is the same entry on HTTP/3. The DNS client gives the result of its `https://` twin too,
-/// where a target that reads is `Http3NotYet` and an address with no list names `h3`. A bounded
-/// property in place of a fuzz target, because `core` has no fuzz workspace. Break: skip the check
-/// of the addresses for `h3`, or refuse an `h3` target of the DNS client before its checks, as v1
-/// did.
+/// where a target that reads is the same target over HTTP/3 and an address with no list names
+/// `h3`. A bounded property in place of a fuzz target, because `core` has no fuzz workspace. Break:
+/// skip the check of the addresses for `h3`, or read an `h3` target of the DNS client as HTTP/2.
 #[test]
 fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
     const NAMES: [&str; 10] = [
@@ -681,29 +704,35 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
                 other += 1;
             }
         }
-        // The DNS client: the result of the `https://` twin, where a target that reads is
-        // `Http3NotYet`, and an address with no list names the scheme `h3` (review H3-K-002).
+        // The DNS client: the result of the `https://` twin, where a target that reads is the
+        // same target over HTTP/3, and an address with no list names the scheme `h3` (review
+        // H3-K-002).
         let client = ClientTarget::parse(&format!("h3://{rest}"), None);
-        let expected = match ClientTarget::parse(&format!("https://{rest}"), None) {
-            Ok(_) => {
+        match ClientTarget::parse(&format!("https://{rest}"), None) {
+            Ok(twin) => {
                 targets += 1;
-                Err(ClientTargetError::Http3NotYet)
+                let target = client.unwrap_or_else(|error| panic!("{rest}: {error}"));
+                assert_eq!(target.transport(), Transport::Http3, "{rest}");
+                assert_eq!(same_parts(&target), same_parts(&twin), "{rest}");
             }
             Err(ClientTargetError::AddressWithNoList { address, port, .. }) => {
                 no_list += 1;
-                Err(ClientTargetError::AddressWithNoList {
-                    scheme: "h3",
-                    address,
-                    port,
-                })
+                assert_eq!(
+                    client,
+                    Err(ClientTargetError::AddressWithNoList {
+                        scheme: "h3",
+                        address,
+                        port,
+                    }),
+                    "{rest}"
+                );
             }
             Err(error @ ClientTargetError::UnderOnion(_)) => {
                 onion += 1;
-                Err(error)
+                assert_eq!(client, Err(error), "{rest}");
             }
-            Err(error) => Err(error),
-        };
-        assert_eq!(client, expected, "{rest}");
+            Err(error) => assert_eq!(client, Err(error), "{rest}"),
+        }
     }
     // The texts hold entries that read and entries that do not, and the DNS client meets targets
     // that read, addresses with no list and names under `onion`.

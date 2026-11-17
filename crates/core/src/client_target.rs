@@ -274,18 +274,20 @@ impl ClientTarget {
     ///
     /// [`Forwarder::parse`] reads it first, so each form of an entry of `forwarders` reads here as
     /// it reads there, and keeps its refusals. Where that reader refuses the text because it names
-    /// no address, this reads a host name: `dns.google`, `dns.google:5353`, `tls://dns.google`,
-    /// `https://dns.google/dns-query` or `quic://dns.google:8853`. The name follows the rule of the
-    /// name of a certificate, [`PeerName::parse`], so `resolver.123` is refused.
+    /// no address, this reads a host name: `dns.google`, `dns.google:5353`, `tcp://dns.google`,
+    /// `tls://dns.google`, `https://dns.google/dns-query`, `quic://dns.google:8853` or
+    /// `h3://dns.google/dns-query`. The name follows the rule of the name of a certificate,
+    /// [`PeerName::parse`], so `resolver.123` is refused.
     ///
     /// The transport agrees with the text. A scheme names its transport, so `transport` is absent
     /// or the same. A plain address is asked over UDP, the default, or TCP. `tcp://` and an
-    /// address is asked over TCP. A `tcp://` entry with a name is refused here as in `forwarders`. A host name with no
-    /// scheme is asked over UDP, the default, TCP, TLS or QUIC. An `https` target needs its path,
-    /// so it is written as a URL.
+    /// address or a host name is asked over TCP, and a `tcp://` entry with a list of addresses keeps
+    /// the refusal of `forwarders`. A host name with no scheme is asked over UDP, the default, TCP,
+    /// TLS or QUIC. An `https` or an `h3` target needs its path, so it is written as a URL.
     ///
-    /// The default port is 53 for UDP and TCP, 853 for TLS and QUIC, and 443 for HTTPS. Port 0 is
-    /// refused, and so is port 53 for TLS and QUIC, as RFC 7858 and RFC 9250 keep it for plain DNS.
+    /// The default port is 53 for UDP and TCP, 853 for TLS and QUIC, and 443 for HTTPS on either
+    /// version. Port 0 is refused, and so is port 53 for TLS and QUIC, as RFC 7858 and RFC 9250 keep
+    /// it for plain DNS.
     ///
     /// A path of DoH can hold parentheses, so `https://dns.example/dns-query(v1)` is a host name
     /// with that path. [`Forwarder::parse`] reads the last parenthesis as a list of addresses, so
@@ -293,28 +295,12 @@ impl ClientTarget {
     /// a parenthesis that is not closed, or a list with an address in it keeps the refusal of the
     /// list.
     ///
-    /// An `h3://` target, with addresses or without, is read as its `https://` twin, with every
-    /// check of a target, and then refused with [`ClientTargetError::Http3NotYet`], because the
-    /// DNS client has no transport of HTTP/3 until task 21 (review H3-C-001). A refusal of the twin
-    /// that names its scheme names `h3`. The transport is not compared, because no transport names
-    /// HTTP/3 yet.
+    /// An `h3://` target, with addresses or without, reads by every rule of an `https://` one, and
+    /// is asked over HTTP/3 (11.05 task 21).
     ///
     /// A name under `onion` is refused in every form, with addresses or without, because such a
     /// name is reached through Tor alone and the DNS client goes direct (ADR-346, RFC 7686).
     pub fn parse(text: &str, transport: Option<Transport>) -> Result<Self, ClientTargetError> {
-        if let Some(rest) = text.strip_prefix("h3://") {
-            return match Self::parse(&format!("https://{rest}"), None) {
-                Ok(_) => Err(ClientTargetError::Http3NotYet),
-                Err(ClientTargetError::AddressWithNoList { address, port, .. }) => {
-                    Err(ClientTargetError::AddressWithNoList {
-                        scheme: "h3",
-                        address,
-                        port,
-                    })
-                }
-                Err(other) => Err(other),
-            };
-        }
         let target = match Forwarder::parse(text) {
             Ok(Forwarder::Plain(address)) => match transport {
                 None | Some(Transport::Udp) => Self::Plain(PlainTarget {
@@ -347,6 +333,7 @@ impl ClientTarget {
                 Self::Encrypted(entry)
             }
             Err(ForwarderError::PlainNotAnAddress(_)) => named_plain(text, transport)?,
+            Err(error @ ForwarderError::TcpNotAnAddress(_)) => named_tcp(text, transport, error)?,
             Err(ForwarderError::NoAddressList) => named_encrypted(text, transport)?,
             Err(error @ ForwarderError::BadAddress(_)) if !lists_an_address(text) => {
                 // A path with parentheses, or a list with no address in it. A refusal of the
@@ -399,7 +386,7 @@ impl ClientTarget {
         }
     }
 
-    /// The path of DoH, for an `https` target.
+    /// The path of DoH, for an `https` or an `h3` target.
     #[must_use]
     pub fn path(&self) -> Option<&UrlPath> {
         match self {
@@ -459,12 +446,15 @@ pub enum ClientTargetError {
         example = example(*.0)
     )]
     PlainEncrypted(Transport),
-    /// A host name with no scheme, asked over HTTPS.
+    /// A host name with no scheme, asked over HTTPS on either version, whose scheme this names.
     #[error(
-        "names no scheme, and an https target is a URL with its path, as in \
-         https://dns.example/dns-query"
+        "names no scheme, and an {scheme} target is a URL with its path, as in \
+         {scheme}://dns.example/dns-query"
     )]
-    HttpsWithoutUrl,
+    WithoutUrl {
+        /// `https` or `h3`.
+        scheme: &'static str,
+    },
     /// A scheme with an address where the name goes, and no list of addresses. The example of the
     /// message is built from the scheme, the address and the port alone, never from the path.
     #[error(
@@ -480,20 +470,15 @@ pub enum ClientTargetError {
         /// The port that the text names, where it names one.
         port: Option<u16>,
     },
-    /// Text with no scheme that is neither an address nor a host name. The text is withheld.
+    /// Text with no scheme, or after `tcp://`, that is neither an address nor a host name. The
+    /// text is withheld.
     #[error(
         "is neither an address nor a host name. A host name holds letters, digits and hyphens, \
          and its last label is not digits alone. Write an IP address or a host name, with a port \
-         after it or left out, or an entry that starts with tls://, https:// or quic://"
+         after it or left out, or an entry that starts with tcp://, tls://, https://, quic:// or \
+         h3://"
     )]
     PlainNotATarget(Withheld),
-    /// An `h3://` target, DNS over HTTPS on HTTP/3, which the DNS client does not send until task
-    /// 21. Forwarders take it. The text names no part of the target, whose path can hold a token.
-    #[error(
-        "asks over HTTP/3, which the DNS client does not send yet. If the resolver supports \
-         HTTP/2, replace the h3:// prefix with https://"
-    )]
-    Http3NotYet,
     /// A host name under `onion`, which the DNS client never looks up or asks (ADR-346).
     #[error(
         "{} is a name under onion, which is reached through Tor alone, and the DNS client goes \
@@ -514,9 +499,8 @@ impl ClientTargetError {
             Self::PlainNotATarget(_)
             | Self::SchemeDisagrees { .. }
             | Self::PlainEncrypted(_)
-            | Self::HttpsWithoutUrl
-            | Self::AddressWithNoList { .. }
-            | Self::Http3NotYet => true,
+            | Self::WithoutUrl { .. }
+            | Self::AddressWithNoList { .. } => true,
         }
     }
 }
@@ -588,8 +572,8 @@ fn named_plain(
         Some(Transport::Tcp) => ClientTransport::Plain(PlainTransport::Tcp),
         Some(Transport::Tls) => ClientTransport::Encrypted(ClientEncryption::Tls),
         Some(Transport::Quic) => ClientTransport::Encrypted(ClientEncryption::Quic),
-        Some(Transport::Https) => return Err(ClientTargetError::HttpsWithoutUrl),
-        Some(Transport::Http3) => return Err(ClientTargetError::Http3NotYet),
+        Some(Transport::Https) => return Err(ClientTargetError::WithoutUrl { scheme: "https" }),
+        Some(Transport::Http3) => return Err(ClientTargetError::WithoutUrl { scheme: "h3" }),
     };
     let (name, port) =
         forwarder::split_port(text).ok_or_else(|| ForwarderError::BadPort(text.into()))?;
@@ -615,6 +599,43 @@ fn named_plain(
     }))
 }
 
+/// Read a host name after `tcp://`, `tcp://name[:port]`, which [`Forwarder::parse`] refused with
+/// `refusal` because it names no address. It is asked over TCP alone, on port 53 by default. Text
+/// with a space or a parenthesis, such as a list of addresses, keeps `refusal`, because plain DNS
+/// has no name of a certificate for a list to follow.
+fn named_tcp(
+    text: &str,
+    transport: Option<Transport>,
+    refusal: ForwarderError,
+) -> Result<ClientTarget, ClientTargetError> {
+    let rest = text.strip_prefix("tcp://").unwrap_or(text);
+    if rest.contains(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+        return Err(refusal.into());
+    }
+    let (name, port) =
+        forwarder::split_port(rest).ok_or_else(|| ForwarderError::BadPort(rest.into()))?;
+    // A name in brackets is an IPv6 address or nothing, as for the plain form.
+    let Some(PeerName::Host(name)) = PeerName::parse(name).filter(|_| !rest.starts_with('['))
+    else {
+        return Err(ClientTargetError::PlainNotATarget(rest.into()));
+    };
+    if let Some(other) = transport.filter(|transport| *transport != Transport::Tcp) {
+        return Err(ClientTargetError::SchemeDisagrees {
+            scheme: "tcp",
+            transport: other,
+        });
+    }
+    let port = match port.unwrap_or(PLAIN_PORT) {
+        0 => return Err(ForwarderError::PortZero.into()),
+        port => port,
+    };
+    Ok(ClientTarget::Named(NamedTarget {
+        name,
+        port,
+        protocol: ClientTransport::Plain(PlainTransport::Tcp),
+    }))
+}
+
 /// Read a host name after a scheme, `scheme://name[:port][/path]`, with no list of addresses.
 fn named_encrypted(
     text: &str,
@@ -624,7 +645,6 @@ fn named_encrypted(
         return Err(ClientTargetError::PlainNotATarget(text.into()));
     };
     let (encryption, name, port) = forwarder::encrypted_head(scheme, rest)?;
-    // `parse` reads an `h3://` target as its `https://` twin, so no `h3` reaches here until 21c.
     let encryption = ClientEncryption::from(&encryption);
     agrees(&encryption, transport)?;
     let name = match name {

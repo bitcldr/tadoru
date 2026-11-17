@@ -217,7 +217,7 @@ fn an_https_target_needs_its_path() {
     );
     assert_eq!(
         refused("dns.google", Some(Transport::Https)),
-        ClientTargetError::HttpsWithoutUrl
+        ClientTargetError::WithoutUrl { scheme: "https" }
     );
     assert_eq!(
         refused("tls://dns.google/dns-query", None),
@@ -406,16 +406,16 @@ fn each_refusal_of_a_target_says_where_its_message_goes() {
             refused("a_b", None),
             "is neither an address nor a host name. A host name holds letters, digits and \
              hyphens, and its last label is not digits alone. Write an IP address or a host name, \
-             with a port after it or left out, or an entry that starts with tls://, https:// or \
-             quic://",
+             with a port after it or left out, or an entry that starts with tcp://, tls://, \
+             https://, quic:// or h3://",
             true,
         ),
         (
             refused("user@resolver.123", None),
             "is neither an address nor a host name. A host name holds letters, digits and \
              hyphens, and its last label is not digits alone. Write an IP address or a host name, \
-             with a port after it or left out, or an entry that starts with tls://, https:// or \
-             quic://",
+             with a port after it or left out, or an entry that starts with tcp://, tls://, \
+             https://, quic:// or h3://",
             true,
         ),
         (
@@ -512,11 +512,12 @@ fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
         Some(Transport::Tls),
         Some(Transport::Https),
         Some(Transport::Quic),
+        Some(Transport::Http3),
     ];
     let mut taken = 0;
     for _ in 0..20_000 {
         let (spelled, normal) = draw_name(&mut draws);
-        let scheme = draws.pick(&["", "tls", "https", "quic"]);
+        let scheme = draws.pick(&["", "tls", "https", "quic", "h3"]);
         let port = match draws.below(5) {
             0 => None,
             1 => Some(0),
@@ -524,12 +525,12 @@ fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
             _ => Some(draws.below(65_536) as u16),
         };
         let path = match scheme {
-            "https" => *["/dns-query", "/q/a%41", "/"]
+            "https" | "h3" => *["/dns-query", "/q/a%41", "/"]
                 .get(draws.below(3) as usize)
                 .unwrap(),
             _ => "",
         };
-        let transport = transports[draws.below(6) as usize];
+        let transport = transports[draws.below(7) as usize];
         let mut text = match scheme {
             "" => spelled,
             scheme => format!("{scheme}://{spelled}"),
@@ -543,6 +544,7 @@ fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
             "tls" => Some(Transport::Tls),
             "https" => Some(Transport::Https),
             "quic" => Some(Transport::Quic),
+            "h3" => Some(Transport::Http3),
             _ => None,
         };
         let asked = own.or(transport).unwrap_or(Transport::Udp);
@@ -561,12 +563,15 @@ fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
                     scheme: match scheme {
                         "tls" => "tls",
                         "https" => "https",
+                        "h3" => "h3",
                         _ => "quic",
                     },
                     transport,
                 })
             } else if own.is_none() && transport == Some(Transport::Https) {
-                Err(ClientTargetError::HttpsWithoutUrl)
+                Err(ClientTargetError::WithoutUrl { scheme: "https" })
+            } else if own.is_none() && transport == Some(Transport::Http3) {
+                Err(ClientTargetError::WithoutUrl { scheme: "h3" })
             } else if port == Some(0) {
                 Err(ClientTargetError::Entry(ForwarderError::PortZero))
             } else if port == Some(53) && asked == Transport::Tls {
@@ -582,7 +587,7 @@ fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
             Ok((asked, port)) => {
                 taken += 1;
                 let target = read.unwrap_or_else(|error| panic!("{text}: {error}"));
-                let want_path = (asked == Transport::Https).then_some(path);
+                let want_path = asked.is_http().then_some(path);
                 assert_eq!(
                     parts(&target),
                     (asked, port, want_path, Vec::new(), Some(normal.as_str())),
@@ -922,8 +927,7 @@ fn no_refusal_and_no_debug_shows_a_secret_of_the_text() {
 }
 
 /// `tcp://` and an address is a plain target asked over TCP, with or without the transport `tcp`.
-/// Another transport disagrees with the scheme, and a name after `tcp://` is refused, as in
-/// `forwarders`.
+/// Another transport disagrees with the scheme.
 #[test]
 fn a_tcp_entry_is_a_plain_target_over_tcp() {
     for transport in [None, Some(Transport::Tcp)] {
@@ -948,8 +952,62 @@ fn a_tcp_entry_is_a_plain_target_over_tcp() {
             }
         );
     }
+}
+
+/// `tcp://` and a host name is a named target asked over TCP alone, on port 53 or the port that it
+/// names, with or without the transport `tcp` (11.05 task 21). Another transport disagrees with the
+/// scheme. Port 0, a name that is no name of a certificate, a name under `onion`, a name in
+/// brackets and a list of addresses are refused, each by its rule. Breaks: read `tcp://name` as a
+/// target over UDP; keep the refusal of `forwarders` for a name.
+#[test]
+fn a_tcp_entry_with_a_name_is_a_named_target_over_tcp() {
+    for (text, port) in [("tcp://dns.example", 53), ("tcp://dns.example:5353", 5353)] {
+        for transport in [None, Some(Transport::Tcp)] {
+            let target = read(text, transport);
+            let ClientTarget::Named(named) = &target else {
+                panic!("{text}: {target:?}");
+            };
+            assert_eq!(
+                named.protocol(),
+                &ClientTransport::Plain(PlainTransport::Tcp),
+                "{text}"
+            );
+            assert_eq!(
+                parts(&target),
+                (Transport::Tcp, port, None, vec![], Some("dns.example")),
+                "{text}"
+            );
+        }
+    }
+    for transport in [Transport::Udp, Transport::Tls, Transport::Http3] {
+        assert_eq!(
+            refused("tcp://dns.example", Some(transport)),
+            ClientTargetError::SchemeDisagrees {
+                scheme: "tcp",
+                transport,
+            }
+        );
+    }
     assert_eq!(
-        refused("tcp://dns.example", None),
-        ClientTargetError::Entry(ForwarderError::TcpNotAnAddress("dns.example".into()))
+        refused("tcp://dns.example:0", None),
+        ClientTargetError::Entry(ForwarderError::PortZero)
+    );
+    assert_eq!(
+        refused("tcp://resolver.123", None),
+        ClientTargetError::PlainNotATarget("resolver.123".into())
+    );
+    assert_eq!(
+        refused("tcp://[dns]", None),
+        ClientTargetError::PlainNotATarget("[dns]".into())
+    );
+    assert!(matches!(
+        refused("tcp://x.onion", None),
+        ClientTargetError::UnderOnion(_)
+    ));
+    assert_eq!(
+        refused("tcp://dns.example (192.0.2.1)", None),
+        ClientTargetError::Entry(ForwarderError::TcpNotAnAddress(
+            "dns.example (192.0.2.1)".into()
+        ))
     );
 }

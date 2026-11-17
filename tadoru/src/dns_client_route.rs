@@ -395,9 +395,9 @@ fn attempt_of(attempt: &Attempt) -> DnsClientAttempt {
             status,
             content_type,
         } => (Some(*status), content_type.clone()),
-        // Only `200` with `application/dns-message` answers over DoH. The type that the server
-        // wrote is not kept, so it is not shown.
-        AttemptOutcome::Answered(_) if attempt.transport() == Transport::Https => (Some(200), None),
+        // Only `200` with `application/dns-message` answers over DoH, on either version. The type
+        // that the server wrote is not kept, so it is not shown.
+        AttemptOutcome::Answered(_) if attempt.transport().is_http() => (Some(200), None),
         _ => (None, None),
     };
     let size = match outcome {

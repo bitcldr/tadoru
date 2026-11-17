@@ -726,6 +726,55 @@ async fn the_real_ask_over_quic_never_runs_out_of_its_one_socket() {
     }
 }
 
+/// Over HTTP/3, through the task of the binary, against a resolver of `h3` on loopback that the
+/// rule passes as a listener of `h3` of this server: the attempt answers with the status 200 and
+/// the transport `h3`, and on a budget of one socket each query finds the socket of the one before
+/// closed (11.05 task 21). Break: the status of an answer for `Https` alone.
+#[tokio::test]
+async fn the_real_ask_over_http3_answers_with_its_status() {
+    let peer = resolver::testing::Peer::over_http3(|query| {
+        let mut reply = query.to_vec();
+        reply[2] |= 0x80;
+        reply
+    })
+    .await;
+    let (control, asks) = DnsClientControl::channel();
+    let (_publish, reader) = watch::channel(Arc::<[DnsListener]>::from([DnsListener {
+        address: peer.socket,
+        transport: Transport::Http3,
+    }]));
+    let clients = resolver::TlsClients::new(peer.roots.clone()).unwrap();
+    let asking = Asking {
+        live: Arc::new(config::Live::starting()),
+        listeners: reader,
+        transports: Transports::new(resolver::SocketBudget::new(1)).with_tls(&clients),
+    };
+    tokio::spawn(answer(asking, asks));
+    let server = format!(
+        "h3://{}:{}/dns-query (127.0.0.1)",
+        resolver::testing::Peer::NAME,
+        peer.socket.port()
+    );
+    for round in 0..3 {
+        let asked = ask_when_free(&control, || {
+            request(json!({"server": server, "name": "a.test"}))
+        })
+        .await;
+        let answered = converted(asked).await;
+        assert_eq!(
+            answered.outcome,
+            DnsClientOutcome::Answered,
+            "round {round}: {answered:?}"
+        );
+        let attempt = &answered.attempts[0];
+        assert_eq!(
+            attempt.transport,
+            api::dns_client::DnsClientTransport::Http3
+        );
+        assert_eq!(attempt.status, Some(200), "round {round}");
+    }
+}
+
 /// The three texts from outside the code that an attempt can carry, each its own sentinel: the
 /// reason of TLS, the content type of an HTTP reply, and the text of h2 for a broken rule of
 /// HTTP/2.
