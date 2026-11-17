@@ -27,6 +27,13 @@ pub const SOCKET: &str = "api.sock";
 /// server could still land.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(40);
 
+/// How long the probe of [`Running::on`] waits for its connect.
+///
+/// A connect to a socket on this machine ends at once, with a listener or without one. A command
+/// that waits for ever on a probe never reaches the deadline of its requests, so a probe that does
+/// not end in this time is one that cannot tell whether a server answers (review IC-P-003).
+const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Where a caller's request went and what came back.
 #[derive(Debug)]
 pub struct Answer {
@@ -114,9 +121,36 @@ impl Running {
     /// on it. Anything else, `EACCES` included, means a server this cannot reach rather
     /// than a server that is not running, and treating that as absence would send the
     /// command to take a lock it must not take. Found by review.
+    ///
+    /// A connect that does not end within [`PROBE_DEADLINE`] is the same: a server this cannot
+    /// judge.
     pub async fn on(runtime_dir: &Path) -> Result<Option<Self>, String> {
         let path = runtime_dir.join(SOCKET);
-        match tokio::net::UnixStream::connect(&path).await {
+        Self::on_within(
+            &path,
+            PROBE_DEADLINE,
+            tokio::net::UnixStream::connect(&path),
+        )
+        .await
+    }
+
+    /// [`Running::on`] for the socket at `path`, with `connect` as the connect to it, which has
+    /// `deadline` to end. A test gives a connect that never ends (review IC-A-003).
+    pub(crate) async fn on_within(
+        path: &Path,
+        deadline: std::time::Duration,
+        connect: impl std::future::Future<Output = std::io::Result<tokio::net::UnixStream>>,
+    ) -> Result<Option<Self>, String> {
+        let Ok(connected) = tokio::time::timeout(deadline, connect).await else {
+            return Err(format!(
+                "{}: cannot tell whether a server is answering here: the connect did not end in \
+                 {} seconds",
+                path.display(),
+                deadline.as_secs()
+            ));
+        };
+        let path = path.to_path_buf();
+        match connected {
             Ok(_) => Ok(Some(Self { path })),
             Err(error)
                 if matches!(
@@ -135,7 +169,8 @@ impl Running {
 
     /// Read something, with the revision it was read at.
     pub async fn read(&self, route: &str) -> Result<Answer, String> {
-        self.send("GET", route, None, None, None).await
+        self.send("GET", route, None, None, None, Waited::Read)
+            .await
     }
 
     /// Change something.
@@ -161,7 +196,9 @@ impl Running {
         body: &str,
         against: Option<&str>,
     ) -> Result<Answer, String> {
-        self.send(method, route, Some(body), against, None).await
+        let waited = Waited::of(method, route);
+        self.send(method, route, Some(body.as_bytes()), against, None, waited)
+            .await
     }
 
     /// Change something under `key`, which goes as `Idempotency-Key`, with `against` as
@@ -177,48 +214,65 @@ impl Running {
         against: Option<&str>,
         key: &str,
     ) -> Result<Answer, String> {
-        self.send(method, route, Some(body), against, Some(key))
+        let waited = Waited::of(method, route);
+        self.send(
+            method,
+            route,
+            Some(body.as_bytes()),
+            against,
+            Some(key),
+            waited,
+        )
+        .await
+    }
+
+    /// [`Running::change_keyed`] with a body of bytes, sent as they are. For the import of a list
+    /// file, which the route reads as bytes, so the server reads the bytes that the command read
+    /// and nothing converts them on the way.
+    ///
+    /// An answer that does not come within the deadline is said in plain words, the time alone,
+    /// because the caller says what to read and what to run next (review IC-X-002).
+    // No caller until the import of a list file over the socket, the next commit.
+    #[allow(dead_code)]
+    pub async fn change_keyed_bytes(
+        &self,
+        method: &str,
+        route: &str,
+        body: &[u8],
+        against: Option<&str>,
+        key: &str,
+    ) -> Result<Answer, String> {
+        self.send(method, route, Some(body), against, Some(key), Waited::Plain)
             .await
     }
 
     /// Ask the dry run on `route` about `body`, the whole text of a file. A check changes
     /// nothing, so no `If-Match` and no `Idempotency-Key` go with it, as with `apply`.
     pub async fn check(&self, route: &str, body: &str) -> Result<Answer, String> {
-        self.send("POST", route, Some(body), None, None).await
+        self.send(
+            "POST",
+            route,
+            Some(body.as_bytes()),
+            None,
+            None,
+            Waited::Read,
+        )
+        .await
     }
 
     async fn send(
         &self,
         method: &str,
         route: &str,
-        body: Option<&str>,
+        body: Option<&[u8]>,
         against: Option<&str>,
         key: Option<&str>,
+        waited: Waited,
     ) -> Result<Answer, String> {
         match tokio::time::timeout(DEADLINE, self.sending(method, route, body, against, key)).await
         {
             Ok(answer) => answer,
-            // What to say next depends on whether this asked the server to change anything. A read
-            // that timed out changed nothing, so telling its caller to go and check what was
-            // applied sends them looking for a change nobody made. Review found the one message
-            // being given to both, once `tadoru health` started reading through here.
-            // A dry run reads too: it records nothing, whatever became of it.
-            Err(_) => Err(match method {
-                _ if method == "GET" || checks(route) => format!(
-                    "{}: no answer in {} seconds. Nothing was changed, because this only read. A \
-                     server that is busy or stopping answers slowly, and the log says which",
-                    self.path.display(),
-                    DEADLINE.as_secs()
-                ),
-                _ => format!(
-                    "{}: no answer in {} seconds. The change may or may not have been \
-                     applied, and a read of what this command changes says which: `tadoru config \
-                     show` for a setting, `tadoru blocklist status` for a list, `tadoru zone list` \
-                     for a zone. A cache flush is safe to run again",
-                    self.path.display(),
-                    DEADLINE.as_secs()
-                ),
-            }),
+            Err(_) => Err(no_answer(&self.path, waited)),
         }
     }
 
@@ -226,7 +280,7 @@ impl Running {
         &self,
         method: &str,
         route: &str,
-        body: Option<&str>,
+        body: Option<&[u8]>,
         against: Option<&str>,
         key: Option<&str>,
     ) -> Result<Answer, String> {
@@ -263,7 +317,9 @@ impl Running {
             request = request.header("idempotency-key", key);
         }
         let request = request
-            .body(body.unwrap_or_default().to_string())
+            .body(http_body_util::Full::new(std::io::Cursor::new(
+                body.unwrap_or_default().to_vec(),
+            )))
             .map_err(|error| format!("this request cannot be built: {error}"))?;
 
         let response = sender
@@ -298,10 +354,57 @@ impl Running {
     }
 }
 
+/// What a request that got no answer in [`DEADLINE`] asked for, which decides what its words say
+/// next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    /// A read, or a dry run, which changes nothing.
+    Read,
+    /// A change, whose words name the reads that say whether it landed.
+    Change,
+    /// A change whose caller says what to read and run next: the time alone.
+    Plain,
+}
+
+impl Waited {
+    /// What a request by `method` to `route` asks for. A dry run reads: it records nothing,
+    /// whatever became of it.
+    fn of(method: &str, route: &str) -> Self {
+        match method == "GET" || checks(route) {
+            true => Self::Read,
+            false => Self::Change,
+        }
+    }
+}
+
+/// The words of a request to the socket at `path` that got no answer in [`DEADLINE`].
+///
+/// What to say next depends on whether this asked the server to change anything. A read that timed
+/// out changed nothing, so telling its caller to go and check what was applied sends them looking
+/// for a change nobody made. Review found the one message being given to both, once `tadoru
+/// health` started reading through here.
+fn no_answer(path: &Path, waited: Waited) -> String {
+    let seconds = DEADLINE.as_secs();
+    let path = path.display();
+    match waited {
+        Waited::Read => format!(
+            "{path}: no answer in {seconds} seconds. Nothing was changed, because this only read. \
+             A server that is busy or stopping answers slowly, and the log says which"
+        ),
+        Waited::Change => format!(
+            "{path}: no answer in {seconds} seconds. The change may or may not have been applied, \
+             and a read of what this command changes says which: `tadoru config show` for a \
+             setting, `tadoru blocklist status` for a list, `tadoru zone list` for a zone. A cache \
+             flush is safe to run again"
+        ),
+        Waited::Plain => format!("{path}: no answer in {seconds} seconds"),
+    }
+}
+
 /// What a body of this kind is.
 ///
-/// `PUT` of a configuration file and the import of a zone carry the text of a file, and everything
-/// else here carries JSON.
+/// `PUT` of a configuration file, the import of a zone and the import of a list carry the text of a
+/// file, and everything else here carries JSON.
 ///
 /// The dry run of a file takes the text of the file too, as its `PUT` does.
 fn content_type(route: &str) -> &'static str {
@@ -328,6 +431,41 @@ fn checks(route: &str) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A timeout of a read, of a change and of an import each say what they asked for.
+    #[test]
+    fn the_words_of_no_answer_follow_what_was_asked() {
+        let path = Path::new("/run/tadoru/api.sock");
+        assert_eq!(Waited::of("GET", "/api/blocking"), Waited::Read);
+        assert_eq!(Waited::of("POST", "/api/blocking/check"), Waited::Read);
+        assert_eq!(
+            Waited::of("POST", "/api/blocking/import?into=block"),
+            Waited::Change
+        );
+        assert!(no_answer(path, Waited::Read).contains("because this only read"));
+        assert!(no_answer(path, Waited::Change).contains("`tadoru config show`"));
+        // The import says what to read and run next itself, so its words name no other command
+        // and claim no read that settles the outcome (review IC-X-002).
+        assert_eq!(
+            no_answer(path, Waited::Plain),
+            "/run/tadoru/api.sock: no answer in 40 seconds"
+        );
+    }
+
+    /// A probe whose connect never ends is a refusal at its deadline, under a paused clock
+    /// (review IC-A-003). Break: drop the timeout of `on_within`, and the probe never ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_whose_connect_never_ends_refuses_at_its_deadline() {
+        let path = Path::new("/run/tadoru/api.sock");
+        let refused = Running::on_within(path, PROBE_DEADLINE, std::future::pending())
+            .await
+            .expect_err("no server this can judge");
+        assert_eq!(
+            refused,
+            "/run/tadoru/api.sock: cannot tell whether a server is answering here: the connect \
+             did not end in 5 seconds"
+        );
+    }
 
     /// The command waits longer than the server's own timeout of a request, so a server that
     /// answers always answers first, and a change it can still land is never given up on before
