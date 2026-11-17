@@ -273,6 +273,15 @@ pub enum Error {
     #[error("the copy {path} of the plan differs from the plan; the payload is not of this plan")]
     PlanCopyDiffers { path: PathBuf },
 
+    #[error("cannot write {name} into the archive: {source}")]
+    ArchiveEntry {
+        name: String,
+        source: std::io::Error,
+    },
+
+    #[error("cannot finish the archive: {source}")]
+    ArchiveFinish { source: std::io::Error },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

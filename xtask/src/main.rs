@@ -1,6 +1,11 @@
 //! `cargo xtask`: the release tasks of the repository. The release workflow runs them, and a
 //! developer can run them by hand with the variables of a run set.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a later commit of task 10 calls it")
+)]
+mod archive;
 mod checkout;
 mod error;
 mod event;
