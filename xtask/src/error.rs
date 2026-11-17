@@ -273,6 +273,26 @@ pub enum Error {
     #[error("the copy {path} of the plan differs from the plan; the payload is not of this plan")]
     PlanCopyDiffers { path: PathBuf },
 
+    #[error(
+        "the output directory {path} lies inside the checkout; write the payload to the temporary directory of the runner"
+    )]
+    OutInSource { path: PathBuf },
+
+    #[error(
+        "the output directory {path} holds files already; name a new or empty directory, so no stale file joins the payload"
+    )]
+    OutNotEmpty { path: PathBuf },
+
+    #[error(
+        "the output directory {path} has `..` or `.` after a directory that does not exist; name the path without them"
+    )]
+    OutPath { path: PathBuf },
+
+    #[error(
+        "release build reads the checkout it starts in, and this is not its top level {top}; start it there"
+    )]
+    BuildNotTop { top: PathBuf },
+
     #[error("the build cannot read or write {path}: {source}")]
     BuildFile {
         path: PathBuf,
@@ -303,6 +323,14 @@ pub enum Error {
         "the path {path} holds a space, and RUSTFLAGS splits at spaces; build where the checkout, CARGO_HOME and RUSTUP_HOME have none"
     )]
     SpaceInPath { path: PathBuf },
+
+    #[error("git gave {text:?} as the commit time, and it must be seconds since 1970")]
+    CommitTime { text: String },
+
+    #[error(
+        "the commit time {time} is later than the clock of this machine ({now}); fix the clock, or release a commit with a correct time"
+    )]
+    CommitInFuture { time: u64, now: u64 },
 
     #[error("cannot write {name} into the archive: {source}")]
     ArchiveEntry {

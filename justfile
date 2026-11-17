@@ -43,3 +43,8 @@ check-server:
 
 # Every check of the repository.
 check-all: check-server check-console
+
+# Build a release payload from plan.json, at the top of a clean checkout of its commit.
+release-build plan out:
+    MISE_ENV=release MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
+    mise exec -- cargo xtask release build --plan {{quote(plan)}} --out {{quote(out)}}

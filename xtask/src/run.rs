@@ -94,7 +94,6 @@ const GIT_REPOSITORY_VARIABLES: [&str; 13] = [
 
 /// Runs a program in `dir` with its output on the terminal, for a long step such as a build,
 /// with the variables `vars` alone. Any exit status but 0 is an error.
-#[expect(dead_code, reason = "a later commit of task 10 calls it")]
 pub fn inherit(
     dir: &Path,
     program: &str,
