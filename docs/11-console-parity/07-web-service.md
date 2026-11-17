@@ -603,6 +603,35 @@ ciphers.
   that reach the bags are seeds of `pkcs12_read` too, named `bags-*`. Each seed is held, in a fuzz
   build and in a server, to whether it opens or to its refusal after the MAC.
 
+**As built, task 15a.** `tadoru/src/certificates.rs` reads the file once, through the checks of a
+key file on its descriptor, into a boxed slice of `MAX_FILE` + 1 bytes that is zeroed before the
+first read and wiped when it drops. A loop of `read` fills it, so the bytes never move into a new
+allocation. One function, `judge`, checks the chain and the key of every source: the PEM files, an
+issuance of ACME and a PKCS #12 file. So `issued` now takes the floor of 2048 bits of RSA too. The
+ACME account makes keys of P-256, so no certificate that served before changes.
+
+**As built, task 15b.** `tls_pkcs12_file` is `config::CertificateSource::Pkcs12`. The binary reads
+it as `certificates::Source::Pkcs12`, with the password of the book that the start opened. The
+start makes one `Arc<SecretBook>` and gives it to the listeners and to the secret task. A read
+notes the generation of the password from the book that it held. The store of the watch checks it
+under the read lock of the book, after the publishing lock and the slots, and writes nothing, not
+even a refusal, where it moved. A refusal that the password can cause names the way to set it.
+
+**As built, task 15c1 (decisions 692 and 693).**
+
+- **The order of the reads.** Each read of a file source takes a number. The certificate and its
+  health keep the number of the read that wrote them last, and an older read writes nothing over
+  them (`Watched::Superseded`). This holds for the PEM files too, so a preflight that read old
+  files no longer rolls back newer ones at its commit.
+- **The commit.** `Same` and `New` became one result, which keeps what the preflight built. The
+  commit decides under its locks, in four steps. Where the password moved since the preflight, it
+  publishes nothing: what serves stays, with a read pending, a problem that says that the password
+  changed, and a read of the watch at once. A
+  certificate of ACME leaves ACME mode for that read. Where nothing served, the slot waits for the
+  first read. Where a newer read wrote since, the commit keeps it. Where the content that serves
+  is the one it read, it keeps the configuration and its sessions. Otherwise it installs what it
+  read.
+
 ### The secrets of a node (decision 326)
 
 The password of a PKCS #12 file is the first secret of a node. The proxy of feature 08 adds the
@@ -1416,7 +1445,7 @@ brackets.
       - a reload held between its last check of the generation of the secret and its publish,
         while a write of the secret commits: it does not publish [about 400]
 
-  The plan pass of decisions 692 and 693 split it into four commits, which land as one stack after
+  The plan pass of decisions 692 and 693 split it into five commits, which land as one stack after
   task 10:
   - [x] 15a. `tadoru`: the read of a PKCS #12 file into a buffer of `MAX_FILE` + 1 bytes that is
         wiped, through the checks of a key file, with the password borrowed. One judge for every
@@ -1428,9 +1457,10 @@ brackets.
         and of the watch with the password and its generation, and the guard of the publish.
         `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/troubleshooting.md`.
         Until 15d, a write of the password tries nothing and answers `reload: none`.
-  - [ ] 15c. `tadoru`: the order of the reads of a file source, the commit that keeps a newer read
-        or what serves where the password moved, and one read of a PKCS #12 file at a time, with
-        the watch first after a release.
+  - [x] 15c1. `tadoru`: the order of the reads of a file source, and the commit that keeps a newer
+        read, or what serves where the password moved.
+  - [ ] 15c2. `tadoru`: one read of a PKCS #12 file at a time, with the watch first after a
+        release, and the hourly read that the gate turned away kept due.
   - [ ] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
         the refusal `CannotServe` and the reason `refused`, and the recovery of a start through task
         10.

@@ -7,7 +7,7 @@ use pipeline::DnsService;
 use rustls::pki_types::CertificateDer;
 
 use super::*;
-use crate::certificates::tests::{on_open, placed};
+use crate::certificates::tests::{fixture, on_open, placed};
 use crate::listeners::tests::{free_address, leaf_over_tls, made, serving_tls};
 
 /// A point of [`Listeners::store_certificate`] where a test can hold a store.
@@ -450,6 +450,82 @@ fn the_task_reads_the_content_once_an_hour() {
     assert_eq!(look_at(at(7200), read_at), (Look::Content, at(7200)));
 }
 
+/// A revision whose preflight read files that a newer read of the watch replaced before its
+/// commit keeps what the newer read stored: the commit does not roll it back.
+/// Break: install what the preflight read whatever its attempt number.
+#[tokio::test]
+async fn a_commit_does_not_roll_back_a_newer_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+    let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+    let serving = Serving::start(&chain, &key);
+    replace(&chain, made(1).chain.as_bytes(), 0o644);
+    replace(&key, made(1).key.as_bytes(), 0o600);
+    let second = serving.revision(2);
+    preflight(&serving.listeners, &second);
+    replace(&chain, &fixture("p256.crt"), 0o644);
+    replace(&key, &fixture("p256.key"), 0o600);
+    assert_eq!(serving.period(), Watched::Served);
+    serving.commit(second);
+    assert_eq!(serving.leaf(), Some(fixture_leaf("p256.crt")));
+    assert_eq!(serving.period(), Watched::Quiet);
+}
+
+/// R10 for the PEM files: A serves, the watch reads B and pauses, the files go back to A, the
+/// preflight reads A, the watch publishes B, and the commit puts A back. A revision that changes
+/// nothing then keeps the configuration that serves, and its sessions (the control).
+/// Break: keep what serves at the commit wherever the preflight read the content that served
+/// when it read.
+#[tokio::test]
+async fn a_preflight_newer_than_what_serves_puts_the_files_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+    let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+    let serving = Serving::start(&chain, &key);
+    replace(&chain, made(1).chain.as_bytes(), 0o644);
+    replace(&key, made(1).key.as_bytes(), 0o600);
+    let b = serving
+        .listeners
+        .read_certificate(&serving.live, Look::Content)
+        .unwrap();
+    replace(&chain, made(0).chain.as_bytes(), 0o644);
+    replace(&key, made(0).key.as_bytes(), 0o600);
+    let second = serving.revision(2);
+    preflight(&serving.listeners, &second);
+    assert_eq!(
+        serving.listeners.store_certificate(&serving.live, b),
+        Watched::Served
+    );
+    assert_eq!(serving.leaf(), Some(made(1).leaf.clone()));
+    serving.commit(second);
+    assert_eq!(serving.leaf(), Some(made(0).leaf.clone()));
+    assert_eq!(leaf_over_tls(serving.tls).await, Some(made(0).leaf.clone()));
+    assert_eq!(
+        serving.period(),
+        Watched::Quiet,
+        "the observation is not the preflight's"
+    );
+
+    let before = serving.listeners.served_configuration().unwrap();
+    let third = serving.revision(3);
+    preflight(&serving.listeners, &third);
+    serving.commit(third);
+    let after = serving.listeners.served_configuration().unwrap();
+    assert!(
+        Arc::ptr_eq(&before, &after),
+        "the same files built a new configuration"
+    );
+}
+
+/// The first certificate of a PEM chain of `make.sh`.
+fn fixture_leaf(chain: &str) -> CertificateDer<'static> {
+    use rustls::pki_types::pem::PemObject;
+    CertificateDer::pem_slice_iter(&fixture(chain))
+        .next()
+        .unwrap()
+        .unwrap()
+}
+
 /// The PKCS #12 files of `make.sh` (`tests/fixtures/tls`) serve the leaf of `p256.crt`, which the
 /// test CA signed.
 mod pkcs12 {
@@ -459,7 +535,7 @@ mod pkcs12 {
     use tadoru_core::{NodeSecret, Secret, SecretFault};
 
     use super::*;
-    use crate::certificates::tests::fixture;
+    use crate::listeners::PASSWORD_MOVED;
     use crate::listeners::tests::leaf_over_tls_trusting;
     use crate::secrets::{Held, SecretBook};
 
@@ -500,12 +576,19 @@ mod pkcs12 {
         tls: SocketAddr,
         file: &Path,
     ) -> config::Snapshot {
-        let raw: config::raw::Node = toml::from_str(&format!(
-            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
-             tls_listen = [\"{tls}\"]\ntls_pkcs12_file = {:?}\n",
-            file.display().to_string(),
-        ))
-        .unwrap();
+        snapshot(
+            revision,
+            &format!(
+                "listen = [\"{plain}\"]\ntls_listen = [\"{tls}\"]\ntls_pkcs12_file = {:?}\n",
+                file.display().to_string(),
+            ),
+        )
+    }
+
+    /// A snapshot of `node`, a part of `node.toml`, with one UDP worker and no metrics.
+    fn snapshot(revision: u64, node: &str) -> config::Snapshot {
+        let raw: config::raw::Node =
+            toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{node}")).unwrap();
         config::Snapshot::new(
             revision,
             config::Node::validate(raw, Path::new("node.toml")).unwrap(),
@@ -533,6 +616,14 @@ mod pkcs12 {
 
     impl Served12 {
         fn start() -> Self {
+            Self::start_from(|plain, tls, file| serving_pkcs12(1, plain, tls, file))
+        }
+
+        /// The listeners, committed with the revision that `first` makes of the plain address,
+        /// the TLS address and the PKCS #12 file, which later revisions can name.
+        fn start_from(
+            first: impl FnOnce(SocketAddr, SocketAddr, &Path) -> config::Snapshot,
+        ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let file = placed(dir.path(), "cert.p12", &fixture("p256.p12"), 0o600);
             let book = SecretBook::unset();
@@ -544,7 +635,7 @@ mod pkcs12 {
                 Arc::clone(&book),
             );
             let (plain, tls) = (free_address(), free_address());
-            let first = serving_pkcs12(1, plain, tls, &file);
+            let first = first(plain, tls, &file);
             preflight(&listeners, &first);
             let service = DnsService::new();
             listeners.commit(&first, &service);
@@ -564,6 +655,29 @@ mod pkcs12 {
         fn leaf(&self) -> Option<CertificateDer<'static>> {
             let slots = self.listeners.slots();
             Some(slots.served.as_ref()?.current.as_ref()?.leaf.clone())
+        }
+
+        /// The digest of what serves, and whether a read is pending.
+        fn content(&self) -> Option<([u8; 32], bool)> {
+            let slots = self.listeners.slots();
+            let current = slots.served.as_ref()?.current.as_ref()?;
+            Some((current.content, current.watch.pending))
+        }
+
+        /// The revision that names the PKCS #12 file, numbered `revision`.
+        fn named(&self, revision: u64) -> config::Snapshot {
+            serving_pkcs12(revision, self.plain, self.tls, &self.file)
+        }
+
+        /// Put `snapshot` in force as the write path does: its commit under the publishing lock.
+        fn commit(&self, snapshot: config::Snapshot) {
+            self.live.publish_after(snapshot, |snapshot| {
+                self.listeners.commit(snapshot, &self.service)
+            });
+        }
+
+        fn period(&self) -> Watched {
+            self.listeners.watch_certificate(&self.live, Look::Metadata)
         }
 
         fn problem(&self) -> Option<String> {
@@ -768,6 +882,193 @@ mod pkcs12 {
         assert_eq!(
             leaf_over_tls_trusting(served.tls, &[fixture_ca()]).await,
             Some(p256_leaf())
+        );
+    }
+
+    /// The digest that a read of the PKCS #12 fixture `name` gives.
+    fn digest_of(name: &str) -> [u8; 32] {
+        use sha2::Digest;
+        sha2::Sha256::new()
+            .chain_update(b"pkcs12\0")
+            .chain_update(fixture(name))
+            .finalize()
+            .into()
+    }
+
+    /// R5b, the same source: a revision read the file with password g, and a write of the
+    /// password committed g + 1 before its commit. The commit does not publish what its preflight
+    /// read. What serves stays, a read is pending, the health says why, and the read of the watch
+    /// with g + 1 serves.
+    /// Break: drop step 1 of the commit, so it installs what its preflight read.
+    #[tokio::test]
+    async fn a_commit_after_a_write_of_the_password_publishes_nothing_stale() {
+        let served = Served12::start();
+        replace(&served.file, &fixture("p256-keybag.p12"), 0o600);
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(served.content(), Some((digest_of("p256.p12"), true)));
+        assert_eq!(served.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert_eq!(served.period(), Watched::Served);
+        assert_eq!(
+            served.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+        assert_eq!(served.problem(), None);
+    }
+
+    /// R5b, a switch from the PEM files: the certificate of the PEM files keeps serving, and the
+    /// read of the watch serves the PKCS #12 file with the password of now.
+    /// Break: drop step 1 of the commit.
+    #[tokio::test]
+    async fn a_switch_from_pem_files_after_a_write_of_the_password_keeps_what_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+        let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+        let served =
+            Served12::start_from(|plain, tls, _| serving_tls(1, plain, &[tls], &chain, &key));
+        assert_eq!(served.leaf(), Some(made(0).leaf.clone()));
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(
+            served.leaf(),
+            Some(made(0).leaf.clone()),
+            "a stale read was published"
+        );
+        assert_eq!(served.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert_eq!(served.period(), Watched::Served);
+        assert_eq!(served.leaf(), Some(p256_leaf()));
+        assert_eq!(
+            leaf_over_tls_trusting(served.tls, &[fixture_ca()]).await,
+            Some(p256_leaf())
+        );
+    }
+
+    /// R5b, a switch from a source that served nothing: the slot waits for its first read, which
+    /// the watch takes at once with the password of now.
+    /// Break: drop step 1 of the commit, or let the watch skip a slot that waits.
+    #[tokio::test]
+    async fn a_first_pkcs12_file_after_a_write_of_the_password_waits_for_its_read() {
+        let served =
+            Served12::start_from(|plain, _, _| snapshot(1, &format!("listen = [\"{plain}\"]\n")));
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(served.leaf(), None, "a stale read was published");
+        assert_eq!(served.period(), Watched::Served);
+        assert_eq!(served.leaf(), Some(p256_leaf()));
+        assert_eq!(served.problem(), None);
+    }
+
+    /// R5b, a switch from ACME: the certificate of ACME keeps serving out of ACME mode, so the
+    /// watch takes the slot and serves the PKCS #12 file.
+    /// Break: keep the slot in ACME mode at step 1, so the watch never reads it.
+    #[tokio::test]
+    async fn a_switch_from_acme_after_a_write_of_the_password_keeps_what_serves() {
+        let served = Served12::start_from(|plain, tls, _| {
+            snapshot(
+                1,
+                &format!(
+                    "listen = [\"{plain}\"]\ntls_listen = [\"{tls}\"]\n\
+                     acme_names = [\"dns.example.test\"]\nacme_terms_agreed = true\n\
+                     acme_challenge = \"tls-alpn-01\"\n"
+                ),
+            )
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", made(1).chain.as_bytes(), 0o644);
+        let key = placed(dir.path(), "key.pem", made(1).key.as_bytes(), 0o600);
+        served.listeners.store_issued(
+            certificates::load(
+                &crate::certificates::tests::node_with(&chain, &key)
+                    .tls_files()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(served.leaf(), Some(made(1).leaf.clone()));
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(
+            served.leaf(),
+            Some(made(1).leaf.clone()),
+            "a stale read was published"
+        );
+        assert_eq!(served.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert_eq!(served.period(), Watched::Served);
+        assert_eq!(served.leaf(), Some(p256_leaf()));
+    }
+
+    /// R8: an older read, a success or a refusal, held while a newer read publishes, writes
+    /// nothing after it: not the certificate and not the health.
+    /// Break: drop the check of the attempt number from the store.
+    #[tokio::test]
+    async fn an_older_read_never_writes_over_a_newer_one() {
+        let served = Served12::start();
+        // An old success, then a newer refusal that publishes first.
+        let old = served.replaced_and_read("p256-keybag.p12");
+        let new = served.replaced_and_read("mismatch.p12");
+        let Watched::Refused { .. } = served.listeners.store_certificate(&served.live, new) else {
+            panic!("the newer read is refused");
+        };
+        assert_eq!(
+            served.listeners.store_certificate(&served.live, old),
+            Watched::Superseded
+        );
+        assert_eq!(served.content(), Some((digest_of("p256.p12"), true)));
+        assert!(
+            served.problem().is_some(),
+            "the old success cleared the health"
+        );
+
+        // An old refusal, then a newer success that publishes first.
+        let old = served.replaced_and_read("mismatch.p12");
+        let new = served.replaced_and_read("p256-keybag.p12");
+        assert_eq!(
+            served.listeners.store_certificate(&served.live, new),
+            Watched::Served
+        );
+        assert_eq!(
+            served.listeners.store_certificate(&served.live, old),
+            Watched::Superseded
+        );
+        assert_eq!(
+            served.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+        assert_eq!(served.problem(), None, "the old refusal wrote the health");
+    }
+
+    /// R10 for a PKCS #12 file: A serves, the watch reads B and pauses, the file goes back to A,
+    /// the preflight reads A, the watch publishes B, and the commit puts A back, with the
+    /// observation of the preflight and a clean health (PS-Q-001).
+    /// Break: keep what serves at the commit wherever the preflight read the content that served
+    /// when it read.
+    #[tokio::test]
+    async fn a_preflight_newer_than_what_serves_puts_its_content_back() {
+        let served = Served12::start();
+        let b = served.replaced_and_read("p256-keybag.p12");
+        replace(&served.file, &fixture("p256.p12"), 0o600);
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        assert_eq!(
+            served.listeners.store_certificate(&served.live, b),
+            Watched::Served
+        );
+        served.commit(second);
+        assert_eq!(served.content(), Some((digest_of("p256.p12"), false)));
+        assert_eq!(served.problem(), None);
+        assert_eq!(
+            served.period(),
+            Watched::Quiet,
+            "the observation is not the preflight's"
         );
     }
 }
