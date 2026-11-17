@@ -971,8 +971,9 @@ release. It proves neither the license nor that the list still suits.
 
 ### The import and the export of the entries (gap C10)
 
-`tadoru blocklist import` and `export` work on the config root today, and the import refuses
-while the server runs. Their code is in `tadoru/src/cli.rs`. It moves into `config::list_import`
+`tadoru blocklist import` and `export` worked on the config root alone when this was written, and
+the import refused while the server ran. Task 27 sends the import to a running server, as its As
+built says. Their code is in `tadoru/src/cli.rs`. It moves into `config::list_import`
 with no change of behavior, so the route and the offline command share it: `names_in`, `rules_in`,
 `with_names`, `with_rules`, `exported` and their helpers. Four signatures change as they move
 (review AB-A-019). `names_in` and `rules_in` answer a typed `list_import::Refused`, in place of a
@@ -1823,10 +1824,42 @@ AB-A-021).
       two of them hash a password (review SC-A-004). The read of the setup token, held at its gate,
       answers `accounts-busy` and keeps the bytes. A write held in the binary at its write keeps the
       bytes past the `503`, and the budget is whole once it ends (review SC-A-003).
-- [ ] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
+- [x] 27. `tadoru`: `tadoru blocklist import` against a running server, through the socket, with a
       random key for each run and the retries of ADR-150 point 9. The offline path stays.
       `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry
       after a lost answer that gets the first answer, and the offline path with no server.
+      As built (decision 674): the online path is `tadoru/src/cli/blocklist_import.rs`. The probe of
+      the socket chooses the path: a server that answers takes the import, nothing that answers
+      sends the command to the path with no server, and a socket that this cannot judge, or a probe
+      past 5 seconds (`Running::on_within`), is a refusal with no fallback. Where nothing answers
+      and the state root is held, the words name the socket that was asked, and a server over the
+      same roots with its socket in another runtime directory (IC-A-004). The socket of
+      `--runtime-dir` chooses the server, and the roots of the config and the state choose where the path with no server
+      writes. The command reads the file with the readers of `config::list_import` first, so a bad
+      line is refused in the words of the path with no server, and nothing is sent. Every try sends
+      the same bytes (`Running::change_keyed_bytes`), the same `into` and the key
+      `blocklist-import-<32 hex digits>`, and no `If-Match`, because an import adds and the server
+      plans it against the revision that runs. The tries are those of `zone change`
+      (`zone_change::tries`): four, a lost answer, a 503 and a 500 that no row keeps sent again, from
+      1 to 10 seconds apart by `Retry-After`. A `409 stale-revision` ends the run, which the server
+      kept nothing of. Only a `200` that reads, a repeat, a `422` and `already-refused` settle a try
+      whose answer was lost. Every other answer after such a try, `409 unfinished` on any try, and a
+      run out of tries say that the import can have landed. Those words read what runs over the same
+      socket (`GET /api/blocking`) and say how many of the entries of the file it holds, name each
+      command that an answer named, and give the command to run again with each root of the run,
+      `--config-dir`, `--state-dir` and `--runtime-dir`, and the file, each as an absolute path, so a
+      run again from any directory after the server stopped writes to the same installation
+      (reviews IC-X-001, IC-A-001 and IC-K-001). A try that gets no answer
+      in 40 seconds is said as the time alone, and these words say what to read (IC-X-002).
+      A keyed import that adds nothing makes a revision of its own (ADR-337 point 11), and the line
+      says so. The repeat comes from the ledger in the state root of the server, so it holds across a
+      restart of the server over the same roots. A server over other roots at the same socket never
+      saw the first try, and takes the import as a new one (review IC-P-002). A comment that is not
+      UTF-8 is refused by the reader, as with no server, so no body that is sent differs as text and
+      as bytes. Tests: the request, the tries and the words against a fake server that keeps the
+      bytes, the stale and unreachable sockets, a probe that never ends under a paused clock and a
+      held root, and the built binary against a server, through a relay that drops the first answer, with and without a restart, and a
+      relay that drops every answer, whose command to run again then lands with the server stopped.
 - [ ] 28. `blocklist-sources` and `ci`: the test `catalog_lists_answer`, kept out of `cargo test` by
       `#[ignore]`, and the run of it in `extended-checks.yml`. The test reads each address of the
       catalog and compiles its body. It changes no code that runs. Check: the command of "The

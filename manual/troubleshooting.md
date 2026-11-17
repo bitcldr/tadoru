@@ -60,7 +60,7 @@ refused, and the running configuration keeps serving:
 | Where                     | What you see                                                                                       |
 | ------------------------- | -------------------------------------------------------------------------------------------------- |
 | The write path            | A revision that says `failed`. Its refusal names the file, `content` for the text of the file or the setting for its value. A TOML error gives the line and the column. A value of the wrong shape, such as a list that must hold tables, names the setting and the shape it needs. Over the API it is a `422` |
-| `tadoru blocklist import` | `tadoru blocklist: blocking.toml: TOML parse error at line 1, column 2`, before any revision. The file stays as it is |
+| `tadoru blocklist import` | With no server: `tadoru blocklist: blocking.toml: TOML parse error at line 1, column 2`, before any revision. With a server, the import reads `blocking.toml` of the revision that runs, so a broken file in the config root does not refuse it, and the watcher refuses that edit on its own. The file stays as it is |
 
 Fix the line that the message names, and check the file with `tadoru config validate <file>`.
 
@@ -3827,8 +3827,8 @@ their values until a redaction clears them.
 
 ## The command line refuses
 
-Three commands are refused while the server runs: `restore`, `blocklist import` and `acme
-rotate-account-key`. Each takes the state root's own lock. The message is two lines,
+Two commands are refused while the server runs: `restore` and `acme rotate-account-key`. Each
+takes the state root's own lock. The message is two lines,
 and the second one is the way out. Here it is for `restore`, quoted as the binary prints it, one
 line each:
 
@@ -3843,6 +3843,9 @@ the server stopped holds it too, while it reads, so a start in that moment fails
 refusal. Start the server again once the export ends. `zone import` goes to a server that answers
 on the socket, and takes the lock only where nothing answers. Its second line then says that
 another command holds the lock: wait for that command to finish, and run the import again.
+`blocklist import` does the same. Its second line names the socket that it asked, and says that a
+server that is starting, or another command, holds the lock. Where a server runs over these roots
+with its socket in another runtime directory, give that directory as `--runtime-dir`.
 
 [The command line](cli.md) has the table of which command needs what.
 
@@ -3892,7 +3895,7 @@ Some readers take one file of the running revision:
 | `GET /api/server` and `GET /api/node` with `Accept: text/plain`   | that file       |
 | `tadoru config edit` and `tadoru config apply`, with no server    | the file named  |
 | `tadoru blocklist status`, `refresh` and `accept`, with no server | `blocking.toml` |
-| `tadoru blocklist import`                                         | `blocking.toml` |
+| `tadoru blocklist import`, with no server                         | `blocking.toml` |
 | `tadoru acme rotate-account-key`                                  | `node.toml`     |
 
 Each reads the file from the generation, under `generations/` in the state root, and compares

@@ -8,9 +8,10 @@ command that changes something goes through the server's socket where a server a
 takes the state root's lock where none does. The `accounts` commands let the database order
 the writers, and a backup copies a live state root. `config validate` asks a running server to
 check `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and reads a file on its own
-where no server answers. `config show` asks nothing and reads on its own. Some need the server
-stopped, such as `restore` and `rewrite`, because they replace the files the server is reading, and
-`blocklist import`, because the import does not go through the socket yet.
+where no server answers. `config show` asks nothing and reads on its own. `blocklist import`
+goes through the socket where a server answers, and takes the state root's lock where none does.
+Some need the server stopped, such as `restore` and `rewrite`, because they replace the files the
+server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
@@ -46,7 +47,7 @@ one command's own.
 | `config recover-pending` | Refused. It needs the state root to itself                 |
 | `accounts ...`      | Works. All five, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
 | `blocklist export`  | Works. It reads a file and takes no lock                        |
-| `blocklist import`  | Refused. The import does not go through the socket yet          |
+| `blocklist import`  | Works. The server imports the file, sent over its socket        |
 | `blocklist status`  | Works. It reads what the server is serving                      |
 | `blocklist refresh` | Works. The server makes the pass                                |
 | `blocklist accept`  | Works. The same way                                             |
@@ -78,10 +79,9 @@ one command's own.
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Eleven commands need the server stopped. `restore` replaces the files the server is reading, so it
+Ten commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
-lock too. `blocklist import` writes `blocking.toml` without the socket, so it
-takes the lock as well. `acme rotate-account-key` writes the account key, which the
+lock too. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
@@ -397,7 +397,7 @@ Your own allowed and blocked names, as a plain file of names.
 them.
 
 ```bash
-# Read a file of names into your own entries, as one change. The server must be stopped.
+# Read a file of names into your own entries, as one change.
 tadoru blocklist import allow ./allowlist.txt
 tadoru blocklist import block ./blocklist.txt
 
@@ -493,10 +493,47 @@ An import adds a rule the file does not hold yet. The pattern, the action, the q
 groups, `invert` and the answer together decide whether two rules are one rule. So a rule you
 wrote for one group stays, and the imported rule covers every group beside it.
 
-An import needs `blocking.toml` in the config root to be what the configuration holds. They
-differ after an edit nobody applied, and the refusal names the revision and says to run
-`tadoru config apply blocking.toml` first. Applying your edit and then importing is two
-changes, and both are in the audit trail.
+With the server stopped, an import needs `blocking.toml` in the config root to be what the
+configuration holds. They differ after an edit nobody applied, and the refusal names the revision
+and says to run `tadoru config apply blocking.toml` first. Applying your edit and then importing is
+two changes, and both are in the audit trail.
+
+### An import while the server runs
+
+Where a server answers on the socket of the runtime directory, the import goes to it, as
+`POST /api/blocking/import`. The socket of `--runtime-dir` chooses the server, whatever
+`--config-dir` and `--state-dir` say. Those two choose where an import with no server writes. The
+command reads the file first, with the same reader, so a bad line is refused with the same words
+and nothing is sent. The server reads `blocking.toml` of the revision that runs, not the file in the
+config root, and the change lands as one revision with the uid of the command in its audit row. On
+its socket the server takes the word of root and of the user that it runs as, and of no other user.
+
+Each run makes one random `Idempotency-Key`. Where an answer is lost, or is a 503 or a 500 that
+settles nothing, the command sends the import again, with the same key and the same bytes. It
+tries at most four times, the first included, a second or more apart. A wait past 40 seconds
+for an answer counts as a lost answer. It waits what `Retry-After` asks for, up to 10 seconds, and
+stops where the server asks for more. A try after one that landed gets the answer of that one, so
+one run makes one revision. The line then says that a try whose answer was lost made it, and
+gives no count, because the server keeps none. The server keeps the key in its ledger, in its state
+root, so this holds across a restart of the same server over the same roots. A server over other
+roots at the same socket never saw the first try, and takes the import as a new one.
+
+The key makes a record of each import. So a file that adds nothing still makes a revision of its
+own, with the same `blocking.toml`, and the line says so:
+
+```
+revision 12 records this import: every one of the 3 names were already in the block list, so the entries did not change
+```
+
+Where no answer settles the run, the command says that the import can have landed. It then reads
+what runs over the same socket, says how many of the names of the file the running revision
+holds, and names any command that an answer named. What runs now is not what the run did: another
+change can have added or taken out the same names. The message ends with the command to run again,
+with each root of this run, `--config-dir`, `--state-dir` and `--runtime-dir`, and the file, each
+as an absolute path. So a run again works from any directory and reaches the same installation, also
+where the server stopped meanwhile and the run again takes the path with no server. A run again is safe: an import only adds, and where nothing is missing it
+makes one more revision. A refusal that the server keeps under the key, such as a bad line or a
+list past its bound, says that nothing was imported.
 
 An export writes your entries and nothing from a published source. The names in a source
 belong to that source, and a copy of two million of them is somebody else's list with the
