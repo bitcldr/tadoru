@@ -395,4 +395,172 @@ mod tests {
             "{refused:?}"
         );
     }
+
+    /// Takes the blob that `digest` names out of `files`.
+    fn take(files: &mut Vec<(String, Vec<u8>)>, digest: &Value) -> Vec<u8> {
+        let hex = digest
+            .as_str()
+            .and_then(|digest| digest.strip_prefix("sha256:"));
+        let name = format!("blobs/sha256/{}", hex.expect("digest"));
+        let at = files.iter().position(|file| file.0 == name).expect("blob");
+        files.remove(at).1
+    }
+
+    /// Puts `bytes` into `files` as a blob, once, and gives its descriptor.
+    fn put(files: &mut Vec<(String, Vec<u8>)>, kind: &str, bytes: Vec<u8>) -> Value {
+        let hex = format!("{:x}", Sha256::digest(&bytes));
+        let descriptor = serde_json::json!({
+            "mediaType": kind, "digest": format!("sha256:{hex}"), "size": bytes.len()
+        });
+        let name = format!("blobs/sha256/{hex}");
+        if !files.iter().any(|file| file.0 == name) {
+            files.push((name, bytes));
+        }
+        descriptor
+    }
+
+    /// The amd64 image of `good.tar`, to change: its layers are `(media type, bytes)`.
+    struct Image {
+        manifest: Value,
+        config: Value,
+        layers: Vec<(String, Vec<u8>)>,
+    }
+
+    type Change = fn(&mut Image);
+
+    /// The diff ID of a layer.
+    fn diff_id((kind, bytes): &(String, Vec<u8>)) -> Value {
+        let mut inflated = Vec::new();
+        if kind.ends_with("+gzip") {
+            let mut decoder = flate2::read::GzDecoder::new(bytes.as_slice());
+            decoder.read_to_end(&mut inflated).expect("gzip");
+        } else {
+            inflated.clone_from(bytes);
+        }
+        format!("sha256:{:x}", Sha256::digest(&inflated)).into()
+    }
+
+    /// `good.tar` with the amd64 image changed by `change`, and the manifest, the image index and
+    /// `index.json` written again over it. Where the layers change, so do the diff IDs.
+    fn edited(change: impl FnOnce(&mut Image)) -> Vec<u8> {
+        let mut files = files(&fixture("good"));
+        let parse = |bytes: Vec<u8>| -> Value { serde_json::from_slice(&bytes).expect("json") };
+        let mut top = parse(file_of(&fixture("good"), "index.json"));
+        let mut index = parse(take(&mut files, &top["manifests"][0]["digest"]));
+        let at = (0..2).find(|at| index["manifests"][*at]["platform"]["architecture"] == "amd64");
+        let at = at.expect("amd64");
+        let manifest = parse(take(&mut files, &index["manifests"][at]["digest"]));
+        let config = parse(take(&mut files, &manifest["config"]["digest"]));
+        let mut layers = Vec::new();
+        for layer in manifest["layers"].as_array().expect("layers") {
+            let kind = layer["mediaType"].as_str().expect("type").to_owned();
+            layers.push((kind, take(&mut files, &layer["digest"])));
+        }
+        let before = layers.clone();
+        let mut image = Image {
+            manifest,
+            config,
+            layers,
+        };
+        change(&mut image);
+        if image.layers != before {
+            image.config["rootfs"]["diff_ids"] = image.layers.iter().map(diff_id).collect();
+        }
+        let Image {
+            mut manifest,
+            config,
+            layers,
+        } = image;
+        manifest["config"] = put(&mut files, CONFIG, config.to_string().into_bytes());
+        let layers: Vec<Value> = layers
+            .into_iter()
+            .map(|(kind, bytes)| put(&mut files, &kind, bytes))
+            .collect();
+        manifest["layers"] = layers.into();
+        let platform = index["manifests"][at]["platform"].clone();
+        index["manifests"][at] = put(&mut files, MANIFEST, manifest.to_string().into_bytes());
+        index["manifests"][at]["platform"] = platform;
+        top["manifests"][0] = put(&mut files, INDEX, index.to_string().into_bytes());
+        let file = files.iter_mut().find(|file| file.0 == "index.json");
+        file.expect("index.json").1 = top.to_string().into_bytes();
+        archive(&files)
+    }
+
+    #[test]
+    fn the_schema_versions_and_index_json_are_checked() {
+        assert!(check(&edited(|_| ()), &BINARIES).is_ok());
+        let old = top_changed(|top| top["schemaVersion"] = 1.into());
+        let refused = check(&old, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageSchema { name, found: 1 }) if name == "index.json"),
+            "{refused:?}"
+        );
+        let other = top_changed(|top| top["mediaType"] = MANIFEST.into());
+        let refused = check(&other, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageMediaType { digest, .. }) if digest == "index.json"),
+            "{refused:?}"
+        );
+        let two = top_changed(|top| {
+            let first = top["manifests"][0].clone();
+            top["manifests"] = vec![first.clone(), first].into();
+        });
+        let refused = check(&two, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageTopCount { count: 2 })),
+            "{refused:?}"
+        );
+        let manifest = edited(|image| image.manifest["schemaVersion"] = 1.into());
+        let refused = check(&manifest, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageSchema { found: 1, .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_blob_that_nothing_names_or_of_another_size_is_refused() {
+        let mut more = files(&fixture("good"));
+        let extra = b"extra".to_vec();
+        let hex = format!("{:x}", Sha256::digest(&extra));
+        more.push((format!("blobs/sha256/{hex}"), extra));
+        let refused = check(&archive(&more), &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageBlobUnnamed { digest }) if digest.ends_with(&hex)),
+            "{refused:?}"
+        );
+        let larger = top_changed(|top| {
+            let size = top["manifests"][0]["size"].as_u64().expect("size");
+            top["manifests"][0]["size"] = (size + 1).into();
+        });
+        let refused = check(&larger, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageBlobSize { size, found, .. }) if *size == *found as u64 + 1),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_config_of_another_platform_a_zstd_layer_or_another_layout_version_is_refused() {
+        let other = edited(|image| image.config["architecture"] = "arm64".into());
+        let refused = check(&other, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageConfig { arch: "amd64", found }) if found == "linux/arm64"),
+            "{refused:?}"
+        );
+        let zstd = edited(|image| image.layers[0].0 = format!("{LAYER_TAR}+zstd"));
+        let refused = check(&zstd, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageMediaType { found, .. }) if found.ends_with("+zstd")),
+            "{refused:?}"
+        );
+        let newer = rewritten(&fixture("good"), "oci-layout", |_| {
+            br#"{"imageLayoutVersion":"1.1.0"}"#.to_vec()
+        });
+        let refused = check(&newer, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageLayout { found }) if found == "1.1.0"),
+            "{refused:?}"
+        );
+    }
 }
