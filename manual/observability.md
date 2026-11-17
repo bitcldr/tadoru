@@ -730,7 +730,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 
 | Metric                      | Type    | Labels                  | What it counts                                           |
 | --------------------------- | ------- | ----------------------- | -------------------------------------------------------- |
-| `dns_client_attempts_total` | counter | `transport`, `outcome`  | Attempts of the DNS client of the API, one for each exchange, the retry over TCP after a truncated reply included. `transport` is `udp`, `tcp`, `tls`, `https` or `quic`. `outcome` is `answered`, `timeout`, `unreachable`, `refused`, `tls`, `http`, `malformed` or `local`. A target that the rule refuses before any attempt counts nothing |
+| `dns_client_attempts_total` | counter | `transport`, `outcome`  | Attempts of the DNS client of the API, one for each exchange, the retry over TCP after a truncated reply included. `transport` is `udp`, `tcp`, `tls`, `https`, `quic` or `h3`. `outcome` is `answered`, `timeout`, `unreachable`, `refused`, `tls`, `http`, `malformed` or `local`. A target that the rule refuses before any attempt counts nothing |
 
 ### The walk from the root
 

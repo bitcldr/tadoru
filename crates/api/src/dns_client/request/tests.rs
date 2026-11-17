@@ -115,6 +115,30 @@ fn a_tcp_server_is_asked_over_tcp_alone() {
     );
 }
 
+/// `tcp://` and a host name, and `h3://` in both forms, are targets of the request since 11.05
+/// task 21, and `h3` is a word of `transport`. A host name with `h3` alone is refused under
+/// `transport`, because an `h3` target is a URL. Break: leave `h3` out of the words.
+#[test]
+fn the_named_tcp_and_the_h3_forms_are_read() {
+    let request = checked(json!({"server": "tcp://dns.example:5353", "transport": "tcp"}));
+    assert_eq!(request.target.transport(), Transport::Tcp);
+    assert_eq!(request.target.port(), 5353);
+    for fields in [
+        json!({"server": "h3://dns.example/dns-query"}),
+        json!({"server": "h3://dns.example/dns-query (192.0.2.1)", "transport": "h3"}),
+    ] {
+        let request = checked(fields);
+        assert_eq!(request.target.transport(), Transport::Http3);
+        assert_eq!(request.target.port(), 443);
+    }
+    let (field, words) = refused(json!({"server": "dns.example", "transport": "h3"}));
+    assert_eq!(field, "transport");
+    assert!(
+        words.contains("an h3 target is a URL with its path"),
+        "{words}"
+    );
+}
+
 /// Each refusal of each field, with its field and its words, in the order of the checks.
 #[test]
 fn each_refusal_names_its_field_in_its_words() {
@@ -122,7 +146,8 @@ fn each_refusal_names_its_field_in_its_words() {
         (
             json!({"transport": "TLS"}),
             "transport",
-            "transport: that is not a transport. The transports are udp, tcp, tls, https and quic",
+            "transport: that is not a transport. The transports are udp, tcp, tls, https, quic and \
+             h3",
         ),
         (
             json!({"server": null}),
@@ -140,8 +165,8 @@ fn each_refusal_names_its_field_in_its_words() {
             "server",
             "server: the server is neither an address nor a host name. A host name holds letters, \
              digits and hyphens, and its last label is not digits alone. Write an IP address or a \
-             host name, with a port after it or left out, or an entry that starts with tls://, \
-             https:// or quic://",
+             host name, with a port after it or left out, or an entry that starts with tcp://, \
+             tls://, https://, quic:// or h3://",
         ),
         (
             json!({"server": "dns.example:53", "transport": "tls"}),
@@ -447,23 +472,23 @@ fn a_secret_of_the_server_never_comes_back() {
              addresses. Write the address in parentheses after the entry too, as in \
              https://192.0.2.1/dns-query (192.0.2.1)",
         ),
-        // An `h3://` target is refused in both forms until 11.05 task 21, and its scheme and host
-        // are shown, as for the other encrypted forms (11.05 task 17, review H3-A-002). The
-        // address form keeps the refusal of its `https://` twin (review H3-C-001).
+        // The scheme and the host of a refused `h3://` target are shown, as for the other
+        // encrypted forms (11.05 task 17, review H3-A-002). The address form keeps the refusal of
+        // its `https://` twin (review H3-C-001).
         (
-            "h3://dns.example/SECRET",
-            "server: h3://dns.example asks over HTTP/3, which the DNS client does not send yet. \
-             If the resolver supports HTTP/2, replace the h3:// prefix with https://",
+            "h3://dns.example:0/SECRET",
+            "server: h3://dns.example:0 names port 0, which no server listens on",
         ),
         (
             "h3://user:SECRET@dns.example/SECRET (192.0.2.1)",
             "server: h3://dns.example names a port that does not read, and a port is a number \
              from 1 to 65535",
         ),
+        // A refused `tcp://` target with a name shows its scheme and host too (11.05 task 21).
         (
-            "h3://dns.example/SECRET (192.0.2.1)",
-            "server: h3://dns.example asks over HTTP/3, which the DNS client does not send yet. \
-             If the resolver supports HTTP/2, replace the h3:// prefix with https://",
+            "tcp://user:SECRET@dns.example",
+            "server: tcp://dns.example names a port that does not read, and a port is a number \
+             from 1 to 65535",
         ),
         (
             "h3://192.0.2.1/SECRET",
@@ -475,8 +500,8 @@ fn a_secret_of_the_server_never_comes_back() {
             "user@SECRET.example.",
             "server: the server is neither an address nor a host name. A host name holds letters, \
              digits and hyphens, and its last label is not digits alone. Write an IP address or a \
-             host name, with a port after it or left out, or an entry that starts with tls://, \
-             https:// or quic://",
+             host name, with a port after it or left out, or an entry that starts with tcp://, \
+             tls://, https://, quic:// or h3://",
         ),
         (
             "user:SECRET@dns.example",

@@ -1119,12 +1119,10 @@ impl Listeners {
                         Kind::Quic => server::quic::Protocol::Doq,
                         _ => server::quic::Protocol::Http3,
                     };
-                    // DNS over HTTP/3 has no lease: the DNS client has no such transport, and an
-                    // attempt over `https` goes over TCP.
-                    let lease = match protocol {
-                        server::quic::Protocol::Doq => lease(Transport::Quic),
-                        server::quic::Protocol::Http3 => None,
-                    };
+                    // Each protocol leases its own transport, so the DNS client may ask this
+                    // listener over `h3` alone (11.05 task 21), and an attempt over `https` goes
+                    // over TCP.
+                    let lease = lease(protocol.transport());
                     // Built before the start of the endpoint, which drops the socket where it
                     // fails, so the lease still goes before the last handle closes (review
                     // CT-K-001).

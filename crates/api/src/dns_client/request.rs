@@ -30,15 +30,16 @@ use crate::problem::Problem;
 #[serde(deny_unknown_fields)]
 pub struct DnsClientQuery {
     /// The server: an address with a port or without, an entry of `forwarders` that starts with
-    /// `tls://`, `https://` or `quic://`, or a host name, alone or after a scheme.
+    /// `tcp://`, `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a
+    /// scheme.
     #[schema(
         example = "https://cloudflare-dns.com/dns-query (1.1.1.1)",
         required = true,
         nullable = false
     )]
     pub server: Option<String>,
-    /// `udp`, `tcp`, `tls`, `https` or `quic`. `udp` by default, or the transport of the scheme of
-    /// `server`, which it must agree with.
+    /// `udp`, `tcp`, `tls`, `https`, `quic` or `h3`. `udp` by default, or the transport of the
+    /// scheme of `server`, which it must agree with.
     #[schema(example = "https")]
     pub transport: Option<String>,
     /// The name, in ASCII. An internationalized name is sent as its A-label.
@@ -145,7 +146,7 @@ impl fmt::Debug for DnsClientRequest {
 /// ([`QueryRefusal::field`]), and its message starts with that field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryRefusal {
-    /// `transport` is not one of the five words.
+    /// `transport` is not one of the six words.
     Transport,
     /// No `server`.
     ServerMissing,
@@ -201,7 +202,7 @@ fn names_the_transport(error: &ClientTargetError) -> bool {
         error,
         ClientTargetError::SchemeDisagrees { .. }
             | ClientTargetError::PlainEncrypted(_)
-            | ClientTargetError::HttpsWithoutUrl
+            | ClientTargetError::WithoutUrl { .. }
     )
 }
 
@@ -210,7 +211,7 @@ impl fmt::Display for QueryRefusal {
         write!(f, "{}: ", self.field())?;
         match self {
             Self::Transport => f.write_str(
-                "that is not a transport. The transports are udp, tcp, tls, https and quic",
+                "that is not a transport. The transports are udp, tcp, tls, https, quic and h3",
             ),
             Self::ServerMissing => f.write_str("the server is required"),
             Self::Server { shown, error } if error.follows_entry() => write!(f, "{shown} {error}"),
@@ -332,19 +333,20 @@ fn transport_of(text: &str) -> Result<Transport, QueryRefusal> {
         "tls" => Ok(Transport::Tls),
         "https" => Ok(Transport::Https),
         "quic" => Ok(Transport::Quic),
+        "h3" => Ok(Transport::Http3),
         _ => Err(QueryRefusal::Transport),
     }
 }
 
-/// The subject of a message that follows the entry. A text of the scheme `tls`, `https` or `quic`
-/// shows the scheme and the host of its part before the list of addresses, as `config` shows an
+/// The subject of a message that follows the entry. A text of the scheme `tcp`, `tls`, `https`,
+/// `quic` or `h3` shows the scheme and the host of its part before the list of addresses, as `config` shows an
 /// entry of `forwarders` (decision 478, [`config::url::shown_entry`]): never a user, a password, a
 /// path or a query. Any other text shows nothing of itself: the user and the password of
 /// `user:password@host` stand where a scheme would, and so can a prefix such as `secret123://`
 /// (review CC-001).
 fn shown(text: &str) -> String {
     match text.trim_start().split_once("://") {
-        Some(("tls" | "https" | "quic" | "h3", _)) => config::url::shown_entry(text),
+        Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => config::url::shown_entry(text),
         _ => String::from("the server"),
     }
 }

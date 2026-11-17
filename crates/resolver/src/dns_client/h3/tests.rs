@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use quinn::{TransportConfig, VarInt};
-use tadoru_core::{ClientEntry, ClientTarget, Forwarder};
+use tadoru_core::ClientTarget;
 
 use h3::ConnectionState;
 
@@ -27,18 +27,14 @@ const H3_REQUEST_CANCELLED: u64 = 0x10c;
 const H3_REQUEST_REJECTED: u64 = 0x10b;
 
 /// A query of `www.Example.com` A with EDNS, to the server of HTTP/3 at `address`, by its name and
-/// the path `/dns-query`: a target that code builds, as the text of `h3://` is refused until task
-/// 21c.
+/// the path `/dns-query`.
 fn h3_query(address: SocketAddr) -> ClientQuery {
     let text = format!(
         "h3://{NAME}:{}/dns-query ({})",
         address.port(),
         address.ip()
     );
-    let Ok(Forwarder::Encrypted(entry)) = Forwarder::parse(&text) else {
-        panic!("{text} reads as an encrypted entry");
-    };
-    let target = ClientTarget::Encrypted(ClientEntry::from(entry));
+    let target = ClientTarget::parse(&text, None).unwrap();
     ClientQuery {
         question: tadoru_core::ClientQuestion::new(
             dns_proto::Name::from_text("www.Example.com").unwrap(),

@@ -47,7 +47,7 @@ pub struct DnsClientServer {
     #[schema(value_type = Option<String>)]
     pub address: Option<IpAddr>,
     pub port: u16,
-    /// The name that the certificate must hold, for `tls`, `https` and `quic`.
+    /// The name that the certificate must hold, for `tls`, `https`, `quic` and `h3`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certificate_name: Option<String>,
     /// The path of a DoH server.

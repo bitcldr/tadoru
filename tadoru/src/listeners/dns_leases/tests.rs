@@ -285,9 +285,9 @@ mod through_the_listeners {
     }
 
     /// Each kind of listener that serves DNS has the lease of its transports: plain has UDP and
-    /// TCP, then TLS, HTTPS and QUIC. DNS over HTTP/3 and plain HTTP have none. A revision that
-    /// keeps the plain address alone leaves it alone in the list. Break: lease an HTTP/3 listener
-    /// as `https`, or publish nothing after a removal.
+    /// TCP, then TLS, HTTPS, QUIC and HTTP/3, which leases `h3` (11.05 task 21). Plain HTTP has
+    /// none. A revision that keeps the plain address alone leaves it alone in the list. Break: lease
+    /// an HTTP/3 listener as `https`, or publish nothing after a removal.
     #[tokio::test]
     async fn each_dns_listener_has_the_lease_of_its_transports() {
         let listeners = new_listeners();
@@ -317,6 +317,7 @@ mod through_the_listeners {
                 of(tls, Transport::Tls),
                 of(https, Transport::Https),
                 of(quic, Transport::Quic),
+                of(http3, Transport::Http3),
             ])
         );
         let left = snapshot(2, &format!("listen = [\"{plain}\"]\n{files}"));

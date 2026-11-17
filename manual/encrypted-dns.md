@@ -811,8 +811,8 @@ the server no longer waits for, such as the slower of two in a race, resets its 
 resolver stops its work. When a resolver closes a connection with a GOAWAY, the next query opens a
 new one. The query log names the step `h3`.
 
-The DNS client does not ask over HTTP/3 yet. It refuses an `h3://` server and says to write
-`https://` where the resolver supports HTTP/2.
+The DNS client asks an `h3://` server over HTTP/3 too, with the transport `h3`, and never falls
+back to HTTP/2 either.
 
 ### No plain fallback
 
