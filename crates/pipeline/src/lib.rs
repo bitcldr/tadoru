@@ -4108,6 +4108,10 @@ pub enum Lookup {
         rcode: Rcode,
         answers: Vec<Record<'static>>,
         authorities: Vec<Record<'static>>,
+        /// Whether the SERVFAIL came because nothing answered in time: the resolution, or the one
+        /// it joined, ran out of its deadline, or its last attempt timed out. Always false for
+        /// another code, and for a failure that the failure cache gave back.
+        timed_out: bool,
     },
     /// Nothing was asked, because the server has no place left for background work.
     Skipped,
@@ -4688,6 +4692,7 @@ impl DnsService {
                 rcode: Rcode::SERVFAIL,
                 answers: Vec::new(),
                 authorities: Vec::new(),
+                timed_out: false,
             })
     }
 
@@ -4759,7 +4764,10 @@ impl DnsService {
             self.resolve_or_answer_locally(&request, &policy, deciding, true),
         )
         .await
-        .unwrap_or_else(|_| Answer::code(Rcode::SERVFAIL));
+        .unwrap_or_else(|_| Answer {
+            timed_out: true,
+            ..Answer::code(Rcode::SERVFAIL)
+        });
         // A resolution that found no place under half the cap. A local answer and a cache hit
         // need none, so only a lookup that had to ask outside gets here.
         if answer.skipped {
@@ -4807,9 +4815,11 @@ impl DnsService {
                 rcode: Rcode::SERVFAIL,
                 answers: Vec::new(),
                 authorities: Vec::new(),
+                timed_out: false,
             });
         }
         Ok(Lookup::Answered {
+            timed_out: answer.timed_out && answer.rcode == Rcode::SERVFAIL,
             rcode: answer.rcode,
             answers: answer.records.into_iter().map(Record::into_owned).collect(),
             authorities: answer
@@ -7101,6 +7111,7 @@ impl DnsService {
                 records: aliased.records.into_iter().chain(blocked.records).collect(),
                 authoritative,
                 chain_judged: true,
+                timed_out: false,
                 ..blocked
             };
         }
@@ -9664,8 +9675,11 @@ impl Forwarder {
                         return ForwardJudged::failed(spent(), Failure::Spent);
                     }
                     Ok(verdict) => Some(verdict),
-                    Err(Unjudged::Unknown) if alone => {
-                        return ForwardJudged::failed(spent(), Failure::Spent);
+                    Err(why @ (Unjudged::Unknown | Unjudged::Late)) if alone => {
+                        return ForwardJudged::failed(
+                            spent_late(why == Unjudged::Late),
+                            Failure::Spent,
+                        );
                     }
                     Err(why) => return ForwardJudged::failed(why.answer(), Failure::Unjudged(why)),
                 }
@@ -9738,6 +9752,7 @@ impl Forwarder {
             limited: false,
             skipped: false,
             chain_judged: false,
+            timed_out: false,
             costly: None,
             scope: 0,
             verdict,
@@ -9797,6 +9812,13 @@ impl Forwarder {
         answer.failed = !ours;
         answer.costly = ours.then_some(Cost::Machine);
         answer.spent = cut;
+        // Nothing answered in time: the last attempt timed out, or a deadline was spent.
+        answer.timed_out = cut
+            || matches!(
+                error,
+                resolver::UpstreamError::TimedOut { .. }
+                    | resolver::UpstreamError::DeadlineSpent { .. }
+            );
         answer
     }
 }
@@ -9999,12 +10021,13 @@ impl Forwarder {
         path: &mut resolver::Path,
     ) -> Result<resolver::Verdict, Unjudged> {
         let Some(spend) = spend else {
-            return self
+            let judged = self
                 .chase_spending(
                     validator, chase, request, policy, seen, deadline, offer, path,
                 )
                 .await
                 .0;
+            return late_at(judged, deadline);
         };
         let share = spend.take();
         let chase = chase.with_asked(share.asked).with_budget(share.budget);
@@ -10014,7 +10037,7 @@ impl Forwarder {
             )
             .await;
         spend.give_back(chase);
-        judged
+        late_at(judged, deadline)
     }
 
     /// The chase of [`Forwarder::chase`], with the chase back where it is not lost: a step that ran
@@ -10097,7 +10120,7 @@ impl Forwarder {
         let mut skipped: Option<Question<'static>> = None;
         loop {
             if tokio::time::Instant::now() >= deadline {
-                return (Err(Unjudged::Unknown), Some(chase));
+                return (Err(Unjudged::Late), Some(chase));
             }
             let next = match taken.take() {
                 Some(next) => next,
@@ -10193,11 +10216,11 @@ impl Forwarder {
                                     .await
                                     .is_err()
                                 {
-                                    return (Err(Unjudged::Unknown), Some(chase));
+                                    return (Err(Unjudged::Late), Some(chase));
                                 }
                             }
                             Ok(None) => {}
-                            Err(_) => return (Err(Unjudged::Unknown), Some(chase)),
+                            Err(_) => return (Err(Unjudged::Late), Some(chase)),
                         }
                     }
                     // The flights are full. The question goes out on this resolution alone.
@@ -10477,7 +10500,7 @@ impl Forwarder {
             {
                 Ok(verdict) => states.push(Some(verdict.validation)),
                 Err(Unjudged::StubExpired) => return None,
-                Err(Unjudged::Unknown) => states.push(None),
+                Err(Unjudged::Unknown | Unjudged::Late) => states.push(None),
             }
         }
         Some(states)
@@ -10548,7 +10571,8 @@ impl Forwarder {
             ),
         };
         if inherited && ran_out && matches!(walk, RouteWalk::Root(_)) {
-            return spent();
+            let late = matches!(walked, Err(resolver::IterationError::DeadlineSpent));
+            return spent_late(late);
         }
         match walked {
             Ok(walked) => {
@@ -10598,7 +10622,9 @@ impl Forwarder {
                                 return spent();
                             }
                             Ok(verdict) => Some(verdict),
-                            Err(Unjudged::Unknown) if inherited => return spent(),
+                            Err(why @ (Unjudged::Unknown | Unjudged::Late)) if inherited => {
+                                return spent_late(why == Unjudged::Late);
+                            }
                             Err(why) => return why.answer(),
                         }
                     }
@@ -10653,6 +10679,7 @@ impl Forwarder {
                     limited: false,
                     skipped: false,
                     chain_judged: false,
+                    timed_out: false,
                     costly: None,
                 }
             }
@@ -10683,6 +10710,7 @@ impl Forwarder {
                     resolver::IterationError::NoSocketsLeft { .. } => Some(Cost::Machine),
                     _ => None,
                 };
+                answer.timed_out = matches!(error, resolver::IterationError::DeadlineSpent);
                 answer
             }
         }
@@ -11358,9 +11386,13 @@ fn aged(mut records: Vec<Record<'static>>, seconds: u32) -> Vec<Record<'static>>
 /// Why the chase of a reply gave no verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unjudged {
-    /// No reply to a chain question, a route with nobody to ask, a deadline, or a chain that could
-    /// not be built.
+    /// No reply to a chain question, a route with nobody to ask, or a chain that could not be
+    /// built.
     Unknown,
+    /// The deadline of the chase passed before it reached a verdict: nothing answered its chain
+    /// questions in time. Its answer says so in `timed_out`, so the lookup of the server reads it
+    /// as a timeout (`11-console-parity/03-dns-client.md`, task 15c, review CR-X-001).
+    Late,
     /// The route of a chain question is the walk of a learned stub past its expire, whose servers
     /// can be gone (`09-authoritative-zones/07-zone-types.md`).
     StubExpired,
@@ -11373,10 +11405,29 @@ impl Unjudged {
     fn answer(self) -> Answer<'static> {
         match self {
             Self::Unknown => unvalidated(),
+            Self::Late => Answer {
+                timed_out: true,
+                ..unvalidated()
+            },
             Self::StubExpired => {
                 Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY)
             }
         }
+    }
+}
+
+/// A chase that gave no verdict, read against its `deadline`: where the deadline has passed, the
+/// chain question that went unanswered went so for want of time, so the chase is
+/// [`Unjudged::Late`] (task 15c, review CR-X-001). A chain question that the deadline cuts ends as
+/// one with no reply, and the chase can then end on the step after it, before its own read of the
+/// clock.
+fn late_at(
+    judged: Result<resolver::Verdict, Unjudged>,
+    deadline: tokio::time::Instant,
+) -> Result<resolver::Verdict, Unjudged> {
+    match judged {
+        Err(Unjudged::Unknown) if tokio::time::Instant::now() >= deadline => Err(Unjudged::Late),
+        judged => judged,
     }
 }
 
@@ -11394,6 +11445,15 @@ fn spent() -> Answer<'static> {
         costly: Some(Cost::Machine),
         spent: true,
         ..Answer::code(Rcode::SERVFAIL)
+    }
+}
+
+/// [`spent`], where `late` says that what ran out was the deadline, so the answer says that nothing
+/// answered in time (task 15c, review CR-X-001). A budget that ran out is no timeout.
+fn spent_late(late: bool) -> Answer<'static> {
+    Answer {
+        timed_out: late,
+        ..spent()
     }
 }
 
@@ -11446,6 +11506,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         limited: false,
         skipped: false,
         chain_judged: false,
+        timed_out: false,
         costly: None,
         scope: 0,
         // The weakest state of the links it was read from. No set of it is judged again.
@@ -12121,6 +12182,13 @@ struct Answer<'a> {
     /// that the hold of a chase across routes keeps, as it keeps a target that timed out
     /// (ADR-179, R-UF-003).
     resting: bool,
+    /// Whether the resolution failed because nothing answered in time: the last attempt of a
+    /// forward timed out, its deadline or that of its question was spent, or a walk ran out of its
+    /// deadline. A shared resolution sends a clone of its answer to each waiter, so a waiter keeps
+    /// it. The lookup of the server reads it, so the DNS client tells a timeout from a name that
+    /// gives no address (`11-console-parity/03-dns-client.md`, task 15c). False for every other
+    /// answer, a failure read back from the failure cache included.
+    timed_out: bool,
 }
 
 /// What a blocked answer tells the query log.
@@ -13641,6 +13709,7 @@ impl<'a> Answer<'a> {
             held: None,
             skipped: false,
             chain_judged: false,
+            timed_out: false,
         }
     }
 
@@ -13836,6 +13905,7 @@ impl<'a> Answer<'a> {
             limited: false,
             skipped: false,
             chain_judged: false,
+            timed_out: false,
             costly: None,
             scope: 0,
             verdict: None,
@@ -14023,6 +14093,7 @@ impl<'a> Answer<'a> {
             limited: false,
             skipped: false,
             chain_judged: false,
+            timed_out: false,
             costly: None,
             scope: 0,
             verdict: None,
@@ -23182,6 +23253,119 @@ mod tests {
         (Upstream::udp([local]), asked)
     }
 
+    /// A service of the tests that forwards to `upstream`, with a resolution deadline of
+    /// `resolution`, one attempt of `attempt` at most, and a query deadline of `query`.
+    fn forwarding_within(
+        upstream: Upstream,
+        (attempt, resolution, query): (Duration, Duration, Duration),
+    ) -> DnsService {
+        let resolution = resolver::Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(attempt),
+            resolver::RetryPolicy {
+                deadline: resolution,
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        DnsService::new().built_with(Settings {
+            forwarding: Forwarding {
+                resolution,
+                ..Forwarding::to(vec![upstream])
+            },
+            deadline: query,
+            ..settings()
+        })
+    }
+
+    /// The SERVFAIL of a lookup of the server says that nothing answered in time where the
+    /// resolution ran out of its deadline, where the deadline of the query cut it first, and where
+    /// its one attempt timed out before either. A SERVFAIL and an NXDOMAIN that an upstream sent
+    /// say no such thing, and nor does the failure that the failure cache gives back after a
+    /// timeout (11.03 task 15c, reviews CN-Y-001 and CR-A-006). Breaks: leave `timed_out` false in
+    /// the failure of a forward, take `TimedOut` out of its `matches!`, or leave it false in the
+    /// cut of `lookup_as_server`.
+    #[tokio::test]
+    async fn a_lookup_says_when_nothing_answered_in_time() {
+        let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let to_silent = || Upstream::udp([silent.local_addr().unwrap()]);
+        let short = Duration::from_millis(300);
+        let long = Duration::from_secs(10);
+        let target = name_of("silent.example");
+        let attempt = forwarding_within(to_silent(), (short, long, long));
+        for (what, service) in [
+            (
+                "the resolution",
+                forwarding_within(to_silent(), (long, short, long)),
+            ),
+            (
+                "the query",
+                forwarding_within(to_silent(), (long, long, short)),
+            ),
+            ("the attempt", attempt.clone()),
+        ] {
+            let looked = tokio::time::timeout(
+                Duration::from_secs(5),
+                service.flatten_lookup(&target, RecordType::A),
+            )
+            .await
+            .expect("the lookup ends by its deadline");
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered {
+                        rcode: Rcode::SERVFAIL,
+                        timed_out: true,
+                        ..
+                    }
+                ),
+                "{what}: {looked:?}"
+            );
+        }
+        // The timeout of the attempt left a failure in the failure cache, which says nothing of
+        // time when it is read back.
+        let cached = tokio::time::timeout(
+            Duration::from_secs(5),
+            attempt.flatten_lookup(&target, RecordType::A),
+        )
+        .await
+        .expect("the failure cache answers at once");
+        assert!(
+            matches!(
+                cached,
+                Lookup::Answered {
+                    rcode: Rcode::SERVFAIL,
+                    timed_out: false,
+                    ..
+                }
+            ),
+            "the cached failure: {cached:?}"
+        );
+        for rcode in [Rcode::SERVFAIL, Rcode::NXDOMAIN] {
+            let service = forwarding_within(
+                Upstream::udp([coded_upstream(rcode).await]),
+                (long, long, long),
+            );
+            let looked = tokio::time::timeout(
+                Duration::from_secs(5),
+                service.flatten_lookup(&target, RecordType::A),
+            )
+            .await
+            .expect("the upstream answers at once");
+            match looked {
+                Lookup::Answered {
+                    rcode: got,
+                    timed_out,
+                    ..
+                } => {
+                    assert_eq!(got, rcode, "{rcode}");
+                    assert!(!timed_out, "{rcode} came from the upstream");
+                }
+                Lookup::Skipped => panic!("{rcode}: the lookup found no place"),
+            }
+        }
+        drop(silent);
+    }
+
     /// The one source key the cloaking tests use, so a swapped set answers the group's key.
     fn cloaking_key() -> blocklist::SourceKey {
         blocklist::SourceKey::new(
@@ -25051,6 +25235,104 @@ mod tests {
         }
     }
 
+    /// A lookup of the server whose forward answers at once, while every chain question of the
+    /// chase of its reply stays silent, answers SERVFAIL with `timed_out` once the chase runs out of
+    /// the resolution deadline (11.03 task 15c, review CR-X-001). The control, a reply that the
+    /// chase finds Bogus at once, says nothing of time. Break: answer the deadline of the chase
+    /// with `Unjudged::Unknown`.
+    #[tokio::test]
+    async fn a_chase_that_runs_out_of_time_says_so() {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let mut table = std::collections::HashMap::new();
+        table.insert(
+            ("www.example.".to_string(), RecordType::A),
+            example.sign(vec![a_record("www.example")]),
+        );
+        let table = Arc::new(table);
+        let socket = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+        let local = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let log = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let chain = Message::parse(&buffer[..len]).ok().and_then(|query| {
+                    let question = query.questions.first()?;
+                    matches!(question.qtype, RecordType::DS | RecordType::DNSKEY)
+                        .then(|| (question.name.to_string(), question.qtype))
+                });
+                if let Some(chain) = chain {
+                    log.lock().unwrap().push(chain);
+                    continue;
+                }
+                if let Some(out) = scripted_reply(&table, &[], &log, &buffer[..len]) {
+                    let _ = socket.send_to(&out, from).await;
+                }
+            }
+        });
+        let resolution = resolver::Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_secs(10)),
+            resolver::RetryPolicy {
+                deadline: Duration::from_millis(400),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding {
+                resolution,
+                ..Forwarding::to(vec![Upstream::udp([local])])
+            },
+            dnssec: Some(validating(root.anchor())),
+            deadline: Duration::from_secs(10),
+            ..settings()
+        });
+        let looked = tokio::time::timeout(
+            Duration::from_secs(5),
+            service.flatten_lookup(&name_of("www.example"), RecordType::A),
+        )
+        .await
+        .expect("the chase ends by its deadline");
+        assert!(
+            matches!(
+                looked,
+                Lookup::Answered {
+                    rcode: Rcode::SERVFAIL,
+                    timed_out: true,
+                    ..
+                }
+            ),
+            "{looked:?}"
+        );
+        assert!(
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, qtype)| matches!(*qtype, RecordType::DS | RecordType::DNSKEY)),
+            "the chase asked a chain question"
+        );
+        let (bogus, _) = signed_forwarding(|_| vec![a_record("www.example")]).await;
+        let looked = tokio::time::timeout(
+            Duration::from_secs(5),
+            bogus.flatten_lookup(&name_of("www.example"), RecordType::A),
+        )
+        .await
+        .expect("the chase ends at once");
+        assert!(
+            matches!(
+                looked,
+                Lookup::Answered {
+                    rcode: Rcode::SERVFAIL,
+                    timed_out: false,
+                    ..
+                }
+            ),
+            "a Bogus reply: {looked:?}"
+        );
+    }
+
     /// The forwarding driver judges a forwarded answer: the root's keys by the anchor, the DS set
     /// of `example` by them, and the keys of `example` by it. A record the signature does not
     /// cover is Bogus.
@@ -26555,8 +26837,9 @@ mod tests {
     ///   300 aged to 270 or 269, against 299 or 300 for one judged at once, and each answer keeps
     ///   the arrival it was given;
     /// - a reply with a changed record is `Bogus`, and one with SERVFAIL is `Code`;
-    /// - a chase with its deadline spent gives no verdict, `Unjudged(Unknown)`, and the same with
-    ///   `alone` is `Spent`;
+    /// - a chase with its deadline spent gives no verdict, `Unjudged(Late)`, whose answer says that
+    ///   nothing answered in time, and the same with `alone` is `Spent`, which says so too (11.03
+    ///   task 15c, review CR-X-001);
     /// - a chase whose share of the budget is spent is Bogus by the budget, `Bogus`, and the same
     ///   with `alone` is `Spent`, with the answer of `spent()`.
     ///
@@ -26643,10 +26926,12 @@ mod tests {
             ..forwarder.judging(None, true)
         };
         let unknown = judge(reply.clone(), Instant::now(), late(), false, None).await;
-        assert_eq!(unknown.failure, Some(Failure::Unjudged(Unjudged::Unknown)));
+        assert_eq!(unknown.failure, Some(Failure::Unjudged(Unjudged::Late)));
+        assert!(unknown.answer.timed_out);
         let spent_late = judge(reply.clone(), Instant::now(), late(), true, None).await;
         assert_eq!(spent_late.failure, Some(Failure::Spent));
         assert!(spent_late.answer.spent);
+        assert!(spent_late.answer.timed_out);
 
         let spent_share = || {
             let spend = Arc::new(Spend::until(
@@ -26674,6 +26959,10 @@ mod tests {
         .await;
         assert_eq!(alone.failure, Some(Failure::Spent));
         assert!(alone.answer.spent);
+        assert!(
+            !alone.answer.timed_out,
+            "a budget that ran out is no timeout"
+        );
 
         let (service, _) = signed_forwarding(|example| {
             let mut signed = example.sign(vec![a_record("www.example")]);
@@ -39348,6 +39637,60 @@ mod tests {
                 },
             );
             service
+        }
+
+        /// A lookup of the server in the recursive mode, whose walk meets a root that primes and
+        /// then stays silent, answers SERVFAIL with `timed_out` once the walk runs out of its
+        /// deadline (11.03 task 15c, review CR-A-006). Break: leave `timed_out` false for
+        /// `IterationError::DeadlineSpent` in the failure of a walk.
+        #[tokio::test]
+        async fn a_walk_that_runs_out_of_time_says_so() {
+            let root = primed_but_silent_root().await;
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_secs(10)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root);
+            let resolution = resolver::Resolution::new(
+                resolver::UpstreamClient::new(),
+                resolver::RetryPolicy {
+                    deadline: Duration::from_millis(400),
+                    max_retries: 0,
+                    backoff: Duration::from_millis(1),
+                },
+            );
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    walk: Some(WalkBase::Root(walk)),
+                    forwarding: Forwarding {
+                        resolution,
+                        ..settings().forwarding
+                    },
+                    deadline: Duration::from_secs(10),
+                    ..settings()
+                },
+            );
+            let looked = tokio::time::timeout(
+                Duration::from_secs(5),
+                service.flatten_lookup(&name("www.example.test"), RecordType::A),
+            )
+            .await
+            .expect("the walk ends by its deadline");
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered {
+                        rcode: Rcode::SERVFAIL,
+                        timed_out: true,
+                        ..
+                    }
+                ),
+                "{looked:?}"
+            );
         }
 
         /// A root on loopback that primes with one server at [`ROOT`] and stays silent to every

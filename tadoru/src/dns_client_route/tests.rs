@@ -115,6 +115,7 @@ fn nowhere(
             rcode: dns_proto::Rcode::NXDOMAIN,
             answers: Vec::new(),
             authorities: Vec::new(),
+            timed_out: false,
         }
     })
 }
