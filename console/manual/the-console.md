@@ -16,11 +16,11 @@ The pages are in five groups:
 | Monitor  | Overview, Query log, Cache, Server log      |
 | Filter   | Blocklists, Rules, Devices                  |
 | Serve    | Zones                                       |
-| Tools    | Search lists                                |
+| Tools    | Search lists, DNS client                    |
 | Settings | DNS, This node, Blocking, Accounts, History |
 
 The sidebar marks the page that is open. Only an administrator sees Accounts. Only an operator and
-an administrator see Server log.
+an administrator see Server log and DNS client.
 
 A settings form can hold changes that you did not save. Then the links of the sidebar,
 "Your account" in the user menu, and the Back and Forward buttons of the browser ask "Leave this
@@ -168,7 +168,7 @@ Esc closes the box.
   the search"), or click outside the box. The focus goes back to where it was.
 
 The box lists only the pages that your role can open. If you are not an administrator, Accounts is
-not in it. If you are a viewer, Server log is not in it.
+not in it. If you are a viewer, Server log and DNS client are not in it.
 
 The box reads the list of zones each time it opens. While it reads, the line under the results
 says "Reading the zones", and the pages and the settings still show. If the read fails, the line

@@ -20,6 +20,7 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 | Filter   | Devices      | `/devices/`            | Read devices, names and groups                                                                        |
 | Serve    | Zones        | `/zones/`              | Zones, their state and their records                                                                  |
 | Tools    | Search lists | `/tools/search-lists/` | Which list or rule blocks a name for a device                                                         |
+| Tools    | DNS client   | `/tools/dns-client/`   | Ask a DNS server one question over a transport, for an operator or admin                              |
 | Settings | DNS          | `/settings/dns/`       | `server.toml`, shared by every node: resolver, cache, DNSSEC                                          |
 | Settings | This node    | `/settings/node/`      | `node.toml` of this node: listeners, TLS, logging, privacy                                            |
 | Settings | Blocking     | `/settings/blocking/`  | The single settings of `blocking.toml`: answers, lists                                                |
@@ -27,7 +28,8 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 | Settings | History      | `/settings/history/`   | Every revision of the settings, and the rollback                                                      |
 
 A user who is not an administrator does not see Accounts. A viewer cannot open the Server log,
-because its lines can name accounts.
+because its lines can name accounts. A viewer cannot open the DNS client either, because its route
+takes an operator and an administrator alone.
 
 On 2026-10-25, the maintainer approved two more pages (ADR-040). Rules (`/rules/`) comes after
 Blocklists in the Filter group, and holds the names and the patterns of `blocking.toml`. Blocking
@@ -211,9 +213,6 @@ The server cannot read these yet, so they are not in the navigation (ADR-007):
   are not under `/zones/`, because each part of a path there is the id of a zone (ADR-047).
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
   remove a node. It arrives with phase 14 of the server.
-- "DNS client" (`/tools/dns-client/`), in the Tools group after Search lists: it asks any server
-  over any transport, with phase 11 of the server. Search lists came ahead of the rest of phase 07
-  (decision 175, 2026-11-05), and its row is in the sidebar table.
 - Sign-in (`/settings/sign-in/`), in the Settings group: OIDC and LDAP for an administrator. It
   arrives with phase 16 of the server, as do groups and permissions on the Accounts page.
 

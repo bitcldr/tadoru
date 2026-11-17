@@ -510,9 +510,9 @@ of this section only, through its second parameter.
   reads.
 - A query ends 15 seconds after the server took it, whatever it waits for.
 
-`docs/99-reference/server-requests.md` has four rows of 11.03 for this page: the DNS client, the
-line for a zone of each record, the attempts, and the refusals. Task 6a removes the rows of the
-route, the attempts and the refusals. Task 7b removes the row of the line for a zone.
+`docs/99-reference/server-requests.md` has one row of 11.03 left for this page: the line for a
+zone of each record, which task 7b removes. Task 6a1 removed the three rows of the route, the
+attempts and the refusals.
 
 ### What the page never keeps
 
@@ -535,7 +535,7 @@ the text of "Server" and these three fields as it treats a password that the use
 - The words test of the page scans each file under `features/dns-client/` for a toast, a
   `console` call, web storage, a cookie, the cache storage, a broadcast channel, a read or a write
   of the query string, a query key and a mutation key. A self-test shows that each pattern catches
-  its lines. Task 6a adds a check that the route has no `validateSearch` and that "Server" has
+  its lines. Task 6a1 adds a check that the route has no `validateSearch` and that "Server" has
   `autoComplete="off"` and `spellCheck={false}`. Task 7b adds a check that the handoff carries the
   lines for a zone alone.
 
@@ -648,7 +648,10 @@ the text of "Server" and these three fields as it treats a password that the use
 - The page does not poll and does not ask again by itself (ADR-009). Each ask counts in the limit
   of the whole server.
 - When the answer lands, the focus moves to the result. A refusal of a field moves the focus to
-  that field.
+  that field, and a refusal that names no field moves it to its words under the form. The focus
+  moves after React shows the end of the ask, so its target is in the page. "Try again" moves the
+  focus to the result before it asks, so the focus stays on the result while it loads.
+  `placeOf(problem)` of `features/dns-client/states.ts` gives the place of the end of an ask.
 
 ### The result
 
@@ -779,6 +782,9 @@ The result has three parts: the outcome, the path and the message.
 - `features/dns-client/ask.ts`: the fields, `queryOf(fields)`, and `fieldOf(problem)`, which
   gives the field that a refusal names, or null.
 - `features/dns-client/asking.ts`: `askWithRetry` and `isClientBusy`. `use-ask.ts`: the mutation.
+- `features/dns-client/states.ts`: `placeOf(problem)`, the place where a problem shows and where
+  the focus goes, `refusalOf(problem)`, the error of the field that a refusal names, and
+  `shownProblem(problem, t)`, the words of a problem in the result.
 - `features/dns-client/reply.ts`: the phrases of the result. `features/dns-client/zone-pick.ts`:
   the records that the drawer offers, the reasons, and `zoneFor(names, zones)`.
 - `features/dns-client/page.tsx`: the page and its states. `form.tsx`: the form and its
@@ -793,6 +799,7 @@ The result has three parts: the outcome, the path and the message.
 | Key                                     | Text                                                                                                                                                                             |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `nav.dnsClient`                         | DNS client                                                                                                                                                                       |
+| `dnsClient.closed`                      | Only an operator or an administrator can ask a DNS server.                                                                                                                       |
 | `dnsClient.title`                       | DNS client                                                                                                                                                                       |
 | `dnsClient.intro`                       | Ask a DNS server one question, and see what it answers.                                                                                                                          |
 | `dnsClient.server`                      | Server                                                                                                                                                                           |
@@ -832,7 +839,7 @@ The result has three parts: the outcome, the path and the message.
 | `dnsClient.result`                      | The answer of the server                                                                                                                                                         |
 | `dnsClient.outcome.answered`            | Answered in {{time}}                                                                                                                                                             |
 | `dnsClient.outcome.timeout.title`       | No answer in time                                                                                                                                                                |
-| `dnsClient.outcome.timeout.help`        | Nothing that answers came back in time. Make sure that the server listens on that port, or give each attempt more time in Options.                                               |
+| `dnsClient.outcome.timeout.help`        | Nothing that answers came back in time. Make sure that the server listens on that port.                                                                                          |
 | `dnsClient.outcome.unreachable.title`   | The server cannot be reached                                                                                                                                                     |
 | `dnsClient.outcome.unreachable.help`    | The connection was refused, or the network has no route to the server. Look at the address and the port.                                                                         |
 | `dnsClient.outcome.refused.title`       | The DNS client does not ask these addresses                                                                                                                                      |
@@ -1019,16 +1026,21 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       `i18n/locales/en/common.json`, with the words test and its source scan of
       `features/dns-client/`. `visibleText` of `lib/visible-text.ts` shows the hidden characters
       of a text of the other server. About 600 lines.
-- [ ] 6a. Build the page: the route in `app/router.tsx`, the item DNS client in the group Tools of
-      `lib/navigation.ts` for an operator and an administrator, its icon in
+- [x] 6a1. Build the page: the route in `app/router.tsx`, the item DNS client in the group Tools
+      of `lib/navigation.ts` for an operator and an administrator, its icon in
       `components/nav/page-icons.ts`, and its row in the sidebar table of `05-page-map.md`, out of
-      "Not in the map yet". Build the form, `use-ask.ts`, each state, the outcome and the path.
-      Append ADR-079: the page keeps nothing of a query outside its own state (see "What the
-      page never keeps"). Write `manual/dns-client.md`, and add it to `manual/README.md` and to
-      the group Tools of `manual/the-console.md`. Remove the three rows of the route, the attempts
-      and the refusals from `server-requests.md`. The source scan also holds that the route has no
+      "Not in the map yet". Build the form with Server, Transport, Name and Type, `use-ask.ts`,
+      each state with `states.ts`, the outcome and the path. Append ADR-079: the page keeps
+      nothing of a query outside its own state (see "What the page never keeps"). Write
+      `manual/dns-client.md`, and add it to `manual/README.md` and to the group Tools of
+      `manual/the-console.md`. Remove the three rows of the route, the attempts and the refusals
+      from `server-requests.md`. The source scan also holds that the route has no
       `validateSearch`, and that "Server" has `autoComplete="off"` and `spellCheck={false}`. About
-      550 lines.
+      580 lines.
+- [ ] 6a2. Add "Options" to the form: the button that opens it, Class, the four switches,
+      Payload size and Time of one attempt, and the open of Options by a refusal of one of its
+      fields. Add the section "Options" to `manual/dns-client.md`. About 150 lines. Task 6a was
+      about 725 lines, so it is two commits (decision 623).
 - [ ] 6b. Build the message: the header, EDNS, and the four sections with their records. Tick the
       exit criterion of the DNS client in `00-phase.md`. Update `manual/dns-client.md`. About 300
       lines.

@@ -19,6 +19,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
 | [The Devices](devices.md)                                       | Each device, its group, and what each group blocks (first draft)          |
 | [The Zones](zones.md)                                           | The local zones of the server, with their state and records (first draft) |
 | [Search Lists](search-lists.md)                                 | Which list or rule blocks a name for a device (first draft)               |
+| [The DNS Client](dns-client.md)                                 | Ask a DNS server one question, and read its answer (first draft)          |
 | [The Settings](settings.md)                                     | The settings forms of `server.toml` and `node.toml`, and a save           |
 | [The History](history.md)                                       | Every revision of the settings, and a rollback (first draft)              |
 | [The Accounts](accounts.md)                                     | Make, change and remove accounts, and their tokens (first draft)          |

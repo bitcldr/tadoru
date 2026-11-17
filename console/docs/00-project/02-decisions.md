@@ -2478,3 +2478,33 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     codes too, which gain no part.
 - **Consequences:** DoQ is a step lighter in the light theme and a step darker in the dark theme
   than before. A further transport needs a further shade, or goes to Other.
+
+## ADR-079: The DNS client keeps nothing of a query outside the state of its page (an exception to point 2 of ADR-047)
+
+- **Context:** Server feature 11.03 adds `POST /api/dns-client` for an operator and an
+  administrator. The `200` answer shows the host name, the name of the certificate and the path
+  of a DoH server as the user wrote them, and a DoH path can hold a token. Every other page keeps
+  its view in the query string (ADR-047.2), reads through a query key, and can show a toast. Any of
+  these would keep the text of a server in the history of the browser, in the cache of queries or
+  on the screen after the page. On 2026-11-17 decision 727 accepted the design of
+  `docs/07-parity/04-tools.md`.
+- **Decision:**
+  1. The page `/tools/dns-client/` has no query string, and no link leads into it with a server.
+     The form and the answer live in the state of the page alone. A move away, a reload and a log
+     out lose them.
+  2. The ask is a mutation of TanStack Query with `gcTime` 0, not a query, so no part of it is in
+     a query key, and the cache drops it as soon as the page goes.
+  3. The page makes no toast and no `console` call, and writes no storage. "Server" has
+     `autoComplete="off"`. A source scan of `features/dns-client/` in its words test holds these
+     rules.
+  4. The page is in the sidebar for an operator and an administrator alone, as the route takes
+     those two roles. A viewer who opens its path sees that it is closed, as on the Server log.
+- **Options rejected:**
+  - The fields in the query string, as on Search lists. A link and a reload would show the
+    answer, but the address of a DoH server with its token would go into the history.
+  - A query with the body in its key, as other reads have. The cache of queries would then hold
+    the text of the server.
+  - The name and the type alone in the query string. It is a later option (decision 727, item 13),
+    for a link from another page.
+- **Consequences:** Back from another page shows an empty form. "Add to a zone" hands on the line
+  for a zone of each record that the user picks, and nothing of the server (task 7b).

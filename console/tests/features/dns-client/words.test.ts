@@ -253,3 +253,32 @@ test("the source of the DNS client keeps nothing of a query outside the state of
     for (const { what, pattern } of REFUSED) assert.ok(!pattern.test(source), `${name} uses ${what}`)
   }
 })
+
+// The route of the page in app/router.tsx: the options of its createRoute.
+function routeOptions(): string {
+  const router = withoutComments(readFileSync(join(ROOT, "app", "router.tsx"), "utf8"))
+  const at = router.indexOf('path: "tools/dns-client"')
+  assert.ok(at >= 0, "app/router.tsx has no route tools/dns-client")
+  const start = router.lastIndexOf("createRoute({", at)
+  const end = router.indexOf("})", at)
+  assert.ok(start >= 0 && end > at, "the route of the DNS client does not read")
+  return router.slice(start, end)
+}
+
+test("the route of the DNS client reads no query string", () => {
+  assert.ok(!/\bvalidateSearch\b/.test(routeOptions()), "the route has a validateSearch")
+})
+
+// The input of "Server" in form.tsx, from its opening tag to its end.
+function serverInput(): string {
+  const form = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "form.tsx"), "utf8"))
+  const at = form.indexOf('id={fieldId(id, "server")}')
+  assert.ok(at >= 0, "form.tsx has no input of Server")
+  return form.slice(form.lastIndexOf("<Input", at), form.indexOf("/>", at))
+}
+
+test("the browser keeps no list of what the user types in Server, and does not check its spelling", () => {
+  const input = serverInput()
+  assert.ok(input.includes('autoComplete="off"'), "Server has no autoComplete off")
+  assert.ok(input.includes("spellCheck={false}"), "Server has no spellCheck off")
+})
