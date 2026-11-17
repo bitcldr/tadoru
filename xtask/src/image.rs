@@ -311,6 +311,7 @@ fn platform(descriptor: &Descriptor) -> String {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::layer::tests::{mixed_names, tar_of};
 
     type Value = serde_json::Value;
 
@@ -598,6 +599,48 @@ mod tests {
         let refused = check(&newer, &BINARIES);
         assert!(
             matches!(&refused, Err(Error::ImageLayout { found }) if found == "1.1.0"),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_layers_must_have_the_diff_ids_of_the_config() {
+        let zero = format!("sha256:{}", "0".repeat(64));
+        let wrong = edited(|image| image.config["rootfs"]["diff_ids"][0] = zero.clone().into());
+        let refused = check(&wrong, &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageDiffId { arch: "amd64", layer: 0, expected, .. }) if *expected == zero),
+            "{refused:?}"
+        );
+        let changes: [(Change, &str); 3] = [
+            (|image| image.config["rootfs"] = Value::Null, "none"),
+            (
+                |image| image.config["rootfs"]["type"] = "other".into(),
+                "type",
+            ),
+            (
+                |image| {
+                    let ids = image.config["rootfs"]["diff_ids"].as_array_mut();
+                    ids.expect("ids").pop();
+                },
+                "names 3 layers",
+            ),
+        ];
+        for (change, why) in changes {
+            let refused = check(&edited(change), &BINARIES);
+            assert!(
+                matches!(&refused, Err(Error::ImageRootfs { arch: "amd64", why: text }) if text.contains(why)),
+                "{why}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lower_layer_with_a_pax_name_and_a_gnu_long_name_is_refused() {
+        let layer = (LAYER_TAR.to_owned(), tar_of(&mixed_names()));
+        let refused = check(&edited(|image| image.layers.insert(0, layer)), &BINARIES);
+        assert!(
+            matches!(&refused, Err(Error::ImageTar { arch: "amd64", layer: 0, why }) if why.contains("both")),
             "{refused:?}"
         );
     }
