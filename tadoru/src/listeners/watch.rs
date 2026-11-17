@@ -12,7 +12,7 @@ use tadoru_core::NodeSecret;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{Certificate, Configurations, Listeners};
+use super::{Configurations, Current, Listeners};
 use crate::certificates;
 
 /// How often the watch reads the metadata of the files.
@@ -49,6 +49,9 @@ pub(super) enum Watched {
     /// that a write of the secret replaced. Or no certificate from files serves, as before the
     /// first commit or under ACME.
     Stale,
+    /// Nothing was stored: a newer read of the same source wrote the certificate or the health
+    /// since this read began.
+    Superseded,
 }
 
 /// What the watch keeps beside `published`, in the certificate that serves.
@@ -65,24 +68,51 @@ pub(super) struct Watch {
     /// What the read whose refusal was last written saw, so a refusal is written once for each
     /// new `observed` rather than at each period.
     warned: Option<certificates::Observed>,
+    /// The number of the read whose result wrote last, the certificate or the health. 0 for a
+    /// certificate of ACME, so every read of files is newer.
+    attempt: u64,
+    /// The generation of the password that that read took, for a PKCS #12 file.
+    secret: Option<u64>,
 }
 
-/// What the read of a preflight saw of the files, and the digest of what it read, which its
-/// commit checks once it stored.
+impl Watch {
+    /// The watch state after a commit stored or kept what `read` saw.
+    pub(super) fn of(read: FilesRead) -> Self {
+        Self {
+            observed: read.observed,
+            pending: false,
+            warned: None,
+            attempt: read.attempt,
+            secret: read.secret,
+        }
+    }
+
+    /// Ask the next period to read the files whatever their metadata says.
+    pub(super) fn ask_read(&mut self) {
+        self.pending = true;
+    }
+}
+
+/// What the read of a preflight saw of the files, the digest of what it read, its number and the
+/// generation of the password that it took, which its commit checks.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FilesRead {
     pub(super) observed: certificates::Observed,
     pub(super) content: [u8; 32],
+    pub(super) attempt: u64,
+    pub(super) secret: Option<u64>,
 }
 
-impl Certificate {
-    /// What the preflight read of the files, where it read them.
-    pub(super) fn read(&self) -> Option<FilesRead> {
-        match self {
-            Self::Same { read } | Self::New { read, .. } => Some(*read),
-            Self::Unnamed | Self::Unread | Self::Acme(_) => None,
-        }
+impl FilesRead {
+    /// Whether this read began after the read whose result `watch` holds.
+    pub(super) fn newer_than(&self, watch: &Watch) -> bool {
+        self.attempt > watch.attempt
     }
+}
+
+/// Whether a read numbered `attempt` may write over what `current` holds.
+fn newer(attempt: u64, current: &Current) -> bool {
+    attempt > current.watch.attempt
 }
 
 /// What one read of the watch found, with the revision and the source generation it read under.
@@ -100,10 +130,10 @@ impl Listeners {
     /// rather than for a disk. The store happens inside it, and only where the revision and the
     /// source that the paths came from still run.
     pub(super) fn watch_certificate(&self, live: &config::Live, look: Look) -> Watched {
-        let Some(reading) = self.read_certificate(live, look) else {
-            return Watched::Quiet;
-        };
-        self.store_certificate(live, reading)
+        match self.read_certificate(live, look) {
+            Some(reading) => self.store_certificate(live, reading),
+            None => Watched::Quiet,
+        }
     }
 
     /// The first half of [`Listeners::watch_certificate`]: the files the running revision names,
@@ -123,21 +153,23 @@ impl Listeners {
         Some(Reading {
             revision: snapshot.revision,
             generation,
-            seen: certificates::see_source(source, &self.secrets.load()),
+            seen: self.read_source(source),
         })
     }
 
     /// Whether the files need a read: a certificate from files serves, and a read is pending or
-    /// the metadata of a path is not what the last read saw. The metadata is read before the lock.
+    /// the metadata of a path is not what the last read saw. Or a first certificate waits for its
+    /// read. The metadata is read before the lock.
     fn moved(&self, source: certificates::Source<'_>) -> bool {
         let now = certificates::Observed::of_source(source);
         let slots = self.slots();
-        slots
-            .served
-            .as_ref()
-            .filter(|served| served.acme.is_none())
-            .and_then(|served| served.current.as_ref())
-            .is_some_and(|current| current.watch.pending || current.watch.observed != now)
+        let Some(served) = slots.served.as_ref().filter(|served| served.acme.is_none()) else {
+            return false;
+        };
+        match served.current.as_ref() {
+            Some(current) => current.watch.pending || current.watch.observed != now,
+            None => served.awaiting.is_some(),
+        }
     }
 
     /// The second half of [`Listeners::watch_certificate`]: store what the files hold, if the
@@ -158,6 +190,7 @@ impl Listeners {
                     observed,
                     loaded,
                     secret,
+                    attempt,
                 },
         } = reading;
         live.while_current(|current| {
@@ -175,33 +208,47 @@ impl Listeners {
             let Some(target) = slots.served.as_mut().filter(|served| served.acme.is_none()) else {
                 return Watched::Stale;
             };
-            let Some(content) = target.current.as_ref().map(|current| current.content) else {
-                return Watched::Stale;
+            match target.current.as_ref() {
+                // A newer read of this source wrote since this one began (`attempt`).
+                Some(current) if !newer(attempt, current) => return Watched::Superseded,
+                Some(_) => {}
+                None if target.awaiting.is_some() => {}
+                None => return Watched::Stale,
+            }
+            let read = Read {
+                observed,
+                loaded,
+                attempt,
+                secret,
             };
             #[cfg(test)]
             tests::held(tests::Hold::BeforeBook);
             let Some(secret) = secret else {
-                return self.store_read(target, observed, loaded, content);
+                return self.store_read(target, read);
             };
             self.secrets
                 .while_current(NodeSecret::TlsPkcs12Password, secret, |_| {
-                    self.store_read(target, observed, loaded, content)
+                    self.store_read(target, read)
                 })
                 .unwrap_or(Watched::Stale)
         })
     }
 
-    /// Store what one read found in `target`, which serves `content` now, and write the health.
-    /// [`Listeners::store_certificate`] calls it under its locks, once every check passed.
-    fn store_read(
-        &self,
-        target: &mut super::Served,
-        observed: certificates::Observed,
-        loaded: Result<certificates::Loaded, certificates::Refusal>,
-        content: [u8; 32],
-    ) -> Watched {
+    /// Store what one read found in `target`, and write the health. [`Listeners::store_certificate`]
+    /// calls it under its locks, once every check passed. Where a first certificate waits for its
+    /// read, a read that serves makes it.
+    fn store_read(&self, target: &mut super::Served, read: Read) -> Watched {
         #[cfg(test)]
         tests::held(tests::Hold::InStore);
+        let Read {
+            observed,
+            loaded,
+            attempt,
+            secret,
+        } = read;
+        let Some(content) = target.current.as_ref().map(|current| current.content) else {
+            return first_read(target, observed, loaded, attempt, secret, self);
+        };
         let outcome = match loaded {
             Err(refused) => Err(refused.to_string()),
             Ok(loaded) if loaded.content == content => Ok(Watched::Same),
@@ -227,6 +274,8 @@ impl Listeners {
             let watch = &mut current.watch;
             watch.observed = observed;
             watch.pending = outcome.is_err();
+            watch.attempt = attempt;
+            watch.secret = secret;
             watched = match outcome {
                 Ok(watched) => {
                     watch.warned = None;
@@ -242,30 +291,66 @@ impl Listeners {
         self.report_on(Some(target));
         watched
     }
+}
 
-    /// After the commit of a revision stored what its preflight read, keep what that read saw as
-    /// `observed`, so a file that moved since then reads at the next period, by its metadata. Where
-    /// what serves is not what the preflight read, a read of the watch stored newer files before a
-    /// commit that kept them, so a read is pending.
-    ///
-    /// It reads no file: the commit runs under the publishing lock, which a stalled mount must not
-    /// hold (review CW-C-002). Each store of the watch takes that lock too, so none comes between
-    /// the publish and this.
-    pub(super) fn check_after_commit(&self, read: FilesRead) {
-        let mut slots = self.slots();
-        let Some(current) = slots
-            .served
-            .as_mut()
-            .filter(|served| served.acme.is_none())
-            .and_then(|served| served.current.as_mut())
-        else {
-            return;
-        };
-        current.watch = Watch {
-            observed: read.observed,
-            pending: current.content != read.content,
-            warned: None,
-        };
+/// What one read found, which [`Listeners::store_read`] stores.
+struct Read {
+    observed: certificates::Observed,
+    loaded: Result<certificates::Loaded, certificates::Refusal>,
+    attempt: u64,
+    secret: Option<u64>,
+}
+
+/// The first certificate of a slot that waits for the read of its PKCS #12 file, because the
+/// password moved before the commit of its revision. A read that serves makes `current`. A
+/// refusal leaves the slot waiting, and the watch reads again at its next period.
+fn first_read(
+    target: &mut super::Served,
+    observed: certificates::Observed,
+    loaded: Result<certificates::Loaded, certificates::Refusal>,
+    attempt: u64,
+    secret: Option<u64>,
+    listeners: &Listeners,
+) -> Watched {
+    let Some(file) = target.awaiting.clone() else {
+        return Watched::Stale;
+    };
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(refused) => {
+            return Watched::Refused {
+                refusal: refused.to_string(),
+                first: true,
+            };
+        }
+    };
+    let leaf = loaded.leaf();
+    certificates::log_notes(&file, &loaded.notes);
+    let outcome = Configurations::of(loaded.key).map(|configurations| {
+        target.store(configurations);
+        target.awaiting = None;
+        target.current = Some(Current {
+            content: loaded.content,
+            file,
+            validity: loaded.validity,
+            leaf,
+            problem: None,
+            watch: Watch {
+                observed,
+                pending: false,
+                warned: None,
+                attempt,
+                secret,
+            },
+        });
+    });
+    listeners.report_on(Some(target));
+    match outcome {
+        Ok(()) => Watched::Served,
+        Err(refusal) => Watched::Refused {
+            refusal,
+            first: true,
+        },
     }
 }
 
@@ -284,7 +369,8 @@ fn look_at(now: Instant, content_read: Instant) -> (Look, Instant) {
 ///
 /// The first period ends 30 seconds after the start, because the commit that started the
 /// listeners read the files a moment ago. Each period runs on the blocking pool, because it can
-/// open files. A machine that slept through several periods reads once when it wakes.
+/// open files. A machine that slept through several periods reads once when it wakes. A commit
+/// that kept what serves because the password moved asks for a read at once.
 pub(crate) fn watch_certificates(
     runtime: &tokio::runtime::Handle,
     listeners: Arc<Listeners>,
@@ -296,13 +382,19 @@ pub(crate) fn watch_certificates(
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut content_read = start;
         loop {
-            let (look, read_at) = look_at(every.tick().await, content_read);
-            content_read = read_at;
-            let listeners = Arc::clone(&listeners);
+            let look = tokio::select! {
+                now = every.tick() => {
+                    let (look, read_at) = look_at(now, content_read);
+                    content_read = read_at;
+                    look
+                }
+                () = listeners.read_now.notified() => Look::Metadata,
+            };
+            let reading = Arc::clone(&listeners);
             let live = Arc::clone(&live);
-            match tokio::task::spawn_blocking(move || listeners.watch_certificate(&live, look))
-                .await
-            {
+            let watched =
+                tokio::task::spawn_blocking(move || reading.watch_certificate(&live, look)).await;
+            match &watched {
                 Ok(Watched::Served) => {
                     tracing::info!("the TLS certificate changed, and the next handshake serves it")
                 }
@@ -318,8 +410,13 @@ pub(crate) fn watch_certificates(
                     refusal,
                     first: false,
                 }) => tracing::debug!(%refusal, "the TLS certificate files are still refused"),
-                Ok(Watched::Quiet | Watched::Same | Watched::Stale) => {}
-                Err(error) => tracing::error!(error = %crate::ended(&error), "the TLS certificate watch stopped a read"),
+                Ok(
+                    Watched::Quiet
+                    | Watched::Same
+                    | Watched::Stale
+                    | Watched::Superseded,
+                ) => {}
+                Err(error) => tracing::error!(error = %crate::ended(error), "the TLS certificate watch stopped a read"),
             }
         }
     })

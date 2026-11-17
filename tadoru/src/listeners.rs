@@ -153,29 +153,41 @@ pub(crate) struct Built(Certificate);
 enum Certificate {
     /// The revision names no files, so no TLS listener runs after it.
     Unnamed,
-    /// The files hold what is served now. The configuration stays, and so do its sessions and
-    /// ticket keys, so no client pays a full handshake for a revision that changed something else.
-    /// `read` is what the read of the preflight saw, which the commit checks after it.
-    Same { read: watch::FilesRead },
     /// No preflight read the files of this revision, so the commit leaves the certificate and its
     /// problem as they are. Only a commit whose candidate belongs to another revision gets this.
     /// Review found that `Same` there cleared a refused read of the files that nothing had
     /// repeated.
     Unread,
-    /// The files changed, and these configurations replace the ones served.
-    New {
+    /// The preflight read the files of the revision. `read` is what it saw, and `prepared` what
+    /// it built of them. The commit decides under its locks whether to install `ready`
+    /// (`11-console-parity/07-web-service.md`, "The commit of a revision"): not where the password
+    /// of a PKCS #12 file moved since the read, nor where a newer read of the same source wrote
+    /// since. Where the content that serves is the one it read, nothing is installed, so the
+    /// sessions and ticket keys stay, and no client pays a full handshake for a revision that
+    /// changed something else.
+    Read {
         read: watch::FilesRead,
-        validity: tadoru_core::Validity,
-        leaf: rustls::pki_types::CertificateDer<'static>,
-        configurations: Configurations,
-        /// The certificates of a PKCS #12 file left off its chain, logged once this serves.
-        notes: Vec<config::pkcs12::LeftOut>,
+        ready: Box<Ready>,
     },
     /// The certificate comes from ACME, for these entries. Where the entries are the ones served,
     /// what serves stays. Otherwise every slot empties, and the listeners refuse every handshake
     /// until an order for the new entries finishes (`08-encrypted-transports/06-acme.md`).
     Acme(AcmeEntries),
 }
+
+/// What a preflight built of the files that it read, which its commit can install.
+struct Ready {
+    validity: tadoru_core::Validity,
+    leaf: rustls::pki_types::CertificateDer<'static>,
+    configurations: Configurations,
+    /// The certificates of a PKCS #12 file left off its chain, logged once this serves.
+    notes: Vec<config::pkcs12::LeftOut>,
+}
+
+/// What a kept certificate says in the health where the password of its PKCS #12 file changed
+/// after the preflight of the revision that landed.
+const PASSWORD_MOVED: &str = "the password of tls_pkcs12_file changed while this revision landed. \
+                              The next read takes it";
 
 /// The ACME entries a certificate belongs to: the names and the directory. A change of either asks
 /// for another certificate.
@@ -325,6 +337,10 @@ struct Served {
     /// A test holds the publish here, before the first QUIC endpoint takes the certificate.
     #[cfg(test)]
     gate: Option<std::sync::mpsc::Receiver<()>>,
+    /// The PKCS #12 file whose first certificate waits for a read with the password of now,
+    /// because the password moved before the commit of its revision and nothing served before.
+    /// The watch reads it, and its store makes the first `Current`.
+    awaiting: Option<std::path::PathBuf>,
 }
 
 /// The certificate that serves.
@@ -362,6 +378,7 @@ impl Served {
             endpoints: Vec::new(),
             #[cfg(test)]
             gate: None,
+            awaiting: None,
         }
     }
 
@@ -659,6 +676,13 @@ pub struct Listeners {
     /// The secrets of the node, for the password of a PKCS #12 file. The secret task writes them,
     /// and each read of the file takes the password and its generation from here.
     secrets: Arc<crate::secrets::SecretBook>,
+    /// The number of the next read of a file source. A result writes the certificate or the
+    /// health only where its number is greater than that of the result that wrote last, so an
+    /// older read never writes over a newer one.
+    attempts: std::sync::atomic::AtomicU64,
+    /// Told by a commit that kept what serves because the password moved, so the watch reads the
+    /// file at once with the password of now.
+    read_now: tokio::sync::Notify,
 }
 
 impl Listeners {
@@ -699,6 +723,8 @@ impl Listeners {
                 api: tokio::sync::watch::Sender::new(None),
                 dns: DnsLeases::new(),
                 secrets,
+                attempts: std::sync::atomic::AtomicU64::new(1),
+                read_now: tokio::sync::Notify::new(),
             }),
             stopping,
         )
@@ -894,9 +920,18 @@ impl Listeners {
     /// set only serves what passed. The read notes the metadata of what it opened, which the watch
     /// compares with the paths from the commit on (`11-console-parity/07-web-service.md`).
     pub(crate) fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
-        let seen = certificates::Source::of(&snapshot.node)
-            .map(|source| certificates::see_source(source, &self.secrets.load()));
+        let seen = certificates::Source::of(&snapshot.node).map(|source| self.read_source(source));
         self.certificate_seen(snapshot, seen)
+    }
+
+    /// Read the files of `source` with the next attempt number.
+    fn read_source(&self, source: certificates::Source<'_>) -> certificates::Seen {
+        let attempt = self
+            .attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut seen = certificates::see_source(source, &self.secrets.load());
+        seen.attempt = attempt;
+        seen
     }
 
     /// [`Listeners::certificate_for`], with what the caller read of the files, and `None` where
@@ -921,39 +956,29 @@ impl Listeners {
             }));
         }
         let Some(certificates::Seen {
-            observed, loaded, ..
+            observed,
+            loaded,
+            secret,
+            attempt,
         }) = seen
         else {
             return Ok(Certificate::Unnamed);
         };
         let loaded = loaded.map_err(|refused| refused.to_string())?;
-        // A certificate from ACME is never the same as the files, even with the same octets: the
-        // change back to files has to leave ACME mode, or the watch skips the slot. Nor is one of
-        // other files: a read of the watch can store what the old files hold between this read
-        // and the commit, and the commit must not keep it for the new ones (review CW-C-001).
-        let same = {
-            let slots = self.slots();
-            slots.source == SourceKey::of(&snapshot.node)
-                && slots
-                    .served
-                    .as_ref()
-                    .filter(|served| served.acme.is_none())
-                    .and_then(|served| served.current.as_ref())
-                    .is_some_and(|current| current.content == loaded.content)
-        };
         let read = watch::FilesRead {
             observed,
             content: loaded.content,
+            attempt,
+            secret,
         };
-        if same {
-            return Ok(Certificate::Same { read });
-        }
-        Ok(Certificate::New {
+        Ok(Certificate::Read {
             read,
-            validity: loaded.validity,
-            leaf: loaded.leaf(),
-            notes: loaded.notes,
-            configurations: Configurations::of(loaded.key)?,
+            ready: Box::new(Ready {
+                validity: loaded.validity,
+                leaf: loaded.leaf(),
+                notes: loaded.notes,
+                configurations: Configurations::of(loaded.key)?,
+            }),
         })
     }
 
@@ -1008,11 +1033,8 @@ impl Listeners {
         // Before the listeners, so a new TLS listener starts on the certificate of this revision.
         let file =
             certificates::Source::of(&snapshot.node).map(|source| source.file().to_path_buf());
-        let read = certificate.read();
-        let lives = self.publish(certificate, file, SourceKey::of(&snapshot.node));
-        if let Some(read) = read {
-            self.check_after_commit(read);
-        }
+        let source = SourceKey::of(&snapshot.node);
+        let lives = self.publish(certificate, file, source);
         // The settings of the HTTP listeners, before any of them starts. The configuration checked
         // the header name, so a failure keeps the settings that run and says so.
         match server::https::Http::new(
@@ -1336,6 +1358,7 @@ impl Listeners {
         source: Option<SourceKey>,
     ) -> Option<Lives> {
         let mut slots = self.slots();
+        let same_source = slots.source == source;
         // A new source, or new entries of it, makes every result of the old one stale.
         if slots.source != source {
             slots.generation += 1;
@@ -1349,6 +1372,7 @@ impl Listeners {
                 Some(current) if current.acme.as_ref() == Some(&entries) => {}
                 Some(current) => {
                     current.clear();
+                    current.awaiting = None;
                     current.acme = Some(entries);
                     current.acme_problem = None;
                 }
@@ -1362,41 +1386,47 @@ impl Listeners {
                 }
             }
             (Certificate::Unread, Some(_)) => {}
-            (Certificate::Same { .. }, Some(file)) => {
-                if let Some(current) = served.as_mut().and_then(|served| served.current.as_mut()) {
-                    current.file = file;
-                    current.problem = None;
-                }
-            }
-            (
-                Certificate::New {
-                    read,
-                    validity,
-                    leaf,
-                    configurations,
-                    notes,
-                },
-                Some(file),
-            ) => {
-                certificates::log_notes(&file, &notes);
-                // A store rather than a new pointer, so the listeners that run keep reading it and
-                // the next handshake meets the new certificate.
-                let target = served.get_or_insert_with(|| Served::empty(None));
-                target.acme = None;
-                target.acme_problem = None;
-                target.store(configurations);
-                target.current = Some(Current {
-                    content: read.content,
-                    file,
-                    validity,
-                    leaf,
-                    problem: None,
-                    watch: watch::Watch::default(),
+            (Certificate::Read { read, ready }, Some(file)) => {
+                // Under the slots, then the read lock of the book, as every publish takes them.
+                let moved = read.secret.is_some_and(|secret| {
+                    self.secrets
+                        .load()
+                        .entry(tadoru_core::NodeSecret::TlsPkcs12Password)
+                        .generation
+                        != secret
                 });
+                if moved {
+                    self.keep_for_password(served, file);
+                } else {
+                    install_read(served, read, *ready, file, same_source);
+                }
             }
         }
         self.report_on(served.as_ref());
         served.as_ref().map(|served| served.lives.clone())
+    }
+
+    /// Step 1 of the commit of a revision that read a PKCS #12 file: the password moved since the
+    /// preflight, so what it read is not published (ADR-343 point 7). What serves keeps serving,
+    /// a read is pending, the health says why, and the watch reads at once with the password of
+    /// now, outside the publishing lock.
+    ///
+    /// The certificate that serves can belong to the old source. Its `file` stays, so the health
+    /// does not claim the new file. A certificate of ACME leaves ACME mode, so the watch reads the
+    /// slot, and a late order of the old entries is dropped by its source generation. Where
+    /// nothing served, the slot waits for its first read (`awaiting`).
+    fn keep_for_password(&self, served: &mut Option<Served>, file: std::path::PathBuf) {
+        let target = served.get_or_insert_with(|| Served::empty(None));
+        target.acme = None;
+        target.acme_problem = None;
+        match target.current.as_mut() {
+            Some(current) => {
+                current.watch.ask_read();
+                current.problem = Some(String::from(PASSWORD_MOVED));
+            }
+            None => target.awaiting = Some(file),
+        }
+        self.read_now.notify_one();
     }
 
     /// Write what the health report and the expiry gauge read, from what is served now.
@@ -2142,6 +2172,58 @@ impl Listeners {
 }
 
 /// The address of each entry of a DNS listen list, which keys its listener (decision 317).
+/// Steps 2 to 4 of the commit of a revision whose preflight read its files, with the password of
+/// now where they are a PKCS #12 file (`11-console-parity/07-web-service.md`, "The commit of a
+/// revision"), under the publishing lock and the slots:
+///
+/// 2. A newer read of the same source wrote since the preflight: what it wrote stays, the
+///    certificate and its health. Only the file of the report follows the revision.
+/// 3. The content that serves is the one that the preflight read: nothing is installed, so the
+///    sessions and ticket keys stay. The watch state becomes that of the read.
+/// 4. Otherwise `ready` serves: a new source, a first certificate, or a preflight whose read
+///    is newer than the content that serves.
+fn install_read(
+    served: &mut Option<Served>,
+    read: watch::FilesRead,
+    ready: Ready,
+    file: std::path::PathBuf,
+    same_source: bool,
+) {
+    let current = served
+        .as_mut()
+        .filter(|served| served.acme.is_none())
+        .and_then(|served| served.current.as_mut())
+        .filter(|_| same_source);
+    if let Some(current) = current {
+        if !read.newer_than(&current.watch) {
+            current.file = file;
+            return;
+        }
+        if current.content == read.content {
+            current.file = file;
+            current.problem = None;
+            current.watch = watch::Watch::of(read);
+            return;
+        }
+    }
+    certificates::log_notes(&file, &ready.notes);
+    // A store rather than a new pointer, so the listeners that run keep reading it and the next
+    // handshake meets the new certificate.
+    let target = served.get_or_insert_with(|| Served::empty(None));
+    target.acme = None;
+    target.acme_problem = None;
+    target.awaiting = None;
+    target.store(ready.configurations);
+    target.current = Some(Current {
+        content: read.content,
+        file,
+        validity: ready.validity,
+        leaf: ready.leaf,
+        problem: None,
+        watch: watch::Watch::of(read),
+    });
+}
+
 fn addresses(entries: &[tadoru_core::ListenEntry]) -> impl Iterator<Item = SocketAddr> + '_ {
     entries.iter().map(tadoru_core::ListenEntry::address)
 }
@@ -2211,6 +2293,9 @@ pub(crate) mod tests {
                     .unwrap_or_default(),
                 loaded: Ok(loaded),
                 secret: None,
+                attempt: self
+                    .attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             });
             let certificate = self.certificate_seen(snapshot, seen)?;
             self.bind_checked(snapshot, certificate)

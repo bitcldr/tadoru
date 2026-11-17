@@ -382,6 +382,9 @@ pub(crate) struct Seen {
     /// The generation of the password that the read of a PKCS #12 file took, from the book that
     /// it held. `None` for the PEM files, which read no secret.
     pub(crate) secret: Option<u64>,
+    /// The number of this read among the reads of a source, which the listeners give, so an older
+    /// result never writes over a newer one. 0 until they give it.
+    pub(crate) attempt: u64,
 }
 
 /// Read both files and build the key that a handshake signs with.
@@ -399,6 +402,7 @@ pub(crate) fn see(files: &TlsFiles) -> Seen {
         observed,
         loaded,
         secret: None,
+        attempt: 0,
     }
 }
 
@@ -542,6 +546,7 @@ pub(crate) fn see_pkcs12(path: &Path, password: Password<'_>) -> Seen {
         observed,
         loaded,
         secret: None,
+        attempt: 0,
     }
 }
 
