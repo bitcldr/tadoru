@@ -20,6 +20,7 @@ export const FEATURES = [
   "blocklists",
   "cache",
   "devices",
+  "dns-client",
   "history",
   "overview",
   "query-log",

@@ -1,0 +1,155 @@
+// The form of the DNS client as pure rules: the fields as the user typed them, the body of
+// POST /api/dns-client that they give, and the field that a refusal of the server names. The
+// design is in docs/07-parity/04-tools.md, under "The form of the DNS client". This file gives
+// keys of common.json and no English.
+import type { DnsClientQuery, DnsClientTransport } from "../../lib/api/dns-client.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import { toAsciiName } from "../../lib/dns-name.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+
+// "auto" sends no transport: the server then takes UDP for a plain address, and the transport of
+// the scheme for every other form.
+export type TransportChoice = "auto" | DnsClientTransport
+
+// The transports that the field offers, in this order.
+export const TRANSPORT_CHOICES: readonly TransportChoice[] = ["auto", "udp", "tcp", "tls", "https", "h3", "quic"]
+
+export type QueryClass = "IN" | "CH"
+
+export type AskFields = {
+  server: string
+  transport: TransportChoice
+  name: string
+  type: string
+  class: QueryClass
+  recursion: boolean
+  dnssec: boolean
+  checkingDisabled: boolean
+  edns: boolean
+  payloadSize: string
+  tcpAfterTruncation: boolean
+  timeout: string
+}
+
+export type AskField = keyof AskFields
+
+// The fields as the page opens. Each switch has the default of the server.
+export const NEW_FIELDS: AskFields = {
+  server: "",
+  transport: "auto",
+  name: "",
+  type: "",
+  class: "IN",
+  recursion: true,
+  dnssec: false,
+  checkingDisabled: false,
+  edns: true,
+  payloadSize: "",
+  tcpAfterTruncation: true,
+  timeout: "",
+}
+
+// The fields under "Options", which a refusal of one of them opens.
+export const OPTION_FIELDS: ReadonlySet<AskField> = new Set([
+  "class",
+  "recursion",
+  "dnssec",
+  "checkingDisabled",
+  "edns",
+  "payloadSize",
+  "tcpAfterTruncation",
+  "timeout",
+])
+
+// The error of each field: a phrase of the page, or the words of the server as they came.
+export type AskErrors = Partial<Record<AskField, Phrase | string>>
+
+export type AskCheck = { ok: true; query: DnsClientQuery } | { ok: false; errors: AskErrors }
+
+const WHOLE_NUMBER = /^\d+$/
+
+const phrase = (key: string): Phrase => ({ key, values: {} })
+
+// The body of the fields, or the error of each field that the console checks. The server checks
+// the rest, and its refusal names the field. An empty text field sends nothing, so the server
+// takes its default. RD, CD, EDNS and the switch of TCP after a cut reply always go, with their
+// values. The DO bit goes only with EDNS, and so does the payload size, because both live in the
+// OPT record.
+export function queryOf(fields: AskFields): AskCheck {
+  const errors: AskErrors = {}
+  const server = fields.server.trim()
+  if (server === "") errors.server = phrase("dnsClient.serverMissing")
+  const name = nameOf(fields.name)
+  if (!name.ok) errors.name = phrase(name.error)
+  // The payload size hides while EDNS is off, so its text then goes unread.
+  const payloadSize = fields.edns ? wholeNumber(fields.payloadSize) : undefined
+  if (payloadSize === null) errors.payloadSize = phrase("dnsClient.wholeNumber")
+  const timeout = wholeNumber(fields.timeout)
+  if (timeout === null) errors.timeout = phrase("dnsClient.wholeNumber")
+  if (!name.ok || payloadSize === null || timeout === null || errors.server !== undefined) {
+    return { ok: false, errors }
+  }
+  const query: DnsClientQuery = {
+    server,
+    name: name.name,
+    recursion: fields.recursion,
+    checking_disabled: fields.checkingDisabled,
+    edns: fields.edns,
+    tcp_after_truncation: fields.tcpAfterTruncation,
+  }
+  if (fields.transport !== "auto") query.transport = fields.transport
+  const type = fields.type.trim()
+  if (type !== "") query.type = type
+  if (fields.class !== "IN") query.class = fields.class
+  if (fields.edns) query.dnssec = fields.dnssec
+  if (payloadSize !== undefined) query.payload_size = payloadSize
+  if (timeout !== undefined) query.timeout_ms = timeout
+  return { ok: true, query }
+}
+
+// A field of whole numbers: undefined where it is empty, null where it holds other text or a
+// number too large to send exactly.
+function wholeNumber(text: string): number | undefined | null {
+  const typed = text.trim()
+  if (typed === "") return undefined
+  const value = Number(typed)
+  return WHOLE_NUMBER.test(typed) && Number.isSafeInteger(value) ? value : null
+}
+
+// A character outside ASCII.
+const NOT_ASCII = /[^\p{ASCII}]/u
+
+type NameCheck = { ok: true; name: string } | { ok: false; error: "dnsClient.nameMissing" | "dnsClient.nameInvalid" }
+
+// The name to send. An ASCII name goes trimmed and in the case that the user typed, because the
+// server keeps that case in the question and checks the name itself. A name with a character
+// outside ASCII goes as its A-label, which only the console can make (toAsciiName).
+function nameOf(text: string): NameCheck {
+  const typed = text.trim()
+  if (typed === "") return { ok: false, error: "dnsClient.nameMissing" }
+  if (!NOT_ASCII.test(typed)) return { ok: true, name: typed }
+  const name = toAsciiName(typed)
+  return name.ok ? name : { ok: false, error: "dnsClient.nameInvalid" }
+}
+
+// The field of the form that each `setting` of a refusal names. A test holds the settings to the
+// fields of DnsClientQuery in tests/fixtures/openapi.json.
+export const SETTING_FIELDS: Readonly<Record<string, AskField>> = {
+  server: "server",
+  transport: "transport",
+  name: "name",
+  type: "type",
+  class: "class",
+  dnssec: "dnssec",
+  payload_size: "payloadSize",
+  timeout_ms: "timeout",
+}
+
+// The refusals of the server that name a field in `setting`.
+const FIELD_REFUSALS: ReadonlySet<string> = new Set(["/problems/unusable-query", "/problems/target-refused"])
+
+// The field under which a refusal of the server shows, or null where it shows under the form.
+export function fieldOf(problem: Problem): AskField | null {
+  if (problem.status !== 422 || !FIELD_REFUSALS.has(problem.type) || problem.setting === undefined) return null
+  return SETTING_FIELDS[problem.setting] ?? null
+}
