@@ -24,6 +24,10 @@ pub(super) struct Gate {
     /// Told by a release that found the watch due, so the watch reads at once.
     watch: tokio::sync::Notify,
     priority: Duration,
+    /// How many readers are inside `enter` and have not entered yet, for a test that must know a
+    /// reader waits before it frees the gate.
+    #[cfg(test)]
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Default)]
@@ -71,6 +75,8 @@ impl Gate {
             freed: Condvar::new(),
             watch: tokio::sync::Notify::new(),
             priority,
+            #[cfg(test)]
+            waiting: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -84,6 +90,9 @@ impl Gate {
     /// has its turn after a release. A wake that finds neither changed waits again for the same
     /// deadline, so a spurious wake moves nothing.
     pub(super) fn enter(&self) -> Entered<'_> {
+        #[cfg(test)]
+        self.waiting
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut state = self.state();
         loop {
             state = match state.turn(Instant::now()) {
@@ -102,6 +111,9 @@ impl Gate {
             };
         }
         state.busy = true;
+        #[cfg(test)]
+        self.waiting
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         Entered { gate: self }
     }
 
@@ -139,6 +151,12 @@ impl Gate {
     #[cfg(test)]
     fn priority_until(&self) -> Option<Instant> {
         self.state().priority_until
+    }
+
+    /// How many readers wait inside `enter`, for a test.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Whether the watch was turned away and waits, for a test.

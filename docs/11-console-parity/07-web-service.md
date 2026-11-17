@@ -144,8 +144,9 @@ commit sets `pending`. A publish still checks that its revision and its source g
 
 - The hourly read stays, for a file system that does not move the time of a change.
 - A metadata read costs a `stat` of each file. It reads no key unless something changed.
-- The time to serve is the period, plus the time of one reload. The reload of a PKCS #12 file is
-  bounded (below), so a reload takes at most a few seconds on a small machine.
+- The time to serve is the period, plus the read in progress where one holds the gate of a PKCS #12
+  file, plus the read itself. The KDFs of one read are bounded (below). Its I/O is not: a mount that
+  stalls holds the read for as long as it stalls ("As built, task 15c2").
 
 ### The help page of DoH (decision 326)
 
@@ -669,6 +670,25 @@ even a refusal, where it moved. A refusal that the password can cause names the 
   to end, through the built binary.
 - The note of task 7, "The hook has no reader yet, so the try passes and the reload is `none`", no
   longer holds: the certificate is the reader of `tls_pkcs12_password`.
+
+**As built, the review of 15b to 15d (decision 719).**
+
+- The commit checks the generation of the password and installs what its preflight read in one
+  section, under the read lock of the book (PS-X-001, PS-A-001).
+- A reload whose revision or a newer read moved after its own check runs the moved branch, so its
+  answer is `served` where the new password serves, or `moved` with a read pending and the notice
+  (PS-A-002).
+- A slot that waits for its first certificate keeps the number and the refusal of its reads. The
+  health names its file and its refusal, and the log warns once for each new file, with words that
+  claim no old certificate (PS-X-002, PS-A-006). The commit of a revision whose preflight read is
+  older than that refusal keeps the refusal, and installs nothing (PS-Y-001, decision 728).
+- After a switch of source, the health names the file of the new source once it serves (PS-A-003).
+- The read at once of a commit waits for the revision of that commit (PS-A-004). A test runs the
+  loop of the watch, and sees that loop wait for that revision before the first period (PS-Y-002).
+  A watch that does not read at an asked look is due no more (PS-A-005).
+- A refusal of a safe under a second password gives no hint to set the password (PS-A-007). A
+  revision that names `tls_pkcs12_file` beside `acme_names` is refused on `tls_pkcs12_file`, the
+  input that the console shows the words under.
 
 ### The secrets of a node (decision 326)
 
@@ -1502,6 +1522,10 @@ brackets.
   - [x] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
         the refusal `CannotServe` and the reason `refused`, and the recovery of a start through task
         10.
+- [ ] 15f. `core`, `api` and `tadoru`: a state of its own for a slot that waits for its first
+      certificate from a file source, such as a PKCS #12 file with a wrong password. Until then
+      the slot reports the states of ACME, `waiting_for_acme` and `renewal_failing`. Test: the
+      state of a waiting files slot, with a problem and with none, over the API.
 - [ ] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,
       the order of a commit, the two generations kept, and the checks at a start, with no source
       yet. `manual/troubleshooting.md`. Tests:

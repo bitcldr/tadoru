@@ -12,12 +12,15 @@ use crate::listeners::tests::{free_address, leaf_over_tls, made, serving_tls};
 
 /// A point of [`Listeners::store_certificate`] where a test can hold a store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Hold {
+pub(in crate::listeners) enum Hold {
     /// After the checks of the revision, the source and the slot, before the lock of the book.
     BeforeBook,
     /// At the first write of a store, which runs under the read lock of the book for a PKCS #12
     /// file, once the generation of its password passed.
     InStore,
+    /// In the commit of a revision that read a PKCS #12 file, once the generation of its password
+    /// passed, before the install, under the read lock of the book.
+    InCommit,
 }
 
 /// What a test runs at a point of a store.
@@ -29,7 +32,7 @@ thread_local! {
 }
 
 /// Run the hook of this thread at `at`, which a store on this thread calls.
-pub(super) fn held(at: Hold) {
+pub(in crate::listeners) fn held(at: Hold) {
     HELD.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook(at);
@@ -1027,8 +1030,13 @@ mod pkcs12 {
             "a stale read was published"
         );
         assert_eq!(served.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert_eq!(
+            health(&served.listeners).map(|(file, _)| file),
+            Some(PathBuf::from(crate::listeners::ACME_CURRENT))
+        );
         assert_eq!(served.period(), Watched::Served);
         assert_eq!(served.leaf(), Some(p256_leaf()));
+        assert_eq!(health(&served.listeners), Some((served.file.clone(), None)));
     }
 
     /// R8: an older read, a success or a refusal, held while a newer read publishes, writes
@@ -1520,8 +1528,9 @@ mod pkcs12 {
     type Start = Box<dyn FnOnce(Parts) + Send>;
 
     /// R9: the preflight, the watch, the try and the reload each read the file inside the gate,
-    /// one at a time. Each starts outside the gate, and each that entered is held at the read of
-    /// the file and freed on its own. A path that skipped the gate would raise the peak.
+    /// one at a time. The watch reads first and is held at the read of the file until the three
+    /// others wait inside `Gate::enter`. Then each is freed on its own. A path that skipped the
+    /// gate would never wait there, or would raise the peak.
     /// Break: remove one call of the gate, in turn from each of the four.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_four_readers_of_the_file_read_one_at_a_time() {
@@ -1572,6 +1581,16 @@ mod pkcs12 {
                 let _ = done.send(name);
             });
         }
+        // Each contender is inside `Gate::enter` before the watch frees the file, so a path that
+        // skipped the gate would read beside the watch, or never wait here (review PS-X-004).
+        let began = std::time::Instant::now();
+        while parts.listeners.pkcs12.waiting() < 3 {
+            assert!(
+                began.elapsed() < DEADLINE,
+                "the contenders did not reach the gate"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let mut names = Vec::new();
         for _ in 0..4 {
             free.send(()).unwrap();
@@ -1586,5 +1605,321 @@ mod pkcs12 {
         assert_eq!(probe.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
         names.sort_unstable();
         assert_eq!(names, ["preflight", "reload", "try", "watch"]);
+    }
+
+    /// The health of the certificate: its file and its problem.
+    fn health(listeners: &Listeners) -> Option<(PathBuf, Option<String>)> {
+        let report = listeners.certificate_report().load_full();
+        report
+            .first()
+            .map(|report| (report.file.clone(), report.problem.clone()))
+    }
+
+    /// The commit of a revision that read the PKCS #12 file decides and installs under the read
+    /// lock of the book, so no write of the password commits between the check of its generation
+    /// and the install (PS-X-001, PS-A-001).
+    /// Break: load the generation of the book outside its lock, and install after.
+    #[tokio::test]
+    async fn the_commit_installs_under_the_lock_of_the_book() {
+        let served = Served12::start();
+        replace(&served.file, &fixture("p256-keybag.p12"), 0o600);
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        let book = Arc::clone(&served.book);
+        let locked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&locked);
+        let hook = on_hold(move |at| {
+            if at == Hold::InCommit {
+                seen.set(Some(!book.writable()));
+            }
+        });
+        served.commit(second);
+        drop(hook);
+        assert_eq!(
+            locked.get(),
+            Some(true),
+            "the commit installed with the book unlocked"
+        );
+        assert_eq!(
+            served.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+    }
+
+    /// R5b with a real write: a revision read the file with the old password, and the write of the
+    /// new one commits the book before the commit of the revision. The commit keeps what served,
+    /// the reload answers `moved` with a read pending, and the next read serves with the new one.
+    /// Break: check the generation of the commit against the book of now, so it installs what its
+    /// preflight read with the old password.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_revision_committed_after_a_write_of_the_password_publishes_nothing_stale() {
+        let task = task12(|parts| {
+            let parts = parts.clone();
+            crate::secrets::Hooks {
+                after_try: None,
+                after_commit: Some(Arc::new(move || {
+                    let second = parts.named(2);
+                    parts.live.publish_after(second, |snapshot| {
+                        parts.listeners.commit(snapshot, &parts.service)
+                    });
+                })),
+            }
+        });
+        replace(&task.parts.file, &fixture("p256-keybag.p12"), 0o600);
+        preflight(&task.parts.listeners, &task.parts.named(2));
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Failed(tadoru_core::ReloadFailure::Moved)
+            })
+        );
+        assert_eq!(task.parts.content(), Some((digest_of("p256.p12"), true)));
+        assert_eq!(task.parts.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert_eq!(task.parts.period(), Watched::Served);
+        assert_eq!(
+            task.parts.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+    }
+
+    /// PS-A-002, a revision that lands after the check of the reload: its commit decided with the
+    /// old password before the write, and the reload reads with the new one and then finds the
+    /// revision moved. The moved branch sets a read pending and the notice, rather than a bare
+    /// `moved` that leaves nothing to read.
+    /// Break: answer a late `Stale` with `failed: moved` and no moved branch.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_revision_that_lands_after_the_check_of_the_reload_leaves_a_read_pending() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Arc::new(std::sync::Mutex::new(released));
+        let task = task12(|parts| {
+            let parts = parts.clone();
+            let released = Arc::clone(&released);
+            after_try(move || {
+                let second = parts.named(2);
+                preflight(&parts.listeners, &second);
+                let (committed, decided) = std::sync::mpsc::channel();
+                let landing = parts.clone();
+                let released = Arc::clone(&released);
+                std::thread::spawn(move || {
+                    landing.live.publish_after(second, |snapshot| {
+                        landing.listeners.commit(snapshot, &landing.service);
+                        let _ = committed.send(());
+                        let _ = released.lock().unwrap().recv_timeout(DEADLINE);
+                    });
+                });
+                decided
+                    .recv_timeout(DEADLINE)
+                    .expect("the revision committed");
+            })
+        });
+        *task.parts.listeners.after_read.lock().unwrap() = Some(Box::new(move || {
+            let _ = release.send(());
+        }));
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Failed(tadoru_core::ReloadFailure::Moved)
+            })
+        );
+        assert_eq!(task.parts.content().map(|(_, pending)| pending), Some(true));
+        assert_eq!(task.parts.problem().as_deref(), Some(PASSWORD_MOVED));
+    }
+
+    /// PS-A-002, a newer read that took the new password stores before the reload: the reload is
+    /// superseded, and answers `served`, because the new password serves.
+    /// Break: answer a late `Superseded` with `failed: moved`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reload_that_a_newer_read_superseded_answers_served() {
+        let task = task12(no_hooks);
+        replace(&task.parts.file, &fixture("p256-keybag.p12"), 0o600);
+        let parts = task.parts.clone();
+        *task.parts.listeners.after_read.lock().unwrap() = Some(Box::new(move || {
+            assert_eq!(
+                parts
+                    .listeners
+                    .watch_certificate(&parts.live, Look::Content),
+                Watched::Served
+            );
+        }));
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Served
+            })
+        );
+        assert_eq!(task.parts.problem(), None);
+    }
+
+    /// A slot that waits for its first read keeps the order of its reads and its refusal: a newer
+    /// refusal supersedes an older success, the health names the file and the refusal, and the
+    /// refusal of the same file is not new at the next read (PS-X-002, PS-A-006).
+    /// Break: drop the check of the read number of a slot that waits.
+    #[tokio::test]
+    async fn a_slot_that_waits_keeps_its_newer_refusal() {
+        let served =
+            Served12::start_from(|plain, _, _| snapshot(1, &format!("listen = [\"{plain}\"]\n")));
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        let old = served
+            .listeners
+            .read_certificate(&served.live, Look::Content)
+            .unwrap()
+            .unwrap();
+        let new = served.replaced_and_read("mismatch.p12");
+        let Watched::Unserved { first: true, .. } =
+            served.listeners.store_certificate(&served.live, new)
+        else {
+            panic!("the newer read is refused, with no certificate");
+        };
+        assert_eq!(
+            served.listeners.store_certificate(&served.live, old),
+            Watched::Superseded
+        );
+        assert_eq!(served.leaf(), None);
+        let (file, problem) = health(&served.listeners).expect("an entry while it waits");
+        assert_eq!(file, served.file);
+        assert!(problem.is_some_and(|problem| problem.contains("not the key of its leaf")));
+        let Watched::Unserved { first: false, .. } = served.period() else {
+            panic!("the same refusal is new again");
+        };
+    }
+
+    /// The commit of a revision whose preflight read is older than the refusal of a slot that
+    /// waits keeps that refusal: no certificate serves, the health names the refusal, and the next
+    /// read knows that refusal, so it is not new again (PS-Y-001).
+    /// Break: let the commit install its read where no certificate serves yet.
+    #[tokio::test]
+    async fn a_commit_with_an_older_read_keeps_the_newer_refusal_of_a_slot_that_waits() {
+        let served =
+            Served12::start_from(|plain, _, _| snapshot(1, &format!("listen = [\"{plain}\"]\n")));
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        let third = served.named(3);
+        preflight(&served.listeners, &third);
+        let new = served.replaced_and_read("mismatch.p12");
+        let Watched::Unserved { first: true, .. } =
+            served.listeners.store_certificate(&served.live, new)
+        else {
+            panic!("the newer read is refused, with no certificate");
+        };
+        served.commit(third);
+        assert_eq!(served.leaf(), None, "the older read of the commit serves");
+        let (file, problem) = health(&served.listeners).expect("an entry while it waits");
+        assert_eq!(file, served.file);
+        assert!(problem.is_some_and(|problem| problem.contains("not the key of its leaf")));
+        let Watched::Unserved { first: false, .. } = served.period() else {
+            panic!("the same refusal is new again");
+        };
+    }
+
+    /// After a switch from PEM files with a moved password, the health names the PEM chain while
+    /// it serves, and the PKCS #12 file once that serves (PS-A-003, PS-X-003).
+    /// Break: leave the file of the report as it was when a read serves.
+    #[tokio::test]
+    async fn the_health_names_the_file_that_serves_after_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+        let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+        let served =
+            Served12::start_from(|plain, tls, _| serving_tls(1, plain, &[tls], &chain, &key));
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        served.commit(second);
+        assert_eq!(
+            health(&served.listeners).map(|(file, _)| file),
+            Some(chain.clone())
+        );
+        assert_eq!(served.period(), Watched::Served);
+        assert_eq!(health(&served.listeners), Some((served.file.clone(), None)));
+    }
+
+    /// A watch that does not read the PKCS #12 file at an asked look is due no more, so no reader
+    /// waits for it after the next release (PS-A-005).
+    /// Break: keep `due` where the watch does not read.
+    #[tokio::test]
+    async fn a_watch_that_does_not_read_is_due_no_more() {
+        let served = Served12::start();
+        let held = served.listeners.pkcs12.enter();
+        assert_eq!(
+            served
+                .listeners
+                .watch_certificate(&served.live, Look::Content),
+            Watched::Busy
+        );
+        assert!(served.listeners.pkcs12.is_due());
+        drop(held);
+        assert_eq!(served.period(), Watched::Quiet);
+        assert!(!served.listeners.pkcs12.is_due());
+    }
+
+    /// PS-A-004: the read at once of a commit that kept what serves reads the revision that asked.
+    /// The commit asks inside its activation, before the new revision is in force. The loop of the
+    /// watch wakes there, waits for that revision, and serves the first PKCS #12 file with it,
+    /// long before its first period (PS-Y-002).
+    /// Break: drop the wait of the loop, so it reads the revision of now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_read_at_once_reads_the_revision_that_asked() {
+        let served =
+            Served12::start_from(|plain, _, _| snapshot(1, &format!("listen = [\"{plain}\"]\n")));
+        let start = std::time::Instant::now();
+        let task = watch_certificates(
+            &tokio::runtime::Handle::current(),
+            Arc::clone(&served.listeners),
+            Arc::clone(&served.live),
+        );
+        let second = served.named(2);
+        preflight(&served.listeners, &second);
+        set(&served.book, password("secret"));
+        let (waits, waiting) = std::sync::mpsc::channel();
+        *served.listeners.before_wait.lock().unwrap() = Some(Box::new(move || {
+            let _ = waits.send(());
+        }));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let listeners = Arc::clone(&served.listeners);
+        let live = Arc::clone(&served.live);
+        let service = served.service.clone();
+        let landing = std::thread::spawn(move || {
+            live.publish_after(second, |snapshot| {
+                listeners.commit(snapshot, &service);
+                let _ = released.recv_timeout(DEADLINE);
+            });
+        });
+        // The commit holds revision 2 back until the release, so the reader reached the wait
+        // while revision 1 was in force.
+        tokio::task::spawn_blocking(move || waiting.recv_timeout(DEADLINE))
+            .await
+            .unwrap()
+            .expect("the read at once waits for the revision that asked");
+        assert_eq!(served.leaf(), None, "a read served before revision 2");
+        release.send(()).unwrap();
+        tokio::task::spawn_blocking(move || landing.join().unwrap())
+            .await
+            .unwrap();
+        while served.leaf().is_none() && start.elapsed() < PERIOD {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(served.leaf(), Some(p256_leaf()));
+        assert!(
+            start.elapsed() < PERIOD,
+            "the first period served it, not the read at once"
+        );
+        task.abort();
     }
 }

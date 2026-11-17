@@ -15,6 +15,34 @@ struct Reader {
     leave: mpsc::Sender<()>,
 }
 
+/// Wait, within [`DEADLINE`], until `count` readers wait inside `Gate::enter`, so a test frees
+/// the gate only once they wait there (review PS-A-009).
+fn until_waiting(gate: &Gate, count: usize) {
+    let began = Instant::now();
+    while gate.waiting() < count {
+        assert!(
+            began.elapsed() < DEADLINE,
+            "{count} readers did not reach the gate"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait, within [`DEADLINE`], until a release set the turn of the watch.
+fn until_turn(gate: &Gate) -> Instant {
+    let began = Instant::now();
+    loop {
+        if let Some(until) = gate.priority_until() {
+            return until;
+        }
+        assert!(
+            began.elapsed() < DEADLINE,
+            "the release set no turn for the watch"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn reader(gate: &Arc<Gate>, name: &'static str, log: &Arc<Mutex<Vec<String>>>) -> Reader {
     let (said, entered) = mpsc::channel();
     let (leave, told) = mpsc::channel::<()>();
@@ -65,6 +93,7 @@ fn one_read_runs_at_a_time() {
     let first = reader(&gate, "first", &log);
     first.entered.recv_timeout(DEADLINE).unwrap();
     let second = reader(&gate, "second", &log);
+    until_waiting(&gate, 1);
     assert!(
         gate.try_enter_watch().is_none(),
         "the watch entered a busy gate"
@@ -87,6 +116,7 @@ async fn a_watch_turned_away_goes_first_after_the_release() {
     first.entered.recv_timeout(DEADLINE).unwrap();
     assert!(gate.try_enter_watch().is_none());
     let waiting = reader(&gate, "waiting", &log);
+    until_waiting(&gate, 1);
     let told = gate.released();
     first.leave.send(()).unwrap();
     tokio::time::timeout(DEADLINE, told)
@@ -122,16 +152,9 @@ fn the_turn_of_the_watch_counts_from_the_release() {
     std::thread::sleep(Duration::from_millis(50));
     let released = Instant::now();
     first.leave.send(()).unwrap();
+    let until = until_turn(&gate);
     let again = reader(&gate, "again", &log);
-    let until = (0..3000)
-        .find_map(|_| {
-            let until = gate.priority_until();
-            if until.is_none() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            until
-        })
-        .expect("the release set no turn for the watch");
+    until_waiting(&gate, 1);
     assert!(
         until >= released + DEADLINE * 2,
         "the turn counts from the turn-away"
@@ -158,9 +181,7 @@ fn a_due_watch_is_forgotten_where_no_file_is_read() {
     first.entered.recv_timeout(DEADLINE).unwrap();
     assert!(gate.try_enter_watch().is_none());
     first.leave.send(()).unwrap();
-    while gate.priority_until().is_none() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    until_turn(&gate);
     gate.forget_due();
     let next = reader(&gate, "next", &log);
     next.entered
