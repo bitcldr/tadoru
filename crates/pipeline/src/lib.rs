@@ -5350,6 +5350,15 @@ impl DnsService {
         self.policy.load().settings.clone()
     }
 
+    /// Whether a line of a resolution that started under `started` may name its question: only
+    /// where `store_names` was on as it started and is on in the settings in force as the line is
+    /// written. So a reload that turns names off during a resolution keeps them out of its lines,
+    /// and one that turns them on names no question that was asked while they were off (reviews
+    /// CN-P-002 and CN-A-001).
+    fn names_at(&self, started: &Policy) -> bool {
+        started.settings.store_names && self.policy.load().settings.store_names
+    }
+
     /// Which generation the settings in force came from.
     pub fn revision(&self) -> u64 {
         self.policy.load().revision
@@ -7011,7 +7020,8 @@ impl DnsService {
             }
             .with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
         };
-        let Some(mut outside) = Request::from_query(request, policy.settings.store_names) else {
+        let Some(mut outside) = Request::from_query(request, names_outside(policy, &deciding))
+        else {
             return Answer::code(Rcode::FORMERR);
         };
         // The bits that go out are this server's where the route validates, so this path shares
@@ -7269,7 +7279,7 @@ impl DnsService {
         if rebinding.allows(&question.name) {
             return answer;
         }
-        refused_alias(policy, question, &owner, &target);
+        refused_alias(self.names_at(policy), question, &owner, &target);
         RebindRefusal::count();
         Answer {
             source: answer.source,
@@ -7303,7 +7313,8 @@ impl DnsService {
             return Answer::code(Rcode::NXDOMAIN).with_extended(InfoCode::NOT_AUTHORITATIVE);
         };
 
-        let Some(mut forward) = Request::from_query(request, policy.settings.store_names) else {
+        let Some(mut forward) = Request::from_query(request, names_outside(policy, deciding))
+        else {
             return Answer::code(Rcode::FORMERR);
         };
         // Where the route validates, the bits that go out are its own, and they are both set.
@@ -8726,7 +8737,7 @@ impl DnsService {
                     .await;
                 let rebound = self.rebound(request, &answer, &policy, forwarder);
                 if let Rebound::Refused(refusal) = &rebound {
-                    refusal.log(&policy, &request.question);
+                    refusal.log(self.names_at(&policy), &request.question);
                 }
                 (answer, rebound)
             }
@@ -9049,7 +9060,7 @@ impl DnsService {
         let verdict = |answer: &Answer<'_>| {
             let rebound = self.rebound(request, answer, policy, forwarder);
             if let Rebound::Refused(refusal) = &rebound {
-                refusal.log(policy, &request.question);
+                refusal.log(self.names_at(policy), &request.question);
             }
             rebound
         };
@@ -12961,12 +12972,17 @@ impl RebindRefusal {
     /// `store_names = false` takes them out and leaves the address or the target, which is not
     /// somebody's browsing (`12-privacy-levels.md`). `cloaked` writes its own refusal the same way.
     /// Found by review.
-    fn log(&self, policy: &Policy, question: &Question<'_>) {
+    ///
+    /// `store_names` is on only where it was on as the resolution started and is on as the line is
+    /// written ([`DnsService::names_at`]). So a reload that turns names off during a resolution
+    /// keeps them out of its line, and one that turns them on names no question asked while they
+    /// were off (`11-console-parity/03-dns-client.md`, task 15a, reviews CN-P-002 and CN-A-001).
+    fn log(&self, store_names: bool, question: &Question<'_>) {
         match self {
-            Self::Alias { owner, target } => refused_alias(policy, question, owner, target),
+            Self::Alias { owner, target } => refused_alias(store_names, question, owner, target),
             Self::Address { owner, address } => {
                 let reason = "refused an answer that points at a private address";
-                match policy.settings.store_names {
+                match store_names {
                     true => tracing::warn!(
                         question = %question.name,
                         owner = %owner,
@@ -12989,10 +13005,20 @@ impl RebindRefusal {
     }
 }
 
+/// Whether the lines of the resolver for a question that goes outside may name it: where
+/// `store_names` is on, and never for a lookup of the server itself (`flatten_lookup`). The
+/// resolver reads the value once, as the resolution starts, so a reload during a lookup of the DNS
+/// client cannot reach its lines. A lookup of the server names no question there at all
+/// (`11-console-parity/03-dns-client.md`, task 15a, review CN-X-001).
+fn names_outside(policy: &Policy, deciding: &Deciding<'_>) -> bool {
+    policy.settings.store_names && deciding.origin != Origin::Server
+}
+
 /// Log the refusal of an answer whose alias points into this network. The caller counts it.
-fn refused_alias(policy: &Policy, question: &Question<'_>, owner: &Name<'_>, target: &Name<'_>) {
+/// `store_names` is read as for [`RebindRefusal::log`].
+fn refused_alias(store_names: bool, question: &Question<'_>, owner: &Name<'_>, target: &Name<'_>) {
     let reason = "refused an answer whose alias points into this network";
-    match policy.settings.store_names {
+    match store_names {
         true => tracing::warn!(
             question = %question.name,
             owner = %owner,
@@ -34961,6 +34987,145 @@ mod tests {
             "a refused answer carries none of the records that got it refused"
         );
         assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// The refusal line of a client query whose upstream holds its private answer while a reload
+    /// moves `store_names` from `before` to `after`.
+    async fn refusal_line_across_a_reload(before: bool, after: bool) -> String {
+        let key = ("tracker.example.com.".to_string(), RecordType::A);
+        let table: Table = Arc::new(Mutex::new(std::collections::HashMap::from([(
+            key.clone(),
+            vec![address_of("tracker.example.com", [192, 168, 1, 1])],
+        )])));
+        let (upstream, _, came, release) = held_upstream(table, key).await;
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
+        service.reload(
+            2,
+            Settings {
+                store_names: before,
+                ..service.settings()
+            },
+        );
+        let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
+        let asking = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                answer_from(
+                    &service,
+                    &query_for(&wire_of("tracker.example.com"), RecordType::A),
+                )
+                .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), came.notified())
+            .await
+            .expect("the query reaches the upstream");
+        service.reload(
+            3,
+            Settings {
+                store_names: after,
+                ..service.settings()
+            },
+        );
+        release.notify_one();
+        let message = tokio::time::timeout(Duration::from_secs(5), asking)
+            .await
+            .expect("the query ends")
+            .unwrap();
+        drop(guard);
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        kept.text()
+    }
+
+    /// A refusal line names its question only where names were on as the resolution started and
+    /// are on as the line is written (11.03 task 15a, reviews CN-P-002 and CN-A-001). On, then off:
+    /// no name. Off, then on: no name, because the question was asked while names were off. On
+    /// throughout, the control: the name. Each line holds the address. A client query here, so
+    /// this holds for every caller, the lookup of the DNS client included. Break: read the start
+    /// setting alone, or the setting in force alone.
+    #[tokio::test]
+    async fn a_refusal_line_names_its_question_only_where_names_stay_on() {
+        for (before, after, named) in [
+            (true, false, false),
+            (false, true, false),
+            (true, true, true),
+        ] {
+            let log = refusal_line_across_a_reload(before, after).await;
+            assert!(log.contains("points at a private address"), "{log}");
+            assert!(log.contains("192.168.1.1"), "{log}");
+            assert_eq!(
+                log.contains("tracker"),
+                named,
+                "{before} then {after}: {log}"
+            );
+        }
+    }
+
+    /// A lookup of the server itself (`flatten_lookup`) names no question in a line of the
+    /// resolver, with names on: the warning of a reply in another case holds no name (11.03 task
+    /// 15a, review CN-X-001). The resolver reads its setting once, as a resolution starts, so a
+    /// lookup of the DNS client keeps its host name out of such a line however the setting moves.
+    /// The control, a client query that writes the name, is
+    /// `a_reply_in_another_case_names_the_question_when_the_policy_stores_names`. Break: pass the
+    /// setting alone to `Request::from_query`.
+    #[tokio::test]
+    async fn a_lookup_of_the_server_names_no_question_in_a_line_of_the_resolver() {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if crate::not_a_query(&buffer[..len]) {
+                    continue;
+                }
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A([192, 0, 2, 1].into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                // The question goes back in lower case, whatever case it came in.
+                let span = dns_proto::Header::LEN
+                    ..dns_proto::Header::LEN + query.questions[0].name.wire_len();
+                out[span].make_ascii_lowercase();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        let resolution = resolver::Resolution::new(
+            resolver::UpstreamClient::new()
+                .with_case_marks(Arc::default())
+                .with_timeout(Duration::from_millis(300)),
+            resolver::RetryPolicy {
+                deadline: Duration::from_millis(400),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding {
+                resolution,
+                ..Forwarding::to(vec![Upstream::udp([at])])
+            },
+            store_names: true,
+            ..settings()
+        });
+        let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
+        let target = name_of("abcdefghijklmnopqrstuvwxyz.example");
+        let _ = service.flatten_lookup(&target, RecordType::A).await;
+        drop(guard);
+        let log = kept.text();
+        assert!(log.contains("changed the case of the question"), "{log}");
+        assert!(
+            !log.to_ascii_lowercase()
+                .contains("abcdefghijklmnopqrstuvwxyz"),
+            "{log}"
+        );
     }
 
     /// A chain that ends inside the network is refused over its last hop.

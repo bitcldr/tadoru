@@ -914,6 +914,18 @@ keeps them whole. The outcome of the line is that of the network part, because t
 in the handler, which can be gone. `dns_client_attempts_total` counts each attempt that came back,
 by `transport` and `outcome`. A refused target, the backstop and a host name count nothing.
 
+**As built in task 15a.** In `pipeline`, a line of a refusal of the rebinding check names its
+question only where `store_names` was on as the resolution started and is on in the settings in
+force as the line is written (`DnsService::names_at`). So a reload that turns names off during a
+resolution keeps the names out of its line, and one that turns them on names no question that was
+asked while they were off. A question that goes outside for a lookup of the server itself, whose
+origin is the server, goes to the resolver with `store_names` off (`names_outside`), so its two
+lines that can name a question name none. Both hold for every caller: the first for a client's
+query too, and the second for the lookups of ANAME and DNS-01 too, whose lines of the resolver no
+longer name their target. There is one exception, which `12-privacy-levels.md` names. With names
+off, the refusal of an alias that points into this network keeps its target, a name of the
+operator's network that the hostile answer chose, and leaves out the question.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1486,6 +1498,16 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a slow lookup that leaves no time for the attempt: `timeout`
       - a `tcp://` host name, and an `h3://` host name: each looked up, pinned, and asked over its
         transport alone (11.05 task 21, decision 679)
+      - [x] 15a. `pipeline`: a line of a refusal of the rebinding check names its question only
+            where names were on as the resolution started and are on as the line is written, for
+            every caller, and a lookup of the server names no question in a line of the resolver
+            (reviews CN-P-002, CN-A-001 and CN-X-001, Zeus decisions 704 and 706)
+      - [ ] 15b1. `tadoru`: the lookup of AAAA and A, the rule on every address, the pin, the bound
+            of what is shown, and their tests
+      - [ ] 15b2. `tadoru` and `pipeline`: the cut of the lookup before the deadline of a
+            resolution (`DnsService::lookup_deadline`), the reads of the clock around it, and an
+            NXDOMAIN before the cut, with their tests (reviews CN-A-002, CN-X-002 and CN-A-006, Zeus
+            decision 708)
 - [ ] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
       a credential on the socket, and each answer of the table. `manual/api.md`,
       `manual/dns-client.md` (new, with its rows in `manual/README.md` and `README.md`),
