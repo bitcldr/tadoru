@@ -70,7 +70,7 @@ impl Plan {
         let refused = || Error::PlanInSource {
             path: path.to_owned(),
         };
-        if resolve(path)?.starts_with(top) {
+        if inside(path, top)? {
             return Err(refused());
         }
         if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
@@ -264,6 +264,11 @@ pub fn number(name: &'static str, value: &str) -> Result<u64, Error> {
             value: value.to_owned(),
         }),
     }
+}
+
+/// Whether `path` lands inside the checkout whose top level is `top`, through any link or `..`.
+pub fn inside(path: &Path, top: &Path) -> Result<bool, Error> {
+    Ok(resolve(path)?.starts_with(top))
 }
 
 /// Where `path` lands: its longest existing ancestor with every link and `..` resolved, then the
