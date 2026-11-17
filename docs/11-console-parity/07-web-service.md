@@ -1264,16 +1264,29 @@ brackets.
       Tests: each answer of the real task, a held write past the wait of its route, a client that
       goes away, and the stop with a held write. [about 300]
 - [ ] 9. `api` and `tadoru`: the grant of the socket for the three routes, and `tadoru secret set`,
-      `clear` and `list` over the socket. `manual/cli.md`. Tests:
+      `clear` and `list` over the socket, in front of the stopped path of task 10, which keeps its
+      reader of the value. `manual/cli.md`. Tests:
       - the socket writes and reads, and a bearer token or a cookie on the socket decides instead of
-        the user
-      - a value from standard input with one final line break, `\r\n`, and two lines
-      - no echo on a terminal [about 300]
+        the user [about 250]
 - [ ] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the
       state root. `manual/cli.md` and `manual/troubleshooting.md`, with the start that a password
-      stops. Tests: a write with the server stopped, and the refusal while it runs. A run as root
-      over a state root of another user is refused, and a start after a write reads the new value.
-      [about 200]
+      stops. The reader of the value comes here, before task 9 (decision 695). Tests: a write with
+      the server stopped, and the refusal while it runs. A run as root over a state root of another
+      user is refused, and a start after a write reads the new value. A value from standard input
+      with one final line break, `\r\n`, and two lines. No echo on a terminal. [about 330]
+
+      It lands in three parts, as one stack (decision 623):
+- [x] 10a. `state` and `tadoru`: the bound state root, `Files::at`, `state::process_holds` made
+      public, the command group and `tadoru secret clear`. Tests: the lock and its words, the owner
+      rule, no state root and no lock file, the mark of a restore, the swaps of the state root, a
+      directory at the name, and a clear with the server running and stopped [about 450]
+- [ ] 10b. `tadoru`: `tadoru secret set` from a pipe or a file, the reader of the value into one
+      wiped buffer, and the refusal of a terminal until 10c. Tests: the rule of the final line
+      break, the bound of the buffer, the property of fragments, a start that reads the value, and
+      the marker in no text [about 200]
+- [ ] 10c. `tadoru`: the terminal: the echo off before the prompt, the signals at the prompt, and
+      the mode put back. Tests: a pseudoterminal with its control, the order of the command and a
+      start, and each signal [about 300]
 - [x] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms
       of the empty password, and the preflight of every value in the clear. Rules 1 to 4, with the
       count and the types of the safes. Rules 5 and 7 for the schemes of the encrypted safes. The

@@ -1,0 +1,407 @@
+//! `tadoru secret clear` with the server stopped: the way out of a start
+//! that a secret of the node stops (`11-console-parity/07-web-service.md`, "The command", task 10,
+//! ADR-343 point 11).
+//!
+//! The command writes the file itself, through [`Files`], in the order of a write of the secret
+//! task. It opens the state root once, and every step after goes through that descriptor: the
+//! owner rule, the proof that the lock it took is the lock of that root, the mark of a restore, and
+//! the files. A path that names another directory after the check sends nothing there.
+//!
+//! No text here holds a byte of a value: a result is a step and a code of the system, a word of a
+//! closed set, or fixed words.
+
+use std::os::fd::OwnedFd;
+use std::path::Path;
+
+use clap::Subcommand;
+use config::Roots;
+use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::io::Errno;
+use tadoru_core::NodeSecret;
+
+use crate::secrets::{Cause, Failed, Files, Outcome, Step};
+
+/// What `tadoru secret` can do.
+#[derive(Debug, Clone, Subcommand)]
+pub enum SecretCommand {
+    /// Clear a secret of this node, with the server stopped.
+    Clear {
+        /// The name of the secret: tls_pkcs12_password.
+        #[arg(value_parser = secret_name)]
+        name: NodeSecret,
+    },
+}
+
+/// The name of a secret, one of [`NodeSecret::ALL`].
+fn secret_name(name: &str) -> Result<NodeSecret, String> {
+    NodeSecret::from_name(name).ok_or_else(|| {
+        let names: Vec<&str> = NodeSecret::ALL.iter().map(|secret| secret.name()).collect();
+        format!(
+            "no secret of the node is named so. The names are {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// Run a `tadoru secret` command.
+pub fn secret(command: SecretCommand, roots: &Roots) -> std::process::ExitCode {
+    let said = match command {
+        SecretCommand::Clear { name } => clear(roots, name),
+    };
+    match said.result {
+        Ok(ref line) => println!("{line}"),
+        Err(ref stop) => eprintln!("tadoru secret: {}", stop.text),
+    }
+    match said.result {
+        Ok(_) => std::process::ExitCode::SUCCESS,
+        Err(stop) => std::process::ExitCode::from(stop.code),
+    }
+}
+
+/// What a command said: its line or its refusal, and what follows them.
+#[derive(Debug)]
+pub(crate) struct Said {
+    pub(crate) result: Result<String, Stop>,
+}
+
+impl Said {
+    fn of(result: Result<String, Stop>) -> Self {
+        Self { result }
+    }
+}
+
+/// A refusal or a failure, with the code that the process exits with.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Stop {
+    pub(crate) text: String,
+    pub(crate) code: u8,
+}
+
+impl Stop {
+    fn failed(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            code: 1,
+        }
+    }
+}
+
+/// Which change, for the words that name the command and the route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Clear,
+}
+
+impl Change {
+    fn command(self, secret: NodeSecret) -> String {
+        match self {
+            Self::Clear => format!("tadoru secret clear {secret}"),
+        }
+    }
+
+    fn route(self, secret: NodeSecret) -> String {
+        match self {
+            Self::Clear => format!("clears this one with `DELETE /api/node/secrets/{secret}`"),
+        }
+    }
+}
+
+/// Clear `secret`, with the server stopped.
+pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
+    let bound = match Bound::open(roots, secret, Change::Clear) {
+        Ok(bound) => bound,
+        Err(stop) => return Said::of(Err(stop)),
+    };
+    let files = bound.files();
+    #[cfg(test)]
+    FILES_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook(&files);
+        }
+    });
+    let result = match files {
+        Ok(files) => said_of_clear(secret, &roots.state.path, files.clear(secret)),
+        Err(stop) => Err(stop),
+    };
+    drop(bound);
+    Said::of(result)
+}
+
+fn said_of_clear(
+    secret: NodeSecret,
+    state_root: &Path,
+    outcome: Outcome<bool>,
+) -> Result<String, Stop> {
+    match outcome {
+        Outcome::Committed {
+            done: true,
+            synced: Ok(()),
+        } => Ok(format!(
+            "{secret} is cleared. The server finds it not set at its next start"
+        )),
+        Outcome::Committed {
+            done: false,
+            synced: Ok(()),
+        } => Ok(format!("{secret} was not set, so nothing changed")),
+        Outcome::Committed {
+            synced: Err(failed),
+            ..
+        } => Err(Stop::failed(format!(
+            "{secret} is cleared, and a crash can still bring it back: {failed}. Run this again"
+        ))),
+        Outcome::Uncommitted(failed) => Err(Stop::failed(unchanged(secret, state_root, failed))),
+        Outcome::Unknown(failed) => Err(Stop::failed(unknown(secret, failed))),
+    }
+}
+
+/// The words of a change that did not take, under the state root `state_root`.
+fn unchanged(secret: NodeSecret, state_root: &Path, failed: Failed) -> String {
+    let directory = matches!(
+        failed,
+        Failed {
+            step: Step::Rename | Step::Remove,
+            cause: Cause::System(Some(code)),
+        } if code == Errno::ISDIR.raw_os_error()
+    );
+    match (directory, failed.cause) {
+        // A directory at the name: the rename cannot replace it and the unlink cannot remove it,
+        // and this command removes no directory (review SS-P-006). The way out stays in the state
+        // root, which the account that runs this can write (review SS-X-005).
+        (true, _) => {
+            let at = state_root.join("secrets/node").join(secret.name());
+            let away = state_root.join(format!("{secret}.moved"));
+            format!(
+                "nothing changed: a directory stands at {}, and this command does not remove a \
+                 directory. With the server stopped, move it away as this account, as in `mv {} \
+                 {}`, then run this again",
+                at.display(),
+                at.display(),
+                away.display()
+            )
+        }
+        (false, Cause::Judged(_)) => format!(
+            "nothing changed: {failed}. Nothing here changes the owner or the mode of a directory \
+             of the secrets: fix it as the server's troubleshooting page says for a secret of the \
+             node that is unreadable, then run this again"
+        ),
+        (false, Cause::System(_)) => format!("nothing changed: {failed}"),
+    }
+}
+
+/// The words of a change whose result is not known.
+fn unknown(secret: NodeSecret, failed: Failed) -> String {
+    format!(
+        "it is not known whether {secret} changed: {failed}. Run this again: the same change run \
+         again ends in the same state"
+    )
+}
+
+/// The state root of one command: a descriptor of it, opened and judged once, and the lock of the
+/// same directory.
+struct Bound {
+    root: OwnedFd,
+    _claim: state::Owner,
+}
+
+impl Bound {
+    /// Open the state root of `roots`, judge its owner, take its lock and prove that the lock is
+    /// the lock of that directory, and refuse a restore that did not finish (review SS-P-001).
+    fn open(roots: &Roots, secret: NodeSecret, change: Change) -> Result<Self, Stop> {
+        let path = &roots.state.path;
+        // A link at the path is followed here, once, as the server and the walk of the secrets do.
+        // From here on, only the descriptor names the root.
+        let root = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|errno| match errno {
+            Errno::NOENT => Stop::failed(format!(
+                "there is no state root at {}. A start of the server makes it, also a start that \
+                 fails, such as one that a password stops. Start it once, then run this again",
+                path.display()
+            )),
+            errno => Stop::failed(format!(
+                "{}: {}",
+                path.display(),
+                std::io::Error::from(errno)
+            )),
+        })?;
+        let owner = rustix::fs::fstat(&root)
+            .map_err(|errno| {
+                Stop::failed(format!(
+                    "{}: {}",
+                    path.display(),
+                    std::io::Error::from(errno)
+                ))
+            })?
+            .st_uid;
+        if let Some(refusal) = refusal_of_owner(
+            rustix::process::geteuid().as_raw(),
+            owner,
+            path,
+            &change.command(secret),
+        ) {
+            return Err(Stop::failed(refusal));
+        }
+        #[cfg(test)]
+        hook(&AFTER_THE_CHECK);
+        // The lock file that a start makes. This command makes none, in this root or in any root
+        // that the path names by now (review SS-P-001).
+        let lock = match rustix::fs::statat(&root, state::owner::FILE, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(lock) => lock,
+            Err(Errno::NOENT) => {
+                return Err(Stop::failed(format!(
+                    "{} holds no {}, so no server started here yet. A start of the server makes \
+                     it, also a start that fails, such as one that a password stops. Start it \
+                     once, then run this again",
+                    path.display(),
+                    state::owner::FILE
+                )));
+            }
+            Err(errno) => {
+                return Err(Stop::failed(format!(
+                    "{}: {}",
+                    path.join(state::owner::FILE).display(),
+                    std::io::Error::from(errno)
+                )));
+            }
+        };
+        // The widths differ between systems, so the casts are not needless everywhere.
+        #[allow(clippy::unnecessary_cast)]
+        let identity = (lock.st_dev as u64, lock.st_ino as u64);
+        // The descriptors of that lock file that this process holds before the lock is taken, such
+        // as one inherited on standard input. None of them is the connection of the lock.
+        let held_before = state::descriptors_of(identity).map_err(Stop::failed)?;
+        let claim = match state::Owner::take_existing(path) {
+            Ok(claim) => claim,
+            Err(state::StoreError::Owned { .. }) => return Err(held(roots, secret, change)),
+            // Not a running server: its own words, and no advice to stop one (the rule of `claim`).
+            Err(error) => return Err(Stop::failed(error.to_string())),
+        };
+        // The proof: the connection that the lock opened is a descriptor of the lock file of the
+        // directory that was judged. So it is a new descriptor of that file, which was not there
+        // before the lock. A path that named another root at the lock opens no such descriptor,
+        // and nothing is written (review SS-X-001).
+        let held_after = state::descriptors_of(identity).map_err(Stop::failed)?;
+        if held_after.iter().all(|number| held_before.contains(number)) {
+            return Err(Stop::failed(format!(
+                "the state root moved while this ran: {} no longer names the directory that was \
+                 checked, and the lock was taken there. Nothing was written",
+                path.display()
+            )));
+        }
+        #[cfg(test)]
+        hook(&AFTER_THE_CLAIM);
+        // The mark of a restore that did not finish, in the same directory. Fail closed, as
+        // `state::backup::unfinished` does: a look that fails is not an answer of no.
+        let mark = state::backup::unfinished_path(Path::new(""));
+        match rustix::fs::statat(&root, &mark, AtFlags::empty()) {
+            Err(Errno::NOENT) => {}
+            _ => {
+                return Err(Stop::failed(format!(
+                    "a restore of this state root started and did not finish, or its mark cannot \
+                     be read, so it holds part of one installation and part of another. Finish \
+                     the restore first. The mark is {}",
+                    path.join(&mark).display()
+                )));
+            }
+        }
+        Ok(Self {
+            root,
+            _claim: claim,
+        })
+    }
+
+    /// The files of the secrets of this root, through a descriptor of their own.
+    fn files(&self) -> Result<Files, Stop> {
+        rustix::io::fcntl_dupfd_cloexec(&self.root, 0)
+            .map(Files::at)
+            .map_err(|errno| {
+                Stop::failed(format!(
+                    "nothing changed: the state root could not be held: {}",
+                    std::io::Error::from(errno)
+                ))
+            })
+    }
+}
+
+/// The refusal of a state root whose lock somebody holds. The lock has decided already: the
+/// socket is asked only to choose the words (review SS-P-007).
+fn held(roots: &Roots, secret: NodeSecret, change: Change) -> Stop {
+    Stop::failed(match super::answering(roots) {
+        Ok(Some(_)) => format!(
+            "the server is running, and it writes its secrets itself. While it runs, an admin {}. \
+             Or stop the server, run this again, and start it afterwards",
+            change.route(secret)
+        ),
+        Ok(None) => String::from(
+            "the state root is locked and no server answers on the socket, so another command \
+             holds it. Run this again once it ends",
+        ),
+        Err(problem) => format!(
+            "the state root is locked, and the socket could not be asked whether a server holds \
+             it: {problem}. Nothing was written. Stop the server, or wait for the command that \
+             holds it, then run this again"
+        ),
+    })
+}
+
+/// The refusal of a state root that the user `euid` does not own: `owner` owns it. A file that this
+/// command writes is a file of `euid`, and the next start, as `owner`, finds it unreadable
+/// (review A343-008, decision 695). `command` is the command, for the example.
+pub(crate) fn refusal_of_owner(
+    euid: u32,
+    owner: u32,
+    path: &Path,
+    command: &str,
+) -> Option<String> {
+    if euid == owner {
+        return None;
+    }
+    let why = match euid {
+        0 => {
+            "a secret that root writes is a file of root, which the server of that user cannot read"
+        }
+        _ => "the server of that user reads only its own files",
+    };
+    Some(format!(
+        "{} belongs to user {owner}, and {why}. Run it as that user, with the server stopped, as \
+         in `sudo -u tadoru {command}`",
+        path.display()
+    ))
+}
+
+/// A hook of a test: what runs once at a step.
+#[cfg(test)]
+pub(crate) type Hook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+/// A hook of a test that gets the files of a change.
+#[cfg(test)]
+pub(crate) type FilesHook = std::cell::RefCell<Option<Box<dyn FnOnce(&Result<Files, Stop>)>>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs after the owner check, before the lock: a test swaps the state root there.
+    pub(crate) static AFTER_THE_CHECK: Hook = const { std::cell::RefCell::new(None) };
+    /// Runs after the proof of the lock, before the mark and the files.
+    pub(crate) static AFTER_THE_CLAIM: Hook = const { std::cell::RefCell::new(None) };
+    /// Runs just before the prompt shows on a terminal: a test reads the mode there.
+    pub(crate) static PROMPTED: Hook = const { std::cell::RefCell::new(None) };
+    /// Gets the files of a change before it runs, so a test sets their faults.
+    pub(crate) static FILES_HOOK: FilesHook = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn hook(hook: &'static std::thread::LocalKey<Hook>) {
+    hook.with(|hook| {
+        if let Some(run) = hook.borrow_mut().take() {
+            run();
+        }
+    });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "tests/secret.rs"]
+mod tests;

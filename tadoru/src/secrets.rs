@@ -29,7 +29,13 @@ use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, Secret, SecretFault, Se
 use tokio::sync::{mpsc, oneshot};
 
 pub(crate) use files::Files;
-use files::{Cause, Failed, Held, Opened, Outcome, Step};
+use files::Opened;
+
+// `tadoru secret` with the server stopped writes through the same files, and words their
+// results (`cli/secret.rs`).
+#[cfg(test)]
+pub(crate) use files::tests::{INJECTED, When};
+pub(crate) use files::{Cause, Failed, Held, Outcome, Step};
 
 /// How many changes wait for the task at most. A write of the API waits for its answer, so the
 /// channel holds little.

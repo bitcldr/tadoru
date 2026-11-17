@@ -261,6 +261,16 @@ enum Command {
         #[command(subcommand)]
         what: cli::AcmeCommand,
     },
+    /// Clear a secret of this node, such as the password of a PKCS #12 file.
+    ///
+    /// It needs the server stopped: it removes the file under the state root itself, as the account
+    /// that owns the state root. While the server runs, an admin uses the API.
+    // The design is `11-console-parity/07-web-service.md`, "The command". It is not in the doc
+    // comment above, because that comment is what `--help` prints.
+    Secret {
+        #[command(subcommand)]
+        what: cli::SecretCommand,
+    },
     /// Say what a pattern matches, before you write it or after it is running.
     ///
     /// With a pattern first, it tests that pattern against the names after it, and the
@@ -544,6 +554,20 @@ fn main() -> std::process::ExitCode {
         return cli::acme(what, &roots);
     }
 
+    // A secret of the node, written with the server stopped under the state root's lock
+    // (`11-console-parity/07-web-service.md`, ADR-343).
+    if let Some(Command::Secret { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("tadoru secret: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::secret(what, &roots);
+    }
+
     // A record that a tool computes from a file, which reads no root, and the export and the import
     // of a zone, which read `bootstrap.toml` for the roots. Only those two read it, so a damaged
     // file does not stop `zone tlsa`.
@@ -676,6 +700,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Blocking { .. }
         | Command::Cache { .. }
         | Command::Acme { .. }
+        | Command::Secret { .. }
         | Command::RegexTest { .. }
         | Command::Zone { .. }
         | Command::Health { .. }

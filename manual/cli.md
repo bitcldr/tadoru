@@ -74,15 +74,17 @@ one command's own.
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
+| `secret clear`      | Refused. While the server runs, an admin uses `DELETE /api/node/secrets/{name}` |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Ten commands need the server stopped. `restore` replaces the files the server is reading, so it
+Twelve commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
 lock too. `acme rotate-account-key` writes the account key, which the
-running server writes too. `zone journal
+running server writes too. `secret clear` removes a secret of the node, which the running server
+writes itself. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
 serial witness, `serials.sqlite`, which the server writes at each change of a zone. Each of those
@@ -1380,6 +1382,44 @@ answers with a server error, the new key stays beside the old one. Then run the 
 before you start the server. It first asks the authority whether the new key holds the account.
 Where it does, the new key becomes the account key and the command ends. Where it does not, the
 command deletes it and rotates again with the old key.
+
+## `tadoru secret`
+
+Clear a secret of this node with the server stopped. A secret of the node is a file under
+`secrets/node/` of the state root, such as the password of a PKCS #12 file. While the server runs,
+an admin clears a secret with `DELETE /api/node/secrets/{name}`.
+
+```bash
+sudo systemctl stop tadoru
+sudo -u tadoru tadoru secret clear tls_pkcs12_password
+sudo systemctl start tadoru
+```
+
+| Command        | Argument               | Options |
+| -------------- | ---------------------- | ------- |
+| `secret clear` | The name of the secret | None    |
+
+The one name today is `tls_pkcs12_password`.
+
+`secret clear` removes the file. A secret that is not set is no error: the command says so, and
+ends with exit code 0.
+
+It needs the state root to itself:
+
+- It runs as the account that owns the state root, usually `tadoru`. Run as root, or as another
+  user, over a state root of `tadoru`, it refuses.
+- It takes the lock of the state root before it changes anything, and holds it until it ends. A server
+  that runs makes it refuse, with the route that does the change.
+- It refuses a state root with no `owner.sqlite`. A start of the server makes the state root and
+  that file, also a start that fails.
+- It refuses while the mark of a restore that did not finish stands.
+- It uses the state root that it found when it started. If the path names another directory while
+  it runs, it changes nothing there.
+
+It ends with exit code 0 where the change is on the disk and synced, and where it finds nothing to
+clear. It ends with exit code 1 where a change failed or is not certain: nothing changed, or the
+change is in place but not synced, or not known. Run it again then: the same change again ends in
+the same state. A name that is not a secret ends with 2.
 
 ## `tadoru health`
 

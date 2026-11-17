@@ -58,6 +58,7 @@ pub use control::{
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
+pub use open::descriptors_of;
 pub use owner::Owner;
 pub use record_times::{
     RecordTimes, Timed, TimedRow, TimesFound, TimesHead, TimesPoint, TimesStart, TimesWrite,
