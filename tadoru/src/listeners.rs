@@ -31,6 +31,7 @@ use crate::certificates;
 
 mod device;
 mod dns_leases;
+mod gate;
 mod help;
 mod watch;
 
@@ -676,6 +677,8 @@ pub struct Listeners {
     /// The secrets of the node, for the password of a PKCS #12 file. The secret task writes them,
     /// and each read of the file takes the password and its generation from here.
     secrets: Arc<crate::secrets::SecretBook>,
+    /// One read of a PKCS #12 file at a time.
+    pkcs12: gate::Gate,
     /// The number of the next read of a file source. A result writes the certificate or the
     /// health only where its number is greater than that of the result that wrote last, so an
     /// older read never writes over a newer one.
@@ -683,6 +686,9 @@ pub struct Listeners {
     /// Told by a commit that kept what serves because the password moved, so the watch reads the
     /// file at once with the password of now.
     read_now: tokio::sync::Notify,
+    /// How many times a PKCS #12 file was read, for a test of the watch.
+    #[cfg(test)]
+    pkcs12_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Listeners {
@@ -723,8 +729,11 @@ impl Listeners {
                 api: tokio::sync::watch::Sender::new(None),
                 dns: DnsLeases::new(),
                 secrets,
+                pkcs12: gate::Gate::new(gate::PRIORITY),
                 attempts: std::sync::atomic::AtomicU64::new(1),
                 read_now: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                pkcs12_reads: std::sync::atomic::AtomicUsize::new(0),
             }),
             stopping,
         )
@@ -920,17 +929,32 @@ impl Listeners {
     /// set only serves what passed. The read notes the metadata of what it opened, which the watch
     /// compares with the paths from the commit on (`11-console-parity/07-web-service.md`).
     pub(crate) fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
-        let seen = certificates::Source::of(&snapshot.node).map(|source| self.read_source(source));
+        let seen = certificates::Source::of(&snapshot.node).map(|source| {
+            // The preflight waits for a read of the file in progress.
+            let entered = source.is_pkcs12().then(|| self.pkcs12.enter());
+            self.read_source(source, entered)
+        });
         self.certificate_seen(snapshot, seen)
     }
 
-    /// Read the files of `source` with the next attempt number.
-    fn read_source(&self, source: certificates::Source<'_>) -> certificates::Seen {
+    /// Read the files of `source` with the next attempt number. A PKCS #12 file is read inside
+    /// the gate, which the caller entered as `entered`. The PEM files take no gate.
+    fn read_source(
+        &self,
+        source: certificates::Source<'_>,
+        entered: Option<gate::Entered<'_>>,
+    ) -> certificates::Seen {
+        #[cfg(test)]
+        if source.is_pkcs12() {
+            self.pkcs12_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let attempt = self
             .attempts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut seen = certificates::see_source(source, &self.secrets.load());
         seen.attempt = attempt;
+        drop(entered);
         seen
     }
 
@@ -1034,6 +1058,10 @@ impl Listeners {
         let file =
             certificates::Source::of(&snapshot.node).map(|source| source.file().to_path_buf());
         let source = SourceKey::of(&snapshot.node);
+        // A due watch has nothing to wait for once no PKCS #12 file is the source.
+        if !matches!(source, Some(SourceKey::Pkcs12 { .. })) {
+            self.pkcs12.forget_due();
+        }
         let lives = self.publish(certificate, file, source);
         // The settings of the HTTP listeners, before any of them starts. The configuration checked
         // the header name, so a failure keeps the settings that run and says so.
@@ -3029,6 +3057,7 @@ pub(crate) mod tests {
         ));
         let read = listeners
             .read_certificate(&live, watch::Look::Content)
+            .unwrap()
             .unwrap();
         live.publish(serving_tls(
             2,
@@ -3083,6 +3112,7 @@ pub(crate) mod tests {
             ));
             let read = listeners
                 .read_certificate(&live, watch::Look::Content)
+                .unwrap()
                 .unwrap();
             let to_acme = serving_all(2, plain, &encrypted, ACME);
             listeners.bind_for(&to_acme, None).unwrap();

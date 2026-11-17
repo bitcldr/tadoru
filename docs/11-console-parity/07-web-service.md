@@ -632,6 +632,19 @@ even a refusal, where it moved. A refusal that the password can cause names the 
   is the one it read, it keeps the configuration and its sessions. Otherwise it installs what it
   read.
 
+**As built, task 15c2.**
+
+- **One read at a time.** The gate covers the read of a PKCS #12 file alone. The preflight waits
+  for it, and the watch never does: a busy gate marks the watch due, and its release wakes it. For
+  5 seconds after that release, the other readers let the watch go first. A commit with another
+  source forgets a due watch. At most one read runs, and at most two wait, one revision and one
+  change of the secret, where the design said one.
+- **The limits of delay.** A changed file serves after the next period (30 seconds, or an hour for
+  a file system that does not move the time of a change), the read in progress where one holds the
+  gate, and its own read. The KDFs of one read are bounded. Its I/O is not: a mount that stalls
+  holds the gate, and never the publishing lock, the slots or the book. The loop of the watch moves
+  the time of its last content read only when a content read ran.
+
 ### The secrets of a node (decision 326)
 
 The password of a PKCS #12 file is the first secret of a node. The proxy of feature 08 adds the
@@ -1459,7 +1472,7 @@ brackets.
         Until 15d, a write of the password tries nothing and answers `reload: none`.
   - [x] 15c1. `tadoru`: the order of the reads of a file source, and the commit that keeps a newer
         read, or what serves where the password moved.
-  - [ ] 15c2. `tadoru`: one read of a PKCS #12 file at a time, with the watch first after a
+  - [x] 15c2. `tadoru`: one read of a PKCS #12 file at a time, with the watch first after a
         release, and the hourly read that the gate turned away kept due.
   - [ ] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
         the refusal `CannotServe` and the reason `refused`, and the recovery of a start through task

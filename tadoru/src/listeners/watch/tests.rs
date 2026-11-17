@@ -450,6 +450,29 @@ fn the_task_reads_the_content_once_an_hour() {
     assert_eq!(look_at(at(7200), read_at), (Look::Content, at(7200)));
 }
 
+/// The schedule of the loop: an hourly look that the gate turned away stays due, and the time of
+/// the content read does not move until a content read ran (PS-P-009).
+/// Break: move the time of the content read at the turned-away look.
+#[test]
+fn a_look_that_the_gate_turned_away_stays_due() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut schedule = Schedule::new(start);
+    assert_eq!(schedule.period(at(3600)), Look::Content);
+    schedule.after(Look::Content, at(3600), &Watched::Busy);
+    assert_eq!(schedule.due, Some(Look::Content));
+    assert_eq!(
+        schedule.asked(),
+        Look::Content,
+        "the release reads the content"
+    );
+    assert_eq!(schedule.period(at(3630)), Look::Content);
+    schedule.after(Look::Content, at(3631), &Watched::Same);
+    assert_eq!(schedule.due, None);
+    assert_eq!(schedule.period(at(3660)), Look::Metadata);
+    assert_eq!(schedule.period(at(3631 + 3600)), Look::Content);
+}
+
 /// A revision whose preflight read files that a newer read of the watch replaced before its
 /// commit keeps what the newer read stored: the commit does not roll it back.
 /// Break: install what the preflight read whatever its attempt number.
@@ -487,6 +510,7 @@ async fn a_preflight_newer_than_what_serves_puts_the_files_back() {
     let b = serving
         .listeners
         .read_certificate(&serving.live, Look::Content)
+        .unwrap()
         .unwrap();
     replace(&chain, made(0).chain.as_bytes(), 0o644);
     replace(&key, made(0).key.as_bytes(), 0o600);
@@ -691,6 +715,7 @@ mod pkcs12 {
             replace(&self.file, &fixture(fixture_name), 0o600);
             self.listeners
                 .read_certificate(&self.live, Look::Content)
+                .expect("the gate is free")
                 .expect("the hourly look reads the file")
         }
     }
@@ -1070,5 +1095,33 @@ mod pkcs12 {
             Watched::Quiet,
             "the observation is not the preflight's"
         );
+    }
+
+    /// R7, the loop: the hourly read is due while a read holds the gate, so the watch is turned
+    /// away and its look stays due. The release wakes it, and it reads the content although the
+    /// metadata did not move.
+    /// Break: move the time of the content read at a look that the gate turned away.
+    #[tokio::test(start_paused = true)]
+    async fn an_hourly_read_that_the_gate_turned_away_runs_at_the_release() {
+        let served = Served12::start();
+        let task = watch_certificates(
+            &tokio::runtime::Handle::current(),
+            Arc::clone(&served.listeners),
+            Arc::clone(&served.live),
+        );
+        let reads = || {
+            served
+                .listeners
+                .pkcs12_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let before = reads();
+        let held = served.listeners.pkcs12.enter();
+        tokio::time::sleep(CONTENT_EVERY + PERIOD).await;
+        until(|| served.listeners.pkcs12.is_due()).await;
+        assert_eq!(reads(), before, "the watch read through a held gate");
+        drop(held);
+        until(|| reads() == before + 1).await;
+        task.abort();
     }
 }

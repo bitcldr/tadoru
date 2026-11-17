@@ -262,6 +262,11 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// Whether this is a PKCS #12 file, whose read takes the gate of one read at a time.
+    pub(crate) fn is_pkcs12(self) -> bool {
+        matches!(self, Self::Pkcs12(_))
+    }
+
     /// The file that the health report names: the chain of the PEM files, or the PKCS #12 file.
     pub(crate) fn file(self) -> &'a Path {
         match self {
