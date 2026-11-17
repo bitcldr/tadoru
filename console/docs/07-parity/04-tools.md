@@ -454,9 +454,9 @@ shell and a tool that speaks the transport, and few machines have a client for D
 another server goes into a zone by hand.
 
 The words table of the DNS client is the last part of this section. `wordsTable` of
-`tests/helpers.ts` reads the first table under "### Words on the screen", so the words test of
-Search lists keeps its table. The words test of the DNS client gives `wordsTable` the text of
-this section only, through its second parameter.
+`tests/helpers.ts` reads the first table under the heading "Words on the screen". So the words
+test of Search lists keeps its table. The words test of the DNS client gives `wordsTable` the text
+of this section only, through its second parameter.
 
 ### The routes of the DNS client
 
@@ -532,7 +532,12 @@ the text of "Server" and these three fields as it treats a password that the use
   what the user typed in it.
 - "Add to a zone" hands on the `zone_line` of each record that the user picks, and nothing of
   `server`.
-- A source scan in the words test of the page holds the last three rules.
+- The words test of the page scans each file under `features/dns-client/` for a toast, a
+  `console` call, web storage, a cookie, the cache storage, a broadcast channel, a read or a write
+  of the query string, a query key and a mutation key. A self-test shows that each pattern catches
+  its lines. Task 6a adds a check that the route has no `validateSearch` and that "Server" has
+  `autoComplete="off"` and `spellCheck={false}`. Task 7b adds a check that the handoff carries the
+  lines for a zone alone.
 
 ### The layout of the DNS client
 
@@ -549,17 +554,18 @@ the text of "Server" and these three fields as it treats a password that the use
 | > Options                                                                  |
 | [Ask]                                                                      |
 +----------------------------------------------------------------------------+
-| Answered in 23.4 ms. NOERROR (tip)                                         |
+| Answered in 23 ms NOERROR (tip)                                            |
 |                                                                            |
 |  o  Server                                                                 |
 |  |  dns.quad9.net, looked up as 9.9.9.9 and 2620:fe::fe                    |
 |  |  Asked 9.9.9.9 on port 853                                              |
 |  |  The certificate must hold the name dns.quad9.net.                      |
 |  o  Attempt 1, DNS over TLS (DoT)                                          |
-|  |  Answered in 23.4 ms                                                    |
-|  |  The handshake took 12.1 ms of it. The reply has 512 bytes.            |
+|  |  Answered in 23 ms                                                      |
+|  |  The handshake took 12 ms of it. The reply has 512 bytes.              |
 |  *  Reply  (pine)                                                          |
-|     NOERROR. The server answered with no error.                            |
+|     NOERROR                                                                |
+|     The server answered with no error.                                     |
 +----------------------------------------------------------------------------+
 | Header                                                                     |
 | ID 0   Opcode QUERY   Response code NOERROR (tip)                          |
@@ -649,7 +655,7 @@ the text of "Server" and these three fields as it treats a password that the use
 The result has three parts: the outcome, the path and the message.
 
 - The outcome is one line at the top, in body text with its word:
-  - `answered`: "Answered in 23.4 ms", then the response code in the mono face, with its plain
+  - `answered`: "Answered in 23 ms", then the response code in the mono face, with its plain
     description in `CodeTip` (`responseCodeInfoKey` of `lib/query-rows.ts`). The time is
     `elapsed_us` of the last attempt, through `formatDuration`.
   - Every other outcome: its title in `crimson`, such as "No answer in time", with its help under
@@ -661,16 +667,18 @@ The result has three parts: the outcome, the path and the message.
   - "Server": for a host name, "dns.quad9.net, looked up as 9.9.9.9 and 2620:fe::fe". Then "Asked
     9.9.9.9 on port 853", or "No query left this server." where `address` is absent. Then "The
     certificate must hold the name dns.quad9.net." where the answer has `certificate_name`, and
-    "Path /dns-query" where it has `path`. Names and addresses are in the mono face.
+    "Path /dns-query" where it has `path`. Names and addresses are in the mono face, and a host name
+    whose lookup gave no usable address says "dns.example gave no address that the DNS client
+    asks".
   - One stop for each attempt: "Attempt 1, DNS over TLS (DoT)". Its first line gives its outcome
-    and its time, such as "Answered in 23.4 ms" or "No answer after 3,000 ms". The lines under it
+    and its time in one line, such as "Answered in 23 ms" or "No answer after 3.0 s". The lines under it
     give each fact that the attempt holds: the time of the handshake and the size of the reply.
     For DoH, they also give the HTTP status, the content type and the `Age` header. For UDP, they
     give the datagrams that did not answer. The `problem` of the attempt comes last. A UDP
     attempt before a TCP attempt adds the line `cutShort`. A stop of an attempt that did not
     answer has a dot in `crimson`.
-  - "Reply": the response code with its description, such as "NOERROR. The server answered with
-    no error.", or "No message came back." The dot is `pine` where the outcome is `answered`, and
+  - "Reply": the response code, such as NOERROR, with its description on the line under it, or
+    "No message came back." The dot is `pine` where the outcome is `answered`, and
     `crimson` for every other outcome. A response code such as SERVFAIL is still an answer, so the
     dot stays `pine` and the code says the rest.
   - Where the outcome is `unresolved` or `refused`, the answer has no attempt. The stop "Server"
@@ -694,9 +702,21 @@ The result has three parts: the outcome, the path and the message.
     its top bit set, which reads as 0."
   - For `too-large`, "Records" says "The reply is too large to show its records. The counts of
     the header give their number." and shows no section.
-- `features/dns-client/reply.ts` gives each part as phrases: `outcomeOf(reply)`,
-  `stopsOf(reply)`, `headerFacts(message)`, `ednsFacts(edns)` and `sectionsOf(message)`. Each
-  string of the schema has a word for an unknown value.
+- `features/dns-client/reply.ts` gives each part as phrases: `outcomeOf(reply, lang)`,
+  `stopsOf(reply, lang)`, `headerFacts(message)`, `ednsFacts(edns)` and `sectionsOf(reply)`. A
+  time goes through `formatDuration`, such as "23 ms" or "3.0 s", and the addresses of a lookup
+  through `Intl.ListFormat`, such as "9.9.9.9 and 2620:fe::fe". The size of a reply and its `Age`
+  are exact counts, with a form for one. `headerFacts` gives the key of the description of the
+  response code (`rcodeInfo`) and of each flag (`dnsClient.flags.*`). Each string of the schema has
+  a word for an unknown value.
+- Each text that the other server wrote, and the path that the user wrote, shows each control
+  character and each invisible format character as an escape, such as `\u{202E}` for a mark of
+  text direction (`visibleText` of `lib/visible-text.ts`). These are `problem` of the reply and of
+  an attempt, the content type, the text of an Extended DNS Error and the path. A text that the
+  page draws on its own, not through a stop, also goes in `<bdi>`. A stop of the path never meets
+  NUL, which its marks of the mono face use.
+- A host name whose lookup gave no address says so only where the outcome is `unresolved`. For a
+  `timeout` or a `local` query with no address, the stop names the host name alone.
 
 ### Add to a zone
 
@@ -832,34 +852,35 @@ The result has three parts: the outcome, the path and the message.
 | `dnsClient.outcome.other`               | Outcome {{outcome}}                                                                                                                                                              |
 | `dnsClient.serverWords`                 | {{words}}                                                                                                                                                                        |
 | `dnsClient.stop.server`                 | Server                                                                                                                                                                           |
-| `dnsClient.stop.attempt`                | Attempt {{count}}, {{transport}}                                                                                                                                                 |
+| `dnsClient.stop.attempt`                | Attempt {{place}}, {{transport}}                                                                                                                                                 |
 | `dnsClient.stop.reply`                  | Reply                                                                                                                                                                            |
-| `dnsClient.target.lookedUp`             | {{host}}, looked up as {{addresses}}                                                                                                                                             |
+| `dnsClient.target.lookedUp`             | {{name}}, looked up as {{address}}                                                                                                                                               |
+| `dnsClient.target.noAddress`            | {{name}} gave no address that the DNS client asks                                                                                                                                |
+| `dnsClient.target.host`                 | {{name}}                                                                                                                                                                         |
 | `dnsClient.target.asked`                | Asked {{address}} on port {{port}}                                                                                                                                               |
 | `dnsClient.target.notAsked`             | No query left this server.                                                                                                                                                       |
 | `dnsClient.target.certificate`          | The certificate must hold the name {{name}}.                                                                                                                                     |
 | `dnsClient.target.path`                 | Path {{path}}                                                                                                                                                                    |
-| `dnsClient.attempt.time`                | {{outcome}} in {{time}}                                                                                                                                                          |
-| `dnsClient.attempt.after`               | {{outcome}} after {{time}}                                                                                                                                                       |
 | `dnsClient.attempt.handshake`           | The handshake took {{time}} of it.                                                                                                                                               |
-| `dnsClient.attempt.size`                | The reply has {{size}}.                                                                                                                                                          |
+| `dnsClient.attempt.size_one`            | The reply has {{count}} byte.                                                                                                                                                    |
+| `dnsClient.attempt.size`                | The reply has {{count}} bytes.                                                                                                                                                   |
 | `dnsClient.attempt.status`              | HTTP status {{status}}                                                                                                                                                           |
 | `dnsClient.attempt.contentType`         | Content type {{type}}                                                                                                                                                            |
-| `dnsClient.attempt.age`                 | The Age header says {{seconds}} seconds. The TTLs are as the server sent them.                                                                                                   |
+| `dnsClient.attempt.age_one`             | The Age header says {{count}} second. The TTLs are as the server sent them.                                                                                                      |
+| `dnsClient.attempt.age`                 | The Age header says {{count}} seconds. The TTLs are as the server sent them.                                                                                                     |
 | `dnsClient.attempt.dropped_one`         | {{count}} datagram came back that did not answer this query.                                                                                                                     |
 | `dnsClient.attempt.dropped`             | {{count}} datagrams came back that did not answer this query.                                                                                                                    |
 | `dnsClient.attempt.cutShort`            | The reply was cut short, so the query asked again over TCP.                                                                                                                      |
-| `dnsClient.attempt.outcome.answered`    | Answered                                                                                                                                                                         |
-| `dnsClient.attempt.outcome.timeout`     | No answer                                                                                                                                                                        |
-| `dnsClient.attempt.outcome.unreachable` | Not reached                                                                                                                                                                      |
-| `dnsClient.attempt.outcome.refused`     | Refused                                                                                                                                                                          |
-| `dnsClient.attempt.outcome.tls`         | TLS failed                                                                                                                                                                       |
-| `dnsClient.attempt.outcome.http`        | Not a DNS answer                                                                                                                                                                 |
-| `dnsClient.attempt.outcome.malformed`   | Does not read                                                                                                                                                                    |
-| `dnsClient.attempt.outcome.local`       | Did not start                                                                                                                                                                    |
-| `dnsClient.attempt.outcome.other`       | Outcome {{outcome}}                                                                                                                                                              |
-| `dnsClient.reply.code`                  | {{code}}. {{info}}                                                                                                                                                               |
-| `dnsClient.reply.codeOnly`              | {{code}}                                                                                                                                                                         |
+| `dnsClient.attempt.outcome.answered`    | Answered in {{time}}                                                                                                                                                             |
+| `dnsClient.attempt.outcome.timeout`     | No answer after {{time}}                                                                                                                                                         |
+| `dnsClient.attempt.outcome.unreachable` | Not reached, after {{time}}                                                                                                                                                      |
+| `dnsClient.attempt.outcome.refused`     | Refused after {{time}}                                                                                                                                                           |
+| `dnsClient.attempt.outcome.tls`         | The TLS handshake failed after {{time}}                                                                                                                                          |
+| `dnsClient.attempt.outcome.http`        | No DNS answer over HTTP, after {{time}}                                                                                                                                          |
+| `dnsClient.attempt.outcome.malformed`   | A reply that does not read, after {{time}}                                                                                                                                       |
+| `dnsClient.attempt.outcome.local`       | Did not start, after {{time}}                                                                                                                                                    |
+| `dnsClient.attempt.outcome.other`       | Outcome {{outcome}}, after {{time}}                                                                                                                                              |
+| `dnsClient.reply.code`                  | {{code}}                                                                                                                                                                         |
 | `dnsClient.reply.none`                  | No message came back.                                                                                                                                                            |
 | `dnsClient.header.title`                | Header                                                                                                                                                                           |
 | `dnsClient.header.id`                   | ID                                                                                                                                                                               |
@@ -992,12 +1013,12 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
 - [x] 5a. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` from a server of `main`,
       which has `POST /api/dns-client`. Write `askDnsServer` in `lib/api/dns-client.ts`. Write the
       pure rules of `features/dns-client/ask.ts` and `features/dns-client/asking.ts`, with their
-      tests. About
-      300 lines, and the generated files on top.
-- [ ] 5b. Write the pure rules of the result in `features/dns-client/reply.ts`: the outcome, the
+      tests. About 300 lines, and the generated files on top.
+- [x] 5b. Write the pure rules of the result in `features/dns-client/reply.ts`: the outcome, the
       stops, the header, EDNS and the sections. Add the words of the table to
       `i18n/locales/en/common.json`, with the words test and its source scan of
-      `features/dns-client/`. About 550 lines.
+      `features/dns-client/`. `visibleText` of `lib/visible-text.ts` shows the hidden characters
+      of a text of the other server. About 600 lines.
 - [ ] 6a. Build the page: the route in `app/router.tsx`, the item DNS client in the group Tools of
       `lib/navigation.ts` for an operator and an administrator, its icon in
       `components/nav/page-icons.ts`, and its row in the sidebar table of `05-page-map.md`, out of
@@ -1005,7 +1026,9 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       Append ADR-079: the page keeps nothing of a query outside its own state (see "What the
       page never keeps"). Write `manual/dns-client.md`, and add it to `manual/README.md` and to
       the group Tools of `manual/the-console.md`. Remove the three rows of the route, the attempts
-      and the refusals from `server-requests.md`. About 550 lines.
+      and the refusals from `server-requests.md`. The source scan also holds that the route has no
+      `validateSearch`, and that "Server" has `autoComplete="off"` and `spellCheck={false}`. About
+      550 lines.
 - [ ] 6b. Build the message: the header, EDNS, and the four sections with their records. Tick the
       exit criterion of the DNS client in `00-phase.md`. Update `manual/dns-client.md`. About 300
       lines.
@@ -1016,7 +1039,8 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       provider, and the take of the lines as adds of the draft of the page of a zone. Append
       ADR-080 for the handoff. Update "Change the records" of `06-serve/01-zones.md`,
       `manual/zones.md` and `manual/dns-client.md`. Remove the row of the line for a zone from
-      `server-requests.md`. About 450 lines.
+      `server-requests.md`. The source scan also holds that the handoff carries the lines for a
+      zone alone. About 450 lines.
 
 ## Testing
 

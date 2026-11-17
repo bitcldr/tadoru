@@ -91,6 +91,7 @@
     "devices": "Devices",
     "zones": "Zones",
     "searchLists": "Search lists",
+    "dnsClient": "DNS client",
     "dns": "DNS",
     "node": "This node",
     "blocking": "Blocking",
@@ -3563,6 +3564,214 @@
     "busy": "Another search is running on the server. Try again in a moment.",
     "unavailable": "The server cannot search now.",
     "noClient": "clients.toml has no device {{client}} now. Pick another device."
+  },
+  "dnsClient": {
+    "title": "DNS client",
+    "intro": "Ask a DNS server one question, and see what it answers.",
+    "server": "Server",
+    "serverPlaceholder": "tls://dns.quad9.net (9.9.9.9)",
+    "serverMissing": "Type a server.",
+    "transport": "Transport",
+    "transports": {
+      "auto": "From the server",
+      "udp": "UDP",
+      "tcp": "TCP",
+      "tls": "DNS over TLS (DoT)",
+      "https": "DNS over HTTPS (DoH)",
+      "h3": "DNS over HTTPS on HTTP/3 (DoH3)",
+      "quic": "DNS over QUIC (DoQ)",
+      "other": "{{transport}}"
+    },
+    "name": "Name",
+    "nameHelp": "The name to ask about, such as example.com.",
+    "nameMissing": "Type a name.",
+    "nameInvalid": "This is not a DNS name. Type a name such as example.com.",
+    "type": "Type",
+    "typeHelp": "A record type, such as A, AAAA or MX, or its number. Empty means A.",
+    "options": {
+      "title": "Options",
+      "class": "Class",
+      "recursion": "Ask the server to resolve the name (RD)",
+      "dnssec": "Ask for DNSSEC records (DO)",
+      "checkingDisabled": "Ask the server not to check signatures (CD)",
+      "edns": "Send EDNS (an OPT record)",
+      "payloadSize": "Payload size",
+      "tcpAfterTruncation": "Ask again over TCP when a UDP reply is cut short",
+      "timeout": "Time of one attempt"
+    },
+    "classes": {
+      "IN": "IN, the usual class",
+      "CH": "CH, questions about the server itself"
+    },
+    "wholeNumber": "Type a whole number.",
+    "submit": "Ask",
+    "asking": "Asking",
+    "before": "Type a server and a name, then click Ask.",
+    "loading": "Asking the server. A query ends within 15 seconds.",
+    "result": "The answer of the server",
+    "outcome": {
+      "answered": "Answered in {{time}}",
+      "timeout": {
+        "title": "No answer in time",
+        "help": "Nothing that answers came back in time. Make sure that the server listens on that port, or give each attempt more time in Options."
+      },
+      "unreachable": {
+        "title": "The server cannot be reached",
+        "help": "The connection was refused, or the network has no route to the server. Look at the address and the port."
+      },
+      "refused": {
+        "title": "The DNS client does not ask these addresses",
+        "help": "The host name gave only addresses that the DNS client does not ask, such as loopback or link-local addresses. The words below name each one."
+      },
+      "tls": {
+        "title": "The TLS handshake failed",
+        "help": "The handshake failed, or the certificate does not hold the name. Look at the name before the parentheses in Server."
+      },
+      "http": {
+        "title": "The DoH server did not answer with DNS",
+        "help": "It answered with another HTTP status or content type. The attempt shows both."
+      },
+      "malformed": {
+        "title": "The reply does not read",
+        "help": "The reply is not an answer to this query. The words below say why."
+      },
+      "local": {
+        "title": "The query did not start",
+        "help": "This server did not start the query, for example because no socket was free. Ask again, and read the Server log."
+      },
+      "unresolved": {
+        "title": "The host name gave no address",
+        "help": "This server looked up the host name and found no address that it can use. To ask such a server, write its address in parentheses, such as tls://dns.home.example (192.168.1.53)."
+      },
+      "too-large": {
+        "title": "The reply is too large to show",
+        "help": "It passed 4,096 records or 1 MiB of text. Only its header and its counts show."
+      },
+      "other": "Outcome {{outcome}}"
+    },
+    "serverWords": "{{words}}",
+    "stop": {
+      "server": "Server",
+      "attempt": "Attempt {{place}}, {{transport}}",
+      "reply": "Reply"
+    },
+    "target": {
+      "lookedUp": "{{name}}, looked up as {{address}}",
+      "noAddress": "{{name}} gave no address that the DNS client asks",
+      "host": "{{name}}",
+      "asked": "Asked {{address}} on port {{port}}",
+      "notAsked": "No query left this server.",
+      "certificate": "The certificate must hold the name {{name}}.",
+      "path": "Path {{path}}"
+    },
+    "attempt": {
+      "handshake": "The handshake took {{time}} of it.",
+      "size_one": "The reply has {{count}} byte.",
+      "size": "The reply has {{count}} bytes.",
+      "status": "HTTP status {{status}}",
+      "contentType": "Content type {{type}}",
+      "age_one": "The Age header says {{count}} second. The TTLs are as the server sent them.",
+      "age": "The Age header says {{count}} seconds. The TTLs are as the server sent them.",
+      "dropped_one": "{{count}} datagram came back that did not answer this query.",
+      "dropped": "{{count}} datagrams came back that did not answer this query.",
+      "cutShort": "The reply was cut short, so the query asked again over TCP.",
+      "outcome": {
+        "answered": "Answered in {{time}}",
+        "timeout": "No answer after {{time}}",
+        "unreachable": "Not reached, after {{time}}",
+        "refused": "Refused after {{time}}",
+        "tls": "The TLS handshake failed after {{time}}",
+        "http": "No DNS answer over HTTP, after {{time}}",
+        "malformed": "A reply that does not read, after {{time}}",
+        "local": "Did not start, after {{time}}",
+        "other": "Outcome {{outcome}}, after {{time}}"
+      }
+    },
+    "reply": {
+      "code": "{{code}}",
+      "none": "No message came back."
+    },
+    "header": {
+      "title": "Header",
+      "id": "ID",
+      "opcode": "Opcode",
+      "rcode": "Response code",
+      "flags": "Flags",
+      "noFlags": "None",
+      "counts": "Counts"
+    },
+    "flags": {
+      "qr": "QR: this message is a reply.",
+      "aa": "AA: the server holds the zone of the name, so the answer is authoritative.",
+      "tc": "TC: the reply was cut short.",
+      "rd": "RD: the query asked the server to resolve the name.",
+      "ra": "RA: the server resolves names for its clients.",
+      "ad": "AD: the server checked the signatures of the answer with DNSSEC.",
+      "cd": "CD: the query asked the server not to check signatures."
+    },
+    "edns": {
+      "title": "EDNS",
+      "version": "Version",
+      "payloadSize": "Payload size",
+      "bytes": "{{size}} bytes",
+      "dnssecOk": "DNSSEC OK (DO)",
+      "set": "Set",
+      "notSet": "Not set",
+      "error": "Extended error {{code}}: {{name}}",
+      "errorUnknown": "Extended error {{code}}",
+      "errorText": "The server says: {{text}}",
+      "option_one": "Option {{code}}, {{count}} byte",
+      "option": "Option {{code}}, {{count}} bytes",
+      "none": "The reply has no OPT record."
+    },
+    "sections": {
+      "title": "Records",
+      "question": "Question",
+      "answer": "Answer",
+      "authority": "Authority",
+      "additional": "Additional",
+      "empty": "No record in this section.",
+      "tooLarge": "The reply is too large to show its records. The counts of the header give their number."
+    },
+    "ttlInfo": "The TTL that the server sent, in seconds. A resolver gives the time that is left in its cache.",
+    "wireTtl": "The server sent the TTL {{ttl}} with its top bit set, which reads as 0.",
+    "add": {
+      "open": "Add to a zone",
+      "title": "Add records to a zone",
+      "intro": "Pick the records and the zone. The page of the zone opens with them under New records, and you review and save them there.",
+      "records": "Records",
+      "zone": "Zone",
+      "zoneHelp": "A primary zone that is on and not frozen. Each name must be in the zone.",
+      "noZone": "No zone of this server can take records now. A primary zone that is on and not frozen can.",
+      "zones": "Zones",
+      "pickOne": "Pick at least one record.",
+      "pickZone": "Pick a zone.",
+      "notAddable": "These records cannot go into a zone",
+      "reason": {
+        "class": "Only records of class IN go into a zone.",
+        "soa": "A zone has one SOA record, which the server writes.",
+        "signer-type": "The server makes these records when it signs a zone.",
+        "opt": "An OPT record belongs to a message, not to a zone.",
+        "not-data": "This type is not data that a zone holds.",
+        "data": "A zone file cannot hold this data as the server sent it.",
+        "other": "Reason {{reason}}"
+      },
+      "submit_one": "Open the zone with {{count}} record",
+      "submit": "Open the zone with {{count}} records"
+    },
+    "busy": "Another query of the DNS client is running on the server. Try again in a moment.",
+    "rateNote": "The limit counts the queries of every account of this server.",
+    "unavailable": "The server cannot ask now.",
+    "serverHelp": "The server to ask, as in the forwarders of the DNS page. 192.0.2.53 asks over UDP, and tcp://192.0.2.53 over TCP. tls://dns.quad9.net (9.9.9.9) asks over DNS over TLS, and https://, h3:// and quic:// work the same way. A host name alone, such as dns.google, is looked up first.",
+    "transportHelp": "A server with a scheme, such as tls://, asks over that transport. A plain address asks over UDP. Pick TCP to ask it over TCP.",
+    "classHelp": "IN for every usual question. CH asks a server about itself, such as the name id.server with the type TXT.",
+    "recursionHelp": "Turn this off to ask an authoritative server for its own records only, with the TTLs of the source.",
+    "dnssecHelp": "The server sends the signatures of the answer, where it has them.",
+    "checkingDisabledHelp": "A server that checks signatures sends the answer even where they fail. Use it to tell a DNSSEC failure from a missing name.",
+    "ednsHelp": "Turn this off to ask as an old client does. DNSSEC records and the payload size need EDNS.",
+    "payloadSizeHelp": "The largest UDP reply that this query takes, from 512 to 4096 bytes. Empty means 1232.",
+    "tcpAfterTruncationHelp": "A UDP reply that is too large comes back cut short. With this on, the query asks the same server again over TCP.",
+    "timeoutHelp": "How long one attempt waits, in milliseconds, from 100 to 5000. Empty means 3000."
   },
   "searchBox": {
     "button": "Search",
