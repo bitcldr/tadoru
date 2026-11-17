@@ -2374,7 +2374,7 @@ of that account, it refuses, because a file of root stops the next start again.
 | `a directory stands at`                                                                                                         | Move the directory away with the server stopped, as the command says, then run it again    |
 | `Nothing here changes the owner or the mode of a directory`                                                                     | Fix `secrets/` or `secrets/node/` as "A secret of the node that is unreadable" says        |
 | `a crash can still lose it`, `a crash can still bring it back`, `it is not known whether`                                       | Run the same command again. It ends in the same state                                      |
-| `standard input is a terminal`                                                                                                  | Pipe the value in from a file                                                              |
+| `the terminal did not turn its echo off`, `the question could not be shown`, `the signals of the terminal could not be handled` | Pipe the value in from a file                                                              |
 
 ## An ACME setting the server will not take
 

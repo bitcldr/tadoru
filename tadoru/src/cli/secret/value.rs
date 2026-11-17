@@ -8,14 +8,17 @@ use tadoru_core::{BadValue, NodeSecret, Secret};
 use zeroize::Zeroizing;
 
 use super::Stop;
+use super::terminal::{CANCELLED, terminal};
 
 /// The size of the buffer of a value: the longest value, a final `\r\n`, and one byte that tells a
 /// longer input.
-const BUFFER: usize = NodeSecret::LARGEST + 3;
+pub(super) const BUFFER: usize = NodeSecret::LARGEST + 3;
 
-/// What a read gave: the value or why there is none.
+/// What a read gave: the value or why there is none, and whether the terminal may have kept its
+/// echo off after it, which is said on every path (review SS-X-003).
 pub(crate) struct Read {
     pub(crate) value: Result<Secret, Unread>,
+    pub(crate) echo_kept_off: bool,
 }
 
 /// Why no value came.
@@ -25,8 +28,13 @@ pub(crate) enum Unread {
     NotUtf8,
     /// A read of the input failed, with its code.
     Input(Option<i32>),
-    /// Standard input is a terminal, which this command does not read a value from yet.
-    Terminal,
+    /// The terminal did not turn its echo off.
+    Echo(Option<i32>),
+    /// The question could not be shown.
+    Prompt(Option<i32>),
+    /// The signals at the question could not be handled, so a Ctrl-C could leave the echo off.
+    Signals(Option<i32>),
+    Cancelled,
 }
 
 impl Unread {
@@ -38,10 +46,25 @@ impl Unread {
                 "nothing changed: standard input could not be read{}",
                 code_of(code)
             )),
-            Self::Terminal => Stop::failed(
-                "nothing changed: standard input is a terminal, and the value is read from a pipe \
-                 or a file. Pipe it in, as in `tadoru secret set tls_pkcs12_password < file`",
-            ),
+            Self::Echo(code) => Stop::failed(format!(
+                "nothing changed: the terminal did not turn its echo off{}, so the value is not \
+                 asked. Pipe it in, as in `tadoru secret set tls_pkcs12_password < file`",
+                code_of(code)
+            )),
+            Self::Prompt(code) => Stop::failed(format!(
+                "nothing changed: the question could not be shown on the terminal{}. Pipe the \
+                 value in, as in `tadoru secret set tls_pkcs12_password < file`",
+                code_of(code)
+            )),
+            Self::Signals(code) => Stop::failed(format!(
+                "nothing changed: the signals of the terminal could not be handled{}, so the value \
+                 is not asked. Pipe it in, as in `tadoru secret set tls_pkcs12_password < file`",
+                code_of(code)
+            )),
+            Self::Cancelled => Stop {
+                text: String::from("cancelled, and nothing was written"),
+                code: CANCELLED,
+            },
         }
     }
 }
@@ -51,21 +74,19 @@ fn code_of(code: Option<i32>) -> String {
         .unwrap_or_default()
 }
 
-/// Read the value of `secret` from `input`, a pipe or a file, to its end. A terminal is refused, and
-/// `prompt` is not written. One final `\n` or `\r\n` is removed, and the rule of a value holds
-/// the rest.
+/// Read the value of `secret` from `input`. On a terminal it asks on `prompt` with the echo off.
+/// One final `\n` or `\r\n` is removed, and the rule of a value holds the rest.
 pub(crate) fn read_value(
     input: BorrowedFd<'_>,
-    _prompt: BorrowedFd<'_>,
+    prompt: BorrowedFd<'_>,
     secret: NodeSecret,
 ) -> Read {
     match std::io::IsTerminal::is_terminal(&input) {
         false => Read {
             value: read_bytes(input).and_then(|bytes| value_of(bytes, secret)),
+            echo_kept_off: false,
         },
-        true => Read {
-            value: Err(Unread::Terminal),
-        },
+        true => terminal(input, prompt, secret),
     }
 }
 
@@ -91,7 +112,7 @@ fn read_bytes(input: BorrowedFd<'_>) -> Result<Zeroizing<Vec<u8>>, Unread> {
 }
 
 /// Remove one final `\n` or `\r\n`, and nothing more.
-fn trim(bytes: &mut Zeroizing<Vec<u8>>) {
+pub(super) fn trim(bytes: &mut Zeroizing<Vec<u8>>) {
     let length = bytes.len();
     if bytes.ends_with(b"\r\n") {
         bytes.truncate(length - 2);
@@ -101,7 +122,7 @@ fn trim(bytes: &mut Zeroizing<Vec<u8>>) {
 }
 
 /// The bytes as a value of `secret`, or why they cannot be one.
-fn value_of(bytes: Zeroizing<Vec<u8>>, secret: NodeSecret) -> Result<Secret, Unread> {
+pub(super) fn value_of(bytes: Zeroizing<Vec<u8>>, secret: NodeSecret) -> Result<Secret, Unread> {
     let value = Secret::from_utf8(bytes).ok_or(Unread::NotUtf8)?;
     secret.check(&value).map_err(Unread::Bad)?;
     Ok(value)

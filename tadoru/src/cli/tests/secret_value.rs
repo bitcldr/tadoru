@@ -72,6 +72,7 @@ fn a_write_with_the_server_stopped_puts_the_value_in_its_file() {
             "tls_pkcs12_password is written. The server reads it at its next start"
         ))
     );
+    assert_eq!(said.after, None);
     assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"first");
     assert_eq!(mode(&secret_file(&roots)), 0o600);
     assert_eq!(mode(&roots.state.path.join("secrets")), 0o700);
@@ -176,6 +177,7 @@ fn the_reader_removes_one_final_line_break_and_refuses_the_rest() {
     for (bytes, expected) in cases {
         let input = input(&bytes);
         let read = read_value(input.as_fd(), prompt.as_fd(), NAME);
+        assert!(!read.echo_kept_off);
         match (read.value, expected) {
             (Ok(read), Ok(value)) => assert_eq!(read.expose(), value),
             (Err(unread), Err(expected)) => assert_eq!(unread, expected, "{bytes:?}"),
@@ -309,6 +311,7 @@ fn no_text_of_a_write_holds_its_value() {
             Err(stop) => stop.text.clone(),
         };
         assert!(!text.contains("7f3a9c01"), "{text}");
+        assert!(!said.after.unwrap_or_default().contains("7f3a9c01"));
     };
     for step in steps {
         for when in [When::Before, When::After] {

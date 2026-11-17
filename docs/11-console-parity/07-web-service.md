@@ -822,6 +822,45 @@ routes. Each prints the result of the reload.
   `secrets::routes` first: it answers what waits, `Stopping` for a change, and joins each change
   that it took, and then the secret task stops (review SR-P-002).
 
+**As built (task 10, after the plan pass of decision 695).** `tadoru/src/cli/secret.rs`.
+
+- Task 9 was not there, so task 10 brings the command group, `set` and `clear`, and the reader of
+  the value. Until task 9, a running server makes the command refuse, with `PUT` or `DELETE` of
+  the route of the secret.
+- The command opens the state root once, following a link at its path as the server does, and
+  uses that descriptor for every step after (review SS-P-001). The user of the command must own
+  it, root included: a file of another user is unreadable at the next start. The lock is
+  `Owner::take_existing`, which makes no file. A state root with no `owner.sqlite` is refused,
+  because a start makes it, also a start that fails. The command then proves that the connection of
+  the lock is a descriptor of the lock file of that directory: by its device and inode, it lists
+  the descriptors of that file before and after the lock (`state::descriptors_of`), and one must be
+  new. A descriptor that the process held before, such as one inherited on standard input, is no
+  proof (review SS-X-001). The mark of a restore is looked up relative to the descriptor, and
+  `Files::at` walks the secrets from it.
+- A held lock is matched on its type. Only then the socket is asked, to choose the words: a running
+  server, another command, or a probe that failed (review SS-P-007).
+- The value is read with `read(2)` straight into one wiped buffer of 1027 bytes, with no buffered
+  reader. A pipe is read to its end, a terminal to its first line break, and one final `\n` or
+  `\r\n` is removed. The rule of `NodeSecret::check` holds the rest. The read of a terminal polls
+  every 50 ms, so a cancel or a suspend stops it, and what it read is wiped.
+- On a terminal, the handlers of SIGINT, SIGTERM, SIGHUP, SIGQUIT and SIGTSTP come first. Then
+  the echo goes off at once, what was typed before is dropped, and the echo is checked. Only then
+  the prompt shows, unbuffered (reviews SS-P-002 and SS-P-003). A cancel puts the mode back,
+  releases the lock and exits with 130. A suspend drops the receiver of the read, with a value that
+  a read that was done sent to it, stops the read and wipes what it read, puts the mode back and
+  stops the process (review SS-Y-001). It then waits for a resume that comes after this suspend: a
+  resume that came before is drained first (review SS-Y-002). On resume, it turns the echo off,
+  asks again and reads anew, so only what is typed after the resume is the value (review
+  SS-X-002). The mode goes back the same way, with what is typed and not read dropped, so the rest
+  of a line that was too long does not reach the shell. A put-back that fails is said on every
+  path, and before the stop of a suspend (review SS-X-003). SIGKILL, and a SIGSTOP of another
+  process, leave the echo off.
+- The tests of the terminal run the reader in a child process, so its handlers of the signals do
+  not stay in the binary of the tests (review SS-A-003).
+- A directory at the name of a secret is refused with its own words, and left (review SS-P-006).
+- The command claims the lock before it asks, so a start while it asks is refused. No record of the
+  change is kept beside the file and the line that the command prints (decision 695, Q8).
+
 ### A certificate that the server makes (decisions 326 and 330)
 
 `tls_self_signed = true` in `node.toml` is a fourth source. The check refuses it beside another
@@ -1268,7 +1307,7 @@ brackets.
       reader of the value. `manual/cli.md`. Tests:
       - the socket writes and reads, and a bearer token or a cookie on the socket decides instead of
         the user [about 250]
-- [ ] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the
+- [x] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the
       state root. `manual/cli.md` and `manual/troubleshooting.md`, with the start that a password
       stops. The reader of the value comes here, before task 9 (decision 695). Tests: a write with
       the server stopped, and the refusal while it runs. A run as root over a state root of another
@@ -1284,7 +1323,7 @@ brackets.
       wiped buffer, and the refusal of a terminal until 10c. Tests: the rule of the final line
       break, the bound of the buffer, the property of fragments, a start that reads the value, and
       the marker in no text [about 200]
-- [ ] 10c. `tadoru`: the terminal: the echo off before the prompt, the signals at the prompt, and
+- [x] 10c. `tadoru`: the terminal: the echo off before the prompt, the signals at the prompt, and
       the mode put back. Tests: a pseudoterminal with its control, the order of the command and a
       start, and each signal [about 300]
 - [x] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms

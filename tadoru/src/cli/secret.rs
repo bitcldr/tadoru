@@ -22,6 +22,8 @@ use tadoru_core::NodeSecret;
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use value::read_value;
 
+/// The terminal: its echo off while it asks, and the signals at its prompt.
+mod terminal;
 /// The reader of a value, into one wiped buffer.
 mod value;
 
@@ -30,7 +32,7 @@ mod value;
 pub enum SecretCommand {
     /// Write a secret of this node, with the server stopped. The value comes from standard input.
     ///
-    /// From a pipe or a file, read to its end. One final line break is removed.
+    /// On a terminal the value is asked for and not shown. One final line break is removed.
     Set {
         /// The name of the secret: tls_pkcs12_password.
         #[arg(value_parser = secret_name)]
@@ -70,6 +72,9 @@ pub fn secret(command: SecretCommand, roots: &Roots) -> std::process::ExitCode {
         Ok(ref line) => println!("{line}"),
         Err(ref stop) => eprintln!("tadoru secret: {}", stop.text),
     }
+    if let Some(after) = said.after {
+        eprintln!("tadoru secret: {after}");
+    }
     match said.result {
         Ok(_) => std::process::ExitCode::SUCCESS,
         Err(stop) => std::process::ExitCode::from(stop.code),
@@ -80,11 +85,16 @@ pub fn secret(command: SecretCommand, roots: &Roots) -> std::process::ExitCode {
 #[derive(Debug)]
 pub(crate) struct Said {
     pub(crate) result: Result<String, Stop>,
+    /// A warning after the result: the terminal may have kept its echo off.
+    pub(crate) after: Option<&'static str>,
 }
 
 impl Said {
     fn of(result: Result<String, Stop>) -> Self {
-        Self { result }
+        Self {
+            result,
+            after: None,
+        }
     }
 }
 
@@ -138,11 +148,16 @@ pub(crate) fn set(
         Ok(bound) => bound,
         Err(stop) => return Said::of(Err(stop)),
     };
-    let value = match read_value(input, prompt, secret).value {
+    let read = read_value(input, prompt, secret);
+    let after = read.echo_kept_off.then_some(terminal::ECHO_KEPT_OFF);
+    let value = match read.value {
         Ok(value) => value,
         Err(unread) => {
             drop(bound);
-            return Said::of(Err(unread.stop()));
+            return Said {
+                result: Err(unread.stop()),
+                after,
+            };
         }
     };
     let files = bound.files();
@@ -158,7 +173,7 @@ pub(crate) fn set(
     };
     drop(value);
     drop(bound);
-    Said::of(result)
+    Said { result, after }
 }
 
 /// Clear `secret`, with the server stopped.
