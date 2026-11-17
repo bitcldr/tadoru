@@ -93,7 +93,8 @@ of main replaces a waiting older one, and that one is skipped.
 - **W2.** `publish` checks out nothing and compiles nothing. It runs the helper of `plan` after it checks the
   digest that `plan.json` records. Build scripts and procedural macros run only in read-only jobs. The runtime
   code of the helper's dependencies runs with the write token, and the digest detects a change in transfer,
-  not a bad build. ADR-358 records this as an accepted risk, so the helper keeps few dependencies. The workflow
+  not a bad build. ADR-358 records this as an accepted risk, so the helper keeps few dependencies. It writes
+  the archives with `tar` and `flate2`, without the default features of `tar`. The workflow
   checks the digest with `sha256sum` before it starts the helper. The helper also checks its own digest,
   which catches a stale or wrong file but proves nothing about a hostile one, because its code already runs.
 - **W3.** `publish` has the job group `release-publish` with `queue: max` and `cancel-in-progress: false`.
@@ -151,13 +152,20 @@ the release version ([Update check](../11-console-parity/09-update-check.md), ta
 
 On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-zigbuild`:
 
-1. A clean checkout. The helper deletes any `console/out/` and runs `just build-console` once.
+1. A clean checkout. The helper deletes any `console/out/` and runs `just build-console` once. It refuses a
+   commit time later than now, an output directory inside the checkout or not empty, and any cargo config
+   outside the repository. The console build and the zigbuild start from an empty environment with a short
+   list of allowed variables, and mise sees no global or system config.
 2. One `cargo zigbuild --release --locked -p tadoru --bin tadoru --features console` for
-   `x86_64-unknown-linux-gnu.2.31` and `aarch64-unknown-linux-gnu.2.31`. No `target-cpu=native`.
+   `x86_64-unknown-linux-gnu.2.31` and `aarch64-unknown-linux-gnu.2.31`. No `target-cpu=native`. `RUSTFLAGS`
+   holds only `--remap-path-prefix` flags that remove the paths of the build machine. `mise.release.lock`
+   holds the checksum of each tool, and the helper refuses a tool that is not the pinned version.
 3. `check-binary` reads each ELF (executable and linkable format) file with `readelf`: the machine, and no
    `GLIBC_` version above 2.31. The amd64 binary prints `tadoru <version> (<commit>)`.
 4. `tadoru-<version>-linux-<arch>.tar.gz` holds `tadoru`, `install.sh`, the units that it installs, and
-   `LICENSE`, with owner 0, sorted names and the commit time. `SHA256SUMS` lists both.
+   `LICENSE`, with owner 0, sorted names and the commit time. `SHA256SUMS` lists both. The archive is flat,
+   with no top directory, in ustar form. gzip uses the best level and writes no name and no time, so its bytes
+   depend on the `flate2` version in `Cargo.lock`. The files come from the commit, not the working tree.
 5. `packaging/release/Release.Dockerfile` copies the binaries into the layout of `packaging/Dockerfile`.
    `setcap` runs on the build platform, and no stage of the target platform runs a command.
 6. `check-payload`: `index.json` names one image index, and it names `linux/amd64` and `linux/arm64`. In each,
@@ -252,15 +260,16 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       builds, a beta after `dev.60`. V6 per channel and with no release. [about 380]
 - [x] 9. `xtask`: `plan.json`, the helper digest, `check-plan`. Tests: another commit, run or version, a payload
       copy one byte off, a changed helper. [about 250]
-- [ ] 10. `xtask`: `release build`, `mise.release.toml`, `just release-build`. Tests: archive files, modes,
-      owner, and the same bytes twice. One real build of both targets on runner01. [about 300]
+- [x] 10. `xtask`: `release build`, `mise.release.toml`, `just release-build`. Tests: archive files, modes,
+      owner, and the same bytes twice. One real build of both targets through `just release-build`. [about 300]
 - [ ] 11. `xtask`: `check-binary` and the archive part of `check-payload`. Tests: `readelf` text of both
       machines, 2.31 passes, 2.34 is refused, a missing, extra or changed file. [about 250]
 - [ ] 12. `xtask`: the image part of `check-payload`. Tests on a real BuildKit export: the descriptor digest,
       one or three platforms, an attestation manifest, a missing capability, a binary that differs.
       [about 350]
 - [ ] 13. `release.yml` with `plan` and `build`, `Release.Dockerfile`, and `tadoru/tests/packaging.rs` for both
-      Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload. [about 330]
+      Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload of both targets on runner01, with
+      `rustup target add` for both targets. [about 330]
 - [ ] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
       download and the commit. An arm64 archive with the amd64 binary fails. [about 280]
 - [ ] 15. `xtask`: C0 to C6, C8 and V5 again. Tests: each state from nothing to verified, and each refusal. A crash after

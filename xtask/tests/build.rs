@@ -427,3 +427,80 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         assert_eq!(read("first", name), read("second", name), "{name}");
     }
 }
+
+#[test]
+fn an_output_inside_the_checkout_or_with_files_or_another_commit_is_refused_before_any_build() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let (passed, text) = build(&setup, &setup.work.join("target/out"));
+    assert!(
+        !passed && text.contains("lies inside the checkout"),
+        "{text}"
+    );
+    write(&root.join("full/old.tar.gz"), "old");
+    let (passed, text) = build(&setup, &root.join("full"));
+    assert!(!passed && text.contains("holds files already"), "{text}");
+    git(
+        &setup.work,
+        &["commit", "--quiet", "--allow-empty", "-m", "two"],
+    );
+    let (passed, text) = build(&setup, &root.join("out"));
+    assert!(
+        !passed && text.contains("check out the planned commit"),
+        "{text}"
+    );
+    assert_eq!(log(&setup), "", "a step ran");
+    assert!(!root.join("out").exists());
+}
+
+#[test]
+fn a_tool_of_another_version_than_its_pin_is_refused_before_any_step() {
+    let setup = setup();
+    let root = setup.dir.path();
+    write(&root.join("tools/zig"), "#!/bin/sh\necho 0.15.2\n");
+    let (passed, text) = build(&setup, &root.join("out"));
+    assert!(
+        !passed && text.contains("reports \"0.15.2\", and the release needs 0.17.0"),
+        "{text}"
+    );
+    assert_eq!(log(&setup), "", "a step ran");
+}
+
+#[test]
+fn a_commit_time_past_the_clock_is_refused_before_any_step() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    git_at(
+        &setup.work,
+        &["commit", "--quiet", "--allow-empty", "-m", "two"],
+        now + 3600,
+    );
+    plan(root, &git(&setup.work, &["rev-parse", "HEAD"]));
+    let (passed, text) = build(&setup, &root.join("out"));
+    assert!(!passed && text.contains("later than the clock"), "{text}");
+    assert_eq!(log(&setup), "", "a step ran");
+}
+
+#[test]
+fn a_cargo_configuration_outside_the_repository_is_refused_before_any_step() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let console = "[env]\nTADORU_CONSOLE_DIR = \"/srv/old-console/out\"\n";
+    let (cargo_home, _) = stores(&setup);
+    let home = Path::new(&cargo_home).join("config.toml");
+    write(&home, console);
+    let (passed, text) = build(&setup, &root.join("out"));
+    assert!(
+        !passed && text.contains("cargo would read") && text.contains("cargo-home/config.toml"),
+        "{text}"
+    );
+    std::fs::remove_file(&home).unwrap();
+    write(&root.join(".cargo/config"), console);
+    let (passed, text) = build(&setup, &root.join("out"));
+    assert!(!passed && text.contains(".cargo/config,"), "{text}");
+    assert_eq!(log(&setup), "", "a step ran");
+}
