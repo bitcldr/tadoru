@@ -148,7 +148,8 @@ pub(crate) fn error_outcome(error: &UpstreamError) -> Outcome {
 /// Whether an exchange is a step of the path: a query left, a reply came, or the server cost the
 /// exchange its wait before any query could leave. A stream or an encrypted transport counts a
 /// query as sent once the connection is up, so a connect that timed out, a handshake that failed
-/// and a refused certificate sent nothing and still spent the time of the client. The health of the
+/// and a refused certificate sent nothing and still spent the time of the client, and so did a
+/// refusal of the proxy of the route (review PR-A-002). The health of the
 /// upstream counts each of them too. A shortage of this machine sends nothing and waits for
 /// nothing, so it is no step: no socket, a busy connection, a key known to be down, the bound of
 /// queries before the first one, and a socket error before anything left.
@@ -162,7 +163,8 @@ pub(crate) fn is_step(exchange: &Exchange) -> bool {
                 | UpstreamError::Certificate { .. }
                 | UpstreamError::ConnectionLost { .. }
                 | UpstreamError::Protocol { .. }
-                | UpstreamError::Http { .. })
+                | UpstreamError::Http { .. }
+                | UpstreamError::Proxy { .. })
         )
 }
 

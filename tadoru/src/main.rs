@@ -1996,11 +1996,14 @@ fn build_forwarding(
     // One upstream per address rather than one holding them all. Plain entries are separate
     // operators as far as this server knows. The addresses of one encrypted entry are separate
     // machines, so the latency choice works on each, and a fast secondary wins the first attempt
-    // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    // (`08-encrypted-transports/04-encrypted-forwarders.md`). Each entry takes the route of its
+    // whole entry. No proxy until task 15 of `11-console-parity/08-outbound-proxy.md` hands the
+    // routes of the revision and the password here.
+    let routes = tadoru_core::Routes::direct();
     let upstreams: Vec<Upstream> = settings
         .forwarders()
         .iter()
-        .flat_map(Upstream::of)
+        .flat_map(|entry| Upstream::routed(entry, &routes))
         .collect();
 
     let policy = RetryPolicy {

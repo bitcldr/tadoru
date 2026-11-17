@@ -48,6 +48,40 @@ pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 /// service through a rendezvous first, which often takes past 5 seconds (decision 338).
 pub(crate) const PROXIED_CONNECT_LIMIT: Duration = Duration::from_secs(30);
 
+/// The TLS client of one transport, DoT or DoH, as two connectors: one with the store of sessions
+/// of the run, for a direct connection, and one with resumption off, for a connection through a
+/// proxy. A ticket or a PSK identity goes in clear in the hello of TLS, so a tunnel that resumed a
+/// session of a direct connection, of another route or of another password would let the server,
+/// or anyone who watches it, link the tunnel to the address of the house, and the circuits of two
+/// credentials to each other (review PR-A-001). Each connection through a proxy is a full handshake,
+/// as each attempt of the DNS client is (decision 516).
+#[derive(Clone)]
+pub(crate) struct Connectors {
+    direct: tokio_rustls::TlsConnector,
+    proxied: tokio_rustls::TlsConnector,
+}
+
+impl Connectors {
+    /// The connectors of `client`: itself, and a copy whose resumption is off. The copy keeps
+    /// the verifier, the roots, the versions and the ALPN of `client`.
+    pub(crate) fn new(client: Arc<rustls::ClientConfig>) -> Self {
+        let mut isolated = rustls::ClientConfig::clone(&client);
+        isolated.resumption = rustls::client::Resumption::disabled();
+        Self {
+            direct: tokio_rustls::TlsConnector::from(client),
+            proxied: tokio_rustls::TlsConnector::from(Arc::new(isolated)),
+        }
+    }
+
+    /// The connector of a connection that goes by `way`.
+    pub(crate) fn of(&self, way: &Way) -> &tokio_rustls::TlsConnector {
+        match way.route() {
+            Route::Direct => &self.direct,
+            Route::Proxy { .. } => &self.proxied,
+        }
+    }
+}
+
 /// How long a key stays down after a failed connect. A query for it fails at once in that time,
 /// so a dead upstream costs no handshake per query.
 pub(crate) const DOWN_FOR: Duration = Duration::from_secs(5);
@@ -307,6 +341,9 @@ struct Slots<C> {
     /// once. A new route or a new password makes new keys, so without a bound the set grew for the
     /// run (review PR-A-010).
     warned: HashSet<Key>,
+    /// The keys whose refusal by the proxy already logged a warning, by the same rule, apart from
+    /// `warned`, so neither kind of warning silences the other (review PR-A-010).
+    unreached: HashSet<Key>,
 }
 
 /// The pool of connections, one per key.
@@ -330,6 +367,7 @@ impl<C> Default for Pool<C> {
                 rules: Outbound::default(),
                 next: 0,
                 warned: HashSet::new(),
+                unreached: HashSet::new(),
             })),
         }
     }
@@ -504,6 +542,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 // certificate failure warns again. Before the rules check, which judges the
                 // socket and not the peer.
                 slots.warned.remove(key);
+                slots.unreached.remove(key);
                 // Under the lock, so a revision that wrote new rules a moment ago is seen.
                 if !slots.rules.allows(local) {
                     if current {
@@ -541,6 +580,9 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 // LS3-F-001).
                 if let UpstreamError::Certificate { category, .. } = &error {
                     refused(&mut slots.warned, key, category);
+                }
+                if let UpstreamError::Proxy { refusal, .. } = &error {
+                    unreachable_through(&mut slots.unreached, key, refusal);
                 }
                 Err(down(&mut slots, key, current, now, error))
             }
@@ -731,6 +773,101 @@ fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
             %reason,
             "the certificate of an encrypted upstream was refused again"
         );
+    }
+}
+
+/// Log a refusal of the proxy for `key`: a warning for the first since the last connect that
+/// succeeded, and a debug line for the rest, as for a refused certificate. The refusal names the
+/// proxy, the destination and the reason, and nothing of the user or the password (task 6 of
+/// `11-console-parity/08-outbound-proxy.md`).
+fn unreachable_through(unreached: &mut HashSet<Key>, key: &Key, refusal: &outbound::Refusal) {
+    if first_warning(unreached, key) {
+        tracing::warn!(
+            protocol = key.protocol.label(),
+            address = %key.peer,
+            %refusal,
+            "an upstream could not be reached through the proxy"
+        );
+    } else {
+        tracing::debug!(
+            protocol = key.protocol.label(),
+            address = %key.peer,
+            %refusal,
+            "an upstream could not be reached through the proxy again"
+        );
+    }
+}
+
+/// A stream to `peer` by `way`, before `until`: direct, or through the proxy of the route, on a
+/// socket that the rules of `rules` bind, as every socket of a query binds
+/// (`client::connect`). DoT, DoH and `tcp://` open their stream here, and the caller holds the
+/// permit of the budget for the life of the stream.
+///
+/// A direct failure keeps the error of today: the kind and the code of the system as
+/// [`UpstreamError::Socket`], whose text is the same for an error of the system. A setup past its
+/// deadline is [`UpstreamError::TimedOut`] at every stage, as the deadline of the pool is (plan
+/// review PR-P-007). Every other refusal through a proxy is [`UpstreamError::Proxy`]. Nothing goes
+/// direct where the route says a proxy: `outbound::connect` opens the one socket, to the proxy.
+pub(crate) async fn open_stream(
+    way: &Way,
+    peer: &Destination,
+    rules: &Outbound,
+    until: Instant,
+) -> Result<outbound::Stream, UpstreamError> {
+    let local = rules.local();
+    outbound::connect(
+        peer,
+        way.route(),
+        way.credential(),
+        |at| crate::client::connect(at, local),
+        until,
+    )
+    .await
+    .map_err(|refusal| stream_error(way.route(), peer, refusal))
+}
+
+/// The error of a stream that `outbound::connect` refused, by [`open_stream`]'s rules.
+fn stream_error(route: &Route, peer: &Destination, refusal: outbound::Refusal) -> UpstreamError {
+    let address = peer.clone();
+    match (route, refusal.problem()) {
+        (_, outbound::Problem::Deadline { .. }) => UpstreamError::TimedOut { address },
+        (Route::Direct, outbound::Problem::Io { fact, .. }) => UpstreamError::Socket {
+            address,
+            source: rebuilt(*fact),
+        },
+        // A socket of this machine that could not bind is no fault of the proxy: no port left of
+        // `exclude_ports`, or a source that went away (review PR-A-003). It is the error of a
+        // socket, as on a direct route.
+        (
+            Route::Proxy { .. },
+            outbound::Problem::Io {
+                stage: outbound::Stage::Open,
+                fact,
+            },
+        ) if matches!(
+            fact.kind(),
+            std::io::ErrorKind::AddrInUse | std::io::ErrorKind::AddrNotAvailable
+        ) =>
+        {
+            UpstreamError::Socket {
+                address,
+                source: rebuilt(*fact),
+            }
+        }
+        (Route::Direct, outbound::Problem::NameDirect) => UpstreamError::Unrouted { address },
+        (Route::Direct | Route::Proxy { .. }, _) => UpstreamError::Proxy {
+            address,
+            refusal: Box::new(refusal),
+        },
+    }
+}
+
+/// An error of the socket from what `outbound` kept of it: the code of the system, whose text is
+/// the text of the system, or the kind alone.
+fn rebuilt(fact: outbound::IoFact) -> std::io::Error {
+    match fact.code() {
+        Some(code) => std::io::Error::from_raw_os_error(code),
+        None => std::io::Error::from(fact.kind()),
     }
 }
 
