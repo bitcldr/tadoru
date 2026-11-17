@@ -163,6 +163,11 @@ pub fn sweep(root: &Root, store: Store) -> Result<Vec<Swept>, StoreError> {
 /// [`sweep`] for every store, for the start of the server under its claim of the root: a copy of
 /// `auth.sqlite` that a rewrite left holds verifiers. What it did with each file.
 ///
+/// The query log is swept only where `telemetry.place` names the state root, or is missing. Where
+/// it names the runtime root, the files of the query log in the state root are an old copy, which
+/// the server never deletes or changes (ADR-363, review PC-X-008). Where it does not read, the
+/// place is not known, and nothing of the query log is touched.
+///
 /// The sweep of `auth.sqlite` runs under the gate and the lock of the accounts, exclusive, where
 /// its publication left a file aside, as the command takes them: an account command can be
 /// writing the copy that it would discard (RW-R3-002).
@@ -171,7 +176,17 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
         return Ok(Vec::new());
     };
     let mut deleted = Vec::new();
+    let telemetry_here = match crate::telemetry::place_file::read(state_root) {
+        crate::telemetry::place_file::PlaceFile::Missing => true,
+        crate::telemetry::place_file::PlaceFile::Read(recorded) => {
+            recorded.place.root() == crate::telemetry::Root::State
+        }
+        crate::telemetry::place_file::PlaceFile::Unread(_) => false,
+    };
     for store in Store::ALL {
+        if store == Store::Telemetry && !telemetry_here {
+            continue;
+        }
         let _accounts = match store == Store::Auth && root.holds_aside(store.file())? {
             true => Some(root.take_accounts_waiting(|| {})?),
             false => None,

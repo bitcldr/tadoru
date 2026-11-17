@@ -16,17 +16,17 @@ use super::place_file::{
 use super::placing::boot_for_tests;
 use super::*;
 
-const OUTER: Duration = Duration::from_secs(60);
+pub(super) const OUTER: Duration = Duration::from_secs(60);
 const MIB: u64 = 1024 * 1024;
-const TMPFS: u64 = 0x0102_1994;
+pub(super) const TMPFS: u64 = 0x0102_1994;
 
-struct Roots {
-    _dir: tempfile::TempDir,
-    state: PathBuf,
-    runtime: PathBuf,
+pub(super) struct Roots {
+    pub(super) _dir: tempfile::TempDir,
+    pub(super) state: PathBuf,
+    pub(super) runtime: PathBuf,
 }
 
-fn roots() -> Roots {
+pub(super) fn roots() -> Roots {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let runtime = dir.path().join("run");
@@ -40,7 +40,7 @@ fn roots() -> Roots {
     }
 }
 
-fn retention() -> Retention {
+pub(super) fn retention() -> Retention {
     Retention {
         max_age: Duration::from_secs(30 * 86_400),
         max_bytes: 512 * MIB,
@@ -49,7 +49,7 @@ fn retention() -> Retention {
 }
 
 /// What the server asks for: the place in `storage`, with the id of `telemetry.place`.
-fn asked(roots: &Roots, storage: Storage) -> Asked {
+pub(super) fn asked(roots: &Roots, storage: Storage) -> Asked {
     Asked {
         storage,
         room: Room::new(64).unwrap(),
@@ -60,7 +60,7 @@ fn asked(roots: &Roots, storage: Storage) -> Asked {
     }
 }
 
-fn tmpfs(roots: &Roots) -> fake::Given {
+pub(super) fn tmpfs(roots: &Roots) -> fake::Given {
     fake::give(
         &roots.runtime,
         Some(TMPFS),
@@ -73,7 +73,7 @@ fn tmpfs(roots: &Roots) -> fake::Given {
 }
 
 /// A log placed as `asked` says, once its place settled.
-fn started(asked: Asked) -> Telemetry {
+pub(super) fn started(asked: Asked) -> Telemetry {
     let mut telemetry = TelemetryStore::start_unplaced(retention());
     telemetry.store.reload(retention(), true, true);
     telemetry.writer.place(asked);
@@ -81,7 +81,7 @@ fn started(asked: Asked) -> Telemetry {
     telemetry
 }
 
-fn named(at: i64) -> QueryRow {
+pub(super) fn named(at: i64) -> QueryRow {
     QueryRow {
         name: Some(String::from("www.example.com.")),
         ..QueryRow::new(at, 1, 0, Source::Forwarded)
@@ -89,7 +89,7 @@ fn named(at: i64) -> QueryRow {
 }
 
 /// The rows of a store once the writer wrote `want` of them.
-fn rows(store: &TelemetryStore, want: u64) -> u64 {
+pub(super) fn rows(store: &TelemetryStore, want: u64) -> u64 {
     let reader = store.reader().unwrap();
     let began = Instant::now();
     while reader.count().unwrap() < want && began.elapsed() < OUTER {
@@ -98,19 +98,19 @@ fn rows(store: &TelemetryStore, want: u64) -> u64 {
     reader.count().unwrap()
 }
 
-fn recorded(roots: &Roots) -> Recorded {
+pub(super) fn recorded(roots: &Roots) -> Recorded {
     match place_file::read(&roots.state) {
         PlaceFile::Read(recorded) => recorded,
         other => panic!("{other:?}"),
     }
 }
 
-fn identity(path: &std::path::Path) -> (u64, u64) {
+pub(super) fn identity(path: &std::path::Path) -> (u64, u64) {
     let metadata = std::fs::metadata(path).unwrap();
     (metadata.dev(), metadata.ino())
 }
 
-fn directory(roots: &Roots, id: StoreId) -> PathBuf {
+pub(super) fn directory(roots: &Roots, id: StoreId) -> PathBuf {
     roots.runtime.join(id.directory_name())
 }
 
@@ -201,8 +201,9 @@ fn a_damaged_file_in_memory_turns_telemetry_off_and_makes_nothing() {
 }
 
 /// The first start in memory writes the id first, then the runtime root with the cleanup of the
-/// state root, and deletes nothing (decision 662). A restart keeps the directory, its rows and the
-/// file. Break: forget the cleanup of the old place.
+/// state root. No store was ever in the state root, so the look finds no old copy and ends the
+/// record (task 17). A restart keeps the directory, its rows and the file. Break: keep the record
+/// of a copy that is not there.
 #[test]
 fn a_start_in_memory_records_its_place_and_a_restart_keeps_its_rows() {
     let roots = roots();
@@ -215,16 +216,8 @@ fn a_start_in_memory_records_its_place_and_a_restart_keeps_its_rows() {
     let id = first.place.id();
     assert_eq!(first.place.root(), Root::Runtime);
     assert_eq!(first.identity, identity(&directory(&roots, id)));
-    let cleanup = first.cleanup.unwrap();
-    assert_eq!(cleanup.place, Place::new(Root::State, id));
-    assert_eq!(cleanup.identity, identity(&roots.state));
-    assert_eq!(
-        telemetry.store.old_copy(),
-        Some(OldCopy::Pending {
-            place: Place::new(Root::State, id),
-            directory: roots.state.clone(),
-        })
-    );
+    assert_eq!(first.cleanup, None);
+    assert_eq!(telemetry.store.old_copy(), None);
     let inode = std::fs::metadata(roots.state.join(PLACE_FILE))
         .unwrap()
         .ino();
@@ -299,7 +292,8 @@ fn a_directory_of_this_id_with_another_identity_is_taken() {
 }
 
 /// A change each way records the old place with its identity, and deletes nothing: the old copy
-/// stays byte for byte (decision 662). Break: drop the cleanup at a change.
+/// stays byte for byte, and the start reports it with its absolute directory and its files
+/// (decisions 702 and 707). Break: drop the cleanup at a change.
 #[test]
 fn a_change_each_way_records_the_old_place_and_deletes_nothing() {
     let roots = roots();
@@ -321,6 +315,14 @@ fn a_change_each_way_records_the_old_place_and_deletes_nothing() {
             .map(|cleanup| (cleanup.place, cleanup.identity)),
         Some((Place::new(Root::State, id), identity(&roots.state)))
     );
+    let Some(OldCopy::Left(left)) = telemetry.store.old_copy() else {
+        panic!("{:?}", telemetry.store.old_copy());
+    };
+    assert_eq!(left.place, Place::new(Root::State, id));
+    assert_eq!(left.directory, roots.state);
+    assert!(left.files.iter().any(|file| file.name == FILE));
+    assert!(left.bytes > 0);
+    assert!(!left.boot_unknown);
     telemetry.log.record(named(2_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
@@ -337,13 +339,12 @@ fn a_change_each_way_records_the_old_place_and_deletes_nothing() {
             .map(|cleanup| (cleanup.place, cleanup.identity)),
         Some((Place::new(Root::Runtime, id), to_memory.identity))
     );
-    assert_eq!(
-        telemetry.store.old_copy(),
-        Some(OldCopy::Pending {
-            place: Place::new(Root::Runtime, id),
-            directory: directory(&roots, id),
-        })
-    );
+    let Some(OldCopy::Left(left)) = telemetry.store.old_copy() else {
+        panic!("{:?}", telemetry.store.old_copy());
+    };
+    assert_eq!(left.place, Place::new(Root::Runtime, id));
+    assert_eq!(left.directory, directory(&roots, id));
+    assert!(left.files.iter().any(|file| file.name == FILE));
     drop(telemetry);
     assert_eq!(
         std::fs::read(directory(&roots, id).join(FILE)).unwrap(),
@@ -403,11 +404,10 @@ fn a_crash_in_the_write_of_a_change_is_finished_by_the_next_start() {
     assert!(after.cleanup.is_some());
 }
 
-/// Equal identities in another boot (Zeus decision 672): the directory of this id stays with its
-/// identity while the boot changes, as a new tmpfs can do after a reboot. The start takes the
-/// directory, records the new boot, and the cleanup that the file kept from the other boot may
-/// delete nothing, though the identity of its directory is equal. Break: record no boot, so the
-/// boots compare equal.
+/// Equal identities in another boot (Zeus decision 672): a copy in memory is left by a change to
+/// the disk in one boot. In another boot the directory keeps its identity, as a new tmpfs can do
+/// after a reboot, and the look takes the boot as the proof that the copy went: no report, the
+/// record ends, and nothing at the old place is touched. Break: compare the identity alone.
 #[test]
 fn an_equal_identity_in_another_boot_is_no_proof_of_the_old_directory() {
     let roots = roots();
@@ -415,24 +415,26 @@ fn an_equal_identity_in_another_boot_is_no_proof_of_the_old_directory() {
     let first = BootId::from_bytes([1; 16]);
     let second = BootId::from_bytes([2; 16]);
     boot_for_tests::set(&roots.state, Some(first));
-    drop(started(asked(&roots, Storage::Disk)));
     let telemetry = started(asked(&roots, Storage::Memory));
     telemetry.log.record(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry);
-    let in_first = recorded(&roots);
-    assert_eq!(in_first.boot, Some(first));
-    let cleanup = in_first.cleanup.unwrap();
+    let telemetry = started(asked(&roots, Storage::Disk));
+    let cleanup = recorded(&roots).cleanup.unwrap();
     assert_eq!(cleanup.boot, Some(first));
-    assert!(cleanup.may_delete_in(identity(&roots.state), Some(first)));
+    assert!(matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))));
+    drop(telemetry);
+    let id = recorded(&roots).place.id();
+    let kept = std::fs::read(directory(&roots, id).join(FILE)).unwrap();
 
     boot_for_tests::set(&roots.state, Some(second));
-    let telemetry = started(asked(&roots, Storage::Memory));
-    assert_eq!(rows(&telemetry.store, 1), 1);
-    let in_second = recorded(&roots);
-    assert_eq!(in_second.identity, in_first.identity);
-    assert_eq!(in_second.boot, Some(second));
-    let cleanup = in_second.cleanup.unwrap();
-    assert_eq!(cleanup.boot, Some(first));
-    assert!(!cleanup.may_delete_in(identity(&roots.state), Some(second)));
+    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(telemetry.store.old_copy(), None);
+    let after = recorded(&roots);
+    assert_eq!(after.cleanup, None);
+    assert_eq!(identity(&directory(&roots, id)), cleanup.identity);
+    assert_eq!(
+        std::fs::read(directory(&roots, id).join(FILE)).unwrap(),
+        kept
+    );
 }

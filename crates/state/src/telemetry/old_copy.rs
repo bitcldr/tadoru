@@ -15,16 +15,13 @@
 //!   directory of the store that runs (reviews PC-X-001 and PC-A-005).
 //! - Only a name that is not found is absent. Any other refusal of the system is a place that does
 //!   not read, and the record stays (reviews PC-X-004 and PC-A-007).
-//!
-//! Task 17a adds the look alone, and task 17b calls it from the start.
-#![allow(dead_code, reason = "task 17b calls the look from the start")]
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Mode, OFlags};
 
-use super::place_file::{BootId, Cleanup, Identity, Recorded};
+use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, Recorded};
 use super::{Place, Root};
 
 /// The names of a store in the state root, which a look there counts with the leftovers of a
@@ -46,6 +43,25 @@ pub(crate) fn is_store_name(name: &str) -> bool {
         || name
             .strip_prefix(&rewrite)
             .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Why a copy of the store may be at another place than the one that runs. The health of task 19
+/// gives it as `old_copy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldCopy {
+    /// `telemetry.place` does not read, so where an older copy is cannot be known. Nothing is
+    /// written.
+    Unknown { problem: String },
+    /// A change of place left the copy at its old place, which the server does not use and never
+    /// deletes.
+    Left(Left),
+    /// The old place does not read, so the server cannot tell whether its copy is there. The
+    /// pending record stays.
+    Unread {
+        place: Place,
+        directory: PathBuf,
+        problem: String,
+    },
 }
 
 /// What stays at the old place.
@@ -293,6 +309,7 @@ impl Watch {
             if !is_store_name(&name) {
                 continue;
             }
+            hook::fail(&directory.join(&name)).map_err(shown)?;
             match std::fs::symlink_metadata(directory.join(&name)) {
                 Ok(metadata) => files.push(Found::of(&name, &metadata)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -425,6 +442,45 @@ impl Watch {
         }
         Ok(false)
     }
+
+    /// End the pending record: write `telemetry.place` again with no cleanup, where it holds the
+    /// place that runs with a cleanup. Where it holds that place with no cleanup already, as after
+    /// a write whose rename took and whose sync failed, the state root is synced again. Whether the
+    /// record is ended and durable. A file that names another place, or that does not read, is
+    /// left as it is, and counts as ended: the next start takes it.
+    pub(crate) fn end(&self) -> bool {
+        let PlaceFile::Read(found) = place_file::read(&self.state_root) else {
+            return true;
+        };
+        if found.place != self.recorded.place {
+            return true;
+        }
+        if found.cleanup.is_none() {
+            return match std::fs::File::open(&self.state_root).and_then(|root| root.sync_all()) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "the state root could not be synced, so the end of the record of the old copy is tried again");
+                    false
+                }
+            };
+        }
+        let ended = Recorded {
+            cleanup: None,
+            ..found
+        };
+        match place_file::write(&self.state_root, &ended) {
+            Ok(()) => true,
+            Err(unwritten) => {
+                tracing::warn!(
+                    error = %unwritten.problem,
+                    renamed = unwritten.renamed,
+                    "telemetry.place could not be written, so the end of the record of the old \
+                     copy is tried again in a minute"
+                );
+                false
+            }
+        }
+    }
 }
 
 /// A name found at the old place.
@@ -462,4 +518,122 @@ impl Found {
 /// The device and the inode of `directory`, links followed, as a root is.
 fn identity_of(directory: &Path) -> std::io::Result<Identity> {
     std::fs::metadata(directory).map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+/// Say what changed between two reports: the warning of a copy that is there, or of an old place
+/// that does not read, where it changed, and the end once it is gone. Each value is given for
+/// display, so no path is escaped (reviews PC-X-003 and PC-A-001).
+pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
+    match now {
+        Looked::Left(left) if before != Some(&OldCopy::Left(left.clone())) => {
+            let files: Vec<String> = left
+                .files
+                .iter()
+                .map(|file| match file.bytes {
+                    Some(bytes) => format!("{} ({bytes} octets)", file.name),
+                    None => format!("{} (no regular file)", file.name),
+                })
+                .collect();
+            tracing::warn!(
+                directory = %left.directory.display(),
+                files = %files.join(", "),
+                bytes = left.bytes,
+                boot_unknown = left.boot_unknown,
+                "the old copy of the query log is still at its old place. The server does not use \
+                 it and never deletes it. Check the directory, and delete the files named by hand"
+            );
+        }
+        Looked::Unread {
+            directory, problem, ..
+        } if !matches!(before, Some(OldCopy::Unread { problem: told, .. }) if told == problem) => {
+            tracing::warn!(
+                directory = %directory.display(),
+                reason = %problem,
+                "the old place of the query log does not read, so the server cannot tell whether \
+                 its old copy is there, and keeps the record of it"
+            );
+        }
+        Looked::Left(_) | Looked::Unread { .. } => {}
+        Looked::Gone(gone) => {
+            if let Some(OldCopy::Left(Left { directory, .. }) | OldCopy::Unread { directory, .. }) =
+                before
+            {
+                tracing::info!(
+                    directory = %directory.display(),
+                    reason = %gone,
+                    "the old copy of the query log is gone"
+                );
+            }
+        }
+        Looked::Overlaps => tracing::warn!(
+            "the old place of the query log is, holds or sits inside the state root or the \
+             directory of the store that runs, so the server reports nothing there, and the record \
+             of an old copy ends"
+        ),
+    }
+}
+
+/// The old copy that a look gives the health.
+pub(crate) fn kept(looked: &Looked) -> Option<OldCopy> {
+    match looked {
+        Looked::Left(left) => Some(OldCopy::Left(left.clone())),
+        Looked::Unread {
+            place,
+            directory,
+            problem,
+        } => Some(OldCopy::Unread {
+            place: *place,
+            directory: directory.clone(),
+            problem: problem.clone(),
+        }),
+        Looked::Gone(_) | Looked::Overlaps => None,
+    }
+}
+
+/// A read of the old place that a test fails, keyed by the path of a name, so a test shows that a
+/// refusal of the system is no absent name.
+#[cfg(test)]
+pub(crate) mod hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub(crate) fn fail_read(path: &Path) {
+        FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(path.to_path_buf());
+    }
+
+    pub(crate) fn clear(path: &Path) {
+        FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|armed| armed != path);
+    }
+
+    pub(super) fn fail(path: &Path) -> std::io::Result<()> {
+        match FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|armed| armed == path)
+        {
+            true => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Outside the tests no read of the old place fails on purpose.
+#[cfg(not(test))]
+mod hook {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the same shape as the hook of the tests, which can fail"
+    )]
+    pub(super) fn fail(_: &std::path::Path) -> std::io::Result<()> {
+        Ok(())
+    }
 }

@@ -1,17 +1,126 @@
-//! The look at the old copy of the telemetry store after a change of place (task 17 of
-//! `11-console-parity/04-logs-and-stats.md`, ADR-363): the judgement of the facts that it reads,
-//! and the absolute directory that it names. The server never deletes the old copy.
+//! The old copy of the telemetry store after a change of place (task 17 of
+//! `11-console-parity/04-logs-and-stats.md`, ADR-363): the look and its report, the end of the
+//! pending record, and each failure of a read or a write around them. The server never deletes the
+//! old copy, so each test checks that its bytes stay. The mount is a temporary directory with a fake
+//! of its kind and figures, as for the tests of task 16. Each wait has an outer limit that only a
+//! hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
+use super::mount::{Figures, fake};
 use super::old_copy::{AtName, Facts, Gone, Looked, RuntimeRoot, Verdict, Watch, judge};
-use super::place_file::{BootId, Cleanup, Recorded};
-use super::{Place, Root, StoreId};
+use super::place_file::{self, BootId, Cleanup, Recorded, Step, hook};
+use super::place_file_start_tests::{
+    Roots, asked, directory, identity, named, recorded, roots, rows, started, tmpfs,
+};
+use super::placing::boot_for_tests;
+use super::*;
 
+const MIB: u64 = 1024 * 1024;
 const BOOT: BootId = BootId::from_bytes([7; 16]);
 const OTHER_BOOT: BootId = BootId::from_bytes([8; 16]);
+
+/// Every byte of each file under `directory`, by name, to show that nothing there changed.
+fn bytes_under(directory: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(directory)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// The bytes of the files of the store in the state root.
+fn store_bytes(state: &Path) -> Vec<(String, Vec<u8>)> {
+    bytes_under(state)
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("telemetry.sqlite"))
+        .collect()
+}
+
+/// A store on the disk with a row, then a start in memory: the state root holds the old copy.
+fn moved_to_memory(roots: &Roots) -> (Telemetry, Vec<(String, Vec<u8>)>) {
+    let telemetry = started(asked(roots, Storage::Disk));
+    telemetry.log.record(named(1_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    drop(telemetry);
+    let kept = store_bytes(&roots.state);
+    (started(asked(roots, Storage::Memory)), kept)
+}
+
+/// A store in memory with a row, then a start on the disk: the runtime root holds the old copy.
+fn moved_to_disk(roots: &Roots) -> (Telemetry, PathBuf) {
+    let telemetry = started(asked(roots, Storage::Memory));
+    telemetry.log.record(named(1_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    drop(telemetry);
+    let id = recorded(roots).place.id();
+    (started(asked(roots, Storage::Disk)), directory(roots, id))
+}
+
+fn left(telemetry: &Telemetry) -> Left {
+    match telemetry.store.old_copy() {
+        Some(OldCopy::Left(left)) => left,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Delete the files that a report names, as a person does by hand after a check.
+fn delete_by_hand(left: &Left) {
+    for file in &left.files {
+        let path = left.directory.join(&file.name);
+        match std::fs::symlink_metadata(&path).unwrap().is_dir() {
+            true => std::fs::remove_dir_all(path).unwrap(),
+            false => std::fs::remove_file(path).unwrap(),
+        }
+    }
+}
+
+/// A state root at `runtime/telemetry-<id>/<below>`, or the directory of the id itself, with a
+/// `telemetry.place` that names a store in memory in `telemetry-<id>`, as a start in memory writes
+/// it, in the boot [`BOOT`]. Gives the roots and the directory of the id.
+fn nested(below: Option<&str>) -> (Roots, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    let id = StoreId::from_bytes([0x5a; 16]);
+    let old = runtime.join(id.directory_name());
+    std::fs::create_dir(&old).unwrap();
+    let state = match below {
+        Some(below) => old.join(below),
+        None => old.clone(),
+    };
+    std::fs::create_dir_all(&state).unwrap();
+    let roots = Roots {
+        state: std::fs::canonicalize(state).unwrap(),
+        runtime: std::fs::canonicalize(runtime).unwrap(),
+        _dir: dir,
+    };
+    let old = std::fs::canonicalize(old).unwrap();
+    std::fs::write(old.join("telemetry.sqlite-old"), b"a file of the old copy").unwrap();
+    boot_for_tests::set(&roots.state, Some(BOOT));
+    place_file::write(
+        &roots.state,
+        &Recorded {
+            place: Place::new(Root::Runtime, id),
+            identity: identity(&old),
+            boot: Some(BOOT),
+            cleanup: None,
+        },
+    )
+    .unwrap();
+    (roots, old)
+}
 
 /// Each case of the look, from its facts alone. Break: take another identity as `Left`, drop the
 /// check of a place that overlaps, or end the record of a runtime root that moved.
@@ -142,4 +251,388 @@ fn the_report_names_an_absolute_directory() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// A person deletes the files that the report names, in a state root whose path has a space and a
+/// `'`, which the report keeps as they are. The next start finds the copy gone, ends the record,
+/// and keeps the rows of the store that runs. Break: keep the record of a copy that is gone.
+#[test]
+fn a_copy_deleted_by_hand_ends_the_record_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("st ate'x");
+    let runtime = dir.path().join("run");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let roots = Roots {
+        state: std::fs::canonicalize(state).unwrap(),
+        runtime: std::fs::canonicalize(runtime).unwrap(),
+        _dir: dir,
+    };
+    let _fake = tmpfs(&roots);
+    let (telemetry, _) = moved_to_memory(&roots);
+    telemetry.log.record(named(2_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    let left = left(&telemetry);
+    assert_eq!(left.directory, roots.state);
+    drop(telemetry);
+    delete_by_hand(&left);
+    assert!(store_bytes(&roots.state).is_empty());
+
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+    assert_eq!(rows(&telemetry.store, 1), 1);
+}
+
+/// The look counts only the names of the store in the state root, with the leftovers of a
+/// rewrite of it, which the start no longer sweeps at an old place: a neighbour is never listed,
+/// and every file stays byte for byte. Break: list the names by a wider prefix.
+#[test]
+fn only_the_names_of_the_store_are_reported() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let neighbours = [
+        "control.sqlite",
+        "telemetry.sqlite.bak",
+        "telemetry.sqlite-other",
+        "telemetry.sqlite.rewrites",
+    ];
+    for name in neighbours {
+        std::fs::write(roots.state.join(name), name.as_bytes()).unwrap();
+    }
+    let (telemetry, _) = moved_to_memory(&roots);
+    drop(telemetry);
+    for name in [
+        "telemetry.sqlite.rewrite",
+        "telemetry.sqlite.rewrite-aside-1-2-3-x",
+    ] {
+        std::fs::write(roots.state.join(name), name.as_bytes()).unwrap();
+    }
+    let kept = store_bytes(&roots.state);
+    let telemetry = started(asked(&roots, Storage::Memory));
+    let left = left(&telemetry);
+    let names: Vec<&str> = left.files.iter().map(|file| file.name.as_str()).collect();
+    assert!(names.contains(&"telemetry.sqlite"), "{names:?}");
+    assert!(names.contains(&"telemetry.sqlite.rewrite"), "{names:?}");
+    assert!(
+        names.contains(&"telemetry.sqlite.rewrite-aside-1-2-3-x"),
+        "{names:?}"
+    );
+    for name in neighbours {
+        assert!(!names.contains(&name), "{names:?}");
+    }
+    drop(telemetry);
+    assert_eq!(store_bytes(&roots.state), kept);
+    for name in neighbours {
+        assert_eq!(
+            std::fs::read(roots.state.join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+}
+
+/// A name of the store that does not read in the state root is no absent name: the report is
+/// `Unread`, and the record stays. Once it reads, the copy is reported again (reviews PC-X-004 and
+/// PC-A-007). Break: take any error as an absent name.
+#[test]
+fn a_name_that_does_not_read_keeps_the_record() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (telemetry, kept) = moved_to_memory(&roots);
+    drop(telemetry);
+    let main = roots.state.join(FILE);
+    super::old_copy::hook::fail_read(&main);
+    let telemetry = started(asked(&roots, Storage::Memory));
+    let report = telemetry.store.old_copy();
+    super::old_copy::hook::clear(&main);
+    assert!(
+        matches!(&report, Some(OldCopy::Unread { directory, .. }) if *directory == roots.state),
+        "{report:?}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
+    drop(telemetry);
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert!(matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))));
+    drop(telemetry);
+    assert_eq!(store_bytes(&roots.state), kept);
+}
+
+/// An old directory in memory that holds the state root, and one that sits inside it: the look
+/// reports neither, the record ends, and every file stays (reviews PC-X-001 and PC-A-005). Break:
+/// compare only the identities of the two directories.
+#[test]
+fn an_old_place_around_or_inside_the_state_root_is_never_reported() {
+    let (roots, old) = nested(Some("state"));
+    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    telemetry.log.record(named(1_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+    drop(telemetry);
+    assert_eq!(
+        std::fs::read(old.join("telemetry.sqlite-old")).unwrap(),
+        b"a file of the old copy"
+    );
+
+    let roots = self::roots();
+    let runtime = roots.state.join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    let roots = Roots {
+        runtime: std::fs::canonicalize(runtime).unwrap(),
+        ..roots
+    };
+    let _fake = tmpfs(&roots);
+    let (telemetry, old) = moved_to_disk(&roots);
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+    drop(telemetry);
+    assert!(old.join(FILE).exists());
+}
+
+/// A new place that fails reports nothing new: a mount that is no tmpfs turns telemetry off before
+/// the record, which stays as it was, and the old store stays byte for byte. On the way back, a
+/// store on the disk that does not open leaves the record and the store in memory as they were.
+/// Break: look and end the record before the open.
+#[test]
+fn a_new_place_that_fails_reports_nothing_and_keeps_the_record() {
+    let roots = roots();
+    let telemetry = started(asked(&roots, Storage::Disk));
+    telemetry.log.record(named(1_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    drop(telemetry);
+    let before = recorded(&roots);
+    let kept = store_bytes(&roots.state);
+    let _not_memory = fake::give(
+        &roots.runtime,
+        Some(0xEF53),
+        Some(Figures {
+            blocks: 1 << 20,
+            free: 512 * MIB,
+        }),
+        mount::AfterMake::Nothing,
+    );
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Failed);
+    assert_eq!(telemetry.store.old_copy(), None);
+    drop(telemetry);
+    drop(_not_memory);
+    assert_eq!(recorded(&roots), before);
+    assert_eq!(store_bytes(&roots.state), kept);
+
+    let roots = self::roots();
+    let _fake = tmpfs(&roots);
+    let telemetry = started(asked(&roots, Storage::Memory));
+    telemetry.log.record(named(1_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    drop(telemetry);
+    let before = recorded(&roots);
+    let in_memory = bytes_under(&directory(&roots, before.place.id()));
+    std::fs::create_dir(roots.state.join(FILE)).unwrap();
+    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Failed);
+    assert_eq!(telemetry.store.old_copy(), None);
+    drop(telemetry);
+    assert_eq!(recorded(&roots), before);
+    assert_eq!(
+        bytes_under(&directory(&roots, before.place.id())),
+        in_memory
+    );
+}
+
+/// One directory for both places, after a real open (review PC-P-008): the state root is
+/// `RUNTIME_ROOT/telemetry-<id>` itself, so after a change to the disk the old place is the
+/// directory that runs. No report, the record ends, and every row stays. Break: drop the check of
+/// the directory that runs.
+#[test]
+fn the_directory_that_runs_is_never_reported() {
+    let (roots, _) = nested(None);
+    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    telemetry.log.record(named(1_000));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+    drop(telemetry);
+    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(rows(&telemetry.store, 1), 1);
+}
+
+/// A runtime root that is missing in the same boot keeps the record: the copy can still be at the
+/// old path, which the server no longer finds (review PC-A-008). Break: take a missing runtime
+/// root as a copy that is gone.
+///
+/// The limit of today (review PC-Y-002, task 17d): a new runtime root on the same mount, at the
+/// path of the one that was renamed aside, is taken as the runtime root of the change. Its
+/// directory of the id is absent, so the record ends, though the copy stays in the one aside. The
+/// copy stays, unreported, until a reboot. The test holds that limit plainly, so task 17d turns it
+/// round.
+#[test]
+fn a_missing_runtime_root_keeps_the_record() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    boot_for_tests::set(&roots.state, Some(BOOT));
+    let (telemetry, _) = moved_to_disk(&roots);
+    drop(telemetry);
+    let aside = roots._dir.path().join("run-aside");
+    std::fs::rename(&roots.runtime, &aside).unwrap();
+    let telemetry = started(asked(&roots, Storage::Disk));
+    let report = telemetry.store.old_copy();
+    assert!(
+        matches!(&report, Some(OldCopy::Unread { problem, .. }) if problem.contains("missing")),
+        "{report:?}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
+    drop(telemetry);
+    let copy = aside.join(recorded(&roots).place.id().directory_name());
+    let kept = bytes_under(&copy);
+    std::fs::create_dir(&roots.runtime).unwrap();
+    let telemetry = started(asked(&roots, Storage::Disk));
+    // The limit: the record ends, and the copy aside is no longer reported.
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+    drop(telemetry);
+    assert_eq!(bytes_under(&copy), kept);
+}
+
+/// A state root that holds the directory of the store that runs: the runtime root sits inside the
+/// state root, and the store moves from the disk to memory. The old place is the state root, which
+/// holds the store in memory, so the look reports nothing there, the record ends, and the old
+/// files stay byte for byte (review PC-Y-001). Break: compare only the identities of the state
+/// root and of the directory that runs.
+#[test]
+fn a_state_root_that_holds_the_store_that_runs_is_never_reported() {
+    let roots = roots();
+    let runtime = roots.state.join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    let roots = Roots {
+        runtime: std::fs::canonicalize(runtime).unwrap(),
+        ..roots
+    };
+    let _fake = tmpfs(&roots);
+    let (telemetry, kept) = moved_to_memory(&roots);
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+    drop(telemetry);
+    assert_eq!(store_bytes(&roots.state), kept);
+}
+
+/// A boot that is not known, at two starts in a row: the copy is reported with the caveat, the
+/// record keeps its unknown boot, and a deletion by hand then ends it (review PC-P-006). Break:
+/// write the boot of the start into the record.
+#[test]
+fn a_boot_that_is_not_known_is_reported_with_its_caveat() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    boot_for_tests::set(&roots.state, None);
+    let (telemetry, old) = moved_to_disk(&roots);
+    assert!(left(&telemetry).boot_unknown);
+    drop(telemetry);
+    boot_for_tests::set(&roots.state, Some(BOOT));
+    for _ in 0..2 {
+        let telemetry = started(asked(&roots, Storage::Disk));
+        assert!(left(&telemetry).boot_unknown);
+        assert_eq!(recorded(&roots).cleanup.unwrap().boot, None);
+    }
+    std::fs::remove_dir_all(&old).unwrap();
+    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+}
+
+/// A link, and another directory, at the old name: the old directory went, so no report, and the
+/// record ends. What has the name stays as it is. Break: follow the link.
+#[test]
+fn a_link_or_another_directory_at_the_old_name_is_no_old_copy() {
+    for what in ["a link", "another directory"] {
+        let roots = roots();
+        let _fake = tmpfs(&roots);
+        let (telemetry, old) = moved_to_disk(&roots);
+        assert!(matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))));
+        drop(telemetry);
+        let aside = roots.runtime.join("aside");
+        std::fs::rename(&old, &aside).unwrap();
+        let kept = bytes_under(&aside);
+        match what {
+            "a link" => std::os::unix::fs::symlink(&aside, &old).unwrap(),
+            _ => {
+                std::fs::create_dir(&old).unwrap();
+                std::fs::write(old.join("note"), b"a person's").unwrap();
+            }
+        }
+        let telemetry = started(asked(&roots, Storage::Disk));
+        assert_eq!(telemetry.store.old_copy(), None, "{what}");
+        assert_eq!(recorded(&roots).cleanup, None, "{what}");
+        drop(telemetry);
+        assert_eq!(bytes_under(&aside), kept, "{what}");
+        if what == "another directory" {
+            assert_eq!(std::fs::read(old.join("note")).unwrap(), b"a person's");
+        }
+    }
+}
+
+/// A step 5 that fails before its rename: the store runs, the report shows the copy, the file
+/// keeps the old record, and the next start takes the same change. A sync of step 5 that fails:
+/// the same report, and the next start reads the new record. Break: end the record from a write
+/// that failed.
+#[test]
+fn a_step_five_that_fails_still_reports_the_copy() {
+    for (step, renamed) in [(Step::BeforeRename, false), (Step::SyncDirectory, true)] {
+        let roots = roots();
+        let _fake = tmpfs(&roots);
+        let telemetry = started(asked(&roots, Storage::Disk));
+        telemetry.log.record(named(1_000));
+        assert_eq!(rows(&telemetry.store, 1), 1);
+        drop(telemetry);
+        let before = recorded(&roots);
+        let kept = store_bytes(&roots.state);
+        hook::arm(&roots.state, step, hook::Outcome::Fail);
+        let telemetry = started(asked(&roots, Storage::Memory));
+        assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{step:?}");
+        assert!(
+            matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
+            "{step:?}"
+        );
+        match renamed {
+            false => assert_eq!(recorded(&roots), before),
+            true => assert_eq!(recorded(&roots).place.root(), Root::Runtime),
+        }
+        drop(telemetry);
+        let telemetry = started(asked(&roots, Storage::Memory));
+        assert!(
+            matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
+            "{step:?}"
+        );
+        let after = recorded(&roots);
+        assert_eq!(after.place.root(), Root::Runtime);
+        assert_eq!(after.cleanup.unwrap().place.root(), Root::State);
+        drop(telemetry);
+        assert_eq!(store_bytes(&roots.state), kept, "{step:?}");
+    }
+}
+
+/// The start sweeps the leftovers of a rewrite of the query log only at its effective place: with
+/// `telemetry.place` naming the runtime root, those of the state root are part of the old copy, and
+/// stay byte for byte. With it naming the state root, the sweep deletes the copy of a rewrite
+/// there (review PC-X-008). Break: sweep the query log whatever the place.
+#[test]
+fn the_start_sweeps_no_rewrite_leftover_of_an_old_copy() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (telemetry, _) = moved_to_memory(&roots);
+    drop(telemetry);
+    let copy = roots.state.join("telemetry.sqlite.rewrite");
+    std::fs::write(&copy, b"a copy of a rewrite").unwrap();
+    let kept = store_bytes(&roots.state);
+    crate::rewrite::sweep_all(&roots.state).unwrap();
+    assert_eq!(store_bytes(&roots.state), kept);
+
+    let roots = self::roots();
+    drop(started(asked(&roots, Storage::Disk)));
+    let copy = roots.state.join("telemetry.sqlite.rewrite");
+    std::fs::write(&copy, b"a copy of a rewrite").unwrap();
+    crate::rewrite::sweep_all(&roots.state).unwrap();
+    assert!(!copy.exists());
 }

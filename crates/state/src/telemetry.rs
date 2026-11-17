@@ -227,9 +227,9 @@ pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use mount::{Asked, IdFrom, Off};
+pub use old_copy::{Left, LeftFile, OldCopy};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Place, Room, Root, Storage, StoreId, Unfit};
-pub use placing::OldCopy;
 pub use reset::Emptied;
 
 /// The file name inside the state root.
@@ -260,6 +260,18 @@ pub const BATCH_WAIT: Duration = Duration::from_millis(500);
 /// On a timer rather than on insert. Deleting inside the ingestion transaction
 /// would put the pruning cost on the query path.
 pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
+
+/// An old copy that is still there, or a pending record whose end did not write yet (step 7
+/// owed, review PC-X-005): its record, the report that the log told last, and when the writer
+/// looked.
+#[derive(Debug)]
+struct Watching {
+    #[allow(dead_code, reason = "the look once a minute of task 17c reads it")]
+    watch: old_copy::Watch,
+    told: Option<OldCopy>,
+    #[allow(dead_code, reason = "the look once a minute of task 17c reads it")]
+    last: Instant,
+}
 
 /// How long a row is kept, and how much room the query log may take.
 ///
@@ -1428,8 +1440,11 @@ struct Stage {
     /// Why the log is `Failed`, set once before it gets there. Empty for a stop.
     off: std::sync::OnceLock<Off>,
     /// Why a copy of the store may be at another place: as the file says at the start, then as the
-    /// start recorded it once the store opened (task 16b).
+    /// start recorded it once the store opened (task 16b), then as each look found it (task 17).
     old_copy: std::sync::Mutex<Option<OldCopy>>,
+    /// The pending record of an old copy that is still there, or whose end is owed, and the
+    /// report that the log told last (task 17).
+    watching: std::sync::Mutex<Option<Watching>>,
     /// Why the writer of a store in memory writes no row now (task 16d).
     stall: std::sync::Mutex<Option<admit::Stall>>,
     /// When the lines of a stall that begins and of one that ends came last.
@@ -1449,6 +1464,7 @@ impl Stage {
             cancelled: std::sync::atomic::AtomicBool::new(false),
             off: std::sync::OnceLock::new(),
             old_copy: std::sync::Mutex::new(None),
+            watching: std::sync::Mutex::new(None),
             stall: std::sync::Mutex::new(None),
             told: std::sync::Mutex::new((None, None)),
             #[cfg(test)]
@@ -1513,6 +1529,44 @@ impl Stage {
             .old_copy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = old_copy;
+    }
+
+    /// Look at the old copy of `watch`, say what changed, and keep the report for the health
+    /// (steps 6 to 8 of "A change of the place", task 17). Where the copy is gone, a look after
+    /// the open ends the pending record (step 7). An end that does not write stays owed, for the
+    /// look once a minute of task 17c. A look writes nothing at the old place.
+    fn look_at_old_copy(&self, watch: old_copy::Watch) {
+        let mut watching = self
+            .watching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let told = watching.take().and_then(|watching| watching.told);
+        let looked = watch.look();
+        old_copy::tell(told.as_ref(), &looked);
+        let kept = old_copy::kept(&looked);
+        self.keep_old_copy(kept.clone());
+        let keep_watching = match looked {
+            old_copy::Looked::Left(_) | old_copy::Looked::Unread { .. } => true,
+            old_copy::Looked::Gone(_) | old_copy::Looked::Overlaps => {
+                watch.running.is_some() && !watch.end()
+            }
+        };
+        if keep_watching {
+            *watching = Some(Watching {
+                watch,
+                told: kept,
+                last: Instant::now(),
+            });
+        }
+    }
+
+    /// No old copy: a start whose record holds no cleanup.
+    fn no_old_copy(&self) {
+        *self
+            .watching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.keep_old_copy(None);
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Lifecycle> {
@@ -2393,8 +2447,8 @@ impl TelemetryStore {
     }
 
     /// Why a copy of the store may be at another place than the one that runs: a
-    /// `telemetry.place` that does not read, or a change whose old copy waits for its deletion.
-    /// The store can run, or be off, beside it.
+    /// `telemetry.place` that does not read, or a change whose old copy is still at its old place,
+    /// which the server never deletes (task 17). The store can run, or be off, beside it.
     pub fn old_copy(&self) -> Option<OldCopy> {
         self.stage
             .old_copy
@@ -2839,6 +2893,11 @@ fn place_in_thread(
         }
     };
     stage.keep_old_copy(prepared.old_copy.clone());
+    // The old copy that the file records is reported before the open too, so a start whose store
+    // does not open still says where it is (task 17).
+    if let Some(watch) = prepared.watch.clone() {
+        stage.look_at_old_copy(watch);
+    }
     let placed = match mount::settle(&prepared.asked) {
         Ok(placed) => placed,
         Err(off) => {
@@ -2851,10 +2910,15 @@ fn place_in_thread(
         limits.bound(room);
     }
     let _ = file.set(placed.file.clone());
-    // The place is recorded after the last check of the directory, and before the log is ready.
+    // The place is recorded after the last check of the directory, and before the log is ready
+    // (step 5). Then the start looks at the old copy that a change left, and reports it, or ends
+    // its record where it is gone (steps 6 to 8). Nothing at the old place is deleted (ADR-363).
     let record = || {
         if let Some(keeping) = &prepared.keeping {
-            stage.keep_old_copy(placing::record(keeping, &placed));
+            match placing::record(keeping, &placed) {
+                Some(watch) => stage.look_at_old_copy(watch),
+                None => stage.no_old_copy(),
+            }
         }
     };
     open_in_thread(&placed.file, stage, stopping, &record)

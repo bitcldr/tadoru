@@ -1,7 +1,8 @@
 //! The start of the store at the place that `telemetry.place` records (task 16b of
 //! `11-console-parity/04-logs-and-stats.md`, "The requested and the effective place"): the id of
 //! the directory in memory, a missing file at an upgrade, a damaged file, a reboot, and a change of
-//! place, which records the cleanup of its old place and deletes nothing (decision 662).
+//! place, which records the cleanup of its old place and deletes nothing (decision 662). The look
+//! at the old copy that a change leaves is in `old_copy.rs` (task 17).
 //!
 //! It all runs on the writer thread, after the gate point `settle`, so no read or write of the file
 //! holds the start. The server holds the lock of the state root for its whole run, so it is the one
@@ -11,19 +12,9 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use super::mount::{Asked, IdFrom, Off, Placed};
+use super::old_copy::{OldCopy, Watch};
 use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritten, Recorded};
 use super::{Place, Root, Storage, StoreId};
-
-/// Why a copy of the store may be at another place than the one that runs. The health of task 19
-/// gives it as `old_copy`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OldCopy {
-    /// `telemetry.place` does not read, so where an older copy is cannot be known. Nothing is
-    /// deleted.
-    Unknown { problem: String },
-    /// A change of place waits for the deletion of the copy at its old place, which task 17 does.
-    Pending { place: Place, directory: PathBuf },
-}
 
 /// What the start read of the file, for the write after the open.
 #[derive(Debug)]
@@ -42,6 +33,9 @@ pub(crate) struct Prepared {
     pub(crate) asked: Asked,
     pub(crate) keeping: Option<Keeping>,
     pub(crate) old_copy: Option<OldCopy>,
+    /// The pending record that the file holds, of the other root than the one asked, for a look
+    /// before the open: so a start whose store does not open still reports the old copy.
+    pub(crate) watch: Option<Watch>,
 }
 
 /// Read `telemetry.place` where `asked` keeps one, and give the id that the store in memory takes,
@@ -60,6 +54,7 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
             asked: asked.clone(),
             keeping: None,
             old_copy: None,
+            watch: None,
         });
     }
     let state_root = &asked.state_root;
@@ -124,14 +119,26 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
                     },
                     keeping: None,
                     old_copy: Some(OldCopy::Unknown { problem }),
+                    watch: None,
                 }),
                 Storage::Memory => Err(Off::PlaceUnread { problem }),
             };
         }
     };
-    let old_copy = found
-        .and_then(|recorded| recorded.cleanup)
-        .map(|cleanup| pending(cleanup.place, asked));
+    // A pending record of the root that is asked is dropped by the record after the open, since
+    // that place holds the store: no look reports it.
+    let watch = found
+        .filter(|recorded| {
+            recorded
+                .cleanup
+                .is_some_and(|cleanup| cleanup.place.root() != Root::of(asked.storage))
+        })
+        .map(|recorded| Watch {
+            state_root: state_root.clone(),
+            runtime_root: asked.runtime_root.clone(),
+            recorded,
+            running: None,
+        });
     Ok(Prepared {
         asked: Asked {
             id: IdFrom::Given(id),
@@ -144,12 +151,15 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
             id,
             found,
         }),
-        old_copy,
+        old_copy: None,
+        watch,
     })
 }
 
 /// Write the place where the store opened, once it opened and its directory passed its last
-/// check, and before the log is ready. Gives the old copy that a change leaves, for the health.
+/// check, and before the log is ready (step 5 of "A change of the place"). Gives the pending
+/// record of the old copy that a change leaves, for the look of step 6, whether or not the write
+/// took: a write that failed leaves the old record, and the old copy is still there.
 ///
 /// - The same place and identity write nothing, so a restart costs no sync.
 /// - In memory, a directory that this start made where the file named the runtime root went with
@@ -158,7 +168,7 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
 ///   that names the place that runs now is dropped: that place holds the store.
 /// - A write that fails is a warning, and the store runs. The next start reads the old file and
 ///   takes the same steps, with the same id, so no row is lost.
-pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Option<OldCopy> {
+pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Option<Watch> {
     let root = Root::of(keeping.storage);
     let identity = match placed.file.held() {
         Some(held) => held.identity(),
@@ -211,19 +221,12 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Option<OldCopy> {
     {
         warn_unwritten(&unwritten);
     }
-    cleanup.map(|cleanup| OldCopy::Pending {
-        place: cleanup.place,
-        directory: cleanup
-            .place
-            .directory(&keeping.state_root, &keeping.runtime_root),
+    cleanup.map(|_| Watch {
+        state_root: keeping.state_root.clone(),
+        runtime_root: keeping.runtime_root.clone(),
+        recorded,
+        running: Some(placed.file.directory().to_path_buf()),
     })
-}
-
-fn pending(place: Place, asked: &Asked) -> OldCopy {
-    OldCopy::Pending {
-        place,
-        directory: place.directory(&asked.state_root, &asked.runtime_root),
-    }
 }
 
 /// The device and the inode of `directory`, links followed, as a root is.
