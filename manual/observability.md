@@ -74,7 +74,8 @@ the recent lines in memory, in the ring, and an operator reads them through the 
   an attempt only where the server wrote that text itself. The reason of a failed TLS handshake,
   the type of an HTTP reply and the text of a broken rule of HTTP/2 stay out, and the answer of the
   route holds them. The name of the question, the host name of the target and the problems of the
-  attempts come only while `store_names` is on. The outcome of the line is that of the network part: the conversion of the
+  attempts come only where `store_names` was on as the query started and is on as the line is
+  written. The outcome of the line is that of the network part: the conversion of the
   reply can still answer `too-large`, `malformed` or `timeout`.
 - The ring takes the lines of the server alone. A line of a library, such as rustls, hyper or
   quinn, never reaches the ring, at any level.

@@ -1023,6 +1023,94 @@ async fn a_refused_target_writes_its_warning() {
     }
 }
 
+/// A query that starts with names off writes no name, though a revision turns them on while it
+/// runs: the line reads names as the query started and as the line is written, and names only
+/// for both (Zeus decision 708, review CN-A-001). Break: drop the start from `names_now`.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_line_names_nothing_that_was_asked_while_names_were_off() {
+    let live = Arc::new(config::Live::new(live_with(false)));
+    let (control, _publish, held, go) = started_with(Vec::new(), Arc::clone(&live));
+    let (_guard, read) = capture();
+    let handler = {
+        let control = control.clone();
+        tokio::spawn(async move {
+            ask_when_free(&control, || {
+                request(json!({"server": "tls://dns.example (192.0.2.53)", "name": "wait.test"}))
+            })
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while held.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the network part starts within five seconds");
+    live.publish(live_with(true));
+    go.add_permits(1);
+    converted(handler.await.unwrap()).await;
+    held.lock().unwrap().clear();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !read().contains("a query of the DNS client ended") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the line within five seconds");
+    let line = read();
+    assert!(line.contains("outcome=\"answered\""), "{line}");
+    assert!(!line.contains("wait.test"), "{line}");
+    assert!(!line.contains("dns.example"), "{line}");
+}
+
+/// Each of the two lines names its question for names on at the start and now alone, of the four
+/// pairs (Zeus decision 708, review CR-P-005). The positive control is the pair of two ons. Break:
+/// read `store_names` of the moment of the line alone.
+#[test]
+fn each_line_names_its_question_for_both_ons_alone() {
+    let asked = to("192.0.2.53", "pair.test");
+    let address: IpAddr = "127.0.0.1".parse().unwrap();
+    let refusal = destination::client_allowed(address, 53, Transport::Udp, &[], &[]).unwrap_err();
+    let shown = DnsClientServer {
+        address: Some("192.0.2.53".parse().unwrap()),
+        port: 53,
+        certificate_name: None,
+        path: None,
+        host_name: Some(String::from("host.pair.test")),
+        resolved: Vec::new(),
+    };
+    for (start, now) in [(false, false), (false, true), (true, false), (true, true)] {
+        let live = config::Live::new(live_with(now));
+        let (_guard, read) = capture();
+        log_refused(
+            &live,
+            start,
+            &asked,
+            &actor(),
+            &[RefusedAddress { address, refusal }],
+        );
+        let ended = Ended {
+            server: &shown,
+            outcome: "answered",
+            attempts: &[],
+            refused: None,
+            elapsed: Duration::from_millis(3),
+        };
+        log_ended(&live, start, &asked, &actor(), &ended);
+        let lines = read();
+        assert_eq!(lines.lines().count(), 2, "{lines}");
+        for line in lines.lines() {
+            assert_eq!(
+                line.contains("pair.test"),
+                start && now,
+                "{start} then {now}: {line}"
+            );
+        }
+    }
+}
+
 /// Each attempt counts once by its transport and outcome: a retry over TCP counts two. A refusal,
 /// the backstop and a host name count nothing. Break: count the query in place of each attempt.
 #[test]
