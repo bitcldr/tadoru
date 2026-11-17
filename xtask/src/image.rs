@@ -3,7 +3,8 @@
 //! BuildKit exports with `--output type=oci`: a tar of an OCI image layout. `index.json` names one
 //! image index, and the digest of that descriptor is the digest that GHCR must report, not the
 //! digest of `index.json`. The image index names the images of linux/amd64 and linux/arm64 alone,
-//! and every blob has the digest and the size that its descriptor names.
+//! every blob has the digest and the size that its descriptor names, and each layer has the diff ID
+//! that the config names (`layer.rs`).
 //!
 //! An attestation manifest of BuildKit is refused, not skipped. It is an entry of the image index,
 //! so it is part of the digest that the release publishes (ADR-358), and a release publishes no
@@ -20,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::build::Arch;
 use crate::error::Error;
+use crate::layer::{self, Role};
 
 /// The name of the image in the payload.
 pub fn file(version: &str) -> String {
@@ -71,6 +73,14 @@ struct Manifest {
 struct Config {
     os: String,
     architecture: String,
+    rootfs: Option<Rootfs>,
+}
+
+#[derive(Deserialize)]
+struct Rootfs {
+    #[serde(rename = "type")]
+    kind: String,
+    diff_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -147,8 +157,36 @@ pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> 
                 found: format!("{}/{}", config.os, config.architecture),
             });
         }
-        for layer in &manifest.layers {
-            blob(&blobs, &mut named, layer, &[LAYER_GZIP, LAYER_TAR])?;
+        let rootfs = |why: String| Error::ImageRootfs {
+            arch: arch.name(),
+            why,
+        };
+        let diff_ids = match config.rootfs {
+            None => return Err(rootfs("the config has none".to_owned())),
+            Some(found) if found.kind != "layers" => {
+                return Err(rootfs(format!("its type is {:?}", found.kind)));
+            }
+            Some(found) if found.diff_ids.len() != manifest.layers.len() => {
+                return Err(rootfs(format!(
+                    "it names {} layers, and the manifest {}",
+                    found.diff_ids.len(),
+                    manifest.layers.len()
+                )));
+            }
+            Some(found) => found.diff_ids,
+        };
+        for (index, (layer, expected)) in manifest.layers.iter().zip(diff_ids).enumerate() {
+            let bytes = blob(&blobs, &mut named, layer, &[LAYER_GZIP, LAYER_TAR])?;
+            let gzip = layer.media_type == LAYER_GZIP;
+            let found = layer::read(arch, index, gzip, bytes, Role::Lower)?;
+            if found != expected {
+                return Err(Error::ImageDiffId {
+                    arch: arch.name(),
+                    layer: index,
+                    found,
+                    expected,
+                });
+            }
         }
     }
     if let Some(unnamed) = blobs.keys().find(|digest| !named.contains(*digest)) {
