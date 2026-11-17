@@ -188,6 +188,7 @@ impl Layer {
         match role {
             Role::Lower => {
                 while let Some(item) = self.next(stream)? {
+                    self.check_lower(&item)?;
                     self.skip(stream, &item.header)?;
                 }
                 Ok(())
@@ -461,6 +462,32 @@ impl Layer {
         let mut zeros = [0; BLOCK];
         let buf = zeros.get_mut(..pad).unwrap_or_default();
         stream.read_exact(buf).map_err(|e| self.io(e))
+    }
+
+    /// A lower layer replaces neither the root, nor `usr`, nor `usr/bin`, with anything else than a
+    /// directory, and whites none of them out.
+    fn check_lower(&self, item: &Item) -> Result<(), Error> {
+        const ABOVE: [&str; 3] = ["", "usr", "usr/bin"];
+        let refused = |why| Error::ImageLayerEntry {
+            arch: self.arch.name(),
+            layer: self.index,
+            name: String::from_utf8_lossy(&item.name).into_owned(),
+            why,
+        };
+        let name = clean(&item.name).ok_or_else(|| refused("it leaves the root"))?;
+        if ABOVE.contains(&name.as_str()) && !item.kind().is_dir() {
+            return Err(refused("it replaces a directory above /usr/bin/tadoru"));
+        }
+        let (dir, base) = name.rsplit_once('/').unwrap_or(("", &name));
+        let whiteout = match base.strip_prefix(".wh.") {
+            Some(".wh..opq") => dir == "usr/bin",
+            Some(target) => ABOVE.contains(&[dir, target].join("/").trim_start_matches('/')),
+            None => false,
+        };
+        if whiteout {
+            return Err(refused("it whites out /usr/bin or a directory above it"));
+        }
+        Ok(())
     }
 }
 

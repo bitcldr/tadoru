@@ -522,6 +522,27 @@ pub enum Error {
         why: String,
     },
 
+    #[error("the entry {name:?} of layer {layer} of the {arch} image is refused: {why}")]
+    ImageLayerEntry {
+        arch: &'static str,
+        layer: usize,
+        name: String,
+        why: &'static str,
+    },
+
+    #[error("rootfs of the config of the {arch} image is refused: {why}")]
+    ImageRootfs { arch: &'static str, why: String },
+
+    #[error(
+        "layer {layer} of the {arch} image has the diff ID {found}, and the config names {expected}"
+    )]
+    ImageDiffId {
+        arch: &'static str,
+        layer: usize,
+        found: String,
+        expected: String,
+    },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

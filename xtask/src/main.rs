@@ -10,7 +10,10 @@ mod event;
 mod gate;
 #[expect(dead_code, reason = "a later commit of task 12 calls it")]
 mod image;
-#[expect(dead_code, reason = "a later commit of task 12 calls it")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a later commit of task 12 calls it")
+)]
 mod layer;
 mod payload;
 mod plan;
