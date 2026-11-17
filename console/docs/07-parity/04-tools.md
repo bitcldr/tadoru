@@ -3,9 +3,9 @@
 The Tools group of the sidebar holds two pages: Search lists and DNS client (ADR-028.4). Search
 lists comes first, ahead of the rest of this phase. The maintainer chose this on 2026-11-05
 (decision 175). Its route is in the server now, and server phase 10 needs a console that uses it.
-The DNS client waits for server feature 11.03, and its design joins this file then. "Decisions"
-at the end of this file gives what the maintainer decided about the page. Task 3a gave the page
-map the row of Search lists.
+The route of the DNS client came with server feature 11.03, and its design is in "DNS client"
+below. "Decisions" at the end of this file gives what the maintainer decided about the pages. Task
+3a gave the page map the row of Search lists.
 
 ## What
 
@@ -442,14 +442,500 @@ these words.
 
 ## DNS client
 
-The DNS client (`/tools/dns-client/`) asks a server that the user names, over a transport that
-the user picks, with server feature 11.03. When that feature has its route, its design joins this
-file. `00-phase.md` gives its scope.
+The DNS client (`/tools/dns-client/`) asks one DNS server one question, and shows what the server
+answered and how long it took. The user names the server, picks a transport and types the name.
+The page shows the path of the query: the server, each attempt and the reply. Under the path, it
+shows the header of the message and its four sections. "Add to a zone" takes the records that a
+zone can hold to the page of a zone. Only an operator and an administrator see the page, because
+the route takes those two roles alone. Server feature 11.03 added the route.
 
-Its table of words goes in this section, after the table of Search lists. `wordsTable` of
+A user who wants to know what a forwarder answers needs this page. Without it, the user needs a
+shell and a tool that speaks the transport, and few machines have a client for DoQ. A record of
+another server goes into a zone by hand.
+
+The words table of the DNS client is the last part of this section. `wordsTable` of
 `tests/helpers.ts` reads the first table under "### Words on the screen", so the words test of
 Search lists keeps its table. The words test of the DNS client gives `wordsTable` the text of
 this section only, through its second parameter.
+
+### The routes of the DNS client
+
+| Route                          | Role              | What the page does with the answer                         |
+| ------------------------------ | ----------------- | ---------------------------------------------------------- |
+| `POST /api/dns-client`         | Operator or admin | Shows the outcome, the path, the header and the sections   |
+| `GET /api/zones`               | Operator or admin | Gives the zones that "Add to a zone" offers (`zonesQuery`) |
+| `POST /api/zones/{id}/records` | Operator or admin | The page of the zone sends the records, as its draft does  |
+
+- `POST /api/dns-client` takes `DnsClientQuery`. `server` and `name` are required. `transport`,
+  `type`, `class`, `recursion`, `checking_disabled`, `dnssec`, `edns`, `payload_size`,
+  `tcp_after_truncation` and `timeout_ms` are optional. A session sends `x-csrf-token`, as for
+  every change. `askDnsServer(query, signal?, send?)` of `lib/api/dns-client.ts` calls the
+  generated function through `call`. The generated names come from `pnpm api:types`: the
+  operation of the server is `ask_server`.
+- It answers `200` with `DnsClientReply` whatever the server answered:
+  - `server`: `address` and `port` that the query went to, `host_name`, `resolved` (each address
+    that the lookup of a host name gave), `certificate_name` and `path`. `address` is absent
+    where no query left.
+  - `outcome`: `answered`, `timeout`, `unreachable`, `refused`, `tls`, `http`, `malformed`,
+    `local`, `unresolved` or `too-large`. The set is closed for this version, so a newer word
+    shows with the words of `other`.
+  - `problem`: the words of the server about the query itself, such as why a host name gave no
+    address.
+  - `attempts`: each exchange, with `transport`, `outcome`, `elapsed_us`, and where they apply
+    `handshake_us`, `size`, `status`, `content_type`, `age`, `dropped_datagrams` and `problem`.
+    `elapsed_us` of the last attempt is the time that the query took.
+  - `message`: the reply of the last attempt that answered, or absent. It holds `id`, `opcode`,
+    `rcode`, `flags`, `counts`, `edns`, and the records of `question`, `answer`, `authority` and
+    `additional`. For `too-large`, it holds the header and the counts alone.
+  - Each record holds `owner`, `ttl`, `class`, `type` and `data`, and `wire_ttl` where the wire
+    held a TTL with its top bit set. A record that a zone can hold has `zone_line`, the line of
+    `add` of the record change. Every other record has `not_addable`: `class`, `soa`,
+    `signer-type`, `opt`, `not-data` or `data`.
+- The refusals:
+  - `422 unusable-query`: `setting` names the field, one of `server`, `transport`, `name`,
+    `type`, `class`, `dnssec`, `payload_size` and `timeout_ms`.
+  - `422 target-refused`, with `setting` `server`: the rule of the target refuses each address
+    that the user wrote in `server`. Nothing was sent, and the query does not count. A host name
+    whose every address the rule refuses is not this answer. It is a `200` with the outcome
+    `refused`.
+  - `422 unreadable-body`, `400`, `408`, `413` and `415`: a body that the console did not build
+    as the schema says. The page shows the words of the server.
+  - `429 dns-client-busy`, with `Retry-After: 1`: another query of the DNS client runs on the
+    server, from any account.
+  - `429 dns-client-rate`: the server took 60 queries of the DNS client in the last minute, from
+    every account. Its detail names the seconds to wait. A `429` of the guard has another type.
+  - `503 dns-client-unavailable`: nothing answers the DNS client, or the query failed in its task.
+    `503 busy` and `503 accounts-busy` are the answers of the guard.
+- `GET /api/zones` is `zonesQuery()` of `lib/api/zones.ts`, under the key that the Zones page
+  reads.
+- A query ends 15 seconds after the server took it, whatever it waits for.
+
+`docs/99-reference/server-requests.md` has four rows of 11.03 for this page: the DNS client, the
+line for a zone of each record, the attempts, and the refusals. Task 6a removes the rows of the
+route, the attempts and the refusals. Task 7b removes the row of the line for a zone.
+
+### What the page never keeps
+
+The answer shows `server.host_name`, `server.certificate_name` and `server.path` as the user wrote
+them. A DoH path can hold a token (`manual/dns-client.md` of the server). So the page treats
+the text of "Server" and these three fields as it treats a password that the user types (ADR-003):
+
+- They show only on the page that asked, in the session that asked. The form and the answer live
+  in the state of the page. A move to another page, a reload or a log out loses them.
+- No part of the query goes into the address. The page has no query string, and no link leads
+  into it with a server. This is an exception to ADR-047.2, because a view in the address goes
+  into the history of the browser.
+- The ask is a mutation of TanStack Query, not a query, so no part of it is in a query key. The
+  mutation has `gcTime` 0. The cache drops it as soon as the page goes.
+- No toast, no `console` call and no storage. The words of a refusal show on the page alone.
+- "Server" has `autoComplete="off"` and `spellCheck={false}`, so the browser keeps no list of
+  what the user typed in it.
+- "Add to a zone" hands on the `zone_line` of each record that the user picks, and nothing of
+  `server`.
+- A source scan in the words test of the page holds the last three rules.
+
+### The layout of the DNS client
+
+```
++----------------------------------------------------------------------------+
+| DNS client                                                                 |
+| Ask a DNS server one question, and see what it answers.                    |
++----------------------------------------------------------------------------+
+| Server                                                                     |
+| [tls://dns.quad9.net (9.9.9.9)                                          ]  |
+| An address, such as 192.0.2.53, or a form with a scheme ...                |
+| Transport                   Name                          Type             |
+| [From the server      v]    [example.com            ]     [A      ]        |
+| > Options                                                                  |
+| [Ask]                                                                      |
++----------------------------------------------------------------------------+
+| Answered in 23.4 ms. NOERROR (tip)                                         |
+|                                                                            |
+|  o  Server                                                                 |
+|  |  dns.quad9.net, looked up as 9.9.9.9 and 2620:fe::fe                    |
+|  |  Asked 9.9.9.9 on port 853                                              |
+|  |  The certificate must hold the name dns.quad9.net.                      |
+|  o  Attempt 1, DNS over TLS (DoT)                                          |
+|  |  Answered in 23.4 ms                                                    |
+|  |  The handshake took 12.1 ms of it. The reply has 512 bytes.            |
+|  *  Reply  (pine)                                                          |
+|     NOERROR. The server answered with no error.                            |
++----------------------------------------------------------------------------+
+| Header                                                                     |
+| ID 0   Opcode QUERY   Response code NOERROR (tip)                          |
+| Flags  QR RD RA AD (each with a tip)                                       |
+| Counts Question 1  Answer 2  Authority 0  Additional 1                     |
+| EDNS   Version 0  Payload size 1232 bytes  DNSSEC OK Set                   |
+|        Extended error 18: Prohibited                                       |
++----------------------------------------------------------------------------+
+| Records                                              [Add to a zone]       |
+| Question                                                                   |
+|   Name example.com.  Type A                                                |
+| Answer 2                                                                   |
+|   Name example.com.  TTL 300  Type A  Data 93.184.215.14                   |
+|   Name example.com.  TTL 300  Type A  Data 93.184.215.15                   |
+| Authority 0                                                                |
+|   No record in this section.                                               |
+| Additional 0                                                               |
+|   No record in this section.                                               |
++----------------------------------------------------------------------------+
+```
+
+- The path is the one bold element of the page, as the design system asks for one answer in
+  detail. The rest stays quiet: labeled facts, and record lines in `LabeledRecord`.
+- The result, the header and the records take the full width of the content area, as on Search
+  lists. Under 40rem, the fields of the form stack, and "Ask" takes the full width under them.
+- At 360 px, each stop and each record line wraps (`LabeledRecord` wraps each value anywhere), and
+  the facts of the header go one under the other.
+
+### The form of the DNS client
+
+- One `<form>`, so Enter asks. Each field shows its label, its help and its error, in that order.
+  The values are in the mono face.
+- "Server", required, at the full width. Its help names the forms that the server reads, with
+  examples. The console does not read the text, because the server owns the syntax of a target.
+  An empty field gives "Type a server." and sends nothing. The field has
+  `autoComplete="off"`.
+- "Transport", a `ChoiceBox` (ADR-076). "From the server" is the default, and sends no
+  `transport`: a plain address then goes over UDP, and a form with a scheme over its own
+  transport. The other choices are UDP, TCP, DoT, DoH, DoH3 and DoQ, each by its full name. A
+  choice that does not agree with "Server" gets the refusal of the server under "Transport".
+- "Name", required. `toAsciiName` of `lib/dns-name.ts` turns a Unicode name into its A-label, as
+  on Search lists. An empty name gives "Type a name.", and a broken one gives "This is not a DNS
+  name. Type a name such as example.com.". Neither sends a request.
+- "Type", with the placeholder `A`. The console does not check it, because the server reads a type
+  by name, as `TYPE` and its number, or as a number. An empty field sends no `type`.
+- "Options" is a button with `aria-expanded` that opens the eight other fields, as a card of
+  Search lists opens. It starts closed. A refusal of the server that names one of these fields
+  opens it, and the focus goes to that field.
+  - "Class", a `ChoiceBox` of IN and CH. IN is the default and sends nothing.
+  - Four switches: "Ask the server to resolve the name (RD)", on. "Ask for DNSSEC records (DO)",
+    off. "Ask the server not to check signatures (CD)", off. "Send EDNS (an OPT record)", on.
+  - "Payload size", in bytes, empty by default.
+  - "Ask again over TCP when a UDP reply is cut short", a switch, on.
+  - "Time of one attempt", in milliseconds, empty by default.
+  - While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide, and the query does
+    not send them. The DO bit and the payload size live in the OPT record, so the server refuses
+    them without it.
+  - "Payload size" and "Time of one attempt" take a whole number. Any other text gives "Type a
+    whole number." and sends nothing. The server checks the range, and its refusal shows under
+    the field.
+- `queryOf(fields)` of `features/dns-client/ask.ts` gives the body, or the error of each field.
+  The four switches always go, with their values. A text field that is empty does not go.
+- "Ask" sends the body. While the query runs, "Ask" says "Asking" and is off. The form keeps its
+  values after an answer, so the user changes one field and asks again.
+- The form holds no change to save, so it tells the leave guard nothing (`useUnsaved` stays 0).
+
+### The ask
+
+- `useAsk()` of `features/dns-client/use-ask.ts` holds the mutation. It runs
+  `askWithRetry(query, { ask, wait, signal })` of `features/dns-client/asking.ts`. After the first
+  `429 dns-client-busy`, it waits one second and asks once more (`busyRetryMs` of
+  `lib/busy-retry.ts`). A second busy answer shows. `isClientBusy(problem)` tells the busy answer
+  from `dns-client-rate` and from the `429` of the guard, which show at once.
+- A move away from the page aborts the request. The server still runs the query to its end, and
+  it still counts in the 60.
+- The page does not poll and does not ask again by itself (ADR-009). Each ask counts in the limit
+  of the whole server.
+- When the answer lands, the focus moves to the result. A refusal of a field moves the focus to
+  that field.
+
+### The result
+
+The result has three parts: the outcome, the path and the message.
+
+- The outcome is one line at the top, in body text with its word:
+  - `answered`: "Answered in 23.4 ms", then the response code in the mono face, with its plain
+    description in `CodeTip` (`responseCodeInfoKey` of `lib/query-rows.ts`). The time is
+    `elapsed_us` of the last attempt, through `formatDuration`.
+  - Every other outcome: its title in `crimson`, such as "No answer in time", with its help under
+    it in gray. The help says what to do, in the words of the table "The answer" of
+    `manual/dns-client.md` of the server. The `problem` of the reply shows under the help, as the
+    server wrote it.
+  - A word of a newer server: "Outcome {{outcome}}", with no help.
+- The path is the line of stops of `components/path/stops.tsx`, from top to bottom:
+  - "Server": for a host name, "dns.quad9.net, looked up as 9.9.9.9 and 2620:fe::fe". Then "Asked
+    9.9.9.9 on port 853", or "No query left this server." where `address` is absent. Then "The
+    certificate must hold the name dns.quad9.net." where the answer has `certificate_name`, and
+    "Path /dns-query" where it has `path`. Names and addresses are in the mono face.
+  - One stop for each attempt: "Attempt 1, DNS over TLS (DoT)". Its first line gives its outcome
+    and its time, such as "Answered in 23.4 ms" or "No answer after 3,000 ms". The lines under it
+    give each fact that the attempt holds: the time of the handshake and the size of the reply.
+    For DoH, they also give the HTTP status, the content type and the `Age` header. For UDP, they
+    give the datagrams that did not answer. The `problem` of the attempt comes last. A UDP
+    attempt before a TCP attempt adds the line `cutShort`. A stop of an attempt that did not
+    answer has a dot in `crimson`.
+  - "Reply": the response code with its description, such as "NOERROR. The server answered with
+    no error.", or "No message came back." The dot is `pine` where the outcome is `answered`, and
+    `crimson` for every other outcome. A response code such as SERVFAIL is still an answer, so the
+    dot stays `pine` and the code says the rest.
+  - Where the outcome is `unresolved` or `refused`, the answer has no attempt. The stop "Server"
+    then has a `crimson` dot, and the path goes from it to "Reply".
+- The message, where the answer has one:
+  - "Header": labeled facts. "ID", "Opcode", "Response code" with its tip, "Flags" and "Counts".
+    "Flags" gives each flag that is set, in capitals in the mono face, each with its tip in
+    `CodeTip`, such as "AA: the server holds the zone of the name, so the answer is
+    authoritative.". With no flag set, it says "None". "Counts" gives the four counts of the
+    header, each with its label.
+  - "EDNS": "Version", "Payload size" and "DNSSEC OK (DO)", then each Extended DNS Error, with its
+    code, its name where the server knows it, and its text. Then each other option, by its code
+    and its length. A reply without an OPT record says "The reply has no OPT record."
+  - "Records": the four sections in their order, "Question", "Answer", "Authority" and
+    "Additional", each with the count of its records in its heading. A record is a
+    `LabeledRecord`: "Name", "TTL", "Type" and "Data". A class other than IN goes before the type,
+    such as "CH TXT", as `splitRecord` gives it. A question has no TTL and no data. A section with
+    no record says "No record in this section.". The TTL tip says that it is the TTL that the
+    server sent.
+  - A record with `wire_ttl` adds a gray line under it: "The server sent the TTL 2147483648 with
+    its top bit set, which reads as 0."
+  - For `too-large`, "Records" says "The reply is too large to show its records. The counts of
+    the header give their number." and shows no section.
+- `features/dns-client/reply.ts` gives each part as phrases: `outcomeOf(reply)`,
+  `stopsOf(reply)`, `headerFacts(message)`, `ednsFacts(edns)` and `sectionsOf(message)`. Each
+  string of the schema has a word for an unknown value.
+
+### Add to a zone
+
+- "Add to a zone" is a button in the heading of "Records", where at least one record of the
+  message has `zone_line`. A reply with no such record has no button.
+- It opens a form drawer (ADR-049), "Add records to a zone":
+  - "Records": a checkbox for each record that has `zone_line`, by its section, as a
+    `LabeledRecord`. The records of "Answer" start picked, and the others start not picked.
+  - "Zone": a `ChoiceBox` of the zones that can take a change of their records
+    (`canChangeRecords`), from `zonesQuery`. It starts on the zone with the longest name that
+    holds every picked name, where one does. The server judges each line all the same.
+  - "These records cannot go into a zone": each record with `not_addable`, gray, with its reason
+    in words, such as "A zone has one SOA record, which the server writes.".
+  - The footer has "Cancel" and "Open the zone with 3 records". The drawer holds no change that a
+    close loses, because the result still holds the records. So Cancel closes it at once.
+  - No zone that can take a change: the field says "No zone of this server can take records now.
+    A primary zone that is on and not frozen can.", with a link to Zones, and the button does not
+    show. A failed read of the zones shows `Failure`, with "Try again".
+- The button takes the picked lines to the page of the zone (`/zones/<id>/`). The lines go
+  through `RecordsHandoff`, a context of the core in memory, not through the address. The page of
+  the zone takes them once, as adds of its draft, under "New records". The user then reviews and
+  saves them as any change of the records (ADR-038): the review, the key, `If-Match` and each
+  refusal of the record change stay those of the zone page. A refusal such as `outside-zone` or
+  `lifetime-differs` names its line there.
+- The lines keep the TTL that the reply gave. A resolver gives the time left in its cache, so the
+  user who wants the TTL of the source asks the authoritative server, with "Ask the server to
+  resolve the name" off.
+- Back from the zone page shows an empty form, because the page keeps nothing (see "What the page
+  never keeps").
+
+### The states of the DNS client
+
+- Before an ask: the form, and under it the line "Type a server and a name, then click Ask.".
+- Loading: the result shows gray rows (`Loading`), and the line "Asking the server. A query ends
+  within 15 seconds.". "Ask" says "Asking" and is off.
+- An answer: the outcome, the path and the message, as above.
+- A refusal of the form: the error under its field, with no request.
+- `422 unusable-query`: the words of the server under the field that `setting` names. A field of
+  "Options" opens the options. A `setting` that the form does not have shows the words under the
+  form, in `crimson`.
+- `422 target-refused`: the words of the server under "Server". They name each address and its
+  rule.
+- `429 dns-client-busy` after the second try: "Another query of the DNS client is running on the
+  server. Try again in a moment.", with "Try again".
+- `429 dns-client-rate`: the title and the detail of the server, which name the seconds to wait,
+  with "Try again". The line "The limit counts the queries of every account of this server."
+  follows them.
+- `503 dns-client-unavailable`: "The server cannot ask now.", the words of the server, and "Try
+  again". Any other problem shows through `Failure`, with the words of the server and "Try again".
+  Each of these states is a `Failure`, so "Try again" is its key `feedback.tryAgain`. It sends the
+  same body again.
+- A 401, and a 403 of the forgery token, end the session, as on every page.
+- A viewer does not see the page in the sidebar, and `canOpen` refuses its path, as for the
+  Server log.
+
+### The code of the DNS client
+
+- `lib/api/dns-client.ts`: `askDnsServer`, and the names of the types: `DnsClientQuery`,
+  `DnsClientReply`, `DnsClientMessage`, `DnsClientRecord`, `DnsClientAttempt`.
+- `features/dns-client/ask.ts`: the fields, `queryOf(fields)`, and `fieldOf(problem)`, which
+  gives the field that a refusal names, or null.
+- `features/dns-client/asking.ts`: `askWithRetry` and `isClientBusy`. `use-ask.ts`: the mutation.
+- `features/dns-client/reply.ts`: the phrases of the result. `features/dns-client/zone-pick.ts`:
+  the records that the drawer offers, the reasons, and `zoneFor(names, zones)`.
+- `features/dns-client/page.tsx`: the page and its states. `form.tsx`: the form and its
+  options. `path.tsx`: the outcome and the stops. `message.tsx`: the header, EDNS and the
+  sections. `add-drawer.tsx`: "Add to a zone".
+- The feature imports no other feature (ADR-048). `canChangeRecords` and `canChangeZone` move from
+  `features/zones/view.ts` to `lib/zone-rights.ts`, so both features read one rule.
+  `contexts/records-handoff.tsx` holds the lines between the two pages.
+
+### Words on the screen
+
+| Key                                     | Text                                                                                                                                                                             |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nav.dnsClient`                         | DNS client                                                                                                                                                                       |
+| `dnsClient.title`                       | DNS client                                                                                                                                                                       |
+| `dnsClient.intro`                       | Ask a DNS server one question, and see what it answers.                                                                                                                          |
+| `dnsClient.server`                      | Server                                                                                                                                                                           |
+| `dnsClient.serverPlaceholder`           | tls://dns.quad9.net (9.9.9.9)                                                                                                                                                    |
+| `dnsClient.serverMissing`               | Type a server.                                                                                                                                                                   |
+| `dnsClient.transport`                   | Transport                                                                                                                                                                        |
+| `dnsClient.transports.auto`             | From the server                                                                                                                                                                  |
+| `dnsClient.transports.udp`              | UDP                                                                                                                                                                              |
+| `dnsClient.transports.tcp`              | TCP                                                                                                                                                                              |
+| `dnsClient.transports.tls`              | DNS over TLS (DoT)                                                                                                                                                               |
+| `dnsClient.transports.https`            | DNS over HTTPS (DoH)                                                                                                                                                             |
+| `dnsClient.transports.h3`               | DNS over HTTPS on HTTP/3 (DoH3)                                                                                                                                                  |
+| `dnsClient.transports.quic`             | DNS over QUIC (DoQ)                                                                                                                                                              |
+| `dnsClient.transports.other`            | {{transport}}                                                                                                                                                                    |
+| `dnsClient.name`                        | Name                                                                                                                                                                             |
+| `dnsClient.nameHelp`                    | The name to ask about, such as example.com.                                                                                                                                      |
+| `dnsClient.nameMissing`                 | Type a name.                                                                                                                                                                     |
+| `dnsClient.nameInvalid`                 | This is not a DNS name. Type a name such as example.com.                                                                                                                         |
+| `dnsClient.type`                        | Type                                                                                                                                                                             |
+| `dnsClient.typeHelp`                    | A record type, such as A, AAAA or MX, or its number. Empty means A.                                                                                                              |
+| `dnsClient.options.title`               | Options                                                                                                                                                                          |
+| `dnsClient.options.class`               | Class                                                                                                                                                                            |
+| `dnsClient.classes.IN`                  | IN, the usual class                                                                                                                                                              |
+| `dnsClient.classes.CH`                  | CH, questions about the server itself                                                                                                                                            |
+| `dnsClient.options.recursion`           | Ask the server to resolve the name (RD)                                                                                                                                          |
+| `dnsClient.options.dnssec`              | Ask for DNSSEC records (DO)                                                                                                                                                      |
+| `dnsClient.options.checkingDisabled`    | Ask the server not to check signatures (CD)                                                                                                                                      |
+| `dnsClient.options.edns`                | Send EDNS (an OPT record)                                                                                                                                                        |
+| `dnsClient.options.payloadSize`         | Payload size                                                                                                                                                                     |
+| `dnsClient.options.tcpAfterTruncation`  | Ask again over TCP when a UDP reply is cut short                                                                                                                                 |
+| `dnsClient.options.timeout`             | Time of one attempt                                                                                                                                                              |
+| `dnsClient.wholeNumber`                 | Type a whole number.                                                                                                                                                             |
+| `dnsClient.submit`                      | Ask                                                                                                                                                                              |
+| `dnsClient.asking`                      | Asking                                                                                                                                                                           |
+| `dnsClient.before`                      | Type a server and a name, then click Ask.                                                                                                                                        |
+| `dnsClient.loading`                     | Asking the server. A query ends within 15 seconds.                                                                                                                               |
+| `dnsClient.result`                      | The answer of the server                                                                                                                                                         |
+| `dnsClient.outcome.answered`            | Answered in {{time}}                                                                                                                                                             |
+| `dnsClient.outcome.timeout.title`       | No answer in time                                                                                                                                                                |
+| `dnsClient.outcome.timeout.help`        | Nothing that answers came back in time. Make sure that the server listens on that port, or give each attempt more time in Options.                                               |
+| `dnsClient.outcome.unreachable.title`   | The server cannot be reached                                                                                                                                                     |
+| `dnsClient.outcome.unreachable.help`    | The connection was refused, or the network has no route to the server. Look at the address and the port.                                                                         |
+| `dnsClient.outcome.refused.title`       | The DNS client does not ask these addresses                                                                                                                                      |
+| `dnsClient.outcome.refused.help`        | The host name gave only addresses that the DNS client does not ask, such as loopback or link-local addresses. The words below name each one.                                     |
+| `dnsClient.outcome.tls.title`           | The TLS handshake failed                                                                                                                                                         |
+| `dnsClient.outcome.tls.help`            | The handshake failed, or the certificate does not hold the name. Look at the name before the parentheses in Server.                                                              |
+| `dnsClient.outcome.http.title`          | The DoH server did not answer with DNS                                                                                                                                           |
+| `dnsClient.outcome.http.help`           | It answered with another HTTP status or content type. The attempt shows both.                                                                                                    |
+| `dnsClient.outcome.malformed.title`     | The reply does not read                                                                                                                                                          |
+| `dnsClient.outcome.malformed.help`      | The reply is not an answer to this query. The words below say why.                                                                                                               |
+| `dnsClient.outcome.local.title`         | The query did not start                                                                                                                                                          |
+| `dnsClient.outcome.local.help`          | This server did not start the query, for example because no socket was free. Ask again, and read the Server log.                                                                 |
+| `dnsClient.outcome.unresolved.title`    | The host name gave no address                                                                                                                                                    |
+| `dnsClient.outcome.unresolved.help`     | This server looked up the host name and found no address that it can use. To ask such a server, write its address in parentheses, such as tls://dns.home.example (192.168.1.53). |
+| `dnsClient.outcome.too-large.title`     | The reply is too large to show                                                                                                                                                   |
+| `dnsClient.outcome.too-large.help`      | It passed 4,096 records or 1 MiB of text. Only its header and its counts show.                                                                                                   |
+| `dnsClient.outcome.other`               | Outcome {{outcome}}                                                                                                                                                              |
+| `dnsClient.serverWords`                 | {{words}}                                                                                                                                                                        |
+| `dnsClient.stop.server`                 | Server                                                                                                                                                                           |
+| `dnsClient.stop.attempt`                | Attempt {{count}}, {{transport}}                                                                                                                                                 |
+| `dnsClient.stop.reply`                  | Reply                                                                                                                                                                            |
+| `dnsClient.target.lookedUp`             | {{host}}, looked up as {{addresses}}                                                                                                                                             |
+| `dnsClient.target.asked`                | Asked {{address}} on port {{port}}                                                                                                                                               |
+| `dnsClient.target.notAsked`             | No query left this server.                                                                                                                                                       |
+| `dnsClient.target.certificate`          | The certificate must hold the name {{name}}.                                                                                                                                     |
+| `dnsClient.target.path`                 | Path {{path}}                                                                                                                                                                    |
+| `dnsClient.attempt.time`                | {{outcome}} in {{time}}                                                                                                                                                          |
+| `dnsClient.attempt.after`               | {{outcome}} after {{time}}                                                                                                                                                       |
+| `dnsClient.attempt.handshake`           | The handshake took {{time}} of it.                                                                                                                                               |
+| `dnsClient.attempt.size`                | The reply has {{size}}.                                                                                                                                                          |
+| `dnsClient.attempt.status`              | HTTP status {{status}}                                                                                                                                                           |
+| `dnsClient.attempt.contentType`         | Content type {{type}}                                                                                                                                                            |
+| `dnsClient.attempt.age`                 | The Age header says {{seconds}} seconds. The TTLs are as the server sent them.                                                                                                   |
+| `dnsClient.attempt.dropped_one`         | {{count}} datagram came back that did not answer this query.                                                                                                                     |
+| `dnsClient.attempt.dropped`             | {{count}} datagrams came back that did not answer this query.                                                                                                                    |
+| `dnsClient.attempt.cutShort`            | The reply was cut short, so the query asked again over TCP.                                                                                                                      |
+| `dnsClient.attempt.outcome.answered`    | Answered                                                                                                                                                                         |
+| `dnsClient.attempt.outcome.timeout`     | No answer                                                                                                                                                                        |
+| `dnsClient.attempt.outcome.unreachable` | Not reached                                                                                                                                                                      |
+| `dnsClient.attempt.outcome.refused`     | Refused                                                                                                                                                                          |
+| `dnsClient.attempt.outcome.tls`         | TLS failed                                                                                                                                                                       |
+| `dnsClient.attempt.outcome.http`        | Not a DNS answer                                                                                                                                                                 |
+| `dnsClient.attempt.outcome.malformed`   | Does not read                                                                                                                                                                    |
+| `dnsClient.attempt.outcome.local`       | Did not start                                                                                                                                                                    |
+| `dnsClient.attempt.outcome.other`       | Outcome {{outcome}}                                                                                                                                                              |
+| `dnsClient.reply.code`                  | {{code}}. {{info}}                                                                                                                                                               |
+| `dnsClient.reply.codeOnly`              | {{code}}                                                                                                                                                                         |
+| `dnsClient.reply.none`                  | No message came back.                                                                                                                                                            |
+| `dnsClient.header.title`                | Header                                                                                                                                                                           |
+| `dnsClient.header.id`                   | ID                                                                                                                                                                               |
+| `dnsClient.header.opcode`               | Opcode                                                                                                                                                                           |
+| `dnsClient.header.rcode`                | Response code                                                                                                                                                                    |
+| `dnsClient.header.flags`                | Flags                                                                                                                                                                            |
+| `dnsClient.header.noFlags`              | None                                                                                                                                                                             |
+| `dnsClient.header.counts`               | Counts                                                                                                                                                                           |
+| `dnsClient.flags.qr`                    | QR: this message is a reply.                                                                                                                                                     |
+| `dnsClient.flags.aa`                    | AA: the server holds the zone of the name, so the answer is authoritative.                                                                                                       |
+| `dnsClient.flags.tc`                    | TC: the reply was cut short.                                                                                                                                                     |
+| `dnsClient.flags.rd`                    | RD: the query asked the server to resolve the name.                                                                                                                              |
+| `dnsClient.flags.ra`                    | RA: the server resolves names for its clients.                                                                                                                                   |
+| `dnsClient.flags.ad`                    | AD: the server checked the signatures of the answer with DNSSEC.                                                                                                                 |
+| `dnsClient.flags.cd`                    | CD: the query asked the server not to check signatures.                                                                                                                          |
+| `dnsClient.edns.title`                  | EDNS                                                                                                                                                                             |
+| `dnsClient.edns.version`                | Version                                                                                                                                                                          |
+| `dnsClient.edns.payloadSize`            | Payload size                                                                                                                                                                     |
+| `dnsClient.edns.bytes`                  | {{size}} bytes                                                                                                                                                                   |
+| `dnsClient.edns.dnssecOk`               | DNSSEC OK (DO)                                                                                                                                                                   |
+| `dnsClient.edns.set`                    | Set                                                                                                                                                                              |
+| `dnsClient.edns.notSet`                 | Not set                                                                                                                                                                          |
+| `dnsClient.edns.error`                  | Extended error {{code}}: {{name}}                                                                                                                                                |
+| `dnsClient.edns.errorUnknown`           | Extended error {{code}}                                                                                                                                                          |
+| `dnsClient.edns.errorText`              | The server says: {{text}}                                                                                                                                                        |
+| `dnsClient.edns.option_one`             | Option {{code}}, {{count}} byte                                                                                                                                                  |
+| `dnsClient.edns.option`                 | Option {{code}}, {{count}} bytes                                                                                                                                                 |
+| `dnsClient.edns.none`                   | The reply has no OPT record.                                                                                                                                                     |
+| `dnsClient.sections.title`              | Records                                                                                                                                                                          |
+| `dnsClient.sections.question`           | Question                                                                                                                                                                         |
+| `dnsClient.sections.answer`             | Answer                                                                                                                                                                           |
+| `dnsClient.sections.authority`          | Authority                                                                                                                                                                        |
+| `dnsClient.sections.additional`         | Additional                                                                                                                                                                       |
+| `dnsClient.sections.empty`              | No record in this section.                                                                                                                                                       |
+| `dnsClient.sections.tooLarge`           | The reply is too large to show its records. The counts of the header give their number.                                                                                          |
+| `dnsClient.ttlInfo`                     | The TTL that the server sent, in seconds. A resolver gives the time that is left in its cache.                                                                                   |
+| `dnsClient.wireTtl`                     | The server sent the TTL {{ttl}} with its top bit set, which reads as 0.                                                                                                          |
+| `dnsClient.add.open`                    | Add to a zone                                                                                                                                                                    |
+| `dnsClient.add.title`                   | Add records to a zone                                                                                                                                                            |
+| `dnsClient.add.intro`                   | Pick the records and the zone. The page of the zone opens with them under New records, and you review and save them there.                                                       |
+| `dnsClient.add.records`                 | Records                                                                                                                                                                          |
+| `dnsClient.add.zone`                    | Zone                                                                                                                                                                             |
+| `dnsClient.add.zoneHelp`                | A primary zone that is on and not frozen. Each name must be in the zone.                                                                                                         |
+| `dnsClient.add.noZone`                  | No zone of this server can take records now. A primary zone that is on and not frozen can.                                                                                       |
+| `dnsClient.add.zones`                   | Zones                                                                                                                                                                            |
+| `dnsClient.add.pickOne`                 | Pick at least one record.                                                                                                                                                        |
+| `dnsClient.add.pickZone`                | Pick a zone.                                                                                                                                                                     |
+| `dnsClient.add.notAddable`              | These records cannot go into a zone                                                                                                                                              |
+| `dnsClient.add.reason.class`            | Only records of class IN go into a zone.                                                                                                                                         |
+| `dnsClient.add.reason.soa`              | A zone has one SOA record, which the server writes.                                                                                                                              |
+| `dnsClient.add.reason.signer-type`      | The server makes these records when it signs a zone.                                                                                                                             |
+| `dnsClient.add.reason.opt`              | An OPT record belongs to a message, not to a zone.                                                                                                                               |
+| `dnsClient.add.reason.not-data`         | This type is not data that a zone holds.                                                                                                                                         |
+| `dnsClient.add.reason.data`             | A zone file cannot hold this data as the server sent it.                                                                                                                         |
+| `dnsClient.add.reason.other`            | Reason {{reason}}                                                                                                                                                                |
+| `dnsClient.add.submit_one`              | Open the zone with {{count}} record                                                                                                                                              |
+| `dnsClient.add.submit`                  | Open the zone with {{count}} records                                                                                                                                             |
+| `dnsClient.busy`                        | Another query of the DNS client is running on the server. Try again in a moment.                                                                                                 |
+| `dnsClient.rateNote`                    | The limit counts the queries of every account of this server.                                                                                                                    |
+| `dnsClient.unavailable`                 | The server cannot ask now.                                                                                                                                                       |
+
+Each help of the table below says what its field means for a user who does not know DNS
+well. It ends with an example where that helps (decision 241).
+
+| Key                                | Text                                                                                                                                                                                                                                                                                  |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dnsClient.serverHelp`             | The server to ask, as in the forwarders of the DNS page. 192.0.2.53 asks over UDP, and tcp://192.0.2.53 over TCP. tls://dns.quad9.net (9.9.9.9) asks over DNS over TLS, and https://, h3:// and quic:// work the same way. A host name alone, such as dns.google, is looked up first. |
+| `dnsClient.transportHelp`          | A server with a scheme, such as tls://, asks over that transport. A plain address asks over UDP. Pick TCP to ask it over TCP.                                                                                                                                                         |
+| `dnsClient.classHelp`              | IN for every usual question. CH asks a server about itself, such as the name id.server with the type TXT.                                                                                                                                                                             |
+| `dnsClient.recursionHelp`          | Turn this off to ask an authoritative server for its own records only, with the TTLs of the source.                                                                                                                                                                                   |
+| `dnsClient.dnssecHelp`             | The server sends the signatures of the answer, where it has them.                                                                                                                                                                                                                     |
+| `dnsClient.checkingDisabledHelp`   | A server that checks signatures sends the answer even where they fail. Use it to tell a DNSSEC failure from a missing name.                                                                                                                                                           |
+| `dnsClient.ednsHelp`               | Turn this off to ask as an old client does. DNSSEC records and the payload size need EDNS.                                                                                                                                                                                            |
+| `dnsClient.payloadSizeHelp`        | The largest UDP reply that this query takes, from 512 to 4096 bytes. Empty means 1232.                                                                                                                                                                                                |
+| `dnsClient.tcpAfterTruncationHelp` | A UDP reply that is too large comes back cut short. With this on, the query asks the same server again over TCP.                                                                                                                                                                      |
+| `dnsClient.timeoutHelp`            | How long one attempt waits, in milliseconds, from 100 to 5000. Empty means 3000.                                                                                                                                                                                                      |
+
+The plain description of a response code comes from the keys `queries.path.rcodeInfo` of the
+query log, through `responseCodeInfoKey`. That of a record type comes from `recordTypeInfoKey`. The
+manual names each control by these words.
 
 ## Tasks
 
@@ -497,6 +983,37 @@ this section only, through its second parameter.
       case of a guest network that only its listening address picks (the maintainer, 2026-11-06,
       decision 241).
 
+The tasks of the DNS client follow. "DNS client" above gives the design.
+
+- [ ] 5a. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` from a server of `main`,
+      which has `POST /api/dns-client`. Write `askDnsServer` in `lib/api/dns-client.ts`. Write the
+      pure rules of `features/dns-client/ask.ts` and `features/dns-client/asking.ts`, with their
+      tests. About
+      300 lines, and the generated files on top.
+- [ ] 5b. Write the pure rules of the result in `features/dns-client/reply.ts`: the outcome, the
+      stops, the header, EDNS and the sections. Add the words of the table to
+      `i18n/locales/en/common.json`, with the words test and its source scan of
+      `features/dns-client/`. About 550 lines.
+- [ ] 6a. Build the page: the route in `app/router.tsx`, the item DNS client in the group Tools of
+      `lib/navigation.ts` for an operator and an administrator, its icon in
+      `components/nav/page-icons.ts`, and its row in the sidebar table of `05-page-map.md`, out of
+      "Not in the map yet". Build the form, `use-ask.ts`, each state, the outcome and the path.
+      Append ADR-079: the page keeps nothing of a query outside its own state (see "What the
+      page never keeps"). Write `manual/dns-client.md`, and add it to `manual/README.md` and to
+      the group Tools of `manual/the-console.md`. Remove the three rows of the route, the attempts
+      and the refusals from `server-requests.md`. About 550 lines.
+- [ ] 6b. Build the message: the header, EDNS, and the four sections with their records. Tick the
+      exit criterion of the DNS client in `00-phase.md`. Update `manual/dns-client.md`. About 300
+      lines.
+- [ ] 7a. Move `canChangeZone` and `canChangeRecords` from `features/zones/view.ts` to
+      `lib/zone-rights.ts`, with their tests (ADR-048.3). The Zones page does not change. A
+      `refactor` commit of about 80 lines.
+- [ ] 7b. Build "Add to a zone": the drawer, `zone-pick.ts`, `contexts/records-handoff.tsx` and its
+      provider, and the take of the lines as adds of the draft of the page of a zone. Append
+      ADR-080 for the handoff. Update "Change the records" of `06-serve/01-zones.md`,
+      `manual/zones.md` and `manual/dns-client.md`. Remove the row of the line for a zone from
+      `server-requests.md`. About 450 lines.
+
 ## Testing
 
 - `tests/lib/dns-name.test.ts`, `tests/lib/address-form.test.ts` and `tests/lib/busy-retry.test.ts`:
@@ -536,6 +1053,51 @@ this section only, through its second parameter.
 - Look at the page as a viewer, with the keyboard, in both themes and at 360 px. Open each tab,
   reload, and go Back. Open and close a card with Enter and with Space, and with a screen reader.
 
+The tests of the DNS client:
+
+- `tests/lib/api/dns-client.test.ts`: the request goes to `POST /api/dns-client` with
+  `x-csrf-token` and the body as it is. A refusal comes back as a problem with its `setting`.
+- `tests/features/dns-client/ask.test.ts`: `queryOf` with an empty server, an empty name, a broken
+  name, and a Unicode name that becomes its A-label. "From the server" sends no `transport`, and
+  each other choice sends its word. An empty type, payload size and time send nothing. A number
+  that is not whole gives its error. With EDNS off, the body has no `dnssec` and no
+  `payload_size`. `fieldOf` for each `setting` of the server, for `target-refused`, and for a
+  `setting` that the form does not have.
+- `tests/features/dns-client/asking.test.ts`: the first `dns-client-busy` asks once more after one
+  second, and a second one gives the problem. `dns-client-rate` and a `429` of the guard give the
+  problem with no second ask. An abort stops the wait.
+- `tests/features/dns-client/reply.test.ts`: the outcome of each of the ten words and of an
+  unknown word. The stop of the server for an address and for a host name, with and without
+  `address`, `certificate_name` and `path`. One attempt, two attempts after a cut reply, and an
+  attempt with each optional fact. The dot of each stop for each outcome. The header with no flag
+  and with each flag. EDNS with an extended error that has a name, one without, and an option.
+  The sections of a message, of a message with an empty section, and of `too-large`. A record of
+  class CH, and a record with `wire_ttl`.
+- `tests/features/dns-client/zone-pick.test.ts`: the records that the drawer offers and the
+  reasons of the others. `zoneFor` picks the longest zone that holds every name, and none where
+  no zone holds them all. An apex and a name compare without case and without a final dot.
+- `tests/features/dns-client/words.test.ts`: holds `common.json` to the table of the DNS client,
+  with the checks of the other words tests. Its scan of `features/dns-client/` finds no toast
+  helper, no `sonner`, no `console.`, no storage, no `useSearch` and no `queryKey`.
+- `tests/lib/navigation.test.ts`: the item DNS client for an operator and an administrator alone,
+  against the sidebar table.
+- `tests/lib/zone-rights.test.ts`: the tests of the two rules, which move.
+- By hand, against a server of `main`, ask these servers:
+  - A plain address over UDP and over TCP, and a public server over DoT, DoH, DoH3 and DoQ, by
+    its address and by its host name.
+  - A name with a large TXT answer over UDP, so the query asks again over TCP.
+  - A closed port (`timeout` or `unreachable`), a wrong name of a certificate (`tls`), and a host
+    name that gives no address (`unresolved`).
+  - A loopback address that is no listener (`422 target-refused`), and a field out of its range
+    (`422 unusable-query`) in Options.
+  - Two queries at once from two tabs (`429 dns-client-busy`), and 61 in one minute
+    (`429 dns-client-rate`).
+- Then add the records of an answer to a zone, save them on the zone page, and make a refusal of
+  a line, such as `outside-zone`.
+- Look at the page with the keyboard, in both themes and at 360 px. Open Options with Enter and
+  with Space. Log in as a viewer, and make sure that the page is not in the sidebar and that its
+  path does not open. Reload after an answer, and make sure that the form and the answer are gone.
+
 ## Decisions
 
 The maintainer decided these on 2026-11-05, each with the option that this design recommended.
@@ -566,3 +1128,16 @@ Zeus, the main agent, chose these:
 10. Each rule is a card, as the maintainer asked. With several in a tab, each card is one line
     that opens on a click, Enter or Space. Zeus chose that each value of that line has its label,
     as the rule of labels asks (decision 215).
+
+Zeus, the main agent, decided these for the DNS client on 2026-11-17 (decision 727), each with
+the option that this design recommended.
+
+11. "Add to a zone" hands the picked lines to the page of the zone, through
+    `contexts/records-handoff.tsx`, a context of the core in memory. The page of the zone takes
+    them as adds of its draft. The user reviews and saves them there, with the key, `If-Match` and
+    refusals of the record change that exist (ADR-080). The drawer does not send the record change
+    itself, because the DNS client then needs a copy of the rules of the key and of the refusals.
+12. An added line keeps the TTL that the reply gave. The help of RD says how to get the TTL of the
+    source. No switch drops the TTL.
+13. No link leads into the page for now, because the page keeps nothing in the address (ADR-079).
+    A link that fills only the name and the type can come later.
