@@ -481,8 +481,8 @@ only the binary calls, so the code stays where it is, and the reader does what i
   seeds`, holds them to their files, and replays `tadoru/fuzz/regressions/feed_page/` and the
   seeds under `cargo test`. The four files of the directory were written by hand, from the rules
   of the reader: no crash has been found yet.
-- The target is not in `ci.yml` or `nightly-fuzz.yml`. Their matrices name a crate under `crates/`,
-  and `fuzz_schedule.rs` reads only those. Task 10a adds it.
+- Task 10a put the target in `ci.yml` and `nightly-fuzz.yml`, as the crate `tadoru` with a `dir` of
+  `tadoru`, and `fuzz_schedule.rs` reads `tadoru/fuzz/` too.
 
 ### The ADR this feature needs
 
@@ -674,7 +674,7 @@ brackets.
       of regressions under `cargo test`. Decision 591. [about 150] Built in a fuzz workspace of the
       binary, `tadoru/fuzz/`, as "What task 10 built" says. Its place in `ci.yml` and
       `nightly-fuzz.yml` is task 10a.
-- [ ] 10a. `.github` and `crates/dns-proto/tests/fuzz_schedule.rs`: the two workflows run the
+- [x] 10a. `.github` and `crates/dns-proto/tests/fuzz_schedule.rs`: the two workflows run the
       target `feed_page` of `tadoru/fuzz/`, and the test that holds the matrices to the fuzz
       workspaces reads `tadoru/fuzz/` too, as it reads `crates/*/fuzz/`. [about 60]
 

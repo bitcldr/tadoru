@@ -219,6 +219,11 @@ jobs:
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body
+          # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
+          - crate: tadoru
+            dir: tadoru
+            targets: >-
+              feed_page
     steps:
       - uses: actions/checkout@v5
         with:
@@ -234,7 +239,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/${{ matrix.crate }}/fuzz
+          workspaces: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Install cargo-fuzz
@@ -243,7 +248,7 @@ jobs:
       # Every target of the crate, built once. The list of the matrix must name
       # each target of the crate, so a new target cannot be left out of CI.
       - name: Build the targets
-        working-directory: crates/${{ matrix.crate }}
+        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
         env:
           TARGETS: ${{ matrix.targets }}
         run: |
@@ -264,7 +269,7 @@ jobs:
       # and at most one for each 2.5 GB of free memory, because libFuzzer lets
       # each one grow to 2 GB. `FUZZ_JOBS` sets the number by hand.
       - name: Fuzz each target for a minute
-        working-directory: crates/${{ matrix.crate }}
+        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
         env:
           TARGETS: ${{ matrix.targets }}
           # A push to `main` searches for 60 seconds a target. A pull request
@@ -337,8 +342,8 @@ jobs:
         with:
           name: crash-${{ matrix.crate }}
           path: |
-            crates/${{ matrix.crate }}/fuzz/artifacts/
-            crates/${{ matrix.crate }}/fuzz/logs/
+            ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/artifacts/
+            ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/logs/
           # `warn`, not `ignore`: a job can fail before it ever fuzzes, and a
           # silent upload of nothing looks the same as a broken path.
           if-no-files-found: warn
