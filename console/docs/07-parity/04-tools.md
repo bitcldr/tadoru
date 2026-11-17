@@ -600,9 +600,12 @@ the text of "Server" and these three fields as it treats a password that the use
   `transport`: a plain address then goes over UDP, and a form with a scheme over its own
   transport. The other choices are UDP, TCP, DoT, DoH, DoH3 and DoQ, each by its full name. A
   choice that does not agree with "Server" gets the refusal of the server under "Transport".
-- "Name", required. `toAsciiName` of `lib/dns-name.ts` turns a Unicode name into its A-label, as
-  on Search lists. An empty name gives "Type a name.", and a broken one gives "This is not a DNS
-  name. Type a name such as example.com.". Neither sends a request.
+- "Name", required. An ASCII name goes trimmed and in the case that the user typed, because the
+  server keeps that case in the question and checks the name itself. Its refusal shows under
+  "Name". A name with a character outside ASCII goes as its A-label, which `toAsciiName` of
+  `lib/dns-name.ts` makes, as on Search lists. An empty name gives "Type a name.", and a name that
+  has no A-label gives "This is not a DNS name. Type a name such as example.com.". Neither sends
+  a request.
 - "Type", with the placeholder `A`. The console does not check it, because the server reads a type
   by name, as `TYPE` and its number, or as a number. An empty field sends no `type`.
 - "Options" is a button with `aria-expanded` that opens the eight other fields, as a card of
@@ -617,11 +620,12 @@ the text of "Server" and these three fields as it treats a password that the use
   - While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide, and the query does
     not send them. The DO bit and the payload size live in the OPT record, so the server refuses
     them without it.
-  - "Payload size" and "Time of one attempt" take a whole number. Any other text gives "Type a
-    whole number." and sends nothing. The server checks the range, and its refusal shows under
+  - "Payload size" and "Time of one attempt" take a whole number. Any other text, and a number
+    too large to send exactly, gives "Type a whole number." and sends nothing. The server checks the range, and its refusal shows under
     the field.
 - `queryOf(fields)` of `features/dns-client/ask.ts` gives the body, or the error of each field.
-  The four switches always go, with their values. A text field that is empty does not go.
+  RD, CD, EDNS and the switch of TCP after a cut reply always go, with their values. The DO bit
+  goes only with EDNS. A text field that is empty does not go.
 - "Ask" sends the body. While the query runs, "Ask" says "Asking" and is off. The form keeps its
   values after an answer, so the user changes one field and asks again.
 - The form holds no change to save, so it tells the leave guard nothing (`useUnsaved` stays 0).
@@ -985,7 +989,7 @@ manual names each control by these words.
 
 The tasks of the DNS client follow. "DNS client" above gives the design.
 
-- [ ] 5a. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` from a server of `main`,
+- [x] 5a. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` from a server of `main`,
       which has `POST /api/dns-client`. Write `askDnsServer` in `lib/api/dns-client.ts`. Write the
       pure rules of `features/dns-client/ask.ts` and `features/dns-client/asking.ts`, with their
       tests. About
@@ -1057,15 +1061,16 @@ The tests of the DNS client:
 
 - `tests/lib/api/dns-client.test.ts`: the request goes to `POST /api/dns-client` with
   `x-csrf-token` and the body as it is. A refusal comes back as a problem with its `setting`.
-- `tests/features/dns-client/ask.test.ts`: `queryOf` with an empty server, an empty name, a broken
-  name, and a Unicode name that becomes its A-label. "From the server" sends no `transport`, and
+- `tests/features/dns-client/ask.test.ts`: `queryOf` with an empty server, an empty name, an
+  ASCII name that keeps its case, a Unicode name that becomes its A-label, and one that has none. "From the server" sends no `transport`, and
   each other choice sends its word. An empty type, payload size and time send nothing. A number
-  that is not whole gives its error. With EDNS off, the body has no `dnssec` and no
+  that is not whole, or too large, gives its error. With EDNS off, the body has no `dnssec` and no
   `payload_size`. `fieldOf` for each `setting` of the server, for `target-refused`, and for a
-  `setting` that the form does not have.
+  `setting` that the form does not have. The fields of the body, the settings of `fieldOf` and the
+  transports of the field match `DnsClientQuery` and `DnsClientTransport` of the fixture.
 - `tests/features/dns-client/asking.test.ts`: the first `dns-client-busy` asks once more after one
   second, and a second one gives the problem. `dns-client-rate` and a `429` of the guard give the
-  problem with no second ask. An abort stops the wait.
+  problem with no second ask. An abort stops the wait, also an abort before the call.
 - `tests/features/dns-client/reply.test.ts`: the outcome of each of the ten words and of an
   unknown word. The stop of the server for an address and for a host name, with and without
   `address`, `certificate_name` and `path`. One attempt, two attempts after a cut reply, and an

@@ -1552,6 +1552,344 @@ export type DiscoveryUpgrade = {
 export type DiscoveryUpgradeKind = 'verified' | 'opportunistic' | 'none';
 
 /**
+ * One exchange over one transport.
+ */
+export type DnsClientAttempt = {
+    /**
+     * The `Age` header of a DoH reply. The TTLs of the message stay as the server sent them.
+     */
+    age?: number | null;
+    /**
+     * The content type of a DoH reply, where it named one.
+     */
+    content_type?: string | null;
+    /**
+     * The datagrams that came back over UDP and did not answer.
+     */
+    dropped_datagrams?: number | null;
+    /**
+     * The microseconds of the attempt. That of the last attempt is "the time it took".
+     */
+    elapsed_us: number;
+    /**
+     * The microseconds of the handshake of TLS or QUIC, which `elapsed_us` holds.
+     */
+    handshake_us?: number | null;
+    outcome: DnsClientAttemptOutcome;
+    /**
+     * What went wrong, for an outcome other than `answered`.
+     */
+    problem?: string | null;
+    /**
+     * The octets of the reply that came.
+     */
+    size?: number | null;
+    /**
+     * The status of a DoH reply.
+     */
+    status?: number | null;
+    transport: DnsClientTransport;
+};
+
+/**
+ * How one attempt ended.
+ */
+export type DnsClientAttemptOutcome = 'answered' | 'timeout' | 'unreachable' | 'refused' | 'tls' | 'http' | 'malformed' | 'local';
+
+/**
+ * The four counts of the header, as the server wrote them. A reply that is `too-large` keeps
+ * them. The additional count holds the OPT record.
+ */
+export type DnsClientCounts = {
+    additional: number;
+    answer: number;
+    authority: number;
+    question: number;
+};
+
+/**
+ * The OPT record of the reply (RFC 6891).
+ */
+export type DnsClientEdns = {
+    /**
+     * The DO bit.
+     */
+    dnssec_ok: boolean;
+    /**
+     * The Extended DNS Errors that read, in their order (RFC 8914).
+     */
+    extended_errors: Array<DnsClientExtendedError>;
+    /**
+     * Every other option, in its order, by its code and its length. An option of code 15 that
+     * does not read as an Extended DNS Error is here too.
+     */
+    options: Array<DnsClientOption>;
+    payload_size: number;
+    version: number;
+};
+
+/**
+ * One Extended DNS Error.
+ */
+export type DnsClientExtendedError = {
+    /**
+     * The INFO-CODE.
+     */
+    code: number;
+    /**
+     * The name that the registry gives the code, where this server knows it.
+     */
+    name?: string | null;
+    /**
+     * The extra text, empty where the option carries none.
+     */
+    text: string;
+};
+
+/**
+ * The flags of the header (RFC 1035 section 4.1.1, RFC 4035 section 3.2).
+ */
+export type DnsClientFlags = {
+    aa: boolean;
+    ad: boolean;
+    cd: boolean;
+    qr: boolean;
+    ra: boolean;
+    rd: boolean;
+    tc: boolean;
+};
+
+/**
+ * The message of the last attempt that answered.
+ */
+export type DnsClientMessage = {
+    /**
+     * The additional section, without the OPT record, which is `edns`. Empty in a reply that is
+     * `too-large`.
+     */
+    additional: Array<DnsClientRecord>;
+    /**
+     * The answer section. Empty in a reply that is `too-large`.
+     */
+    answer: Array<DnsClientRecord>;
+    /**
+     * The authority section. Empty in a reply that is `too-large`.
+     */
+    authority: Array<DnsClientRecord>;
+    counts: DnsClientCounts;
+    edns?: null | DnsClientEdns;
+    flags: DnsClientFlags;
+    /**
+     * The ID of the reply.
+     */
+    id: number;
+    /**
+     * The opcode, such as `QUERY`, or `OPCODE7` for one with no name.
+     */
+    opcode: string;
+    /**
+     * The questions. Empty in a reply that is `too-large`.
+     */
+    question: Array<DnsClientQuestion>;
+    /**
+     * The response code, with the extended code of the OPT record joined in, such as `NOERROR`,
+     * `BADVERS` or `RCODE23`.
+     */
+    rcode: string;
+};
+
+/**
+ * One option of the OPT record that is not an Extended DNS Error.
+ */
+export type DnsClientOption = {
+    code: number;
+    /**
+     * The octets of its value.
+     */
+    length: number;
+};
+
+/**
+ * How the query ended: the outcome of its attempts, or one of the query itself.
+ */
+export type DnsClientOutcome = 'answered' | 'timeout' | 'unreachable' | 'refused' | 'tls' | 'http' | 'malformed' | 'local' | 'unresolved' | 'too-large';
+
+/**
+ * The body of `POST /api/dns-client`. [`DnsClientQuery::read`] reads it.
+ *
+ * `server` and `name` are required, and their refusal names them. Every other field can be left
+ * out, or be `null`, which reads as left out. A field that this body does not name is refused, and
+ * so is a value of the wrong JSON type: both answer `422 unreadable-body`, as every body of the
+ * API, with words that repeat no part of the body.
+ */
+export type DnsClientQuery = {
+    /**
+     * The CD bit, `false` by default.
+     */
+    checking_disabled?: boolean | null;
+    /**
+     * `IN`, the default, or `CH`.
+     */
+    class?: string | null;
+    /**
+     * The DO bit of the OPT record, `false` by default. It needs `edns`.
+     */
+    dnssec?: boolean | null;
+    /**
+     * Whether the query carries an OPT record, `true` by default.
+     */
+    edns?: boolean | null;
+    /**
+     * The name, in ASCII. An internationalized name is sent as its A-label.
+     */
+    name: string;
+    /**
+     * The payload size of the OPT record, 512 to 4096, 1232 by default. It needs `edns`.
+     */
+    payload_size?: number | null;
+    /**
+     * The RD bit, `true` by default.
+     */
+    recursion?: boolean | null;
+    /**
+     * The server: an address with a port or without, an entry of `forwarders` that starts with
+     * `tcp://`, `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a
+     * scheme.
+     */
+    server: string;
+    /**
+     * Whether a UDP reply with TC is asked again over TCP, `true` by default.
+     */
+    tcp_after_truncation?: boolean | null;
+    /**
+     * The time of one attempt in milliseconds, 100 to 5000, 3000 by default.
+     */
+    timeout_ms?: number | null;
+    /**
+     * `udp`, `tcp`, `tls`, `https`, `quic` or `h3`. `udp` by default, or the transport of the
+     * scheme of `server`, which it must agree with.
+     */
+    transport?: string | null;
+    /**
+     * A type by its name, as `TYPE` and its number, or by its number alone. `A` by default.
+     * AXFR, IXFR, OPT, TKEY, TSIG, MAILA and MAILB are refused.
+     */
+    type?: string | null;
+};
+
+/**
+ * One question.
+ */
+export type DnsClientQuestion = {
+    /**
+     * The class, such as `IN` or `CH`.
+     */
+    class: string;
+    /**
+     * The name, in the case that the server wrote, escaped as a zone file escapes it.
+     */
+    name: string;
+    /**
+     * The type, such as `AAAA` or `TYPE65280`.
+     */
+    type: string;
+};
+
+/**
+ * One record of a section.
+ */
+export type DnsClientRecord = {
+    /**
+     * The class, such as `IN` or `CH`.
+     */
+    class: string;
+    /**
+     * The data in its presentation form. Data of a class other than IN is in the generic form of
+     * RFC 3597 (decision 495).
+     */
+    data: string;
+    not_addable?: null | NotAddableReason;
+    /**
+     * The owner, in the case that the server wrote, escaped as a zone file escapes it.
+     */
+    owner: string;
+    /**
+     * The TTL that the server sent, as a resolver reads it. A DoH reply keeps its TTLs, and its
+     * `Age` is in the attempt. A value of the wire with its top bit set reads as 0 (RFC 2181
+     * section 8), here and in `zone_line`, and `wire_ttl` holds it.
+     */
+    ttl: number;
+    /**
+     * The type, such as `MX` or `TYPE65280`.
+     */
+    type: string;
+    /**
+     * The TTL field as the wire holds it, where its top bit is set and `ttl` reads it as 0. The
+     * server broke RFC 2181 section 8 there. Absent for every other record.
+     */
+    wire_ttl?: number | null;
+    /**
+     * The line of the record for `add` of `POST /api/zones/{id}/records`, where a zone can hold
+     * the record. Absent otherwise, and `not_addable` says why.
+     */
+    zone_line?: string | null;
+};
+
+/**
+ * What the route answers with `200`: the server, the outcome, each attempt, and the message.
+ */
+export type DnsClientReply = {
+    attempts: Array<DnsClientAttempt>;
+    message?: null | DnsClientMessage;
+    outcome: DnsClientOutcome;
+    /**
+     * What went wrong with the query itself, where the attempts do not say it. Absent where the
+     * query answered, and where the problem of the last attempt is the whole story.
+     *
+     * - `too-large`: the bound that the reply passed, such as "the text of the reply passes 1 MiB".
+     * - `malformed` from the conversion: why the octets do not read.
+     * - `timeout` of the conversion: "no time was left to convert the reply".
+     * - `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each
+     * address (task 15).
+     */
+    problem?: string | null;
+    server: DnsClientServer;
+};
+
+/**
+ * The server that the query went to.
+ */
+export type DnsClientServer = {
+    /**
+     * The address that the query went to. Absent where no query left.
+     */
+    address?: string | null;
+    /**
+     * The name that the certificate must hold, for `tls`, `https`, `quic` and `h3`.
+     */
+    certificate_name?: string | null;
+    /**
+     * The host name that the request named, where it named one.
+     */
+    host_name?: string | null;
+    /**
+     * The path of a DoH server.
+     */
+    path?: string | null;
+    port: number;
+    /**
+     * Every address that the lookup of the host name gave. Empty where the request named an
+     * address.
+     */
+    resolved: Array<string>;
+};
+
+/**
+ * A transport of the DNS client.
+ */
+export type DnsClientTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic' | 'h3';
+
+/**
  * What DNSSEC validation is doing.
  *
  * A dashboard alerts on `ok` going false. One route that strips the signatures breaks every signed
@@ -3682,6 +4020,11 @@ export type NodeSecretEntry = {
 export type NodeSecrets = {
     secrets: Array<NodeSecretEntry>;
 };
+
+/**
+ * Why a record of a reply does not go into a zone (`zone::NotAddable`).
+ */
+export type NotAddableReason = 'class' | 'soa' | 'signer-type' | 'opt' | 'not-data' | 'data';
 
 /**
  * The notes of one record: its comment and its expiry time.
@@ -8588,6 +8931,72 @@ export type CheckClientsResponses = {
 };
 
 export type CheckClientsResponse = CheckClientsResponses[keyof CheckClientsResponses];
+
+export type AskServerData = {
+    /**
+     * The question and the server, 16 KiB at most
+     */
+    body: DnsClientQuery;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated request and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/dns-client';
+};
+
+export type AskServerErrors = {
+    /**
+     * The body does not read as JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * The body is not an object of the fields of a query, or names a field that a query does not take (`unreadable-body`). A field that the checks refuse (`unusable-query`), whose `setting` names the field. The rule of the target refuses every address that `server` names (`target-refused`, with `setting` `server`): nothing was sent, and nothing counts in the limit. A host name whose every address the rule refuses is not this answer: it answers 200 with the outcome `refused`, and counts
+     */
+    422: Problem;
+    /**
+     * Another query of the DNS client is running (`dns-client-busy`, with `Retry-After: 1`). The DNS client took 60 queries in the last minute (`dns-client-rate`, with `Retry-After` in seconds). Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Nothing answers the DNS client, the task of the query failed or did not take it within 1 second, the query did not answer by its deadline, or the conversion of its reply failed (`dns-client-unavailable`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type AskServerError = AskServerErrors[keyof AskServerErrors];
+
+export type AskServerResponses = {
+    /**
+     * The query was asked, whatever the server answered. `outcome` says how it ended
+     */
+    200: DnsClientReply;
+};
+
+export type AskServerResponse = AskServerResponses[keyof AskServerResponses];
 
 export type ReadForwarderCatalogData = {
     body?: never;

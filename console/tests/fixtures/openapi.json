@@ -4195,6 +4195,143 @@
         }
       }
     },
+    "/api/dns-client": {
+      "post": {
+        "tags": ["DNS client"],
+        "summary": "Ask one DNS server one question, as an operator.",
+        "description": "The role is `operator` or `admin`, and a session sends its forgery token. The word of the kernel\non the socket proves nobody here, so the socket needs a token too (ADR-338). The body is the\nquestion and the server alone, 16 KiB at most. A server can be an address, an entry in the form\nof `forwarders`, or a host name, which this server looks up and pins to one address.\n\nOne query runs at a time for the whole server, and 60 run in any minute. Where `server` names\naddresses and the rule refuses each of them, such as a loopback or link-local address other than\na DNS listener of this server, the answer is `422 target-refused`, and the query counts nothing.\nA host name is looked up after the server took the query, so a host name whose every address\nthe rule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do\nnot stop a slow scan of a private network, and they cannot see where a network translates an\naddress: the manual page `dns-client.md` says what they do not do.\n\nThe answer is `200` whatever the server answered. `outcome` says how the query ended, and each\nattempt says how it ended. The words of `outcome` and of an attempt are the set of this version:\na later version can add one, so a client shows a word it does not know as another outcome. Each\nrecord of the message that a zone can hold has a `zone_line` for `POST /api/zones/{id}/records`.\n\nA refusal of a field is `422 unusable-query`, and its `setting` names the field. No refusal, no\n`Debug` and no line of the log holds the text of `server`. The `200` answer does show parts of it\nas the caller wrote them: the host name, the name of the certificate and the path of a DoH\nserver. A path can hold a token, so a client that keeps or logs the answer treats `server` of\nthe answer as it treats what it sent.",
+        "operationId": "ask_server",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated request and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The question and the server, 16 KiB at most",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DnsClientQuery"
+              },
+              "example": {
+                "name": "www.example.com",
+                "server": "tls://dns.example (192.0.2.53)",
+                "type": "AAAA"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The query was asked, whatever the server answered. `outcome` says how it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DnsClientReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not read as JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is not an object of the fields of a query, or names a field that a query does not take (`unreadable-body`). A field that the checks refuse (`unusable-query`), whose `setting` names the field. The rule of the target refuses every address that `server` names (`target-refused`, with `setting` `server`): nothing was sent, and nothing counts in the limit. A host name whose every address the rule refuses is not this answer: it answers 200 with the outcome `refused`, and counts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another query of the DNS client is running (`dns-client-busy`, with `Retry-After: 1`). The DNS client took 60 queries in the last minute (`dns-client-rate`, with `Retry-After` in seconds). Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers the DNS client, the task of the query failed or did not take it within 1 second, the query did not answer by its deadline, or the conversion of its reply failed (`dns-client-unavailable`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/forwarders/catalog": {
       "get": {
         "tags": ["configuration"],
@@ -12655,6 +12792,486 @@
         "description": "What a client that found this server by one plain address can do, by the certificate.",
         "enum": ["verified", "opportunistic", "none"]
       },
+      "DnsClientAttempt": {
+        "type": "object",
+        "description": "One exchange over one transport.",
+        "required": ["transport", "outcome", "elapsed_us"],
+        "properties": {
+          "age": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The `Age` header of a DoH reply. The TTLs of the message stay as the server sent them.",
+            "minimum": 0
+          },
+          "content_type": {
+            "type": ["string", "null"],
+            "description": "The content type of a DoH reply, where it named one."
+          },
+          "dropped_datagrams": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The datagrams that came back over UDP and did not answer.",
+            "minimum": 0
+          },
+          "elapsed_us": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The microseconds of the attempt. That of the last attempt is \"the time it took\".",
+            "minimum": 0
+          },
+          "handshake_us": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The microseconds of the handshake of TLS or QUIC, which `elapsed_us` holds.",
+            "minimum": 0
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DnsClientAttemptOutcome"
+          },
+          "problem": {
+            "type": ["string", "null"],
+            "description": "What went wrong, for an outcome other than `answered`."
+          },
+          "size": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The octets of the reply that came.",
+            "minimum": 0
+          },
+          "status": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The status of a DoH reply.",
+            "minimum": 0
+          },
+          "transport": {
+            "$ref": "#/components/schemas/DnsClientTransport"
+          }
+        }
+      },
+      "DnsClientAttemptOutcome": {
+        "type": "string",
+        "description": "How one attempt ended.",
+        "enum": ["answered", "timeout", "unreachable", "refused", "tls", "http", "malformed", "local"]
+      },
+      "DnsClientCounts": {
+        "type": "object",
+        "description": "The four counts of the header, as the server wrote them. A reply that is `too-large` keeps\nthem. The additional count holds the OPT record.",
+        "required": ["question", "answer", "authority", "additional"],
+        "properties": {
+          "additional": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "answer": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "authority": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "question": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DnsClientEdns": {
+        "type": "object",
+        "description": "The OPT record of the reply (RFC 6891).",
+        "required": ["version", "payload_size", "dnssec_ok", "extended_errors", "options"],
+        "properties": {
+          "dnssec_ok": {
+            "type": "boolean",
+            "description": "The DO bit."
+          },
+          "extended_errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientExtendedError"
+            },
+            "description": "The Extended DNS Errors that read, in their order (RFC 8914)."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientOption"
+            },
+            "description": "Every other option, in its order, by its code and its length. An option of code 15 that\ndoes not read as an Extended DNS Error is here too."
+          },
+          "payload_size": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DnsClientExtendedError": {
+        "type": "object",
+        "description": "One Extended DNS Error.",
+        "required": ["code", "text"],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The INFO-CODE.",
+            "minimum": 0
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "The name that the registry gives the code, where this server knows it."
+          },
+          "text": {
+            "type": "string",
+            "description": "The extra text, empty where the option carries none."
+          }
+        }
+      },
+      "DnsClientFlags": {
+        "type": "object",
+        "description": "The flags of the header (RFC 1035 section 4.1.1, RFC 4035 section 3.2).",
+        "required": ["qr", "aa", "tc", "rd", "ra", "ad", "cd"],
+        "properties": {
+          "aa": {
+            "type": "boolean"
+          },
+          "ad": {
+            "type": "boolean"
+          },
+          "cd": {
+            "type": "boolean"
+          },
+          "qr": {
+            "type": "boolean"
+          },
+          "ra": {
+            "type": "boolean"
+          },
+          "rd": {
+            "type": "boolean"
+          },
+          "tc": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DnsClientMessage": {
+        "type": "object",
+        "description": "The message of the last attempt that answered.",
+        "required": ["id", "opcode", "rcode", "flags", "question", "answer", "authority", "additional", "counts"],
+        "properties": {
+          "additional": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientRecord"
+            },
+            "description": "The additional section, without the OPT record, which is `edns`. Empty in a reply that is\n`too-large`."
+          },
+          "answer": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientRecord"
+            },
+            "description": "The answer section. Empty in a reply that is `too-large`."
+          },
+          "authority": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientRecord"
+            },
+            "description": "The authority section. Empty in a reply that is `too-large`."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/DnsClientCounts"
+          },
+          "edns": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DnsClientEdns",
+                "description": "The OPT record. Absent where the reply has none, and in a reply that is `too-large`."
+              }
+            ]
+          },
+          "flags": {
+            "$ref": "#/components/schemas/DnsClientFlags"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The ID of the reply.",
+            "minimum": 0
+          },
+          "opcode": {
+            "type": "string",
+            "description": "The opcode, such as `QUERY`, or `OPCODE7` for one with no name."
+          },
+          "question": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientQuestion"
+            },
+            "description": "The questions. Empty in a reply that is `too-large`."
+          },
+          "rcode": {
+            "type": "string",
+            "description": "The response code, with the extended code of the OPT record joined in, such as `NOERROR`,\n`BADVERS` or `RCODE23`."
+          }
+        }
+      },
+      "DnsClientOption": {
+        "type": "object",
+        "description": "One option of the OPT record that is not an Extended DNS Error.",
+        "required": ["code", "length"],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "length": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The octets of its value.",
+            "minimum": 0
+          }
+        }
+      },
+      "DnsClientOutcome": {
+        "type": "string",
+        "description": "How the query ended: the outcome of its attempts, or one of the query itself.",
+        "enum": [
+          "answered",
+          "timeout",
+          "unreachable",
+          "refused",
+          "tls",
+          "http",
+          "malformed",
+          "local",
+          "unresolved",
+          "too-large"
+        ]
+      },
+      "DnsClientQuery": {
+        "type": "object",
+        "description": "The body of `POST /api/dns-client`. [`DnsClientQuery::read`] reads it.\n\n`server` and `name` are required, and their refusal names them. Every other field can be left\nout, or be `null`, which reads as left out. A field that this body does not name is refused, and\nso is a value of the wrong JSON type: both answer `422 unreadable-body`, as every body of the\nAPI, with words that repeat no part of the body.",
+        "required": ["server", "name"],
+        "properties": {
+          "checking_disabled": {
+            "type": ["boolean", "null"],
+            "description": "The CD bit, `false` by default."
+          },
+          "class": {
+            "type": ["string", "null"],
+            "description": "`IN`, the default, or `CH`."
+          },
+          "dnssec": {
+            "type": ["boolean", "null"],
+            "description": "The DO bit of the OPT record, `false` by default. It needs `edns`."
+          },
+          "edns": {
+            "type": ["boolean", "null"],
+            "description": "Whether the query carries an OPT record, `true` by default."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name, in ASCII. An internationalized name is sent as its A-label.",
+            "example": "www.example.com"
+          },
+          "payload_size": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The payload size of the OPT record, 512 to 4096, 1232 by default. It needs `edns`.",
+            "minimum": 0
+          },
+          "recursion": {
+            "type": ["boolean", "null"],
+            "description": "The RD bit, `true` by default."
+          },
+          "server": {
+            "type": "string",
+            "description": "The server: an address with a port or without, an entry of `forwarders` that starts with\n`tcp://`, `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a\nscheme.",
+            "example": "https://cloudflare-dns.com/dns-query (1.1.1.1)"
+          },
+          "tcp_after_truncation": {
+            "type": ["boolean", "null"],
+            "description": "Whether a UDP reply with TC is asked again over TCP, `true` by default."
+          },
+          "timeout_ms": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The time of one attempt in milliseconds, 100 to 5000, 3000 by default.",
+            "minimum": 0
+          },
+          "transport": {
+            "type": ["string", "null"],
+            "description": "`udp`, `tcp`, `tls`, `https`, `quic` or `h3`. `udp` by default, or the transport of the\nscheme of `server`, which it must agree with.",
+            "example": "https"
+          },
+          "type": {
+            "type": ["string", "null"],
+            "description": "A type by its name, as `TYPE` and its number, or by its number alone. `A` by default.\nAXFR, IXFR, OPT, TKEY, TSIG, MAILA and MAILB are refused.",
+            "example": "AAAA"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DnsClientQuestion": {
+        "type": "object",
+        "description": "One question.",
+        "required": ["name", "type", "class"],
+        "properties": {
+          "class": {
+            "type": "string",
+            "description": "The class, such as `IN` or `CH`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name, in the case that the server wrote, escaped as a zone file escapes it."
+          },
+          "type": {
+            "type": "string",
+            "description": "The type, such as `AAAA` or `TYPE65280`."
+          }
+        }
+      },
+      "DnsClientRecord": {
+        "type": "object",
+        "description": "One record of a section.",
+        "required": ["owner", "ttl", "class", "type", "data"],
+        "properties": {
+          "class": {
+            "type": "string",
+            "description": "The class, such as `IN` or `CH`."
+          },
+          "data": {
+            "type": "string",
+            "description": "The data in its presentation form. Data of a class other than IN is in the generic form of\nRFC 3597 (decision 495)."
+          },
+          "not_addable": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NotAddableReason",
+                "description": "Why the record has no `zone_line`. Absent where it has one."
+              }
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "The owner, in the case that the server wrote, escaped as a zone file escapes it."
+          },
+          "ttl": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The TTL that the server sent, as a resolver reads it. A DoH reply keeps its TTLs, and its\n`Age` is in the attempt. A value of the wire with its top bit set reads as 0 (RFC 2181\nsection 8), here and in `zone_line`, and `wire_ttl` holds it.",
+            "minimum": 0
+          },
+          "type": {
+            "type": "string",
+            "description": "The type, such as `MX` or `TYPE65280`."
+          },
+          "wire_ttl": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The TTL field as the wire holds it, where its top bit is set and `ttl` reads it as 0. The\nserver broke RFC 2181 section 8 there. Absent for every other record.",
+            "minimum": 0
+          },
+          "zone_line": {
+            "type": ["string", "null"],
+            "description": "The line of the record for `add` of `POST /api/zones/{id}/records`, where a zone can hold\nthe record. Absent otherwise, and `not_addable` says why."
+          }
+        }
+      },
+      "DnsClientReply": {
+        "type": "object",
+        "description": "What the route answers with `200`: the server, the outcome, each attempt, and the message.",
+        "required": ["server", "outcome", "attempts"],
+        "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsClientAttempt"
+            }
+          },
+          "message": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DnsClientMessage",
+                "description": "The message of the last attempt that answered. For `too-large`, its header part and its\ncounts alone, with no question, no record and no `edns`. Absent where no attempt answered,\nwhere the octets do not read (`malformed`), and where no time was left to convert it\n(`timeout`)."
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DnsClientOutcome"
+          },
+          "problem": {
+            "type": ["string", "null"],
+            "description": "What went wrong with the query itself, where the attempts do not say it. Absent where the\nquery answered, and where the problem of the last attempt is the whole story.\n\n- `too-large`: the bound that the reply passed, such as \"the text of the reply passes 1 MiB\".\n- `malformed` from the conversion: why the octets do not read.\n- `timeout` of the conversion: \"no time was left to convert the reply\".\n- `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each\n  address (task 15)."
+          },
+          "server": {
+            "$ref": "#/components/schemas/DnsClientServer"
+          }
+        }
+      },
+      "DnsClientServer": {
+        "type": "object",
+        "description": "The server that the query went to.",
+        "required": ["port", "resolved"],
+        "properties": {
+          "address": {
+            "type": ["string", "null"],
+            "description": "The address that the query went to. Absent where no query left."
+          },
+          "certificate_name": {
+            "type": ["string", "null"],
+            "description": "The name that the certificate must hold, for `tls`, `https`, `quic` and `h3`."
+          },
+          "host_name": {
+            "type": ["string", "null"],
+            "description": "The host name that the request named, where it named one."
+          },
+          "path": {
+            "type": ["string", "null"],
+            "description": "The path of a DoH server."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "resolved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every address that the lookup of the host name gave. Empty where the request named an\naddress."
+          }
+        }
+      },
+      "DnsClientTransport": {
+        "type": "string",
+        "description": "A transport of the DNS client.",
+        "enum": ["udp", "tcp", "tls", "https", "quic", "h3"]
+      },
       "DnssecHealth": {
         "type": "object",
         "description": "What DNSSEC validation is doing.\n\nA dashboard alerts on `ok` going false. One route that strips the signatures breaks every signed\nname under it, and this server does not turn validation off by itself.",
@@ -15084,6 +15701,11 @@
             }
           }
         }
+      },
+      "NotAddableReason": {
+        "type": "string",
+        "description": "Why a record of a reply does not go into a zone (`zone::NotAddable`).",
+        "enum": ["class", "soa", "signer-type", "opt", "not-data", "data"]
       },
       "NoteItem": {
         "type": "object",
