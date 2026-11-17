@@ -261,6 +261,16 @@ impl Held {
         self.room
     }
 
+    /// The held descriptor of the directory.
+    pub(crate) fn directory(&self) -> &OwnedFd {
+        &self.directory
+    }
+
+    /// The canonical path of the directory.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Whether this process holds open the file `telemetry.sqlite` of the held directory, and
     /// the path still names it. Right after the first open of SQLite, and before any statement,
     /// no other connection holds it, so this proves that SQLite opened the file of the directory

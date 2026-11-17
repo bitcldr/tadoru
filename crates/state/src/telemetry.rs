@@ -40,6 +40,9 @@ mod bands_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
+pub(crate) mod admit;
+#[cfg(all(test, target_os = "linux"))]
+mod admit_tests;
 #[cfg(test)]
 mod budget_tests;
 #[cfg(test)]
@@ -206,6 +209,7 @@ pub(crate) mod gate {
     }
 }
 
+pub use admit::{Full, Unmeasured};
 pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 pub use latency::Latency;
 use live::Live;
