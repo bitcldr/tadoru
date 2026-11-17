@@ -1327,6 +1327,19 @@ As built (task 17b):
   original (task 16). With the original stopped, its report can name the store of the original.
   Task 19a binds the id to its state root.
 
+As built (task 17c):
+
+- The writer looks again at its first pass after `OLD_COPY_EVERY`, 60 seconds, while a copy is there
+  or the end of its record is owed, and while the log is off too (review PC-X-006).
+- A step 7 that fails before or after its rename stays owed, and the next look writes or syncs it
+  again, with no restart (reviews PC-X-005 and PC-A-004).
+- The gate point `after-record` holds the writer right after step 5 of a start whose record holds
+  a cleanup, for the test of a crash through the binary (review PC-A-012).
+- The limit that stays (review PC-Y-002, decision 714): `telemetry.place` keeps no identity of the
+  runtime root, so a runtime root renamed, or swapped for a new directory on the same mount, in one
+  boot, is taken for the old one. Its directory of the id is absent, the record ends, and the old
+  copy stays, unreported, until a reboot. No row is lost. Task 17d records that identity.
+
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006).**
 
 - `backup::What` gains the directory of the store, the effective place. `tadoru backup` with
@@ -1938,7 +1951,7 @@ top. The estimate of each is in brackets.
       stop during the reset, before the marker and after the removals, a crash at each point of the
       reset, side files with no main file, a file of the store with a second name, and a marker
       that does not go [about 500]
-- [ ] 17. `state`: a change of the place, by the eight steps, with the pending record of
+- [x] 17. `state`: a change of the place, by the eight steps, with the pending record of
       `telemetry.place`. The server never deletes the old copy, and reports its absolute
       directory, its files and their room until it is gone, with no command (decisions 702 and
       707, ADR-363). Task 17 is split into 17a to 17c (decision 623). Tests:
@@ -1957,7 +1970,7 @@ top. The estimate of each is in brackets.
       - [x] 17a. `state`: the design, and the look at the old place, with no caller [about 590]
       - [x] 17b. `state`: ADR-363, the look at the start, the report, the end of the record, and
         the sweep at the effective place [about 420]
-      - [ ] 17c. `state`: the look once a minute, the end that is owed, the troubleshooting rows,
+      - [x] 17c. `state`: the look once a minute, the end that is owed, the troubleshooting rows,
         and the binary tests [about 150]
 - [ ] 17d. `state`: record the identity of the runtime root beside the cleanup in `telemetry.place`, a
       new version of its form, so a runtime root renamed or swapped on the same mount in one boot

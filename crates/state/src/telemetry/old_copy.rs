@@ -526,6 +526,8 @@ fn identity_of(directory: &Path) -> std::io::Result<Identity> {
 pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
     match now {
         Looked::Left(left) if before != Some(&OldCopy::Left(left.clone())) => {
+            #[cfg(test)]
+            look_now::warned(&left.directory);
             let files: Vec<String> = left
                 .files
                 .iter()
@@ -635,5 +637,89 @@ mod hook {
     )]
     pub(super) fn fail(_: &std::path::Path) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// A test asks the next pass of the writer of a state root to look again at its old copy, and
+/// waits for that look, so no test waits for [`super::OLD_COPY_EVERY`]. It also counts the warnings
+/// of a report, by the directory of the copy.
+#[cfg(test)]
+pub(crate) mod look_now {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Asks {
+        asked: Vec<PathBuf>,
+        looked: Vec<(PathBuf, u64)>,
+        warned: Vec<(PathBuf, u64)>,
+    }
+
+    static ASKS: Mutex<Asks> = Mutex::new(Asks {
+        asked: Vec::new(),
+        looked: Vec::new(),
+        warned: Vec::new(),
+    });
+    static MOVED: Condvar = Condvar::new();
+
+    fn asks() -> std::sync::MutexGuard<'static, Asks> {
+        ASKS.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn count(counts: &[(PathBuf, u64)], key: &Path) -> u64 {
+        counts
+            .iter()
+            .find(|(root, _)| root == key)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    fn bump(counts: &mut Vec<(PathBuf, u64)>, key: &Path) {
+        match counts.iter_mut().find(|(root, _)| root == key) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((key.to_path_buf(), 1)),
+        }
+    }
+
+    /// Ask the writer of `state_root` to look at its next pass, and wait for that look, up to
+    /// `limit`. False if it did not come.
+    pub(crate) fn ask_and_wait(state_root: &Path, limit: Duration) -> bool {
+        let mut asks = asks();
+        let before = count(&asks.looked, state_root);
+        asks.asked.push(state_root.to_path_buf());
+        let (asks, _) = MOVED
+            .wait_timeout_while(asks, limit, |asks| {
+                count(&asks.looked, state_root) == before
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        count(&asks.looked, state_root) > before
+    }
+
+    pub(crate) fn take(state_root: &Path) -> bool {
+        let mut asks = asks();
+        match asks.asked.iter().position(|root| root == state_root) {
+            Some(at) => {
+                asks.asked.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A look that a test asked for is done.
+    pub(crate) fn looked(state_root: &Path) {
+        bump(&mut asks().looked, state_root);
+        MOVED.notify_all();
+    }
+
+    /// The warning of a report of the copy in `directory` was given.
+    pub(crate) fn warned(directory: &Path) {
+        bump(&mut asks().warned, directory);
+    }
+
+    /// How many warnings the reports of the copy in `directory` gave.
+    pub(crate) fn warnings(directory: &Path) -> u64 {
+        count(&asks().warned, directory)
     }
 }

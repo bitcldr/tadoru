@@ -11,10 +11,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::mount::{Figures, fake};
-use super::old_copy::{AtName, Facts, Gone, Looked, RuntimeRoot, Verdict, Watch, judge};
+use super::old_copy::{AtName, Facts, Gone, Looked, RuntimeRoot, Verdict, Watch, judge, look_now};
 use super::place_file::{self, BootId, Cleanup, Recorded, Step, hook};
 use super::place_file_start_tests::{
-    Roots, asked, directory, identity, named, recorded, roots, rows, started, tmpfs,
+    OUTER, Roots, asked, directory, identity, named, recorded, roots, rows, started, tmpfs,
 };
 use super::placing::boot_for_tests;
 use super::*;
@@ -611,6 +611,100 @@ fn a_step_five_that_fails_still_reports_the_copy() {
         drop(telemetry);
         assert_eq!(store_bytes(&roots.state), kept, "{step:?}");
     }
+}
+
+/// A step 7 that fails, before its rename and after it: the copy is gone, so the report is too,
+/// and the end is owed. The next look, with no restart, ends the record and makes it durable
+/// (reviews PC-X-005 and PC-A-004). Break: drop the watch once the copy is gone.
+#[test]
+fn a_step_seven_that_fails_is_tried_again_while_the_server_runs() {
+    for step in [Step::BeforeRename, Step::SyncDirectory] {
+        let roots = roots();
+        let _fake = tmpfs(&roots);
+        let (telemetry, _) = moved_to_memory(&roots);
+        delete_by_hand(&left(&telemetry));
+        hook::arm(&roots.state, step, hook::Outcome::Fail);
+        assert!(look_now::ask_and_wait(&roots.state, OUTER), "{step:?}");
+        assert_eq!(telemetry.store.old_copy(), None, "{step:?}");
+        let first = recorded(&roots).cleanup.is_none();
+        assert_eq!(first, step == Step::SyncDirectory, "{step:?}");
+        assert!(look_now::ask_and_wait(&roots.state, OUTER), "{step:?}");
+        assert_eq!(recorded(&roots).cleanup, None, "{step:?}");
+        // No look is owed any more.
+        assert!(
+            telemetry.store.stage.watching.lock().unwrap().is_none(),
+            "{step:?}"
+        );
+        drop(telemetry);
+        let telemetry = started(asked(&roots, Storage::Memory));
+        assert_eq!(telemetry.store.old_copy(), None, "{step:?}");
+        assert_eq!(recorded(&roots).cleanup, None, "{step:?}");
+    }
+}
+
+/// While the server runs: a person deletes the copy, and the next look ends the report and the
+/// record, with no restart. A look that finds the same report keeps it, and gives no second
+/// warning. Break: look only at the start, or warn at each look.
+#[test]
+fn a_look_while_the_server_runs_ends_the_record() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (telemetry, old) = moved_to_disk(&roots);
+    let report = telemetry.store.old_copy();
+    assert_eq!(look_now::warnings(&old), 1);
+    assert!(look_now::ask_and_wait(&roots.state, OUTER));
+    assert_eq!(telemetry.store.old_copy(), report);
+    assert_eq!(look_now::warnings(&old), 1);
+    assert!(recorded(&roots).cleanup.is_some());
+    std::fs::remove_dir_all(&old).unwrap();
+    assert!(look_now::ask_and_wait(&roots.state, OUTER));
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
+}
+
+/// A start whose store does not open still reports the copy that the file records, from its look
+/// before the open, and ends no record: only a look after the open does. While the log is off,
+/// the look goes on, and the report ends once a person deletes the copy. Once the store opens
+/// again, the record ends. Break: end the record from the look before the open, or stop looking
+/// while the log is off.
+#[test]
+fn a_start_whose_store_does_not_open_still_reports_the_copy() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (telemetry, kept) = moved_to_memory(&roots);
+    let report = telemetry.store.old_copy();
+    assert!(matches!(report, Some(OldCopy::Left(_))));
+    let report_left = left(&telemetry);
+    drop(telemetry);
+    let before = recorded(&roots);
+    let store = directory(&roots, before.place.id());
+    let aside = roots.runtime.join("aside");
+    std::fs::rename(&store, &aside).unwrap();
+    std::fs::write(&store, b"no directory").unwrap();
+
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Failed);
+    assert_eq!(telemetry.store.old_copy(), report);
+    drop(telemetry);
+    assert_eq!(recorded(&roots), before);
+    assert_eq!(store_bytes(&roots.state), kept);
+
+    // While the log is off, the look goes on once a minute (review PC-X-006).
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Failed);
+    assert_eq!(telemetry.store.old_copy(), report);
+    delete_by_hand(&report_left);
+    assert!(look_now::ask_and_wait(&roots.state, OUTER));
+    assert_eq!(telemetry.store.old_copy(), None);
+    drop(telemetry);
+    assert_eq!(recorded(&roots), before);
+
+    std::fs::remove_file(&store).unwrap();
+    std::fs::rename(&aside, &store).unwrap();
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    assert_eq!(telemetry.store.old_copy(), None);
+    assert_eq!(recorded(&roots).cleanup, None);
 }
 
 /// The start sweeps the leftovers of a rewrite of the query log only at its effective place: with

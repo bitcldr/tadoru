@@ -82,6 +82,10 @@ pub enum Point {
     /// In memory, before the empty file of the store is made: after the removals of a reset, or at
     /// an open with no file.
     AfterRemovals,
+    /// Right after the record of the place, at a start whose record holds the cleanup of an old
+    /// place, before the start looks at the old copy (task 17). The gate is found by the state
+    /// root, whatever the place.
+    AfterRecord,
 }
 
 impl Point {
@@ -101,6 +105,7 @@ impl Point {
             Self::BetweenRemovals => "between-removals",
             Self::BeforeMarker => "before-marker",
             Self::AfterRemovals => "after-removals",
+            Self::AfterRecord => "after-record",
         }
     }
 
@@ -121,6 +126,7 @@ impl Point {
             "between-removals" => Some(Self::BetweenRemovals),
             "before-marker" => Some(Self::BeforeMarker),
             "after-removals" => Some(Self::AfterRemovals),
+            "after-record" => Some(Self::AfterRecord),
             _ => None,
         }
     }
