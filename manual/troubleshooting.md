@@ -2378,10 +2378,24 @@ The answers of the writer of the secrets:
 | Answer                 | Means                                                                 | What to do                                                                                                   |
 | ---------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | 422 `secret-refused`   | The file of a running certificate source does not open with the value | Check the value against the file. The value of before stays, and so does the certificate that serves          |
+| 422 `secret-refused`   | The running certificate source cannot serve with the value: the file does not read, or it holds a key that is not the key of its leaf | Fix the file first. [A PKCS #12 file the server will not take](#a-pkcs-12-file-the-server-will-not-take) gives each cause. The value of before stays |
 | 503 `secret-unwritten` | A step before the change took failed                                  | The value of before stands. A `warn` line of `tadoru::secrets` names the step and the code of the system      |
 | 503 `secret-unwritten` | The change did not reach the writer: the server is stopping, or the writer was busy for 20 seconds | The value of before stands, and no line is written. The detail says which. Send it again, after the start where the server stopped |
 | 503 `secret-uncertain` | It is not known whether the change took, or whether it lasts a crash  | Read `GET /api/node/secrets`, and send the change again                                                       |
 | 503 `secret-uncertain` | The writer took the change, and its result did not come: 20 seconds passed, or the task that hands it on ended | Read `GET /api/node/secrets`. The change may still finish, with its line, or it may not |
+
+A change that is in place answers 200 with `reload`. For `tls_pkcs12_password` while
+`tls_pkcs12_file` serves, the server reads the file again with the new value after the change:
+
+| `reload`, `reason`             | Means                                                                                               |
+| ------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `served`                       | The file opened with the new value, and its certificate serves the next handshake                   |
+| `failed`, `does_not_open`      | The file changed after the try, and the new value does not open it. The old certificate serves      |
+| `failed`, `refused`            | The file changed after the try, and cannot serve. The health report names the cause                 |
+| `failed`, `moved`              | A revision landed during the change. The server reads the file again with the new value at once, and the health report says so until that read |
+| `none`                         | No source of the running revision reads the secret                                                  |
+
+The value is in place in each case. Fix the file, and the watch serves it at its next look.
 
 The list shows what is in place, but not which value: it holds no value, and its time has a
 precision of a second. The same change again ends with its own value. Where another admin changed

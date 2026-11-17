@@ -1214,7 +1214,7 @@ another admin made in between. The guard reads a body of at most 16 KiB and drop
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No secret of the node has this name |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-refused`: a running source does not open its file with no password, and the value stays |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-refused`: a running source does not open its file with no password, or cannot serve with none, and the value stays |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -1253,7 +1253,7 @@ made in between.
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -6662,7 +6662,7 @@ One of `served`, `failed`, `next_request`, `none`.
 
 Why the reload after a change failed.
 
-One of `does_not_open`, `moved`.
+One of `does_not_open`, `refused`, `moved`.
 
 <a id="schema-secretvalue"></a>
 

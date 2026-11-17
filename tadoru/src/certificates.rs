@@ -180,6 +180,20 @@ pub(crate) enum Refusal {
     },
 }
 
+impl Refusal {
+    /// Whether the password can be the cause: the MAC of a PKCS #12 file, or a safe or a key under
+    /// a second password. An unreadable password is not tried, so it is not this.
+    pub(crate) fn by_password(&self) -> bool {
+        matches!(
+            self,
+            Self::Pkcs12Unopened {
+                unopened: Unopened::Refused | Unopened::Undecrypted,
+                ..
+            }
+        )
+    }
+}
+
 /// Why the judge refuses a chain and its key, apart from the file they came from. Each caller
 /// names its setting and its paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,6 +601,8 @@ fn load_pkcs12(
         path: path.to_owned(),
     };
     let (file, size) = named.open(KEY_MODE, service, stamp)?;
+    #[cfg(test)]
+    let _probe = tests::reading(path);
     if size > MAX_FILE as u64 {
         return Err(too_large());
     }
@@ -1003,6 +1019,80 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push((bytes.len(), bytes.iter().all(|byte| *byte == 0)));
         });
+    }
+
+    /// What a test sees of the reads of one PKCS #12 file: how many read at once, at most, and a
+    /// hold that keeps each read inside until the test frees it.
+    pub(crate) struct Probe {
+        inside: std::sync::atomic::AtomicUsize,
+        pub(crate) peak: std::sync::atomic::AtomicUsize,
+        entered: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+        freed: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    /// The probes by path. A read of another file meets none, so tests that run at once do not
+    /// see each other.
+    static PROBES: std::sync::Mutex<Vec<(PathBuf, std::sync::Arc<Probe>)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Watch the reads of `path`: the answer says when a read entered, and takes one message to
+    /// free each read.
+    pub(crate) fn probe(
+        path: &Path,
+    ) -> (
+        std::sync::Arc<Probe>,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (said, entered) = std::sync::mpsc::channel();
+        let (free, freed) = std::sync::mpsc::channel();
+        let probe = std::sync::Arc::new(Probe {
+            inside: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            entered: std::sync::Mutex::new(said),
+            freed: std::sync::Mutex::new(freed),
+        });
+        PROBES
+            .lock()
+            .unwrap()
+            .push((path.to_owned(), std::sync::Arc::clone(&probe)));
+        (probe, entered, free)
+    }
+
+    /// One read inside a probe, which leaves when it drops.
+    pub(crate) struct Reading(std::sync::Arc<Probe>);
+
+    impl Drop for Reading {
+        fn drop(&mut self) {
+            self.0
+                .inside
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The read of a PKCS #12 file at `path` enters its probe, where a test made one: it counts,
+    /// says so, and waits to be freed, 30 seconds at most.
+    pub(crate) fn reading(path: &Path) -> Option<Reading> {
+        let probe = PROBES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(probed, _)| probed == path)
+            .map(|(_, probe)| std::sync::Arc::clone(probe))?;
+        let inside = probe
+            .inside
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        probe
+            .peak
+            .fetch_max(inside, std::sync::atomic::Ordering::SeqCst);
+        let _ = probe.entered.lock().unwrap().send(());
+        let _ = probe
+            .freed
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(30));
+        Some(Reading(probe))
     }
 
     /// What the buffers dropped on this thread since the last call held after their wipe.

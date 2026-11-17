@@ -628,6 +628,11 @@ fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
             r#"{"reload":"failed","reason":"does_not_open"}"#,
         ),
         (
+            done(Reload::Failed(ReloadFailure::Refused), true),
+            StatusCode::OK,
+            r#"{"reload":"failed","reason":"refused"}"#,
+        ),
+        (
             done(Reload::Failed(ReloadFailure::Moved), true),
             StatusCode::OK,
             r#"{"reload":"failed","reason":"moved"}"#,
@@ -653,7 +658,7 @@ fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
             "/problems/secret-refused",
         ),
         (
-            Err(ChangeFailed::Refused(Refusal::SourceUnread)),
+            Err(ChangeFailed::Refused(Refusal::CannotServe)),
             StatusCode::UNPROCESSABLE_ENTITY,
             "/problems/secret-refused",
         ),
@@ -724,6 +729,26 @@ async fn each_answer_of_the_task_has_its_status() {
             .all(|seen| seen.actor == script.seen()[0].actor)
     );
     assert!(!script.seen()[0].actor.is_empty());
+}
+
+/// A value that the source cannot serve with, such as a file whose key is not the key of its leaf,
+/// is refused with the cause as it is, and the cause names no read of a file (review PS-P-008).
+/// Break: give `CannotServe` the text of an unread file.
+#[tokio::test]
+async fn a_value_that_the_source_cannot_serve_with_says_so() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    script.then(Step::Answer(Err(ChangeFailed::Refused(
+        Refusal::CannotServe,
+    ))));
+    let (status, _, body) = call(&router, put(Proof::Token(&token), &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        problem["detail"],
+        "the running certificate source cannot serve with this value, so nothing was written \
+         and the value of before stays"
+    );
 }
 
 /// The list shows each state of a name, with no value. Break: answer `set: false` for an

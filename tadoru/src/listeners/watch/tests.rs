@@ -1124,4 +1124,467 @@ mod pkcs12 {
         until(|| reads() == before + 1).await;
         task.abort();
     }
+
+    /// The parts of a set of listeners that serves a PKCS #12 file, which a hook of the secret
+    /// task reaches.
+    #[derive(Clone)]
+    struct Parts {
+        listeners: Arc<Listeners>,
+        live: Arc<config::Live>,
+        service: DnsService,
+        plain: SocketAddr,
+        tls: SocketAddr,
+        file: PathBuf,
+    }
+
+    impl Parts {
+        /// Preflight and commit `snapshot` as the write path does.
+        fn land(&self, snapshot: config::Snapshot) {
+            preflight(&self.listeners, &snapshot);
+            self.live.publish_after(snapshot, |snapshot| {
+                self.listeners.commit(snapshot, &self.service)
+            });
+        }
+
+        fn named(&self, revision: u64) -> config::Snapshot {
+            serving_pkcs12(revision, self.plain, self.tls, &self.file)
+        }
+
+        fn content(&self) -> Option<([u8; 32], bool)> {
+            let slots = self.listeners.slots();
+            let current = slots.served.as_ref()?.current.as_ref()?;
+            Some((current.content, current.watch.pending))
+        }
+
+        fn problem(&self) -> Option<String> {
+            let report = self.listeners.certificate_report().load_full();
+            report.first().and_then(|report| report.problem.clone())
+        }
+
+        fn period(&self) -> Watched {
+            self.listeners.watch_certificate(&self.live, Look::Metadata)
+        }
+    }
+
+    /// A secret task over a temporary state root whose password is `secret`, with listeners that
+    /// serve `p256.p12` as revision 1, and the hooks that `hooks` makes of the parts.
+    struct Task12 {
+        parts: Parts,
+        secrets: crate::secrets::Secrets,
+        files: crate::secrets::Files,
+        _stopper: crate::secrets::Stopper,
+        _dirs: (tempfile::TempDir, tempfile::TempDir),
+    }
+
+    fn task12(hooks: impl FnOnce(&Parts) -> crate::secrets::Hooks) -> Task12 {
+        let state = tempfile::tempdir().unwrap();
+        let files = crate::secrets::Files::new(state.path().to_owned());
+        assert!(matches!(
+            files.write(NodeSecret::TlsPkcs12Password, &Secret::new("secret")),
+            crate::secrets::Outcome::Committed { .. }
+        ));
+        let book = Arc::new(SecretBook::new(crate::secrets::open(&files)));
+        let dir = tempfile::tempdir().unwrap();
+        let file = placed(dir.path(), "cert.p12", &fixture("p256.p12"), 0o600);
+        let (listeners, stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+            Arc::clone(&book),
+        );
+        std::mem::forget(stopping);
+        let (plain, tls) = (free_address(), free_address());
+        let first = serving_pkcs12(1, plain, tls, &file);
+        preflight(&listeners, &first);
+        let service = DnsService::new();
+        listeners.commit(&first, &service);
+        let parts = Parts {
+            listeners: Arc::clone(&listeners),
+            live: Arc::new(config::Live::new(first)),
+            service,
+            plain,
+            tls,
+            file,
+        };
+        let (secrets, stopper, _) = crate::secrets::spawn_hooked(
+            &tokio::runtime::Handle::current(),
+            files.clone(),
+            book,
+            crate::secrets::Certificate {
+                listeners,
+                live: Arc::clone(&parts.live),
+            },
+            hooks(&parts),
+        );
+        Task12 {
+            parts,
+            secrets,
+            files,
+            _stopper: stopper,
+            _dirs: (state, dir),
+        }
+    }
+
+    fn no_hooks(_: &Parts) -> crate::secrets::Hooks {
+        crate::secrets::Hooks::default()
+    }
+
+    fn after_try(hook: impl Fn() + Send + Sync + 'static) -> crate::secrets::Hooks {
+        crate::secrets::Hooks {
+            after_try: Some(Arc::new(hook)),
+            after_commit: None,
+        }
+    }
+
+    /// A new password reloads the certificate of the file: the file is replaced by one that the
+    /// new password opens, and the write answers `served`.
+    /// Break: answer `none` for the reload of a certificate.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_password_reloads_the_certificate() {
+        let task = task12(no_hooks);
+        replace(&task.parts.file, &fixture("p256-keybag.p12"), 0o600);
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Served
+            })
+        );
+        assert_eq!(
+            task.parts.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+        assert_eq!(
+            leaf_over_tls_trusting(task.parts.tls, &[fixture_ca()]).await,
+            Some(p256_leaf())
+        );
+    }
+
+    /// A wrong password is refused before anything is written: the file of the secret, its
+    /// generation and what serves stay.
+    /// Break: let the try pass whatever the file says.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wrong_password_is_refused_and_nothing_changes() {
+        let task = task12(no_hooks);
+        let refused = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("wrong"))
+            .await;
+        assert_eq!(
+            refused,
+            Err(crate::secrets::Failure::Refused(
+                tadoru_core::Refusal::DoesNotOpen
+            ))
+        );
+        let book = task.secrets.book().load();
+        assert_eq!(book.entry(NodeSecret::TlsPkcs12Password).generation, 0);
+        let Held::Set { value, .. } = task.files.read(NodeSecret::TlsPkcs12Password) else {
+            panic!("the secret is no longer set");
+        };
+        assert_eq!(value.expose(), "secret");
+        assert_eq!(task.parts.content(), Some((digest_of("p256.p12"), false)));
+        // A clear tries the empty password, which the file refuses too.
+        assert_eq!(
+            task.secrets.clear(NodeSecret::TlsPkcs12Password).await,
+            Err(crate::secrets::Failure::Refused(
+                tadoru_core::Refusal::DoesNotOpen
+            ))
+        );
+    }
+
+    /// A file that the password opens and that the judge refuses is a refusal of its own word,
+    /// not that of a wrong password (review PS-P-008).
+    /// Break: map every refusal of the try to `DoesNotOpen`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_that_cannot_serve_refuses_the_password_as_such() {
+        let task = task12(no_hooks);
+        replace(&task.parts.file, &fixture("mismatch.p12"), 0o600);
+        assert_eq!(
+            task.secrets
+                .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+                .await,
+            Err(crate::secrets::Failure::Refused(
+                tadoru_core::Refusal::CannotServe
+            ))
+        );
+    }
+
+    /// R3: the file is replaced between the try and the publish. The value is committed, the reload
+    /// fails with the cause, the old certificate serves, and the health names it.
+    /// Break: publish what the try read, with no second read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_replaced_after_the_try_fails_the_reload() {
+        for (replacement, failure) in [
+            ("p256-empty.p12", tadoru_core::ReloadFailure::DoesNotOpen),
+            ("mismatch.p12", tadoru_core::ReloadFailure::Refused),
+        ] {
+            let task = task12(|parts| {
+                let file = parts.file.clone();
+                after_try(move || replace(&file, &fixture(replacement), 0o600))
+            });
+            let done = task
+                .secrets
+                .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+                .await;
+            assert_eq!(
+                done,
+                Ok(crate::secrets::Done::Committed {
+                    reload: tadoru_core::Reload::Failed(failure)
+                }),
+                "{replacement}"
+            );
+            assert_eq!(task.parts.content(), Some((digest_of("p256.p12"), true)));
+            assert!(task.parts.problem().is_some(), "{replacement}");
+        }
+    }
+
+    /// R4: a revision lands between the try and the publish. The reload answers `moved`, a read is
+    /// pending, the health names it, and the next period serves with the new password.
+    /// Break: answer `moved` and write nothing in the moved branch.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_revision_after_the_try_moves_the_reload() {
+        let task = task12(|parts| {
+            let parts = parts.clone();
+            after_try(move || parts.land(parts.named(2)))
+        });
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Failed(tadoru_core::ReloadFailure::Moved)
+            })
+        );
+        assert_eq!(task.parts.problem().as_deref(), Some(PASSWORD_MOVED));
+        assert!(matches!(
+            task.parts.period(),
+            Watched::Same | Watched::Served
+        ));
+        assert_eq!(task.parts.problem(), None);
+    }
+
+    /// R4b: a read with the new password serves before the moved branch, which writes nothing and
+    /// answers `served`, because that is true.
+    /// Break: write the moved notice whatever the last read took.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_that_took_the_new_password_first_is_kept() {
+        let task = task12(|parts| {
+            let landed = parts.clone();
+            let read = parts.clone();
+            crate::secrets::Hooks {
+                after_try: Some(Arc::new(move || landed.land(landed.named(2)))),
+                after_commit: Some(Arc::new(move || {
+                    replace(&read.file, &fixture("p256-keybag.p12"), 0o600);
+                    assert_eq!(read.period(), Watched::Served);
+                })),
+            }
+        });
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Served
+            })
+        );
+        assert_eq!(task.parts.problem(), None);
+        assert_eq!(
+            task.parts.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+    }
+
+    /// R4c: the source switches to PEM files between the try and the publish. The moved branch
+    /// writes nothing to the certificate of the PEM files.
+    /// Break: write the moved notice where the source is no PKCS #12 file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_switch_to_pem_files_after_the_try_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+        let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+        let task = task12(|parts| {
+            let parts = parts.clone();
+            after_try(move || parts.land(serving_tls(2, parts.plain, &[parts.tls], &chain, &key)))
+        });
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Failed(tadoru_core::ReloadFailure::Moved)
+            })
+        );
+        assert_eq!(task.parts.problem(), None);
+        assert_eq!(
+            task.parts.content().map(|(_, pending)| pending),
+            Some(false)
+        );
+    }
+
+    /// R5: a revision read the file with the old password, and the write of the new one committed
+    /// and served before the commit of the revision. The commit keeps what the reload served, with
+    /// a clean health.
+    /// Break: keep the moved notice at the commit whatever served since.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_commit_after_a_served_write_keeps_what_it_served() {
+        let task = task12(no_hooks);
+        let second = task.parts.named(2);
+        preflight(&task.parts.listeners, &second);
+        replace(&task.parts.file, &fixture("p256-keybag.p12"), 0o600);
+        assert_eq!(
+            task.secrets
+                .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+                .await,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Served
+            })
+        );
+        task.parts.live.publish_after(second, |snapshot| {
+            task.parts.listeners.commit(snapshot, &task.parts.service)
+        });
+        assert_eq!(
+            task.parts.content(),
+            Some((digest_of("p256-keybag.p12"), false))
+        );
+        assert_eq!(task.parts.problem(), None);
+    }
+
+    /// R6: a revision that names the PKCS #12 file lands after a try that saw PEM files. The reload
+    /// answers `moved`, and a read is pending.
+    /// Break: answer `none` where the try saw no PKCS #12 file, whatever runs now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pkcs12_file_named_after_the_try_moves_the_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+        let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+        let task = task12(|parts| {
+            let parts = parts.clone();
+            after_try(move || parts.land(parts.named(3)))
+        });
+        task.parts.land(serving_tls(
+            2,
+            task.parts.plain,
+            &[task.parts.tls],
+            &chain,
+            &key,
+        ));
+        let done = task
+            .secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("secret"))
+            .await;
+        assert_eq!(
+            done,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::Failed(tadoru_core::ReloadFailure::Moved)
+            })
+        );
+        assert_eq!(task.parts.content().map(|(_, pending)| pending), Some(true));
+        assert_eq!(task.parts.problem().as_deref(), Some(PASSWORD_MOVED));
+    }
+
+    /// The control: while PEM files serve, a write tries nothing and reloads nothing.
+    /// Break: try the value on a revision that reads no PKCS #12 file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_write_while_pem_files_serve_reloads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+        let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+        let task = task12(no_hooks);
+        task.parts.land(serving_tls(
+            2,
+            task.parts.plain,
+            &[task.parts.tls],
+            &chain,
+            &key,
+        ));
+        assert_eq!(
+            task.secrets
+                .write(NodeSecret::TlsPkcs12Password, Secret::new("wrong"))
+                .await,
+            Ok(crate::secrets::Done::Committed {
+                reload: tadoru_core::Reload::None
+            })
+        );
+    }
+
+    /// How a reader of the test of R9 starts, on a thread of its own.
+    type Start = Box<dyn FnOnce(Parts) + Send>;
+
+    /// R9: the preflight, the watch, the try and the reload each read the file inside the gate,
+    /// one at a time. Each starts outside the gate, and each that entered is held at the read of
+    /// the file and freed on its own. A path that skipped the gate would raise the peak.
+    /// Break: remove one call of the gate, in turn from each of the four.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_four_readers_of_the_file_read_one_at_a_time() {
+        let task = task12(no_hooks);
+        let parts = task.parts.clone();
+        let (probe, entered, free) = crate::certificates::tests::probe(&parts.file);
+        let (done, ended) = mpsc::channel::<&'static str>();
+
+        // The watch first, alone, so that it finds the gate free and reads.
+        let watch = {
+            let (parts, done) = (parts.clone(), done.clone());
+            std::thread::spawn(move || {
+                let watched = parts
+                    .listeners
+                    .watch_certificate(&parts.live, Look::Content);
+                let _ = done.send("watch");
+                watched
+            })
+        };
+        entered.recv_timeout(DEADLINE).expect("the watch read");
+        let starts: [(&'static str, Start); 3] = [
+            (
+                "preflight",
+                Box::new(|parts: Parts| {
+                    let _ = parts.listeners.certificate_for(&parts.named(2));
+                }),
+            ),
+            (
+                "try",
+                Box::new(|parts: Parts| {
+                    let _ = parts
+                        .listeners
+                        .try_password(&parts.live, Some(&Secret::new("secret")));
+                }),
+            ),
+            (
+                "reload",
+                Box::new(|parts: Parts| {
+                    let under = parts.listeners.under(&parts.live);
+                    let _ = parts.listeners.reload_password(&parts.live, under, 0);
+                }),
+            ),
+        ];
+        for (name, start) in starts {
+            let (parts, done) = (parts.clone(), done.clone());
+            std::thread::spawn(move || {
+                start(parts);
+                let _ = done.send(name);
+            });
+        }
+        let mut names = Vec::new();
+        for _ in 0..4 {
+            free.send(()).unwrap();
+            names.push(ended.recv_timeout(DEADLINE).expect("a reader ended"));
+            if names.len() < 4 {
+                entered
+                    .recv_timeout(DEADLINE)
+                    .expect("the next reader read");
+            }
+        }
+        assert!(watch.join().is_ok());
+        assert_eq!(probe.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
+        names.sort_unstable();
+        assert_eq!(names, ["preflight", "reload", "try", "watch"]);
+    }
 }

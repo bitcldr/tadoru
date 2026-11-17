@@ -59,6 +59,28 @@ pub(super) struct Running {
     pub(super) script: Arc<Script>,
 }
 
+/// What a test runs inside a change: between its try and the write of its file, and between the
+/// commit of the book and its reload. Each runs on the blocking thread of the change.
+#[derive(Clone, Default)]
+pub(crate) struct Hooks {
+    pub(crate) after_try: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) after_commit: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Hooks {
+    pub(super) fn after_try(&self) {
+        if let Some(hook) = &self.after_try {
+            hook();
+        }
+    }
+
+    pub(super) fn after_commit(&self) {
+        if let Some(hook) = &self.after_commit {
+            hook();
+        }
+    }
+}
+
 pub(super) fn started(root: &Path) -> Running {
     let files = Files::new(root.to_owned());
     let script = Arc::new(Script::default());
@@ -378,6 +400,7 @@ async fn an_unreadable_secret_is_in_the_health_until_a_write() {
         &tokio::runtime::Handle::current(),
         files,
         Arc::new(SecretBook::new(book)),
+        None,
     );
     assert!(health.load().is_empty());
     assert_eq!(

@@ -645,6 +645,31 @@ even a refusal, where it moved. A refusal that the password can cause names the 
   holds the gate, and never the publishing lock, the slots or the book. The loop of the watch moves
   the time of its last content read only when a content read ran.
 
+**As built, task 15d (decisions 692 and 693).**
+
+- **The try.** A write of `tls_pkcs12_password`, or a clear with the empty password, opens the file
+  of the running revision with the value, through the gate, with every check of the file and the
+  judge, and stores nothing. A refusal of the MAC, or of a safe under a second password, is 422
+  `secret-refused` with `DoesNotOpen`. Every other refusal is `CannotServe`, "the running
+  certificate source cannot serve with this value". `CannotServe` replaced `SourceUnread`, which no
+  code made. A revision that names no PKCS #12 file tries nothing, as before.
+- **The reload.** After the commit, the file is read again with the password of the book at the
+  generation of the commit, because it can have changed since the try, and the store of the watch
+  runs under every guard. Its answer is `served`, or `failed` with `does_not_open`, `refused` (the
+  new reason of the schema, for any other refusal) or `moved`.
+- **The moved branch.** Where the revision or the source moved since the try, the reload decides
+  and writes under the publishing lock, the slots and the read lock of the book. A source that is
+  no PKCS #12 file gets nothing written. Where a read already took the new password, nothing is
+  written, and the answer is `served` where it served. Otherwise a read is pending, the health says
+  that the password changed while a revision landed, and the watch reads at once. A commit whose
+  preflight read the old password keeps a certificate that a read with the new password already
+  served, with a clean health.
+- **The start.** A start that the password stops names `tadoru secret set tls_pkcs12_password`,
+  which task 10 runs with the server stopped. `tadoru/tests/pkcs12_start.rs` runs the way out end
+  to end, through the built binary.
+- The note of task 7, "The hook has no reader yet, so the try passes and the reload is `none`", no
+  longer holds: the certificate is the reader of `tls_pkcs12_password`.
+
 ### The secrets of a node (decision 326)
 
 The password of a PKCS #12 file is the first secret of a node. The proxy of feature 08 adds the
@@ -1439,7 +1464,7 @@ brackets.
       `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,
       `crates/config/tests/regressions.rs`, and the lists of targets and seeds of `AGENTS.md`. A
       bounded run of each target, 60 seconds. [about 250]
-- [ ] 15. `config` and `tadoru`: `tls_pkcs12_file` as a source, its checks of a key file, and the
+- [x] 15. `config` and `tadoru`: `tls_pkcs12_file` as a source, its checks of a key file, and the
       secret as its password. A clear key bag stays in the buffer that the file is read into
       (PK12-P-001). So that buffer has its full size, `MAX_FILE` + 1 bytes, before the first read.
       It never grows, and it is wiped when it drops. The judge of `certificates.rs` for its chain and key. The generation
@@ -1474,7 +1499,7 @@ brackets.
         read, or what serves where the password moved.
   - [x] 15c2. `tadoru`: one read of a PKCS #12 file at a time, with the watch first after a
         release, and the hourly read that the gate turned away kept due.
-  - [ ] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
+  - [x] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
         the refusal `CannotServe` and the reason `refused`, and the recovery of a start through task
         10.
 - [ ] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,

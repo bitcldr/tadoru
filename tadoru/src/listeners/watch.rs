@@ -98,6 +98,11 @@ impl Watch {
     pub(super) fn ask_read(&mut self) {
         self.pending = true;
     }
+
+    /// The generation of the password that the last result took, `None` for the PEM files.
+    pub(super) fn secret(&self) -> Option<u64> {
+        self.secret
+    }
 }
 
 /// What the read of a preflight saw of the files, the digest of what it read, its number and the
@@ -127,6 +132,17 @@ pub(super) struct Reading {
     revision: u64,
     generation: u64,
     seen: certificates::Seen,
+}
+
+impl Reading {
+    /// What a read under `revision` and the source generation `generation` saw.
+    pub(super) fn of(revision: u64, generation: u64, seen: certificates::Seen) -> Self {
+        Self {
+            revision,
+            generation,
+            seen,
+        }
+    }
 }
 
 impl Listeners {
