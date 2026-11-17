@@ -3,8 +3,9 @@
 //! `mise which` names the fake zig and cargo-zigbuild, which report the pinned versions; the fake
 //! cargo-zigbuild logs its call and environment and writes a small script as the binary of each
 //! target. The fake cargo and rustc report the channel, and cargo passes any other command to the
-//! real cargo, for the `cargo metadata` of check-plan. The fakes that the build starts get no
-//! variable of the test, so their paths are written into them.
+//! real cargo, for the `cargo metadata` of check-plan. The fake readelf logs its call and prints
+//! the text of `tests/readelf/` that a copy in the temporary directory holds for the target. The
+//! fakes that the build starts get no variable of the test, so their paths are written into them.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -18,7 +19,7 @@ const HELPER: &str = env!("CARGO_BIN_EXE_xtask");
 
 /// The fakes, with `@ROOT@` for the temporary directory. `bin/` is on PATH, `tools/` is where
 /// the fake mise finds the pinned tools. `bin/zig` is a zig of another version, earlier on PATH.
-const FAKES: [(&str, &str); 7] = [
+const FAKES: [(&str, &str); 8] = [
     (
         "bin/just",
         "#!/bin/sh\necho \"just $*\" >> @ROOT@/log\nenv > @ROOT@/console-env\necho changed > LICENSE\n",
@@ -41,6 +42,10 @@ const FAKES: [(&str, &str); 7] = [
     ),
     ("tools/zig", "#!/bin/sh\necho 0.17.0\n"),
     (
+        "bin/readelf",
+        "#!/bin/sh\necho \"readelf $*\" >> @ROOT@/log\nenv > @ROOT@/readelf-env\ncase \"$*\" in\n*/x86_64-*) cat @ROOT@/readelf/amd64.txt ;;\n*/aarch64-*) cat @ROOT@/readelf/arm64.txt ;;\n*) exit 1 ;;\nesac\n",
+    ),
+    (
         "tools/cargo-zigbuild",
         r#"#!/bin/sh
 [ "$1" = --version ] && { echo 'cargo-zigbuild 0.24.0'; exit; }
@@ -48,7 +53,8 @@ echo "cargo-zigbuild $*" >> @ROOT@/log
 env > @ROOT@/server-env
 for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
   mkdir -p "target/$triple/release"
-  printf '#!/bin/sh\necho tadoru %s\n' "$triple" > "target/$triple/release/tadoru"
+  printf '#!/bin/sh\n# %s\necho "tadoru %s (%s)"\n' "$triple" "$TADORU_RELEASE_VERSION" "$TADORU_COMMIT" \
+    > "target/$triple/release/tadoru"
   chmod 755 "target/$triple/release/tadoru"
 done
 "#,
@@ -184,6 +190,11 @@ fn setup() -> Setup {
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&path, mode).unwrap();
     }
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/readelf");
+    for arch in ["amd64", "arm64"] {
+        let text = std::fs::read_to_string(fixtures.join(format!("{arch}.txt"))).unwrap();
+        write(&root.join(format!("readelf/{arch}.txt")), &text);
+    }
     Setup { dir, work, sha }
 }
 
@@ -215,6 +226,7 @@ fn build(setup: &Setup, out: &Path) -> (bool, String) {
         .env("GITHUB_EVENT_NAME", "workflow_dispatch")
         .env("GITHUB_REF", "refs/heads/main")
         .env("GITHUB_REPOSITORY", "bitcldr/tadoru")
+        .env_remove("GITHUB_ACTIONS")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .envs(BAD)
@@ -285,8 +297,14 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         log(&setup),
         "just build-console\ncargo-zigbuild zigbuild --release --locked -p tadoru --bin tadoru \
          --features console --target x86_64-unknown-linux-gnu.2.31 \
-         --target aarch64-unknown-linux-gnu.2.31 --target-dir target\n"
+         --target aarch64-unknown-linux-gnu.2.31 --target-dir target\n\
+         readelf --file-header --program-headers --version-info --wide \
+         ./target/x86_64-unknown-linux-gnu/release/tadoru\n\
+         readelf --file-header --program-headers --version-info --wide \
+         ./target/aarch64-unknown-linux-gnu/release/tadoru\n"
     );
+    // readelf prints its text untranslated.
+    assert!(seen(&setup, "readelf-env").contains(&("LC_ALL".to_owned(), "C".to_owned())));
     // The server build sees the allowlist alone, the pinned zig of mise, and the commit time.
     let real = |path: &Path| std::fs::canonicalize(path).unwrap().display().to_string();
     let (cargo_home, rustup_home) = stores(&setup);
@@ -380,7 +398,10 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
         ("arm64", "aarch64-unknown-linux-gnu"),
     ] {
         let bytes = read("first", &format!("tadoru-1.0.0-dev.42-linux-{arch}.tar.gz"));
-        let binary = format!("#!/bin/sh\necho tadoru {triple}\n");
+        let binary = format!(
+            "#!/bin/sh\n# {triple}\necho \"tadoru 1.0.0-dev.42 ({})\"\n",
+            setup.sha
+        );
         let file = |name: &str, mode, content: &str| {
             (
                 name.to_owned(),
@@ -426,6 +447,24 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
     for name in names {
         assert_eq!(read("first", name), read("second", name), "{name}");
     }
+}
+
+#[test]
+fn a_binary_that_needs_glibc_2_34_stops_the_build_before_any_archive() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let fixture = root.join("readelf/arm64.txt");
+    let text = std::fs::read_to_string(&fixture).unwrap();
+    write(
+        &fixture,
+        &text.replace("Name: GLIBC_2.30 ", "Name: GLIBC_2.34 "),
+    );
+    let (passed, text) = build(&setup, &root.join("out"));
+    assert!(
+        !passed && text.contains("the arm64 binary needs GLIBC_2.34, above glibc 2.31"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_dir(root.join("out")).unwrap().count(), 0);
 }
 
 #[test]
