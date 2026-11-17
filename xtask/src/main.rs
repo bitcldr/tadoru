@@ -8,6 +8,8 @@ mod checkout;
 mod error;
 mod event;
 mod gate;
+#[expect(dead_code, reason = "a later commit of task 12 calls it")]
+mod image;
 mod payload;
 mod plan;
 mod run;
