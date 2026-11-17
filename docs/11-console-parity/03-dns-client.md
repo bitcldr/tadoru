@@ -1166,11 +1166,13 @@ handler can go away before that.
 - A request that the rule of the target refuses at step 5 of the admission writes its line at
   `warn`, from the task too, with each address and its rule. So every refusal of a target has a
   line, and the handler writes none (review DC-A-001).
-- The task reads `store_names` from the snapshot that runs at the moment it writes the line. It
-  does not use the value of the start of the query. With it on, the line holds the name of the
-  question, the host name of the target, and the text of each `problem`. With it off, the line holds
-  none of the three, because a host name and a text of rustls can hold a name. It holds the words of
-  the outcomes alone.
+- The task reads `store_names` twice: from the snapshot that accepts the query, and from the
+  snapshot that runs as it writes the line. The line holds the name of the question, the host name
+  of the target, and the text of each `problem` only where both are on. Otherwise it holds none of
+  the three, because a host name and a text of rustls can hold a name. It holds the words of the
+  outcomes alone. So a reload that turns names on during a query names no question that was asked
+  while they were off. This is the rule of the lines of the rebinding check (Zeus decisions 706 and
+  708, task 16a). It replaces the rule of task 14, which read the moment of the line alone.
 - A query to a listener of this server is a query of a client there, and the query log holds it as
   any other.
 - A query of the DNS client is no command, so it writes no audit row.
@@ -1638,6 +1640,11 @@ route, so the route lands with its whole behavior (review DC-P-014).
         query was accepted and is on as the line is written, the rule of task 15a. A test turns
         names on during a held query, and the line holds no name (review CN-A-001, Zeus decision
         708)
+      - [x] 16a. `tadoru`: the rule of names of decision 708 in `log_ended` and `log_refused`, with
+            the Design of "The log and the metric" (review CR-P-005)
+      - [ ] 16b. `api`: the route, its guard row with the 10 seconds of the body from the head, its
+            document and every page of the manual, in one commit (reviews CR-P-001 to CR-P-007,
+            Zeus decision 713)
 - [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
       function of the binary does five things:
       - it builds a `ClientQuery` from the options

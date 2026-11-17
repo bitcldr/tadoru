@@ -58,8 +58,9 @@ const NOT_ENDED: &str = "the query did not end by its deadline";
 
 /// What the task needs for every query.
 pub(crate) struct Asking {
-    /// The snapshot that runs: the prefixes of `rebind_nat64` and the outbound rules of the one
-    /// that accepts a query, and `store_names` as each line is written.
+    /// The snapshot that runs: the prefixes of `rebind_nat64`, the outbound rules and
+    /// `store_names` of the one that accepts a query, and `store_names` again as each line is
+    /// written. A line names the question only where both say so (Zeus decision 708).
     pub(crate) live: Arc<config::Live>,
     /// The DNS listeners that serve now, which the reconciler publishes.
     pub(crate) listeners: watch::Receiver<Arc<[DnsListener]>>,
@@ -247,13 +248,22 @@ async fn one<L, LFut, F, Fut>(
 {
     let snapshot = asking.live.snapshot();
     let nat64 = snapshot.server.rebinding().nat64();
+    // Whether names were on as the query started, which each of its lines reads with the setting
+    // in force as it is written (Zeus decision 708).
+    let names_at_start = snapshot.server.store_names();
     #[cfg(test)]
     trip(Trip::BeforeAccept, ask.request());
     let server = match decide(&ask.request().target, &asking.listeners, nat64) {
         Decided::Pinned(server) => Server::Pinned(server),
         Decided::Named(named) => Server::Named(named),
         Decided::Refused(refused) => {
-            log_refused(&asking.live, ask.request(), ask.actor(), &refused);
+            log_refused(
+                &asking.live,
+                names_at_start,
+                ask.request(),
+                ask.actor(),
+                &refused,
+            );
             ask.refuse(refused);
             return;
         }
@@ -318,7 +328,7 @@ async fn one<L, LFut, F, Fut>(
                     refused: None,
                     elapsed: started.elapsed(),
                 };
-                log_ended(&live, &request, &actor, &ended);
+                log_ended(&live, names_at_start, &request, &actor, &ended);
             }
             Ok(Err(Unasked {
                 resolved,
@@ -341,7 +351,7 @@ async fn one<L, LFut, F, Fut>(
                     refused: refused.as_deref(),
                     elapsed: started.elapsed(),
                 };
-                log_ended(&live, &request, &actor, &ended);
+                log_ended(&live, names_at_start, &request, &actor, &ended);
             }
             Err(_) => {
                 // The lookup and `ask` each end by their own deadline, so this is a fault of the
@@ -361,7 +371,7 @@ async fn one<L, LFut, F, Fut>(
                     refused: None,
                     elapsed: started.elapsed(),
                 };
-                log_ended(&live, &request, &actor, &ended);
+                log_ended(&live, names_at_start, &request, &actor, &ended);
             }
         }
     });
@@ -721,11 +731,13 @@ struct Ended<'a> {
 }
 
 /// The line of the end of a query, at `info`. The name of the question, the host name of the target
-/// and the problems of the attempts come only while `store_names` is on, as the snapshot that runs
-/// says at this moment. The refused addresses of a host name come with their rules, from the typed
-/// refusals and never from the text of a problem.
+/// and the problems of the attempts come only where `store_names` was on as the query started
+/// (`names_at_start`) and is on in the snapshot that runs as the line is written ([`names_now`]).
+/// The refused addresses of a host name come with their rules, from the typed refusals and never
+/// from the text of a problem.
 fn log_ended(
     live: &config::Live,
+    names_at_start: bool,
     request: &DnsClientRequest,
     actor: &DnsClientActor,
     ended: &Ended<'_>,
@@ -749,7 +761,7 @@ fn log_ended(
         .join(", ");
     let question = &request.question;
     let elapsed_ms = u64::try_from(ended.elapsed.as_millis()).unwrap_or(u64::MAX);
-    if live.snapshot().server.store_names() {
+    if names_now(live, names_at_start) {
         let problems = ended
             .attempts
             .iter()
@@ -795,9 +807,10 @@ fn log_ended(
 }
 
 /// The line of a target that the rule refused, at `warn`, with each address and its rule. The name
-/// of the question comes only while `store_names` is on.
+/// of the question comes only where [`names_now`] says so.
 fn log_refused(
     live: &config::Live,
+    names_at_start: bool,
     request: &DnsClientRequest,
     actor: &DnsClientActor,
     refused: &[RefusedAddress],
@@ -809,7 +822,7 @@ fn log_refused(
         .join(", ");
     let transport = request.target.transport().label();
     let port = request.target.port();
-    if live.snapshot().server.store_names() {
+    if names_now(live, names_at_start) {
         tracing::warn!(
             actor = actor.as_str(),
             transport,
@@ -827,6 +840,15 @@ fn log_refused(
             "the DNS client refused a target"
         );
     }
+}
+
+/// Whether a line of a query may name its question: only where `store_names` was on as the query
+/// started and is on in the snapshot that runs now. A reload that turns names off during a query
+/// keeps them out of its line, and one that turns them on names no question that was asked while
+/// they were off. This is the rule of `pipeline::DnsService` for a line of the rebinding check
+/// (Zeus decisions 706 and 708, review CN-A-001).
+fn names_now(live: &config::Live, names_at_start: bool) -> bool {
+    names_at_start && live.snapshot().server.store_names()
 }
 
 /// The problem of an attempt as a line of the log holds it: text that this code wrote, with
