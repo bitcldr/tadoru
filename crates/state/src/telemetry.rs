@@ -48,6 +48,8 @@ mod budget_tests;
 #[cfg(test)]
 mod count_tests;
 mod filter;
+#[cfg(all(test, target_os = "linux"))]
+mod fold_room_tests;
 #[cfg(test)]
 mod fold_tests;
 mod folding;
@@ -2662,9 +2664,7 @@ fn write_rows(
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
-                    if let Some(work) = sink.refuse_a_fold(work) {
-                        do_work(&connection, work, privacy, &mut scrub, &mut folding, path);
-                    }
+                    do_work_within(&sink, work, &mut scrub, &mut folding, path);
                     pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
@@ -2734,7 +2734,7 @@ fn write_rows(
         if sink.may_give_room_back(path) {
             scrub.run(&connection, path);
         }
-        after_a_stall(&sink, path);
+        after_a_stall(&sink, &mut folding, path);
 
         if stopping.load(Ordering::Relaxed) {
             // Told to stop. Whatever is already on the queue is written first, in
@@ -3256,35 +3256,30 @@ impl Sink<'_> {
             ) == admit::Admission::Admitted
     }
 
-    /// A fold of the writer that a store in memory has no room for is answered, and not done. Any
-    /// other work is given back to be done.
-    fn refuse_a_fold(&self, work: Work) -> Option<Work> {
-        let Work::Fold { done } = work else {
-            return Some(work);
-        };
-        let Some(held) = self.memory else {
-            return Some(Work::Fold { done });
-        };
-        match self.admits(admit::reserve(held.room())) {
-            Ok(()) => Some(Work::Fold { done }),
-            Err(error) => {
-                let _ = done.send(Err(error.unwrap_or(StoreError::Failed {
-                    operation: "folding the query log",
-                    problem: String::from("the query log in memory has no room for it now"),
-                })));
-                None
-            }
+    /// Whether a store in memory has room for the publication of `folds`, a fold of the writer:
+    /// its bound, with the rows that it deletes, as a write that grows (review SR-X-004). On the
+    /// disk it has.
+    fn fold_room(&self, connection: &Connection, folds: &[HourFold]) -> Result<(), StoreError> {
+        if self.memory.is_none() {
+            return Ok(());
         }
+        let bound = fold_bound(connection, folds)?;
+        self.admits(bound).map_err(|error| {
+            error.unwrap_or(StoreError::Failed {
+                operation: "folding the query log",
+                problem: String::from("the query log in memory has no room for this fold now"),
+            })
+        })
     }
 }
 
-/// At the end of a pass of the writer of a store in memory: the stall ends where it may, and while
-/// the writer writes no row, a checkpoint with no wait each pass gives the log back once no reader
-/// holds it.
-fn after_a_stall(sink: &Sink<'_>, path: &Path) {
+/// While the writer of a store in memory writes no row: a checkpoint with no wait each pass, so
+/// the log goes back once no reader holds it, and no pass of the fold, whose snapshot would pin it.
+fn after_a_stall(sink: &Sink<'_>, folding: &mut folding::Folding, path: &Path) {
     sink.end_pass();
     if sink.memory.is_some() && sink.stage.stalled() {
         checkpoint_without_waiting(sink.connection, path);
+        folding.cancel_for_room();
     }
 }
 
@@ -3325,6 +3320,7 @@ fn batch_was_full(error: &StoreError) -> bool {
 ///
 /// A redaction runs under [`scrub::Redacting`], and owes a scrub whether it committed or not.
 /// Both move the generation of the fold, so no pass that a thread read before them writes.
+#[cfg(test)]
 fn do_work(
     connection: &Connection,
     work: Work,
@@ -3333,13 +3329,51 @@ fn do_work(
     folding: &mut folding::Folding,
     path: &Path,
 ) {
+    do_work_checked(connection, work, privacy, scrub, folding, path, &|_, _| {
+        Ok(())
+    });
+}
+
+/// [`do_work`] with the checks of `sink`: in memory, a fold of the writer is published only where
+/// the store has room for it.
+fn do_work_within(
+    sink: &Sink<'_>,
+    work: Work,
+    scrub: &mut scrub::Scrub,
+    folding: &mut folding::Folding,
+    path: &Path,
+) {
+    do_work_checked(
+        sink.connection,
+        work,
+        sink.privacy,
+        scrub,
+        folding,
+        path,
+        &|connection, folds| sink.fold_room(connection, folds),
+    );
+}
+
+/// What decides whether a fold of the writer may publish what it read.
+type FoldRoom<'a> = &'a dyn Fn(&Connection, &[HourFold]) -> Result<(), StoreError>;
+
+#[allow(clippy::too_many_arguments)]
+fn do_work_checked(
+    connection: &Connection,
+    work: Work,
+    privacy: &Privacy,
+    scrub: &mut scrub::Scrub,
+    folding: &mut folding::Folding,
+    path: &Path,
+    fold_room: FoldRoom<'_>,
+) {
     folding.moved(match work {
         Work::Fold { .. } => folding::Cancel::Fold,
         _ => folding::Cancel::Redaction,
     });
     let (column, purge, who, at, live, done) = match work {
         Work::Fold { done } => {
-            let folded = aggregate(connection, privacy);
+            let folded = aggregate_within(connection, privacy, fold_room);
             if let Ok(folded) = &folded {
                 folding.folded_now(folded.more);
             }
@@ -3653,9 +3687,7 @@ fn drain(
                 // through the check of its room (review SR-X-002).
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
-                    if let Some(work) = sink.refuse_a_fold(work) {
-                        do_work(sink.connection, work, sink.privacy, scrub, folding, path);
-                    }
+                    do_work_within(sink, work, scrub, folding, path);
                     empty = false;
                 }
                 Err(_) => break,
@@ -8343,7 +8375,17 @@ fn as_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
 ///
 /// This runs on the writer, for [`TelemetryStore::fold_now`]. The passes of the writer loop read
 /// on a snapshot of their own thread, and the writer writes what they read (`folding.rs`, ADR-325).
+#[cfg(test)]
 fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, StoreError> {
+    aggregate_within(connection, privacy, &|_, _| Ok(()))
+}
+
+/// [`aggregate`], publishing only where `room` lets the folds that it read go.
+fn aggregate_within(
+    connection: &Connection,
+    privacy: &Privacy,
+    room: FoldRoom<'_>,
+) -> Result<Folded, StoreError> {
     // Not before a generation has said what may be written. The store opens before
     // the configuration is read, and a pass in that moment would build a top list of
     // names the operator had turned off. Found by review.
@@ -8355,7 +8397,7 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
         });
     }
 
-    let (hours, newest, more) = pending(connection)?;
+    let (hours, newest, more) = pending(connection, HOURS_PER_PASS)?;
     if hours.is_empty() {
         return Ok(Folded {
             hours: 0,
@@ -8369,7 +8411,7 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting a folding pass", &error))?;
-    let folded = fold_hours(connection, &hours, newest, privacy);
+    let folded = fold_hours_within(connection, &hours, newest, privacy, room);
     match folded {
         Ok(()) => {
             connection.execute_batch("COMMIT").map_err(|error| {
@@ -8391,7 +8433,7 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
 
 /// The hours of the next pass, the last row that it folds, and whether rows wait past it. No
 /// hour where nothing is past the watermark, and then the row is the watermark.
-fn pending(connection: &Connection) -> Result<(Vec<i64>, i64, bool), StoreError> {
+fn pending(connection: &Connection, most: usize) -> Result<(Vec<i64>, i64, bool), StoreError> {
     let watermark = watermark_of(connection)?;
 
     // The hours with something new in them, and how far this pass reaches. By
@@ -8421,18 +8463,14 @@ fn pending(connection: &Connection) -> Result<(Vec<i64>, i64, bool), StoreError>
             .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
         let found = statement
             .query_map(
-                params![
-                    HOUR_MS,
-                    watermark,
-                    i64::try_from(HOURS_PER_PASS + 1).unwrap_or(25)
-                ],
+                params![HOUR_MS, watermark, i64::try_from(most + 1).unwrap_or(25)],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
         for row in found {
             let (hour, first) =
                 row.map_err(|error| StoreError::failed("reading an hour", &error))?;
-            match hours.len() < HOURS_PER_PASS {
+            match hours.len() < most {
                 true => hours.push(hour),
                 false => stop = Some(first),
             }
@@ -8481,7 +8519,7 @@ fn fold_pending(connection: &Connection, privacy: &Privacy) -> Result<(), StoreE
         return Err(StoreError::PrivacyNotRead);
     }
     loop {
-        let (hours, newest, more) = pending(connection)?;
+        let (hours, newest, more) = pending(connection, HOURS_PER_PASS)?;
         if hours.is_empty() {
             return Ok(());
         }
@@ -9128,11 +9166,23 @@ fn fold_hours(
     newest: i64,
     privacy: &Privacy,
 ) -> Result<(), StoreError> {
+    fold_hours_within(connection, hours, newest, privacy, &|_, _| Ok(()))
+}
+
+/// [`fold_hours`], where `room` decides whether what it read may be written.
+fn fold_hours_within(
+    connection: &Connection,
+    hours: &[i64],
+    newest: i64,
+    privacy: &Privacy,
+    room: FoldRoom<'_>,
+) -> Result<(), StoreError> {
     let reading = privacy.reading();
     let folds = hours
         .iter()
         .map(|&hour| read_hour(connection, hour, reading))
         .collect::<Result<Vec<_>, _>>()?;
+    room(connection, &folds)?;
     write_folds(connection, &folds, newest)
 }
 
@@ -9151,6 +9201,101 @@ enum HourFold {
         hour: i64,
     },
     Counted(Box<Counted>),
+}
+
+impl HourFold {
+    fn hour(&self) -> i64 {
+        match self {
+            Self::Empty { hour } => *hour,
+            Self::Counted(counted) => counted.hour,
+        }
+    }
+
+    /// The cells that the new rows of this hour take in their trees (`telemetry::admit`, review
+    /// SR-K-001): a row of the counts for its bucket, its kept counts, each type and each code, and
+    /// each key of a list in its table and in the index of its key.
+    fn cells(&self, cells: &mut admit::Cells) {
+        let Self::Counted(counted) = self else {
+            return;
+        };
+        let mut listed = |keys: &mut dyn Iterator<Item = &str>| {
+            keys.for_each(|key| cells.list_row(key.len() as u64));
+        };
+        if let Some(names) = &counted.names {
+            listed(&mut names.domains.iter().map(|ranked| ranked.key.as_str()));
+            listed(&mut names.blocked.iter().map(|ranked| ranked.key.as_str()));
+        }
+        if let Some(clients) = &counted.clients {
+            listed(&mut clients.iter().map(|ranked| ranked.key.as_str()));
+        }
+        for _ in 0..2 + counted.types.len() + counted.codes.len() {
+            cells.count_row();
+        }
+    }
+}
+
+/// The bound of the publication of `folds` in a store in memory: their new rows, and the rows of
+/// their hours that the publication deletes, as they are in the store now (reviews SR-X-005,
+/// SR-A-002 and SR-K-001).
+fn fold_bound(connection: &Connection, folds: &[HourFold]) -> Result<u64, StoreError> {
+    let mut new = admit::Cells::default();
+    for fold in folds {
+        fold.cells(&mut new);
+    }
+    let mut old = admit::Cells::default();
+    for fold in folds {
+        cells_of_hour(connection, fold.hour(), &mut old)?;
+    }
+    Ok(admit::publication_bound(new, old))
+}
+
+/// The cells that the rows of the fold of `hour` take in the store now: each key of its three
+/// lists, and each row of its counts.
+fn cells_of_hour(
+    connection: &Connection,
+    hour: i64,
+    cells: &mut admit::Cells,
+) -> Result<(), StoreError> {
+    list_cells_of_hour(connection, hour, cells)?;
+    for table in ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"] {
+        let count: i64 = connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE hour = ?1"),
+                [hour],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("measuring the rows of a fold", &error))?;
+        for _ in 0..count {
+            cells.count_row();
+        }
+    }
+    Ok(())
+}
+
+/// The cells that the three lists of `hour` take in the store now, a key at a time.
+fn list_cells_of_hour(
+    connection: &Connection,
+    hour: i64,
+    cells: &mut admit::Cells,
+) -> Result<(), StoreError> {
+    let failed =
+        |error: rusqlite::Error| StoreError::failed("measuring the lists of an hour", &error);
+    for (table, key) in [
+        ("stats_domains", "name"),
+        ("stats_clients", "client"),
+        ("stats_blocked", "name"),
+    ] {
+        let mut statement = connection
+            .prepare_cached(&format!(
+                "SELECT length(CAST({key} AS BLOB)) FROM {table} WHERE hour = ?1"
+            ))
+            .map_err(failed)?;
+        let mut rows = statement.query([hour]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            cells.list_row(row.get::<_, i64>(0).map_err(failed)?.unsigned_abs());
+        }
+    }
+    Ok(())
 }
 
 /// The counts and the lists of an hour with questions.

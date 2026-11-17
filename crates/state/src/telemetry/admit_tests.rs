@@ -834,8 +834,14 @@ fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
     );
     hook::untake(held.path());
     assert_eq!(count_rows(&connection), 0);
-    // The fold is refused while the store has no room.
-    assert!(fold_answer.recv().unwrap().is_err());
+    // The fold has nothing to publish once the rows before it were lost; where it has, its room
+    // decides.
+    assert!(
+        fold_answer
+            .recv()
+            .unwrap()
+            .is_ok_and(|folded| folded.hours == 0)
+    );
     let _ = redact_answer.recv();
     assert_eq!(dropped.total(), 4);
 }
