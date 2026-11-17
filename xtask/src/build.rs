@@ -39,6 +39,11 @@ impl Arch {
         }
     }
 
+    /// The name of the archive of this target.
+    pub fn archive(self, version: &str) -> String {
+        format!("tadoru-{version}-linux-{}.tar.gz", self.name())
+    }
+
     /// The binary of this target, under `dir`.
     pub fn binary(self, dir: &Path) -> PathBuf {
         dir.join(TARGET_DIR)
@@ -59,6 +64,18 @@ pub const PACKAGING: [(&str, Mode); 2] = [
     ("install.sh", Mode::Program),
     ("tadoru.service", Mode::Text),
 ];
+
+/// The files of each archive, in the order of their names: `LICENSE`, the binary, and
+/// `PACKAGING`.
+pub fn archive_files() -> Vec<(&'static str, Mode)> {
+    let mut files = vec![("LICENSE", Mode::Text), (BINARY, Mode::Program)];
+    files.extend(PACKAGING);
+    files.sort_unstable_by_key(|(name, _)| *name);
+    files
+}
+
+/// The name of the binary in the archive.
+pub const BINARY: &str = "tadoru";
 
 /// Refuses to run anywhere but at the top level of the checkout, which is the checkout the build
 /// reads, and gives that top level.
@@ -150,27 +167,19 @@ pub fn payload(
 ) -> Result<(), Error> {
     let mut archives = Vec::new();
     for arch in Arch::ALL {
-        let binary = arch.binary(dir);
-        let mut entries = vec![
-            Entry {
-                name: "LICENSE",
-                mode: Mode::Text,
-                bytes: tools::file_at_head(dir, "LICENSE")?,
-            },
-            Entry {
-                name: "tadoru",
-                mode: Mode::Program,
-                bytes: std::fs::read(&binary).map_err(|error| file_error(&binary, error))?,
-            },
-        ];
-        for (name, mode) in PACKAGING {
-            entries.push(Entry {
-                name,
-                mode,
-                bytes: tools::file_at_head(dir, &format!("packaging/{name}"))?,
-            });
+        let mut entries = Vec::new();
+        for (name, mode) in archive_files() {
+            let bytes = match name {
+                BINARY => {
+                    let binary = arch.binary(dir);
+                    std::fs::read(&binary).map_err(|error| file_error(&binary, error))?
+                }
+                "LICENSE" => tools::file_at_head(dir, name)?,
+                _ => tools::file_at_head(dir, &format!("packaging/{name}"))?,
+            };
+            entries.push(Entry { name, mode, bytes });
         }
-        let name = format!("tadoru-{version}-linux-{}.tar.gz", arch.name());
+        let name = arch.archive(version);
         let bytes = archive::tar_gz(entries, time)?;
         write_new(&out.join(&name), &bytes)?;
         archives.push((name, bytes));
