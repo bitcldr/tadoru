@@ -41,9 +41,9 @@ fn certified(names: &[&str]) -> (CertificateDer<'static>, PrivateKeyDer<'static>
 
 /// A store of sessions that counts the lookups of resumption, beside the store of rustls.
 #[derive(Debug)]
-struct Counting {
+pub(crate) struct Counting {
     inner: Arc<dyn StoresServerSessions>,
-    lookups: AtomicUsize,
+    pub(crate) lookups: AtomicUsize,
 }
 
 impl StoresServerSessions for Counting {
@@ -68,14 +68,14 @@ impl StoresServerSessions for Counting {
 
 /// The server side of a test: its config of quinn, the clients that trust it, and its store of
 /// sessions.
-struct Side {
-    config: quinn::ServerConfig,
-    clients: TlsClients,
-    sessions: Arc<Counting>,
+pub(crate) struct Side {
+    pub(crate) config: quinn::ServerConfig,
+    pub(crate) clients: TlsClients,
+    pub(crate) sessions: Arc<Counting>,
 }
 
 /// A DoQ server of a certificate for `names` that offers `alpn`, and clients that trust it.
-fn side(names: &[&str], alpn: &[u8]) -> Side {
+pub(crate) fn side(names: &[&str], alpn: &[u8]) -> Side {
     let (certificate, key) = certified(names);
     let mut roots = RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();

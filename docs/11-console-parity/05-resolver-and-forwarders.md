@@ -923,7 +923,7 @@ Task 17 landed as four commits, after the plan pass of decision 659 and the deci
 
 #### As built (task 21)
 
-Task 21 lands as three commits, after the plan pass of decision 679.
+Task 21 lands as four commits, after the plan pass of decision 679 and the reviews of decision 685.
 
 - **21a, the label.** `Transport::Http3` has the label `h3`, is encrypted and no datagram.
   `Transport::is_http` holds for `Https` and `Http3`, and every rule of DoH reads it, so a new
@@ -950,6 +950,32 @@ Task 21 lands as three commits, after the plan pass of decision 679.
   the quotient from 0, so every saved input keeps its meaning. The seeds `h3-update-add`,
   `h3-update-add-frozen` and `h3-update-stranger` send an update that the policy lets in, the
   same to a frozen zone, and one from a stranger: each is REFUSED.
+- **21b1.** `ClientEncryption` gains `Http3`, and `ClientEncryption::from` and `ClientEntry::from`
+  take every entry, so every map to a `Transport` stays total. The DoQ attempt gives its endpoint to
+  `open_endpoint`, which the two share, with no change of behavior. Until 21b2, `ask` answered a
+  target of HTTP/3 that code built with `Unsent::NotHttp3`.
+- **21b2, the attempt (`resolver/src/dns_client/h3.rs`).** One endpoint, one connection and one
+  request for each attempt, as for DoQ, on the glue and the bounds of task 17, which it does not
+  change. The gate reads `h3`, the query goes with ID 0 and the block padding of an encrypted
+  transport, and the head and the body keep the rules of DoH on HTTP/2 in the DNS client: 200
+  alone, the media type, 65535 octets, and the `Age`. Until the request stream holds credit, its
+  open races the driver and reads the flag of `h3` before each poll, so a GOAWAY that comes while
+  the stream waits for credit opens nothing and ends the attempt `unreachable` (review CH-P-002).
+  Once the stream is open, the mark `Opened` of the glue turns the race off: its HEADERS go on under
+  the deadline, below the ID of a GOAWAY (review CH-X-004). The driver tells the attempt the error
+  that ended the connection, so an end before the open maps as every other error (review
+  CH-X-003). A rule of HTTP/3 broken or a bound passed is `malformed` with `Broken::Http3` and a
+  fixed reason; a reset, a rejection, a GOAWAY and a close are `unreachable`; a timeout of quinn is
+  a timeout, and an alert of TLS is `tls` (decision 679, Q3). The close of the attempt holds the
+  handle of `h3` until the stop of a request that opened and whose response did not end leaves, at
+  a cancel, at the deadline or at a refusal, within one round trip of 1 to 50 ms, counted from the
+  stops sent before the open, then closes the connection and the endpoint with `H3_NO_ERROR` in a
+  task of its own (reviews CH-P-001, CH-X-001, CH-X-002). The read of the trailers waits where a
+  server sends the whole trailers and holds back the end of the stream, and a cancel there waits
+  for its stop too (review CH-Y-001). The body
+  and the trailers are read under `http3_cut::guard` of task 26: a DATA frame that the end of the
+  stream cut in a later read is `malformed` with the reason of the guard, and the connection closes
+  with `H3_FRAME_ERROR` (decision 685, review CH-A-001).
 - **The console.** The task of the console that follows 21a shows `h3` as its own category in the
   overview, the hourly chart and the query log, maps `http3_listen` to `h3`, says that an hour
   before the upgrade counts HTTP/3 in `https`, regenerates its types and its fixture, and tests a
@@ -1805,7 +1831,9 @@ top. The estimate of each is in brackets.
       an `h3://` text that task 16 put in `ClientTarget::parse`, with the refusal of task 17 before
       a `Transport` (review H3-K-001). The route, `tadoru dig` and `manual/dns-client.md` stay in
       feature 03, whose tasks 15 to 19 carry their HTTP/3 and named-TCP parts (decision 679). Plan
-      and its pass: decision 679. "As built (task 21)" below. [about 1000, in three commits]
+      and its pass: decision 679. The body and the trailers are read under `http3_cut::guard`
+      (CH-A-001, decision 685), with the cut DATA frame test of task 26. "As built (task 21)"
+      below. [about 1000, in four commits]
       - [x] 21a. `core`, `pipeline`, `config`, `state`, `api` and `server`: `Transport::Http3` and
             the label `h3`, `Transport::is_http` for each rule of DoH (the refusal of an update),
             migration 19 of the query log, the words of the API, and the selection of HTTP/3 in
@@ -1813,7 +1841,7 @@ top. The estimate of each is in brackets.
       - [x] 21b1. `core` and `resolver`: `ClientEncryption::Http3` and the conversions that take
             every entry, and the endpoint of an attempt over QUIC shared out of the attempt over
             DoQ, with no change of behavior (review CH-X-007)
-      - [ ] 21b2. `resolver`: the attempt of the DNS client over HTTP/3, with a target that code
+      - [x] 21b2. `resolver`: the attempt of the DNS client over HTTP/3, with a target that code
             builds
       - [ ] 21c. `core`, `api` and `tadoru`: the forms `tcp://name` and `h3://`, the word `h3` of
             the request, the lease of the HTTP/3 listener, and the lines of feature 03

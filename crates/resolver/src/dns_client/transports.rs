@@ -1,5 +1,6 @@
 //! What the attempts of the DNS client take from the server: its socket budget, its outbound rules,
-//! and the clients of DoT, DoH and DoQ of the DNS client, which the attempts use
+//! and the clients of DoT, DoH on both versions of HTTP, and DoQ of the DNS client, which the
+//! attempts use
 //! (`11-console-parity/03-dns-client.md`, "One connection for each attempt").
 
 use std::net::IpAddr;
@@ -30,6 +31,7 @@ pub struct Transports {
     dot: Option<Arc<ClientConfig>>,
     doh: Option<Arc<ClientConfig>>,
     doq: Option<Result<Arc<QuicClientConfig>, String>>,
+    h3: Option<Result<Arc<QuicClientConfig>, String>>,
 }
 
 impl std::fmt::Debug for Transports {
@@ -42,6 +44,7 @@ impl std::fmt::Debug for Transports {
             .field("dot", &self.dot.is_some())
             .field("doh", &self.doh.is_some())
             .field("doq", &self.doq.is_some())
+            .field("h3", &self.h3.is_some())
             .finish()
     }
 }
@@ -58,6 +61,7 @@ impl Transports {
             dot: None,
             doh: None,
             doq: None,
+            h3: None,
         }
     }
 
@@ -99,6 +103,10 @@ impl Transports {
         let mut doq = ClientConfig::clone(clients.doq());
         doq.resumption = Resumption::disabled();
         self.doq = Some(quic_client(doq));
+        // The same for HTTP/3, on TLS 1.3 with the ALPN `h3`.
+        let mut h3 = ClientConfig::clone(clients.http3());
+        h3.resumption = Resumption::disabled();
+        self.h3 = Some(super::h3::quic_client(h3));
         self
     }
 
@@ -124,6 +132,14 @@ impl Transports {
         self.doq
             .as_ref()
             .map(|doq| doq.as_ref().map_err(String::as_str))
+    }
+
+    /// The QUIC client of HTTP/3 of the DNS client, with resumption off, where the binary gave TLS
+    /// clients, or why quinn could not take the TLS client.
+    pub(crate) fn h3(&self) -> Option<Result<&Arc<QuicClientConfig>, &str>> {
+        self.h3
+            .as_ref()
+            .map(|h3| h3.as_ref().map_err(String::as_str))
     }
 
     /// Where a socket of an attempt binds.
