@@ -46,7 +46,8 @@ pub(super) fn log_in(dir: tempfile::TempDir, live: Live) -> Log {
     let live = Arc::new(live);
     let reader = Reader {
         connection: Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap(),
+            .unwrap()
+            .into(),
         privacy: Arc::clone(&privacy),
         live: Arc::clone(&live),
     };
@@ -98,7 +99,8 @@ impl Log {
                 &self.path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
             privacy: Arc::clone(&self.privacy),
             live: Arc::clone(&self.live),
         }
@@ -427,7 +429,8 @@ fn an_hour_past_the_bound_that_is_folded_reads_as_folded() {
             &log.path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
-        .unwrap(),
+        .unwrap()
+        .into(),
         privacy: Arc::clone(&log.privacy),
         live: Arc::new(Live::bounded(10)),
     };
@@ -568,7 +571,7 @@ fn a_live_read_writes_nothing() {
     log.fold();
     questions(&log, 10, 2);
     let reader = Reader {
-        connection: Connection::open(&log.path).unwrap(),
+        connection: Connection::open(&log.path).unwrap().into(),
         privacy: Arc::clone(&log.privacy),
         live: Arc::clone(&log.live),
     };

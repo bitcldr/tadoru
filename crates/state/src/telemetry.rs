@@ -50,6 +50,9 @@ mod fold_tests;
 mod folding;
 #[cfg(test)]
 mod folding_tests;
+pub(crate) mod guard;
+#[cfg(all(test, target_os = "linux"))]
+mod guard_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod held_tests;
 #[cfg(test)]
@@ -2336,7 +2339,7 @@ impl TelemetryStore {
 
 /// A read-only view of the query log.
 pub struct Reader {
-    connection: Connection,
+    connection: mount::ReadOnly,
     /// The switches of the writer, so a live read of an hour follows them as the folding does.
     privacy: Arc<Privacy>,
     /// What the live read shares with the writer and the other readers of the store.
@@ -2523,6 +2526,8 @@ fn write_rows(
     loop {
         let deadline = Instant::now() + BATCH_WAIT;
         let mut open = true;
+        // The guard of the memory of the writer's statements counts from here, in memory.
+        guard::writer::rebase();
 
         // Fill the batch until it is full or the wait is spent. `recv_timeout`
         // rather than `recv`, so a quiet server still writes what it has.
@@ -2731,14 +2736,17 @@ fn open_in_thread(
     };
     // Whether the check right after the open of SQLite refused the file that it found.
     let elsewhere = std::cell::Cell::new(false);
-    let within = |held: &mount::Held| {
+    // In memory the writer's connection has its guard, from the open on: the migrations sort too.
+    let watch = file.guard().map(guard::Guard::watch);
+    let within = |held: &mount::Held, connection: &Connection| {
         held.holds_file().map_err(|problem| {
             elsewhere.set(true);
             StoreError::Unopenable {
                 path: path.to_path_buf(),
                 problem,
             }
-        })
+        })?;
+        in_memory(connection, path, held.room(), watch.as_ref())
     };
     // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
     // its time too (`10-web-console/06-query-log.md`, "After the copy").
@@ -2756,7 +2764,7 @@ fn open_in_thread(
             Freed::ZeroedInPlace,
             MIGRATIONS,
             &steps,
-            &|| within(held),
+            &|connection| within(held, connection),
         ),
     }
     .inspect(|connection| {
@@ -2802,6 +2810,87 @@ fn open_in_thread(
             }
             None
         }
+    }
+}
+
+/// The settings of the writer's connection of a store in memory, right after the check that SQLite
+/// opened the held file, and before the migrations (task 16c):
+///
+/// - `temp_store = MEMORY`, so a sort writes no temporary file on a disk;
+/// - `journal_size_limit`, an eighth of the room, which cuts the write-ahead log to that after a
+///   checkpoint;
+/// - `wal_autocheckpoint`, the same eighth in pages, so the log is folded in at that size rather than
+///   at 4 MiB, which is a quarter of the least room;
+/// - the guard of the memory of its statements, which the writer keeps on its thread.
+fn in_memory(
+    connection: &Connection,
+    path: &Path,
+    room: Room,
+    watch: Option<&guard::Watch>,
+) -> Result<(), StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
+    mount::in_memory(connection, path)?;
+    let limit = room.bytes() / 8;
+    let page_size = connection
+        .query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0))
+        .map_err(failed)?
+        .max(512);
+    let pages = i64::try_from(limit).unwrap_or(i64::MAX) / page_size;
+    connection
+        .query_row(&format!("PRAGMA journal_size_limit = {limit}"), [], |_| {
+            Ok(())
+        })
+        .map_err(failed)?;
+    connection
+        .query_row(&format!("PRAGMA wal_autocheckpoint = {pages}"), [], |_| {
+            Ok(())
+        })
+        .map_err(failed)?;
+    if let Some(watch) = watch {
+        watch.install(connection);
+        guard::writer::set(watch.clone());
+    }
+    #[cfg(test)]
+    memory_settings::record(path, connection);
+    Ok(())
+}
+
+/// The settings that the writer's connection of a store in memory read back, by the path of the
+/// store, for the tests of task 16c.
+#[cfg(test)]
+pub(crate) mod memory_settings {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// `temp_store`, `journal_size_limit` and `wal_autocheckpoint`.
+    pub(crate) type Settings = (i64, i64, i64);
+
+    static SEEN: Mutex<Vec<(PathBuf, Settings)>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(path: &Path, connection: &rusqlite::Connection) {
+        let read = |name: &str| {
+            connection
+                .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
+                .unwrap_or(-2)
+        };
+        let settings = (
+            read("temp_store"),
+            read("journal_size_limit"),
+            read("wal_autocheckpoint"),
+        );
+        SEEN.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((path.to_path_buf(), settings));
+    }
+
+    /// What the last writer of the store at `path` set.
+    pub(crate) fn of(path: &Path) -> Option<Settings> {
+        SEEN.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find(|(seen, _)| seen == path)
+            .map(|(_, settings)| *settings)
     }
 }
 

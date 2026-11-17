@@ -248,7 +248,7 @@ pub(crate) fn open_committing_with(
 
 /// What an open with no create checks right after SQLite opened the file, before any statement
 /// reads or writes it.
-pub(crate) type Opened<'a> = &'a dyn Fn() -> Result<(), StoreError>;
+pub(crate) type Opened<'a> = &'a dyn Fn(&Connection) -> Result<(), StoreError>;
 
 /// [`open_committing_with`] for a file that exists already, which SQLite opens with no create:
 /// `opened` runs right after the open, before any statement, so it can refuse a file that SQLite
@@ -284,7 +284,7 @@ fn open_with(
     let connection = Connection::open_with_flags(&opened, flags)
         .map_err(|error| StoreError::unopenable(path, &error))?;
     if let Some(within) = within {
-        within()?;
+        within(&connection)?;
     }
 
     narrow_mode(path, &opened)?;

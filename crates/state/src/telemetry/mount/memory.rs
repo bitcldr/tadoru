@@ -359,6 +359,8 @@ fn placed(found: Found, path: &Path, room: Room, made: bool) -> Placed {
                 directory: found.fd,
                 path: path.to_path_buf(),
                 identity: found.identity,
+                room,
+                readers: Arc::default(),
             })),
         },
         room: Some(room),

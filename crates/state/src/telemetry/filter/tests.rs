@@ -28,7 +28,7 @@ fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
     (
         dir,
         Reader {
-            connection,
+            connection: connection.into(),
             privacy: std::sync::Arc::default(),
             live: std::sync::Arc::default(),
         },
