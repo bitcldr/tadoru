@@ -31,10 +31,15 @@ async fn within<F: std::future::Future>(future: F) -> F::Output {
 }
 
 /// A name server on loopback that answers from a table, over UDP and over TCP on the same port.
-/// Each reply over UDP waits for one permit of `gate` where the server is gated.
+/// Each reply over UDP waits for one permit of `gate` where the server is gated. It counts the
+/// queries over UDP, and where each came from. A reply that reaches its port, sent late to a client
+/// port of another test that the system then gave to this server, is no query: it is neither
+/// counted nor answered.
 struct Gated {
     socket: SocketAddr,
     udp: Arc<AtomicUsize>,
+    /// The address of each query that `udp` counts, in order.
+    senders: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
     streams: Arc<AtomicUsize>,
     got: Arc<Semaphore>,
     sent: Arc<Semaphore>,
@@ -55,6 +60,8 @@ impl Gated {
         let address = socket.local_addr().unwrap();
         let socket = Arc::new(socket);
         let (udp, streams) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let senders: Arc<std::sync::Mutex<Vec<SocketAddr>>> = Arc::default();
+        let noted = Arc::clone(&senders);
         let (got, sent) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
         let gate = Arc::new(Semaphore::new(match gated {
             true => 0,
@@ -73,6 +80,10 @@ impl Gated {
                 let Ok(query) = Message::parse(&buffer[..len]) else {
                     continue;
                 };
+                if query.flags.kind() == dns_proto::MessageKind::Response {
+                    continue;
+                }
+                noted.lock().unwrap().push(from);
                 counted.fetch_add(1, Ordering::SeqCst);
                 came.add_permits(1);
                 let Some(reply) = datagrams(&query) else {
@@ -125,6 +136,7 @@ impl Gated {
         Self {
             socket: address,
             udp,
+            senders,
             streams,
             got,
             sent,
@@ -141,6 +153,11 @@ impl Gated {
         self.udp.load(Ordering::SeqCst)
     }
 
+    /// Where each query over UDP came from.
+    fn senders(&self) -> Vec<SocketAddr> {
+        self.senders.lock().unwrap().clone()
+    }
+
     fn streams(&self) -> usize {
         self.streams.load(Ordering::SeqCst)
     }
@@ -152,6 +169,41 @@ impl Drop for Gated {
             task.abort();
         }
     }
+}
+
+/// A reply that reaches the port of a server, as a stray reply to a client port that the system
+/// gave to the server later does, is no query: the server neither counts it nor answers it, and
+/// the query after it is counted and answered once (landing b37). Break: count each datagram that
+/// parses, and the server answers the stray reply first and counts two.
+#[tokio::test]
+async fn a_stray_reply_is_no_query() {
+    let server = Gated::serve(answering(6), false).await;
+    let write = |message: &Message<'_>| {
+        let mut bytes = Vec::new();
+        message.write(&mut bytes).unwrap();
+        bytes
+    };
+    let query = Message::query(7, Opcode::QUERY, question().question);
+    let stray = answer(
+        &Message::query(8, Opcode::QUERY, question().question),
+        vec![a("www.example.com", record_of(3))],
+    );
+    let client = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    client.send_to(&write(&stray), server.socket).await.unwrap();
+    client.send_to(&write(&query), server.socket).await.unwrap();
+    // Both datagrams came from one socket in this order, so the server read the stray reply
+    // before the query that this answers. A stray reply that it answered comes first, as id 8.
+    let mut buffer = vec![0u8; 512];
+    let (len, _) = within(client.recv_from(&mut buffer)).await.unwrap();
+    let answered = Message::parse(&buffer[..len]).unwrap();
+    assert_eq!(answered.id, 7);
+    assert_eq!(address_in(&answered), Some(record_of(6)));
+    assert_eq!(server.udp(), 1);
+    assert_eq!(server.senders(), [client.local_addr().unwrap()]);
+    one(&server.sent).await;
+    assert!(server.sent.try_acquire().is_err(), "a second reply left");
 }
 
 const ANSWER: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
@@ -2538,6 +2590,14 @@ async fn a_group_counts_no_hedge() {
 /// query and no server two, the budget counts the root and each query heard and no more, and the
 /// answer is that of the first useful member in the order of the replies, or else of a useful
 /// server after the group, or else the error. No server hears a query after the walk ends.
+///
+/// Each server counts queries alone, so a stray reply that reaches its port counts nothing
+/// (landing b37: heard [1, 1, 1] at the end of the walk, [1, 2, 1] 50 ms later). The property
+/// holds for replies that come within the timeout of the client, 300 ms. A loaded machine can let
+/// one come later, and its timeout then changes the answer and what the walk asks next. The client
+/// offers 1232 bytes, so no lost large datagram is asked again (task 9c). A run whose first
+/// exchange with a server that is not silent took the whole timeout and ended in it is not judged.
+/// Each case is run at most three times in all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn property_each_member_asks_once_and_the_budget_holds() {
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2547,6 +2607,123 @@ async fn property_each_member_asks_once_and_the_budget_holds() {
         Lame,
         Silent,
     }
+
+    /// One run of a case. It answers the steps of the run where the first exchange with a server
+    /// that is not silent ended in the whole timeout, and asserts the property where none did.
+    async fn run(parallel: Parallel, reversed: bool, case: [Kind; 3]) -> Option<String> {
+        let lasts = [6u8, 3, 7];
+        let what = format!("{parallel:?}, reversed {reversed}, {case:?}");
+        let top = root_of(THREE).await;
+        let mut servers = Vec::new();
+        for (kind, last) in case.iter().zip(lasts) {
+            let table: Box<Table> = match kind {
+                Kind::Useful | Kind::Silent => answering(last),
+                Kind::Failure => Box::new(servfail),
+                Kind::Lame => Box::new(lame),
+            };
+            servers.push(Gated::serve(table, true).await);
+        }
+        let mut namespace = grouped(
+            &top,
+            &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
+            parallel,
+            Limits::default(),
+        );
+        let ends = watch_ends(&mut namespace);
+        let timeout = namespace.iteration.client.timeout();
+        let members = parallel.count();
+        let order: Vec<usize> = match reversed {
+            false => vec![0, 1, 2],
+            true => vec![2, 1, 0],
+        };
+        let request = question();
+        let mut walk = Walk::new(Limits::default()).tracing(Path::new());
+        let walking = namespace.iteration.walk(
+            &mut walk,
+            &request,
+            Instant::now() + Duration::from_secs(5),
+            None,
+        );
+        // Every member gets its query. Then the replies go in the order, each member's after the
+        // walk saw the one before it end, until a useful one ended.
+        let opening = async {
+            for server in &servers[..members] {
+                one(&server.got).await;
+            }
+            let mut read = false;
+            for at in &order {
+                if case[*at] == Kind::Silent {
+                    continue;
+                }
+                servers[*at].open();
+                if *at < members && !read {
+                    one(&ends).await;
+                    read = case[*at] == Kind::Useful;
+                }
+            }
+        };
+        let (resolved, ()) = within(async { tokio::join!(walking, opening) }).await;
+        let heard: Vec<usize> = servers.iter().map(Gated::udp).collect();
+        // The steps of the walk with each server: its place, its outcome and how long it took.
+        let path = walk.take_path();
+        let steps: Vec<(usize, Outcome, Duration)> = path
+            .steps()
+            .iter()
+            .filter_map(|step| {
+                let at = servers
+                    .iter()
+                    .position(|server| server.socket == step.socket())?;
+                Some((at, step.outcome, step.elapsed))
+            })
+            .collect();
+        // A reply that came late makes the first exchange with its server wait the whole timeout.
+        // A second exchange can time out for a reason of the code, such as a server asked twice,
+        // whose gate holds the second reply, and a timeout that came early is no late reply, so
+        // those runs are judged. The 10 ms allow for a lead whose deadline its caller set just
+        // before it started.
+        let whole = timeout.saturating_sub(Duration::from_millis(10));
+        let late = (0..3).any(|at| {
+            case[at] != Kind::Silent
+                && steps.iter().find(|(asked, ..)| *asked == at).is_some_and(
+                    |(_, outcome, elapsed)| *outcome == Outcome::Timeout && *elapsed >= whole,
+                )
+        });
+        if late {
+            return Some(format!("{what}: {steps:?}"));
+        }
+        let senders: Vec<Vec<SocketAddr>> = servers.iter().map(Gated::senders).collect();
+        let what = format!("{what}, steps {steps:?}, queries from {senders:?}");
+        assert!(
+            heard[..members].iter().all(|heard| *heard == 1),
+            "{what}: {heard:?}"
+        );
+        assert!(heard.iter().all(|heard| *heard <= 1), "{what}: {heard:?}");
+        let total = u32::try_from(1 + heard.iter().sum::<usize>()).unwrap();
+        assert_eq!(walk.budget().spent(), total, "{what}");
+        let expected = order
+            .iter()
+            .copied()
+            .find(|at| *at < members && case[*at] == Kind::Useful)
+            .or_else(|| (members..3).find(|at| case[*at] == Kind::Useful))
+            .map(|at| record_of(lasts[at]));
+        match (resolved, expected) {
+            (Ok(Resolved::Answer { records, .. }), Some(expected)) => {
+                let got = records.iter().find_map(|record| match record.rdata {
+                    RData::A(address) => Some(address),
+                    _ => None,
+                });
+                assert_eq!(got, Some(expected), "{what}");
+            }
+            (Err(_), None) => {}
+            (other, _) => panic!("{what}: {:?}", other.err()),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let after: Vec<usize> = servers.iter().map(Gated::udp).collect();
+        let senders: Vec<Vec<SocketAddr>> = servers.iter().map(Gated::senders).collect();
+        assert_eq!(after, heard, "{what}, then queries from {senders:?}");
+        None
+    }
+
     let kinds = [Kind::Useful, Kind::Failure, Kind::Lame, Kind::Silent];
     let mut cases = Vec::new();
     for parallel in [Parallel::Two, Parallel::Three] {
@@ -2561,7 +2738,6 @@ async fn property_each_member_asks_once_and_the_budget_holds() {
         }
     }
     assert_eq!(cases.len(), 256);
-    let lasts = [6u8, 3, 7];
     let mut runs = tokio::task::JoinSet::new();
     for (parallel, reversed, case) in cases {
         // Eight at once, so a loaded machine does not turn a reply into a timeout.
@@ -2569,84 +2745,16 @@ async fn property_each_member_asks_once_and_the_budget_holds() {
             within(runs.join_next()).await.unwrap().unwrap();
         }
         runs.spawn(async move {
-            let what = format!("{parallel:?}, reversed {reversed}, {case:?}");
-            let top = root_of(THREE).await;
-            let mut servers = Vec::new();
-            for (kind, last) in case.iter().zip(lasts) {
-                let table: Box<Table> = match kind {
-                    Kind::Useful | Kind::Silent => answering(last),
-                    Kind::Failure => Box::new(servfail),
-                    Kind::Lame => Box::new(lame),
-                };
-                servers.push(Gated::serve(table, true).await);
+            let mut late = Vec::new();
+            while late.len() < 3 {
+                match run(parallel, reversed, case).await {
+                    None => return,
+                    Some(steps) => late.push(steps),
+                }
             }
-            let mut namespace = grouped(
-                &top,
-                &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
-                parallel,
-                Limits::default(),
+            panic!(
+                "a server that is not silent timed out at first in each of three runs: {late:#?}"
             );
-            let ends = watch_ends(&mut namespace);
-            let members = parallel.count();
-            let order: Vec<usize> = match reversed {
-                false => vec![0, 1, 2],
-                true => vec![2, 1, 0],
-            };
-            let request = question();
-            let mut walk = Walk::new(Limits::default());
-            let walking = namespace.iteration.walk(
-                &mut walk,
-                &request,
-                Instant::now() + Duration::from_secs(5),
-                None,
-            );
-            // Every member gets its query. Then the replies go in the order, each member's after
-            // the walk saw the one before it end, until a useful one ended.
-            let opening = async {
-                for server in &servers[..members] {
-                    one(&server.got).await;
-                }
-                let mut read = false;
-                for at in &order {
-                    if case[*at] == Kind::Silent {
-                        continue;
-                    }
-                    servers[*at].open();
-                    if *at < members && !read {
-                        one(&ends).await;
-                        read = case[*at] == Kind::Useful;
-                    }
-                }
-            };
-            let (resolved, ()) = within(async { tokio::join!(walking, opening) }).await;
-            let heard: Vec<usize> = servers.iter().map(Gated::udp).collect();
-            assert!(
-                heard[..members].iter().all(|heard| *heard == 1),
-                "{what}: {heard:?}"
-            );
-            assert!(heard.iter().all(|heard| *heard <= 1), "{what}: {heard:?}");
-            let total = u32::try_from(1 + heard.iter().sum::<usize>()).unwrap();
-            assert_eq!(walk.budget().spent(), total, "{what}");
-            let expected = order
-                .iter()
-                .copied()
-                .find(|at| *at < members && case[*at] == Kind::Useful)
-                .or_else(|| (members..3).find(|at| case[*at] == Kind::Useful))
-                .map(|at| record_of(lasts[at]));
-            match (resolved, expected) {
-                (Ok(Resolved::Answer { records, .. }), Some(expected)) => {
-                    let got = records.iter().find_map(|record| match record.rdata {
-                        RData::A(address) => Some(address),
-                        _ => None,
-                    });
-                    assert_eq!(got, Some(expected), "{what}");
-                }
-                (Err(_), None) => {}
-                (other, _) => panic!("{what}: {:?}", other.err()),
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let after: Vec<usize> = servers.iter().map(Gated::udp).collect();
-            assert_eq!(after, heard, "{what}");
         });
     }
     while let Some(run) = within(runs.join_next()).await {

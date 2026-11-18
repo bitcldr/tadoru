@@ -4760,6 +4760,11 @@ mod tests {
                     let Ok(query) = Message::parse(&buffer[..len]) else {
                         continue;
                     };
+                    // A reply that reaches this port, sent late to a client port of another test
+                    // that the system then gave to this server, is no query.
+                    if query.flags.kind() == dns_proto::MessageKind::Response {
+                        continue;
+                    }
                     counted.fetch_add(1, Ordering::SeqCst);
                     let Some(reply) = datagrams(&query) else {
                         continue;

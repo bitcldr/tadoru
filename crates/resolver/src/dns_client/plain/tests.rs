@@ -220,8 +220,17 @@ fn a_listener_that_closes_before_the_retry_refuses_it() {
 #[test]
 fn a_retry_that_fails_keeps_the_udp_reply() {
     watchdog(10, false, || async {
-        let (socket, listener, address) = dual().await;
-        drop(listener);
+        // A UDP socket on the port of a TCP socket that refuses (`closed_tcp`), and not a listener
+        // dropped: a child of another test can hold a copy of that one, which takes the connect.
+        let (socket, _refusing, address) = 'pair: {
+            for _ in 0..20 {
+                let (refusing, address) = crate::scripted::closed_tcp();
+                if let Ok(socket) = UdpSocket::bind(address).await {
+                    break 'pair (socket, refusing, address);
+                }
+            }
+            panic!("no port of 127.0.0.1 was free for both UDP and TCP");
+        };
         serve_udp_cut(socket, || {});
         let reply = ask_plain(&query_to(address), Gate::Local, &transports(), soon(3000)).await;
         let retry = reply.attempts().nth(1).unwrap();

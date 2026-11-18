@@ -210,10 +210,7 @@ async fn notimp_ends_the_round() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_closed_port_is_unreachable() {
-    let closed = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let closed = crate::scripted::closed_udp();
     let done = round(&UpstreamClient::new(), closed, &waits(5000, 5000)).await;
     assert!(matches!(done.outcome, NotifyOutcome::Unreachable));
     assert_eq!(done.sends, 1);

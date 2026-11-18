@@ -53,6 +53,65 @@ pub(crate) async fn one_port() -> (UdpSocket, TcpListener) {
     panic!("no port was free for both UDP and TCP");
 }
 
+/// A port of 127.0.0.1 that refuses each connect over TCP, and the socket that holds it: bound,
+/// and never listening. Keep the socket, under a name, while the port is asked.
+///
+/// A listener that is bound and dropped is no such port. A child that another test of this process
+/// starts at that moment holds a copy of each open file until its `exec` closes it, and while it
+/// does, a connect lands in the backlog of the copy. A socket that never listens refuses in each
+/// copy, and no other process takes its port while it is held.
+///
+/// Linux answers a connect to such a socket with a reset, which is a refusal. Another system can
+/// drop the SYN instead, and the tests would then wait for a timeout, so one connect here must be
+/// refused within a second, and the helper fails at once where it is not.
+pub(crate) fn closed_tcp() -> (tokio::net::TcpSocket, SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let address = socket.local_addr().unwrap();
+    let connected = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1));
+    assert!(
+        connected
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused),
+        "a socket bound and never listening at {address} does not refuse a connect on this \
+         system: {connected:?}"
+    );
+    (socket, address)
+}
+
+/// A port of 127.0.0.1 where nothing is bound over UDP now, so a datagram to it gets an ICMP
+/// refusal.
+///
+/// A socket is bound there and dropped. A child that another test of this process starts at that
+/// moment holds a copy of it until its `exec`, and a datagram that lands in the copy gets no
+/// refusal. So a probe goes there until one is refused, within 30 s. The copy closes at the `exec`,
+/// and a closed socket does not open again.
+pub(crate) fn closed_udp() -> SocketAddr {
+    use std::io::ErrorKind;
+    let address = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let probe = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    probe.connect(address).unwrap();
+    probe
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut buffer = [0u8; 16];
+    loop {
+        // The refusal of the probe before can come back at the send of this one.
+        let probed = probe.send(b"probe").and_then(|_| probe.recv(&mut buffer));
+        match probed {
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => return address,
+            other => assert!(
+                std::time::Instant::now() < deadline,
+                "{address} still takes a datagram: {other:?}"
+            ),
+        }
+    }
+}
+
 /// What a [`Scripted`] server has seen so far: the queries over each transport, and the replies
 /// over UDP that left it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

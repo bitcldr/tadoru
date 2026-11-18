@@ -6787,9 +6787,13 @@ mod tests {
             &certificates::tests::fixture("p256.key"),
             0o644,
         );
+        // A port that is free now, because the default listen of 127.0.0.1:5300 collides with
+        // whatever else runs here, and the bind of the control at 0600 then fails.
+        let text = node_naming(listeners::tests::free_address(), &chain, &key);
+        let raw: config::raw::Node = toml::from_str(&text).unwrap();
         let snapshot = config::Snapshot::new(
             2,
-            certificates::tests::node_with(&chain, &key),
+            config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             config::Server::default(),
             config::Blocking::default(),
             config::clients::Checked::default(),

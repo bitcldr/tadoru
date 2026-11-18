@@ -1116,10 +1116,7 @@ pub(crate) mod tests {
     /// and the closed port keeps none.
     #[tokio::test]
     async fn a_refused_port_lowers_the_average_and_a_failed_bind_records_nothing() {
-        let closed = {
-            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            socket.local_addr().unwrap()
-        };
+        let closed = crate::scripted::closed_udp();
         let upstreams = [Upstream::udp([closed])];
 
         let health = UpstreamHealth::new(&upstreams);
@@ -2758,12 +2755,11 @@ pub(crate) mod tests {
         let (eighth, answers) = answering().await;
         let name = answers.addresses()[0].server_name().cloned().unwrap();
         let mut upstreams = Vec::new();
+        let mut refusing = Vec::new();
         for _ in 0..7 {
-            // A port that refuses: bound once, then closed.
-            let closed = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap();
+            // A port that refuses, held while the test runs.
+            let (socket, closed) = crate::scripted::closed_tcp();
+            refusing.push(socket);
             upstreams.push(Upstream::tls(name.clone(), [closed]));
         }
         upstreams.push(answers);
