@@ -303,7 +303,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       Dockerfiles. Tests: jactionlint, and a run by hand that builds a payload of both targets on runner01, with
       `rustup target add` for both targets, GNU `readelf` on the runner, and the digests of `SHA256SUMS` and of
       the image as outputs of `build`. [about 330]
-- [ ] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
+- [x] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
       download and the commit. An arm64 archive with the amd64 binary fails. [about 280]
 - [ ] 15. `xtask`: C0 to C6, C8 and V5 again. Tests: each state from nothing to verified, and each refusal. A crash after
       publication. A tag run with its tag and no release. An empty draft for another commit. A lower version
