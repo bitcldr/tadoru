@@ -24,6 +24,7 @@ pub use rewrite::{RewriteStore, rewrite};
 pub use secret::{SecretCommand, secret};
 
 mod blocklist_import;
+mod dig;
 mod restore_witness;
 mod rewrite;
 mod secret;

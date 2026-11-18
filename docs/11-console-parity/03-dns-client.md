@@ -1212,6 +1212,31 @@ tadoru dig --json www.example.com
   `--json` prints `DnsClientReply`, the answer of the route.
 - The exit code is 0 for `answered`, whatever the response code, and 1 for every other outcome.
 
+**As built in task 17.** The query is `cli::dig::ask`, in `tadoru/src/cli/dig.rs`. Its options are
+the fields of the body of the route, `api::dns_client::DnsClientQuery`, so `DnsClientQuery::check`
+reads them, and a refusal is the refusal of the route with its field. Where the options name no
+server, it asks the first address of `listen` in `node.toml` of the config root, as the file writes
+it. The file refuses a wildcard address in `listen`, so no wildcard is read as loopback, as the
+design said. The file is read as the start reads it before its lock: a regular file, with no link
+followed. A config root with no `node.toml` gives `127.0.0.1:53`. An entry with `@` and a device is
+skipped, because that listener answers only what comes in on its device, and a query from this
+machine may not (review DG-A-006). A file that does not read, a `listen` that is empty, and a
+`listen` whose every entry names a device are each a refusal that says to name a server. The query
+to a host name uses the resolver of the machine, `tokio::net::lookup_host`, within the time of one
+attempt. It pins the first address that the resolver gives, in the order of the machine, and not
+IPv6 first as the route does. The route has a rule that can refuse an address, and `dig` has none.
+So the machine chooses the address that it can reach. A lookup that gives no address is
+`unresolved`, and one that does not end in time is `timeout`, each with no attempt. The machine
+resolves a name under a special-use zone, such as `.local` or `home.arpa`, as it resolves it for any
+program, so that name is no longer `unresolved` as on the route. The query then runs `ask` with
+`Gate::Local` and the TLS clients of the trust store of the machine. Its deadline is the 15 seconds
+of the route, less the second of the conversion (the route's `CONVERSION`). A backstop cuts the
+network part at that time too, as the route does, so a fault of a driver is `timeout` with the words
+of the route and does not hang the command (review DG-A-005). The answer converts through
+`Unconverted::convert`, with the functions of the task of the route (`client_query`, `shown_server`,
+`named_server` and `unconverted`). So `--json` is the answer of the route for the same reply. No
+line of a log is written, so no DoH path goes into one.
+
 ### What the limits do not do
 
 The rules above bound the route. They do not make it harmless, and the manual says so:
@@ -1674,7 +1699,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - [x] 16b. `api`: the route, its guard row with the 10 seconds of the body from the head, its
             document and every page of the manual, in one commit (reviews CR-P-001 to CR-P-007,
             Zeus decision 713)
-- [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
+- [x] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
       function of the binary does five things:
       - it builds a `ClientQuery` from the options
       - it reads the server through `ClientTarget::parse`
