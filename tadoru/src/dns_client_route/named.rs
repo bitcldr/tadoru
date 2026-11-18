@@ -49,9 +49,10 @@ pub(super) enum OfType {
     /// The lookup did not end in the time of one attempt.
     Cut,
     /// SERVFAIL, because nothing answered in time: the last attempt timed out, or a deadline of the
-    /// resolution, of its question, of the chase of its reply or of the query ran out. The
-    /// resolution can be an older one that the lookup joined (task 15c, reviews CN-Y-001,
-    /// CR-X-001 and CR-A-007).
+    /// resolution, of its question, of the chase of its reply or of the query ran out. A chain
+    /// question of the chase that timed out on its own attempt or deadline counts too, where the
+    /// chase then ends unresolvable on it (task 15d, review CR-Y-001). The resolution can be an
+    /// older one that the lookup joined (task 15c, reviews CN-Y-001, CR-X-001 and CR-A-007).
     TimedOut,
 }
 
