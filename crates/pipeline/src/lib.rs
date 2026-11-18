@@ -2347,9 +2347,11 @@ impl Route<'_> {
 
 /// Build one forwarder per `[[forward]]`, keeping the latency history where it still holds.
 ///
-/// `running` is the policy in force, and a suffix keeps its history when the same suffix is still
-/// there with the same destinations. The history is measured against the destinations, the alpha
-/// and the timeout, which is what [`DnsService::reload`] compares for the ordinary list.
+/// `running` is the policy in force. A suffix keeps its history where all of these are the same:
+/// the suffix, its entries, the upstreams built from them, with the route and the protocol of
+/// each, the alpha, the timeout and the deadline. The history is measured against them, which is
+/// what [`DnsService::reload`] compares for the ordinary list. The chain store and the trust epoch
+/// of a validating forward go with the history (decision 716).
 ///
 /// Matched by suffix rather than by place in the file. An entry added above another one moves every
 /// place below it, and the history belongs to the destinations rather than to a line number.
@@ -2366,12 +2368,18 @@ fn build_suffix_forwarders(
             // attempts by upstream count and measures health per upstream, so a single one would
             // leave every address past the retry budget untried and would average them into one
             // number. Review found that: `to = [a, b, c]` never reached `c`.
-            let upstreams: Vec<Upstream> = forward.to().flat_map(Upstream::of).collect();
+            // Each entry takes the route of its whole entry, from the routes that the ordinary
+            // list was built with (`11-console-parity/08-outbound-proxy.md`, task 12).
+            let upstreams: Vec<Upstream> = forward
+                .to()
+                .flat_map(|entry| Upstream::routed(entry, &settings.forwarding.routes))
+                .collect();
             let forwarding = Forwarding {
                 upstreams,
                 resolution: settings.forwarding.resolution.clone(),
                 latency_alpha: settings.forwarding.latency_alpha,
                 concurrency: settings.forwarding.concurrency,
+                routes: settings.forwarding.routes.clone(),
             };
             let keep = running.and_then(|running| {
                 // The entry with this exact suffix, rather than the one a lookup would answer with.
@@ -2380,7 +2388,12 @@ fn build_suffix_forwarders(
                     .by_suffix
                     .iter()
                     .find(|(same, _)| same.suffix() == forward.suffix())?;
-                if !same.to().eq(forward.to()) {
+                // The same entries, and the same upstreams built from them. An upstream holds the
+                // route of its entry and its protocol, so a change of route, such as from one proxy
+                // to another, or of a plain entry from UDP to TCP through a proxy, keeps no
+                // history, no rest, no chain store and no trust epoch: each was measured or proved
+                // over the old way (decision 716).
+                if !same.to().eq(forward.to()) || held.upstreams != forwarding.upstreams {
                     return None;
                 }
                 if running.settings.forwarding.latency_alpha != settings.forwarding.latency_alpha
@@ -3690,6 +3703,11 @@ pub struct Forwarding {
     /// How many upstreams a question that a client waits for goes to at once
     /// (`forwarder_concurrency`). The ordinary list and each `[[forward]]` share it.
     pub concurrency: Concurrency,
+    /// The proxy routes of the revision (`tadoru_core::Routes`, not a route of DNS such as a
+    /// `[[forward]]` or a stub). The binary builds `upstreams` with them, and the pipeline builds
+    /// the upstreams of each `[[forward]]` with them, so each entry takes the route of its whole
+    /// entry (`11-console-parity/08-outbound-proxy.md`, task 12). Direct by default.
+    pub routes: tadoru_core::Routes,
 }
 
 impl Forwarding {
@@ -3700,6 +3718,7 @@ impl Forwarding {
             resolution: Resolution::default(),
             latency_alpha: u32::try_from(resolver::DEFAULT_ALPHA_PERCENT).unwrap_or(20),
             concurrency: Concurrency::One,
+            routes: tadoru_core::Routes::direct(),
         }
     }
 }
@@ -3777,8 +3796,10 @@ fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<
 /// The forwarder itself, for a caller that already knows there is something to forward to.
 ///
 /// Split out of [`build_forwarder`] so the per-suffix path needs no `Option`. A `[[forward]]`
-/// always names a destination, because `config` refuses one without, so there is no empty case to
-/// answer for and a fallback there would be dead code beside a second copy of this.
+/// always names a destination, because `config` refuses one without. Its routed build can still
+/// give it no upstream, such as for an entry of the named form on a direct route
+/// (`11-console-parity/08-outbound-proxy.md`). Such a forward stays in place with an empty list and
+/// answers SERVFAIL for its names. It never falls through to the walk or to the ordinary list.
 fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder {
     forwarder_on(forwarding, keep, "ordinary")
 }
@@ -32822,6 +32843,7 @@ mod tests {
                 ),
                 latency_alpha: 20,
                 concurrency: Concurrency::One,
+                routes: tadoru_core::Routes::direct(),
             });
             let query = query_for(b"\x07example\x03com\x00", RecordType::A);
             let mut out = Vec::new();
@@ -47136,6 +47158,11 @@ mod tests {
             use super::*;
             use resolver::testing::Signed;
 
+            /// A `[[forward]]` through the outbound proxy, with the fixtures of this module
+            /// (`11-console-parity/08-outbound-proxy.md`, task 12b), in
+            /// `src/tests/stub_route/dnssec/proxied.rs`.
+            mod proxied;
+
             type Table =
                 std::collections::HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>;
 
@@ -47170,7 +47197,17 @@ mod tests {
                 lossy: Arc<std::sync::atomic::AtomicBool>,
                 /// The size each query offered, and whether it came over TCP, in order.
                 offers: Arc<std::sync::Mutex<Vec<(bool, u16)>>>,
+                /// How many of the queries it heard carried a client subnet option.
+                subnets: Arc<std::sync::atomic::AtomicUsize>,
+                /// The additional section of each reply with records, such as the glue of a root.
+                glue: Arc<std::sync::Mutex<Vec<Record<'static>>>>,
+                /// The zones it refers to, with AA clear: each apex, its NS set and its glue. A
+                /// question at or below an apex gets the referral.
+                refers: Arc<std::sync::Mutex<Vec<Referral>>>,
             }
+
+            /// A referral: the apex of a child zone, its NS set and its glue.
+            type Referral = (Name<'static>, Vec<Record<'static>>, Vec<Record<'static>>);
 
             /// A response code, and an authority section.
             type Said = (Rcode, Vec<Record<'static>>);
@@ -47198,6 +47235,9 @@ mod tests {
                         said: Arc::default(),
                         lossy: Arc::default(),
                         offers: Arc::default(),
+                        subnets: Arc::default(),
+                        glue: Arc::default(),
+                        refers: Arc::default(),
                     }
                 }
 
@@ -47401,6 +47441,13 @@ mod tests {
                 fn reply(&self, query: &Message<'_>) -> Option<Vec<u8>> {
                     let question = query.questions[0].clone().into_owned();
                     let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                    if query
+                        .edns
+                        .as_ref()
+                        .is_some_and(|edns| edns.client_subnet().is_some())
+                    {
+                        self.subnets.fetch_add(1, Ordering::SeqCst);
+                    }
                     self.heard.lock().unwrap().push((
                         question.name.clone(),
                         question.qtype,
@@ -47411,6 +47458,20 @@ mod tests {
                         return None;
                     }
                     let mut reply = Message::response_to(query, 1232).into_owned();
+                    let referral = self
+                        .refers
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|(apex, ..)| question.name.is_subdomain_of(apex))
+                        .cloned();
+                    if let Some((_, servers, glue)) = referral {
+                        reply.authorities = servers;
+                        reply.additionals = glue;
+                        let mut out = Vec::new();
+                        reply.write(&mut out).unwrap();
+                        return Some(out);
+                    }
                     reply.flags = reply.flags.with_authoritative(true);
                     let said = {
                         let said = self.said.lock().unwrap();
@@ -47429,6 +47490,7 @@ mod tests {
                                 dnssec_ok || record.record_type() != RecordType::RRSIG
                             };
                             reply.answers = records.iter().filter(unsigned).cloned().collect();
+                            reply.additionals = self.glue.lock().unwrap().clone();
                             if let Some((rcode, authorities)) = said {
                                 reply.set_rcode(rcode);
                                 reply.authorities =
