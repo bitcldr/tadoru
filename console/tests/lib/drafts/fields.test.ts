@@ -209,7 +209,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: {},
+  node: { tls_pkcs12_file: "07.01 task 12" },
   blocking: {},
 }
 

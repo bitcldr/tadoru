@@ -1482,9 +1482,10 @@
         "expired": "The certificate {{file}} has expired",
         "expires_soon": "The certificate {{file}} expires in {{count}} days",
         "expires_soon_one": "The certificate {{file}} expires in {{count}} day",
-        "reload_failed": "The certificate {{file}} could not be read again",
+        "reload_failed": "The certificate {{file}} could not be read",
         "renewal_failing": "The certificate {{file}} could not be renewed",
         "waiting_for_acme": "The certificate {{file}} waits for its first ACME order",
+        "waiting_for_files": "The certificate {{file}} waits for its first read",
         "other": "The certificate {{file}} is in the state {{state}}"
       },
       "zone": "The zone {{zone}} takes no update: {{reason}}",
@@ -1515,9 +1516,10 @@
         "certificate": {
           "expired": "Devices that use encrypted DNS (DoT, DoH or DoQ) do not trust this server until a new certificate serves. The browser also warns on this console. Put a new certificate file in place, or check ACME, the way the server gets a certificate by itself, in This node.",
           "expires_soon": "When it expires, devices that use encrypted DNS (DoT, DoH or DoQ) stop trusting this server. Put a new file in place, or check that ACME, the way the server gets a certificate by itself, renews it.",
-          "reload_failed": "The server reads the certificate files again each hour. It refused the last read, so the old certificate still serves. The gray words above say why. Fix the file or its key, such as its owner or its mode, and the next hourly read serves it.",
+          "reload_failed": "The server reads the certificate files again when they change, and each hour. It refused the last read, or a change of the password of a PKCS #12 file waits for the next read. Where a certificate served before, it still serves. Where none served yet, devices cannot use encrypted DNS (DoT, DoH or DoQ) until a read works. The gray words above say why. If they name a refusal, fix what they name, such as the owner or the mode of a file, or the password of a PKCS #12 file, and the next read serves it.",
           "renewal_failing": "ACME is the way the server gets and renews a certificate by itself, such as a free one from Let's Encrypt. Its last order failed. An older certificate, where there is one, serves until it expires. Before the first certificate, devices cannot use encrypted DNS. The gray words above say why, and the server tries again after an hour.",
           "waiting_for_acme": "ACME is the way the server gets a certificate by itself, such as a free one from Let's Encrypt. Until its first order finishes, encrypted DNS has no certificate to show.",
+          "waiting_for_files": "A PKCS #12 file holds the certificate and its key in one file. The server waits for its first read of this file, so no certificate serves, and devices cannot use encrypted DNS (DoT, DoH or DoQ). This follows a change of its password, and the server reads the file again at once.",
           "other": "A newer server gives a state that this console does not know. Check the certificate settings in This node."
         },
         "dnssec": "DNSSEC is the check of the signatures that prove that an answer is real. A test found a server on the way that strips the signatures or does not answer, or a problem with the root keys, the keys that the check starts from. Names with signatures can then fail with SERVFAIL, the code that says the server could not get an answer. Pick forwarders that keep the signatures, or add a broken name to \"Names not checked\" in DNS.",
