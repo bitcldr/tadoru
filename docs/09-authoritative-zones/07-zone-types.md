@@ -526,8 +526,8 @@ As built, `Forward::new` takes the first `Forwarder` and the rest, so a forward 
 `Forward::to` gives them in the order of the file. `config` reads each destination with the reader
 of `forwarders`. A `to` that mixes plain and encrypted destinations is refused, for the downgrade
 reason of `forwarders`. A forward holds 8 addresses in all, counting each address of an encrypted
-destination, because each address is an upstream of its own. `resolver::Upstream::of` turns one
-`Forwarder` into its upstreams for `forwarders` and for each forward alike. The self-loop check
+destination, because each address is an upstream of its own. `resolver::Upstream::routed` turns
+one `Forwarder` into its upstreams for `forwarders` and for each forward alike. The self-loop check
 meets each destination against `listen` and the listener of its own transport. The trust store
 refusal names `forward[i].to[j]`. `AnswerIdentity` holds each destination as the file writes it,
 so a forward that moves to an encrypted form keeps no answer that came in plain text.

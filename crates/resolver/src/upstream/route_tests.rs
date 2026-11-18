@@ -278,8 +278,11 @@ fn every_other_constructor_goes_direct() {
         Upstream::http3(name, path, [socket]),
     ]
     .into_iter()
-    .chain(Upstream::of(&entry("tls://dns.test (192.0.2.1)")))
-    .chain(Upstream::of(&entry("192.0.2.1")))
+    .chain(Upstream::routed(
+        &entry("tls://dns.test (192.0.2.1)"),
+        &Routes::direct(),
+    ))
+    .chain(Upstream::routed(&entry("192.0.2.1"), &Routes::direct()))
     .collect::<Vec<_>>();
     assert_eq!(upstreams.len(), 8);
     for upstream in upstreams {

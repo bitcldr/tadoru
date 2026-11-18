@@ -77,7 +77,7 @@ call the connector. `tadoru` for the wiring, and the secret store of feature 07 
 | The update check of feature 09                                          | `updates`    | The route of its destination, from its first request |
 | A connection to an upstream of `forwarders`, or of the `to` of any `[[forward]]`: DoT, DoH, `tcp://`, and a plain one | `forwarders` | The route of its entry |
 | The walk of the recursive mode, and the queries of a stub zone to its servers | none | Direct. Each sends many queries over UDP to the name servers |
-| The DS question of a validating `[[forward]]`, which goes to the route above its suffix | none | The route of that question. Under `recurse`, that is the walk, so it goes direct |
+| The DS question of a validating `[[forward]]`, which goes to the route above its suffix | none | The route of that question, the parent route. Under `recurse` it goes direct where the parent route is the walk from the root. Under a `[[forward]]` that encloses the suffix, it takes the route of that forward, a proxy included |
 | NOTIFY to the secondaries of a zone                                     | none         | Direct, over UDP (`tadoru/src/notify.rs`) |
 | The probes of ACME DNS-01, and their discovery of the name servers      | none         | Direct. They ask the authoritative servers over UDP, then TCP after TC |
 | The DNS client of feature 03                                            | none         | Direct. A person tests a server, and a test through the proxy tests the proxy |
@@ -85,8 +85,9 @@ call the connector. `tadoru` for the wiring, and the secret store of feature 07 
 
 The manual says, beside `outbound_proxy`, which requests stay direct. With `resolution = "recurse"`
 and `forwarders` in `outbound_proxy_for`, the proxy covers the lists, ACME, the update check and the
-upstreams of each `[[forward]]`. The walk, the DS question above a validating forward, and NOTIFY
-stay direct.
+upstreams of each `[[forward]]`. The walk and NOTIFY stay direct. The DS question above a
+validating forward takes the parent route: direct where that route is the walk from the root, and
+through the proxy where a `[[forward]]` that encloses the suffix goes through it.
 
 ### The pure types (decisions 334 and 336)
 
@@ -808,6 +809,30 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
   under the feature `test-signing`. The certificate of `resolver::testing::Peer` also holds
   `dns.proxied.invalid`, so a test reaches it by a name that no resolver knows.
 
+**As built (task 12b, decision 716).**
+
+- **The routes of a forward.** `pipeline::Forwarding` holds `routes`, the proxy routes of the
+  revision. The binary builds the ordinary list with them and puts the same value in the field
+  (`build_forwarding`). `build_suffix_forwarders` builds the upstreams of each `[[forward]]` with
+  `Upstream::routed` on them, so each entry of a `to` takes the route of its whole entry, as an
+  entry of `forwarders` does. `Forwarding::to` holds `Routes::direct()`, and until task 15 the
+  binary does too.
+- **What a new route drops (Q1).** A forward keeps its history only where its entries are the
+  same and the upstreams built from them are the same. An upstream holds its route and its
+  protocol, so a move to another proxy, or a plain entry that becomes `tcp` through a proxy, keeps
+  no latency history, no rest, no chain store and no trust epoch. So a validating forward reads
+  none of the answers of its old route. The ordinary list compared its upstreams already. A
+  change of the route of a forward alone moves no cache generation.
+- **`Upstream::of` is gone.** Its last caller took the routes. A caller now names its routes,
+  `Routes::direct()` where it means none.
+- **The DS question.** It follows the route above the suffix, as before. Under `recurse` and
+  below the root, that is the walk, direct. Under a forward that encloses it, that is the
+  enclosing forward, and so the route of that forward, a proxy where it takes one. The tests show
+  both.
+- **A forward with no upstream.** A forward whose entries make no upstream, such as an entry of
+  the named form on a direct route, answers SERVFAIL for its names, and asks neither the walk nor
+  the ordinary list.
+
 **One server file, nodes of their own.** `forwarders` and `[[forward]]` are in `server.toml`, the
 same on every node. The proxy is in `node.toml`, apart on each. A named or `.onion` entry is valid
 only on a node whose route of forwarders is SOCKS5. Today each node checks a revision against its
@@ -1047,7 +1072,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         `Unrouted` before anything is taken.
   - [x] 11b. DoT, DoH and `tcp://` through `outbound`, with the bound socket and its permit,
         `UpstreamError::Proxy`, the warning of a refusal, and the binary's `Routes::direct()`.
-- [ ] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
+- [x] 12. `resolver` and `pipeline`: the route of each entry of the global list and of each
       `[[forward]]`, and the named upstream through SOCKS5 with its name sent. `Upstream::routed`
       makes one upstream with `Destination::Name` from an `Addresses::ByProxy` entry on a SOCKS5
       route. Until this task it made none, which fails closed (task 4). The task line first named
@@ -1062,7 +1087,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         `Addresses::ByProxy` through a SOCKS5 proxy, and none on any other route. A request with a
         client subnet fails with `Unrouted` on a route through a proxy. The fake proxies go to
         `resolver::testing::proxy`, and the certificate of its peer holds `dns.proxied.invalid`.
-  - [ ] 12b. `pipeline`: each `[[forward]]` takes the routes of `Forwarding`, its keep compares
+  - [x] 12b. `pipeline`: each `[[forward]]` takes the routes of `Forwarding`, its keep compares
         the upstreams it built, and `Upstream::of` goes.
 - [ ] 13. `config`, `api` and the secret store of feature 07: `outbound_proxy_password` joins the
       closed set, with the check of the bounds of its kind before a write. It is the first name to
@@ -1113,6 +1138,27 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         and the stored password. With an unreadable password and a SOCKS5 user, it looks up no
         destination and opens no direct socket. A command that passes `Way::direct()` fails this
         test (review AR-P-001) [about 350]
+
+      Open for this task (decision 716, review PF-P-004): whether a route decides an answer, for
+      the identity of the cache. Since task 11, `AnswerIdentity` holds the `Debug` text of each
+      upstream of the ordinary list, and that text holds its route. These are the cases today:
+      - A change of the route of the ordinary list moves the cache generation for every part,
+        the parts of the forwards that do not validate too, and a snapshot of the old route does
+        not load.
+      - A change of the route of a `[[forward]]` alone leaves the identity as it is. A validating
+        forward gets a new trust epoch, so its live answers are not read (task 12b). A snapshot
+        written under the old route still passes the comparison of the identity, and can load
+        into the part of that forward.
+      - A change of the route of a `[[forward]]` that does not validate keeps its part of the
+        cache, at epoch 0, and with it the failures that it holds for `failure_ttl` (review
+        PF-A-101). So after a move from a proxy that refused to one that works, the names of the
+        forward can still answer SERVFAIL from the failure cache until it expires. Task 15 needs a
+        test for it: a forward that does not validate goes through a proxy A that refuses, and a
+        reload to a working proxy B, with the same cache generation, must answer through B.
+      - `Route`'s `Debug` hides the user, so a change from one user to another changes no text.
+      - Task 15 decides whether the identity holds the route. Where it does, it holds the route
+        that each forwarder selected, not the whole of `Forwarding.routes`. The routes of the
+        lists, of ACME and of the update check must not make the cache of answers unreadable.
 - [ ] 16. `config`: the profile of the hidden resolver in the catalog of feature 05, with
       `needs: "socks5"`, after the evidence of the operator and a check of TLS through Tor. The
       route of the catalog marks it, and `manual/encrypted-dns.md` gains its example. Tests: the

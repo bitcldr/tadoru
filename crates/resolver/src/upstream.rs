@@ -291,15 +291,6 @@ impl Upstream {
     }
 
     /// The upstreams of one checked destination, an entry of `forwarders` or of the `to` of a
-    /// `[[forward]]`, each going direct: [`Upstream::routed`] with no proxy. The pipeline makes the
-    /// upstreams of each `[[forward]]` here until task 12 of `11-console-parity/08-outbound-proxy.md`
-    /// hands it the routes.
-    #[must_use]
-    pub fn of(forwarder: &tadoru_core::Forwarder) -> Vec<Self> {
-        Self::routed(forwarder, &Routes::direct())
-    }
-
-    /// The upstreams of one checked destination, an entry of `forwarders` or of the `to` of a
     /// `[[forward]]`: one per address, of the entry's protocol, so the latency choice works on each
     /// address (`08-encrypted-transports/04-encrypted-forwarders.md`). The upstreams of an
     /// encrypted entry share its name, its port and, for HTTPS, its path.
@@ -625,7 +616,10 @@ mod tests {
     /// entry is one over UDP whose address does not.
     #[test]
     fn a_tcp_entry_is_one_upstream_over_tcp_with_a_reused_address() {
-        let tcp = Upstream::of(&tadoru_core::Forwarder::parse("tcp://192.0.2.1:5353").unwrap());
+        let tcp = Upstream::routed(
+            &tadoru_core::Forwarder::parse("tcp://192.0.2.1:5353").unwrap(),
+            &Routes::direct(),
+        );
         assert_eq!(tcp.len(), 1);
         assert_eq!(tcp[0].protocol(), UpstreamProtocol::Tcp);
         assert_eq!(
@@ -633,7 +627,10 @@ mod tests {
             "192.0.2.1:5353".parse::<SocketAddr>().unwrap()
         );
         assert!(tcp[0].addresses()[0].reused());
-        let plain = Upstream::of(&tadoru_core::Forwarder::parse("192.0.2.1").unwrap());
+        let plain = Upstream::routed(
+            &tadoru_core::Forwarder::parse("192.0.2.1").unwrap(),
+            &Routes::direct(),
+        );
         assert_eq!(plain[0].protocol(), UpstreamProtocol::Udp);
         assert!(!plain[0].addresses()[0].reused());
         assert!(!UpstreamAddress::plain("192.0.2.1:53".parse().unwrap()).reused());

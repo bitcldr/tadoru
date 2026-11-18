@@ -270,7 +270,8 @@ went with the task of the errors, because nothing it answered could be false.
 
 `[[forward]]` kept plain destinations in this file, and `09-authoritative-zones/07-zone-types.md`
 gave its `to` every form of `forwarders` (ADR-072). `tadoru_core::Forward` holds `Forwarder` values,
-and each becomes its upstreams through `resolver::Upstream::of`.
+and each becomes its upstreams through `resolver::Upstream::routed`, with the route of its entry
+(`11-console-parity/08-outbound-proxy.md`).
 
 ### Where the code lives
 

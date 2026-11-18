@@ -4,8 +4,8 @@
 //! An `h3://` entry, DNS over HTTPS on HTTP/3, is read by every rule of an `https://` entry
 //! (`11-console-parity/05-resolver-and-forwarders.md`, tasks 16 and 17).
 //!
-//! In `core` because `config` checks a written entry and `resolver::Upstream::of` turns it into
-//! upstreams, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
+//! In `core` because `config` checks a written entry and `resolver::Upstream::routed` turns it
+//! into upstreams, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
 //! [`crate::Forwards`] (`08-encrypted-transports/04-encrypted-forwarders.md`).
 
 use std::net::{IpAddr, SocketAddr};

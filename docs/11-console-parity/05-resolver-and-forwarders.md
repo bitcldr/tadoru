@@ -900,9 +900,9 @@ Task 17 landed as four commits, after the plan pass of decision 659 and the deci
   over QUIC".
 - **17d, the forms.** `Encryption::Http3 { path }` has the scheme `h3`, port 443, and the path in
   its written form. `ForwarderError::Http3NotYet` is gone: `forwarders` and the `to` of a
-  `[[forward]]` take `h3://`, `Upstream::of` makes an upstream of HTTP/3, and
-  `no_forward_points_here` checks an `h3://` entry against `listen` and `http3_listen`. `BadScheme`
-  and the refusal of a path on `tls` or `quic` name `h3`. `Encryption::path` feeds the `(` that
+  `[[forward]]` take `h3://`, `Upstream::of` (now `Upstream::routed`) makes an upstream of
+  HTTP/3, and `no_forward_points_here` checks an `h3://` entry against `listen` and
+  `http3_listen`. `BadScheme` and the refusal of a path on `tls` or `quic` name `h3`. `Encryption::path` feeds the `(` that
   `by_proxy` refuses and the path that `Display` writes (review H3-A-002).
 - **The DNS client (decision 659, Q1 and Q5).** Its types hold no HTTP/3: `ClientEncryption` (TLS,
   HTTPS, QUIC) in `ClientTransport` and in `ClientProtocol`, and `ClientEntry`, an encrypted entry
@@ -1744,8 +1744,8 @@ top. The estimate of each is in brackets.
       client, and every other form with its result. [about 150]
 - [x] 17. `core`, `config`, `resolver`, `pipeline` and `tadoru`: the client of HTTP/3 for
       forwarders. `Encryption::Http3 { path }` with the scheme `h3`, the port 443 and its written
-      form, and the reader takes `h3://` in place of `Http3NotYet`. `Upstream::of` makes an
-      upstream of HTTP/3, and `no_forward_points_here` checks an `h3://` entry against
+      form, and the reader takes `h3://` in place of `Http3NotYet`. `Upstream::of`, now
+      `Upstream::routed`, makes an upstream of HTTP/3, and `no_forward_points_here` checks an `h3://` entry against
       `http3_listen`. Every match on `Encryption` gains its arm: `client_target.rs` of `core`,
       `upstream.rs`, `dns_client.rs` and `dns_client/ask.rs` of `resolver`, and the test of
       `pipeline` (review H3-P-003). No `Transport::Http3` here: `core::Transport` is the transport

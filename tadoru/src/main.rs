@@ -2045,6 +2045,7 @@ fn build_forwarding(
 
     Forwarding {
         upstreams,
+        routes,
         resolution: Resolution::new(client, policy),
         latency_alpha: settings.latency_alpha(),
         // Two at once for a question that a client waits for, where the file asks for it. The
