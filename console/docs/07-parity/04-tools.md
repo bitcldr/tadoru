@@ -529,7 +529,9 @@ the text of "Server" and these three fields as it treats a password that the use
   mutation has `gcTime` 0. The cache drops it as soon as the page goes.
 - No toast, no `console` call and no storage. The words of a refusal show on the page alone.
 - "Server" has `autoComplete="off"` and `spellCheck={false}`, so the browser keeps no list of
-  what the user typed in it.
+  what the user typed in it. The list of known servers is static data and the listeners of the
+  node. It never takes in what the user typed, so a typed server never shows in it later. The
+  root of `Autocomplete` has no `name`, so no hidden input of the form holds the text.
 - "Add to a zone" hands on the `zone_line` of each record that the user picks, and nothing of
   `server`.
 - The words test of the page scans each file under `features/dns-client/`, and the files of the
@@ -547,13 +549,14 @@ the text of "Server" and these three fields as it treats a password that the use
 | DNS client                                                                 |
 | Ask a DNS server one question, and see what it answers.                    |
 +----------------------------------------------------------------------------+
-| Server                                                                     |
-| [tls://dns.quad9.net (9.9.9.9)                                          ]  |
-| An address, such as 192.0.2.53, or a form with a scheme ...                |
-| Transport                   Name                          Type             |
-| [From the server      v]    [example.com            ]     [A      ]        |
-| > Options                                                                  |
-| [Ask]                                                                      |
+| Transport (i)          Name (i)                    Type (i)                |
+| [From the server  v]   [example.com             ]  [A        ]    [Ask]    |
+| How the query reaches  The name to ask about,      A record type          |
+| the server.            such as example.com.        such as AAAA, or ...   |
+| Server (i)                                                                 |
+| [tls://dns.quad9.net (9.9.9.9)                                       v]    |
+| Pick a known server, or type an address or a form with a scheme.          |
+| > Options (2 changed)                                                      |
 +----------------------------------------------------------------------------+
 | Answered in 23 ms NOERROR (tip)                                            |
 |                                                                            |
@@ -590,19 +593,35 @@ the text of "Server" and these three fields as it treats a password that the use
 
 - The path is the one bold element of the page, as the design system asks for one answer in
   detail. The rest stays quiet: labeled facts, and record lines in `LabeledRecord`.
+- The first row holds what the user tests: "Transport", "Name" and "Type", then "Ask". The second
+  row holds "Server", what the user tests it against, at the full width of the form. "Options"
+  opens under the two rows, so "Ask" never moves (decision 740).
+- "Ask" sits on the line of the inputs of the first row, not on the line of their labels. The
+  order of the source is Transport, Name, Type, Server, Ask, Options, so the keyboard reaches
+  the four fields of the two rows before "Ask". From 40rem, a grid puts "Ask" in the fourth
+  column of the first row.
 - The result, the header and the records take the full width of the content area, as on Search
-  lists. Under 40rem, the fields of the form stack, and "Ask" takes the full width under them.
+  lists. Under 40rem, the fields of the form stack in the order of the source, and "Ask" takes the
+  full width under "Server" and above "Options". So an open of Options does not move "Ask" there
+  either.
 - At 360 px, each stop and each record line wraps (`LabeledRecord` wraps each value anywhere), and
   the facts of the header go one under the other.
 
 ### The form of the DNS client
 
-- One `<form>`, so Enter asks. Each field shows its label, its help and its error, in that order.
-  The values are in the mono face.
-- "Server", required, at the full width. Its help names the forms that the server reads, with
-  examples. The console does not read the text, because the server owns the syntax of a target.
-  An empty field gives "Type a server." and sends nothing. The field has
-  `autoComplete="off"`.
+- One `<form>`, so Enter asks. Each field shows its label, its short help and its error, in that
+  order. The values are in the mono face.
+- The help under a field is one short sentence. It takes the whole width of its field, with no
+  `max-w-prose` and no cut. The whole help, with its context and its example, opens from the info
+  button beside the label. This is the button of the settings pages (`03-design-system.md`,
+  "Layout"): `HelpTip` of `components/forms/help-tip.tsx`. Task 8a moves it to the core from
+  `features/settings/field.tsx`. Every field of the form and of Options has both, the switches
+  too. The name of the button is "About" and the label. The button is not part of the label, so a
+  click on the name still focuses the input.
+- "Server", required, at the full width of the second row. It is a field of free text with a list
+  of known servers under it ("The known servers"). The console does not read the text, because
+  the server owns the syntax of a target. An empty field gives "Type a server." and sends
+  nothing. The field has `autoComplete="off"` and `spellCheck={false}`.
 - "Transport", a `ChoiceBox` (ADR-076). "From the server" is the default, and sends no
   `transport`: a plain address then goes over UDP, and a form with a scheme over its own
   transport. The other choices are UDP, TCP, DoT, DoH, DoH3 and DoQ, each by its full name. A
@@ -615,9 +634,17 @@ the text of "Server" and these three fields as it treats a password that the use
   a request.
 - "Type", with the placeholder `A`. The console does not check it, because the server reads a type
   by name, as `TYPE` and its number, or as a number. An empty field sends no `type`.
-- "Options" is a button with `aria-expanded` that opens the eight other fields, as a card of
-  Search lists opens. It starts closed. A refusal of the server that names one of these fields
-  opens it, and the focus goes to that field.
+- "Options" is a button with `aria-expanded` that opens the eight other fields under the two rows,
+  as a card of Search lists opens. It starts closed. A refusal can name one of these fields, from
+  the server or from the form. It then opens Options, and the focus goes to that field
+  (`placeOf`, `opensOptions`).
+- The button says how many options differ from the defaults: "Options (2 changed)", and
+  "Options" where none does. `changedOptions(fields)` of `ask.ts` counts each option whose value
+  the query sends and that differs from `NEW_FIELDS`. A switch counts where it is not at its
+  default. "Payload size" and "Time of one attempt" count where they hold text, also the text of
+  the default, because the query then sends it. While "Send EDNS" is off, "Ask for DNSSEC records"
+  and "Payload size" hide and the query does not send them, so they do not count. "Send EDNS"
+  itself then counts.
   - "Class", a `ChoiceBox` of IN and CH. IN is the default and sends nothing.
   - Four switches: "Ask the server to resolve the name (RD)", on. "Ask for DNSSEC records (DO)",
     off. "Ask the server not to check signatures (CD)", off. "Send EDNS (an OPT record)", on.
@@ -636,6 +663,117 @@ the text of "Server" and these three fields as it treats a password that the use
 - "Ask" sends the body. While the query runs, "Ask" says "Asking" and is off. The form keeps its
   values after an answer, so the user changes one field and asks again.
 - The form holds no change to save, so it tells the leave guard nothing (`useUnsaved` stays 0).
+
+### The known servers
+
+"Server" is a combobox with free text: an input with a list of suggestions under it, which the
+user can pick or ignore (decision 740). The ARIA role of the input is `combobox`, with
+`aria-autocomplete="list"`.
+
+- The part is `Autocomplete` of Base UI, not the `Combobox` of `components/ui/combobox.tsx`. The
+  docs of Base UI 1.9 say that `Combobox` "does not allow free-form text input", and send a field
+  of free text to `Autocomplete`. The shadcn registry has no part for it (`base-nova` has
+  `combobox` alone). So `features/dns-client/server-box.tsx` builds the field from the parts of
+  `@base-ui/react/autocomplete`. It takes the classes of `components/ui/combobox.tsx` and
+  `components/ui/input-group.tsx`. `HelpTip` builds its popup from the parts of Base UI in the
+  same way. ADR-081 records this.
+- The input keeps every rule of the text field before it: the mono face, `autoComplete="off"`,
+  `spellCheck={false}`, the trim of `queryOf`, the error under it and its id for the focus. The
+  root has no `name`, so no hidden input holds the text.
+- A button with the arrow at the end of the input opens the whole list. Its name is "Show the
+  known servers". A click in the input opens nothing, so the list does not cover the form while
+  the user edits the text. Typing opens the list with the matches. Escape closes it.
+- The list has one group for each provider, in this order: Cloudflare, Quad9, Google, This server.
+  The label of the group is the name of the provider. Each entry is two lines. The first line is
+  the text that the entry puts in "Server", in the mono face. The second line, in gray, gives its
+  transport, its port and what it does, such as "DoT on port 853. Blocks malware, checks
+  DNSSEC.". An entry has no check mark, because the field keeps text, not a choice.
+- A pick puts the text of the entry in "Server" and sets "Transport" to "From the server", because
+  the text of the entry names its transport. The user can then change any part of the text.
+- `serverMatches(groups, typed, wordsOf)` of `features/dns-client/servers.ts` gives the entries to
+  show. An empty text gives the whole list. The text of an entry gives the whole list too, so a
+  user who picked an entry can still pick another. Every other text gives each entry whose text,
+  provider, transport or words hold it, without case. A group with no match does not show. With
+  no match at all, the list says "No known server matches. Ask sends the server that you typed."
+- The list is about 65 entries, and it scrolls inside its popup, as the list of `ChoiceBox`
+  does. At 360 px, the popup is as wide as the screen allows, and each line wraps.
+
+The public entries are static data in `PUBLIC_SERVERS` of `features/dns-client/servers.ts`. Each
+service gives its first IPv4 address and its first IPv6 address, each over each transport that
+the provider offers. Google gives both of its addresses of each family, as decision 740 asks. An
+entry names one address, so the query goes to that address alone. The words of each entry go
+through i18next. `tests/features/dns-client/servers.test.ts` holds each entry to its form, as the
+server reads it (`manual/dns-client.md` of the server, "Ask a server"). The scheme agrees with
+the transport. The text holds the address of the entry. The port is the default of the
+transport. Each address is in the table below, and no text stands twice.
+
+| Provider   | Service, its words                                                                         | IPv4             | IPv6                                       | DoT and DoQ name            | DoH and DoH3 URL                              | Transports               |
+| ---------- | ------------------------------------------------------------------------------------------ | ---------------- | ------------------------------------------ | --------------------------- | --------------------------------------------- | ------------------------ |
+| Cloudflare | 1.1.1.1: "No filter, checks DNSSEC."                                                       | 1.1.1.1          | 2606:4700:4700::1111                       | one.one.one.one             | https://cloudflare-dns.com/dns-query          | UDP, TCP, DoT, DoH, DoH3 |
+| Cloudflare | 1.1.1.1 for Families, Block malware: "Blocks malware."                                     | 1.1.1.2          | 2606:4700:4700::1112                       | security.cloudflare-dns.com | https://security.cloudflare-dns.com/dns-query | UDP, TCP, DoT, DoH       |
+| Cloudflare | 1.1.1.1 for Families, Block malware and adult content: "Blocks malware and adult content." | 1.1.1.3          | 2606:4700:4700::1113                       | family.cloudflare-dns.com   | https://family.cloudflare-dns.com/dns-query   | UDP, TCP, DoT, DoH       |
+| Quad9      | Recommended: "Blocks malware, checks DNSSEC."                                              | 9.9.9.9          | 2620:fe::fe                                | dns.quad9.net               | https://dns.quad9.net/dns-query               | UDP, TCP, DoT, DoH       |
+| Quad9      | Unsecured: "No blocking."                                                                  | 9.9.9.10         | 2620:fe::10                                | dns10.quad9.net             | https://dns10.quad9.net/dns-query             | UDP, TCP, DoT, DoH       |
+| Quad9      | Secured w/ECS: "Blocks malware, checks DNSSEC, passes on the client subnet."               | 9.9.9.11         | 2620:fe::11                                | dns11.quad9.net             | https://dns11.quad9.net/dns-query             | UDP, TCP, DoT, DoH       |
+| Google     | Google Public DNS: "No filter, checks DNSSEC, passes on the client subnet."                | 8.8.8.8, 8.8.4.4 | 2001:4860:4860::8888, 2001:4860:4860::8844 | dns.google                  | https://dns.google/dns-query                  | UDP, TCP, DoT, DoH       |
+
+The ports are those of each transport: 53 for UDP and TCP, 853 for DoT, 443 for DoH and DoH3.
+No provider of the list says on its pages that it offers DoQ, so no public entry is DoQ. An entry
+of DoT is `tls://<name> (<address>)`, of DoH `https://<name>/dns-query (<address>)`, of DoH3
+`h3://<name>/dns-query (<address>)`, of TCP `tcp://<address>`, and of UDP the address alone. The
+form puts an IPv6 address in brackets only where a port follows it, so UDP and TCP of IPv6 are
+`2606:4700:4700::1111` and `tcp://2606:4700:4700::1111`.
+
+The sources, read on 2026-11-17:
+
+- Cloudflare, the addresses of the three services:
+  <https://developers.cloudflare.com/1.1.1.1/ip-addresses/>. DoT on port 853 by the name
+  one.one.one.one: <https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-tls/>. The DoH
+  URL `https://cloudflare-dns.com/dns-query`:
+  <https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/>. "DoH
+  supports the HTTP, HTTP/2, and HTTP/3 protocols":
+  <https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/>. The DoT names and DoH
+  URLs of the two services of 1.1.1.1 for Families, and what they block:
+  <https://developers.cloudflare.com/1.1.1.1/setup/>. "1.1.1.1 is a DNSSEC-validating resolver"
+  and "It does not send the EDNS Client Subnet (ECS) header":
+  <https://developers.cloudflare.com/1.1.1.1/faq/>. The pages of Families do not name HTTP/3, so
+  the list gives DoH3 for 1.1.1.1 alone.
+- Quad9, the addresses, the DoT names, the DoH URLs and the features of the three services
+  ("Recommended: Malware Blocking, DNSSEC Validation", "Secured w/ECS: Malware blocking, DNSSEC
+  Validation, ECS enabled", "Unsecured: No Malware blocking"):
+  <https://quad9.net/service/service-addresses-and-features/>. The page gives HTTPS and TLS alone,
+  so the list gives no DoH3.
+- Google, the addresses: <https://developers.google.com/speed/public-dns/docs/using>. DoT by the
+  name dns.google on port 853: <https://developers.google.com/speed/public-dns/docs/dns-over-tls>.
+  The DoH URL `https://dns.google/dns-query`:
+  <https://developers.google.com/speed/public-dns/docs/doh>. The validation of DNSSEC, and the use
+  of EDNS Client Subnet: <https://developers.google.com/speed/public-dns/faq>. The DoH page does
+  not state HTTP/3, so the list gives no DoH3 (decision 741). A user can still type `h3://`.
+- The forwarder catalog of the server (`crates/config/src/catalog/forwarders.rs`, read on
+  2026-11-15) agrees with each address and name above, and it uses `one.one.one.one` for the DoH
+  of 1.1.1.1. Both names are on the certificate of 1.1.1.1.
+
+The group "This server" comes from `GET /api/node`, which every role can read, through
+`settingsQuery("node")` of `lib/api/settings.ts`, the read of the settings page. No new route is
+needed. `localServers(node)` of `servers.ts` gives its entries:
+
+- Each entry of `listen` gives a UDP entry and a TCP entry. Each entry of `tls_listen`,
+  `https_listen`, `http3_listen` and `quic_listen` gives one entry of its transport. `http_listen`
+  gives none, because it serves plain HTTP to a proxy, and the DNS client asks DoH over TLS alone.
+- The address of a listener goes in as the gate of the server reads it
+  (`crates/core/src/destination.rs`, `DnsListener::answers`). The device after `@` goes. A
+  wildcard address becomes the loopback address of its family, `127.0.0.1` or `::1`, which the gate
+  takes for that listener. A port left out takes the default of its list: 5300 for `listen`, 853
+  for `tls_listen` and `quic_listen`, and 443 for `https_listen` and `http3_listen`. A port 0
+  gives no entry, because no client knows the port of each worker.
+- An encrypted entry needs the name on the certificate. It takes `tls_server_name`. Where that is
+  empty, it takes the first entry of `acme_names` that is not a wildcard. Where both are empty,
+  the encrypted listeners give no entry. The group then says "Set tls_server_name on the Settings
+  page to list the encrypted listeners here.". The path of DoH and DoH3 is `http_path`.
+- The words of each entry are its transport, its port and "A listener of this server.".
+- While the read loads, and where it fails, the group does not show. A failed read adds the gray
+  line "The listeners of this server did not load." at the end of the list. A node with no
+  listener in these lists has no group.
 
 ### The ask
 
@@ -790,7 +928,12 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
   `DnsClientReply`, `DnsClientMessage`, `DnsClientRecord`, `DnsClientAttempt`.
 - `features/dns-client/ask.ts`: the fields, `queryOf(fields)`, `fieldOf(problem)`, which gives
   the field that a refusal names, or null, and `opensOptions(errors)`, which says whether an error
-  names a field under "Options".
+  names a field under "Options". `changedOptions(fields)` counts the options that differ from
+  the defaults, for the words of the button "Options".
+- `features/dns-client/servers.ts`: `PUBLIC_SERVERS`, `localServers(node)`, `serverGroups(node)`
+  and `serverMatches(groups, typed, wordsOf)` ("The known servers"). `server-box.tsx`: the field
+  "Server" and its list. `components/forms/help-tip.tsx`: `HelpTip`, the info button and its
+  popup, which the settings pages use too.
 - `features/dns-client/asking.ts`: `askWithRetry` and `isClientBusy`. `use-ask.ts`: the mutation.
 - `features/dns-client/states.ts`: `placeOf(problem)`, the place where a problem shows and where
   the focus goes, `refusalOf(problem)`, the error of the field that a refusal names, and
@@ -804,6 +947,59 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
   `features/zones/view.ts` to `lib/zone-rights.ts`, so both features read one rule.
   `contexts/records-handoff.tsx` holds the lines between the two pages, with the rules of who
   holds them and when the page of a zone takes them in `lib/records-handoff.ts`.
+
+### New words of tasks 8b and 8c
+
+Tasks 8b and 8c add the keys below, or change their text. Each task moves its rows into the
+tables of "Words on the screen" in its commit. The words test reads only those tables, so a key
+waits here until the code that shows it lands. `nameHelp` and `typeHelp` move from the first
+table to the table of help, with their whole help. Until the list lands, the text of
+`dnsClient.serverShort` is "An address, or a form with a scheme such as tls://.". Task 8c
+changes it to the text below.
+
+| Key                                   | Text                                                                                                                                                                                                                                                                                                                            | Task   |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `dnsClient.about`                     | About {{label}}                                                                                                                                                                                                                                                                                                                 | 8b     |
+| `dnsClient.servers.open`              | Show the known servers                                                                                                                                                                                                                                                                                                          | 8c     |
+| `dnsClient.servers.cloudflare`        | Cloudflare                                                                                                                                                                                                                                                                                                                      | 8c     |
+| `dnsClient.servers.quad9`             | Quad9                                                                                                                                                                                                                                                                                                                           | 8c     |
+| `dnsClient.servers.google`            | Google                                                                                                                                                                                                                                                                                                                          | 8c     |
+| `dnsClient.servers.local`             | This server                                                                                                                                                                                                                                                                                                                     | 8c     |
+| `dnsClient.servers.via`               | {{transport}} on port {{port}}.                                                                                                                                                                                                                                                                                                 | 8c     |
+| `dnsClient.servers.transport.udp`     | UDP                                                                                                                                                                                                                                                                                                                             | 8c     |
+| `dnsClient.servers.transport.tcp`     | TCP                                                                                                                                                                                                                                                                                                                             | 8c     |
+| `dnsClient.servers.transport.tls`     | DoT                                                                                                                                                                                                                                                                                                                             | 8c     |
+| `dnsClient.servers.transport.https`   | DoH                                                                                                                                                                                                                                                                                                                             | 8c     |
+| `dnsClient.servers.transport.h3`      | DoH3                                                                                                                                                                                                                                                                                                                            | 8c     |
+| `dnsClient.servers.transport.quic`    | DoQ                                                                                                                                                                                                                                                                                                                             | 8c     |
+| `dnsClient.servers.does.open`         | No filter, checks DNSSEC.                                                                                                                                                                                                                                                                                                       | 8c     |
+| `dnsClient.servers.does.malware`      | Blocks malware.                                                                                                                                                                                                                                                                                                                 | 8c     |
+| `dnsClient.servers.does.family`       | Blocks malware and adult content.                                                                                                                                                                                                                                                                                               | 8c     |
+| `dnsClient.servers.does.secure`       | Blocks malware, checks DNSSEC.                                                                                                                                                                                                                                                                                                  | 8c     |
+| `dnsClient.servers.does.secureSubnet` | Blocks malware, checks DNSSEC, passes on the client subnet.                                                                                                                                                                                                                                                                     | 8c     |
+| `dnsClient.servers.does.noBlocking`   | No blocking.                                                                                                                                                                                                                                                                                                                    | 8c     |
+| `dnsClient.servers.does.openSubnet`   | No filter, checks DNSSEC, passes on the client subnet.                                                                                                                                                                                                                                                                          | 8c     |
+| `dnsClient.servers.does.local`        | A listener of this server.                                                                                                                                                                                                                                                                                                      | 8c     |
+| `dnsClient.servers.none`              | No known server matches. Ask sends the server that you typed.                                                                                                                                                                                                                                                                   | 8c     |
+| `dnsClient.servers.noName`            | Set tls_server_name on the Settings page to list the encrypted listeners here.                                                                                                                                                                                                                                                  | 8c     |
+| `dnsClient.servers.unread`            | The listeners of this server did not load.                                                                                                                                                                                                                                                                                      | 8c     |
+| `dnsClient.options.changed_one`       | Options ({{count}} changed)                                                                                                                                                                                                                                                                                                     | 8b     |
+| `dnsClient.options.changed`           | Options ({{count}} changed)                                                                                                                                                                                                                                                                                                     | 8b     |
+| `dnsClient.serverHelp`                | The server to ask, as in the forwarders of the DNS page. Pick one from the list, or type your own. 192.0.2.53 asks over UDP, and tcp://192.0.2.53 over TCP. tls://dns.quad9.net (9.9.9.9) asks over DNS over TLS, and https://, h3:// and quic:// work the same way. A host name alone, such as dns.google, is looked up first. | 8c     |
+| `dnsClient.serverShort`               | Pick a known server, or type an address or a form with a scheme.                                                                                                                                                                                                                                                                | 8b, 8c |
+| `dnsClient.transportShort`            | How the query reaches the server.                                                                                                                                                                                                                                                                                               | 8b     |
+| `dnsClient.nameShort`                 | The name to ask about, such as example.com.                                                                                                                                                                                                                                                                                     | 8b     |
+| `dnsClient.nameHelp`                  | The name to ask about, such as example.com. A name with letters outside ASCII, such as bücher.example, goes as its A-label, xn--bcher-kva.example. The server keeps the case that you typed.                                                                                                                                    | 8b     |
+| `dnsClient.typeShort`                 | A record type such as AAAA, or empty for A.                                                                                                                                                                                                                                                                                     | 8b     |
+| `dnsClient.typeHelp`                  | A record type by its name, such as A, AAAA, MX or TXT, or by its number, such as 65. Empty means A. AXFR, IXFR and the other types that are not one question are refused.                                                                                                                                                       | 8b     |
+| `dnsClient.classShort`                | IN for every usual question.                                                                                                                                                                                                                                                                                                    | 8b     |
+| `dnsClient.recursionShort`            | Turn it off to ask a server for its own records only.                                                                                                                                                                                                                                                                           | 8b     |
+| `dnsClient.dnssecShort`               | The server sends the signatures of the answer.                                                                                                                                                                                                                                                                                  | 8b     |
+| `dnsClient.checkingDisabledShort`     | The server sends the answer even where its signatures fail.                                                                                                                                                                                                                                                                     | 8b     |
+| `dnsClient.ednsShort`                 | DNSSEC records and the payload size need it.                                                                                                                                                                                                                                                                                    | 8b     |
+| `dnsClient.payloadSizeShort`          | The largest UDP reply, from 512 to 4096 bytes.                                                                                                                                                                                                                                                                                  | 8b     |
+| `dnsClient.tcpAfterTruncationShort`   | A UDP reply that comes back cut short is asked again over TCP.                                                                                                                                                                                                                                                                  | 8b     |
+| `dnsClient.timeoutShort`              | How long one attempt waits, in milliseconds.                                                                                                                                                                                                                                                                                    | 8b     |
 
 ### Words on the screen
 
@@ -1079,6 +1275,27 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       `server-requests.md`. The source scan also holds that the handoff carries the lines for a
       zone alone. About 450 lines.
 
+The maintainer gave feedback on the page on 2026-11-17 (decision 740). The tasks that follow
+build it. "The form of the DNS client" and "The known servers" give the design.
+
+- [ ] 8a. Move `HelpTip` from `features/settings/field.tsx` to `components/forms/help-tip.tsx`,
+      so two features use one info button (ADR-048.3). The caller gives the name of the button,
+      so the settings page keeps the key `settings.about`. The test of the button moves from
+      `tests/features/settings/field.test.ts` to `tests/components/help-tip.test.ts`. The
+      settings pages do not change. A `refactor` commit of about 120 lines.
+- [ ] 8b. Lay out the form again: Transport, Name, Type and Ask in the first row, and Server in
+      the second. Options opens under the two rows. Give each field, Options included, its short
+      help at the whole width and its whole help in `HelpTip`. Write `changedOptions(fields)` in
+      `ask.ts`, with its test, and show the count on the button "Options". Add the words of the
+      table, and update `manual/dns-client.md`. About 350 lines.
+- [ ] 8c. Make "Server" a combobox with free text and the list of known servers. Write
+      `features/dns-client/servers.ts` with `PUBLIC_SERVERS`, `localServers`, `serverGroups` and
+      `serverMatches`, and its test. Build `server-box.tsx` on `Autocomplete` of Base UI, with
+      the read of `GET /api/node` for the group This server. Append ADR-081: a field of free text
+      with suggestions is an `Autocomplete` of Base UI, wrapped outside `components/ui/`. Add
+      the words of the table, and the section "Known servers" to `manual/dns-client.md`. About
+      550 lines.
+
 ## Testing
 
 - `tests/lib/dns-name.test.ts`, `tests/lib/address-form.test.ts` and `tests/lib/busy-retry.test.ts`:
@@ -1151,6 +1368,24 @@ The tests of the DNS client:
 - `tests/lib/navigation.test.ts`: the item DNS client for an operator and an administrator alone,
   against the sidebar table.
 - `tests/lib/zone-rights.test.ts`: the tests of the two rules, which move.
+- `tests/components/help-tip.test.ts` (task 8a): the tests of the info button, which move from
+  the test of `features/settings/field.tsx`. The settings test holds that the field uses it.
+- `tests/features/dns-client/ask.test.ts` (task 8b): `changedOptions` is 0 for `NEW_FIELDS`. It
+  counts each switch away from its default, and a class of CH. It counts a payload size or a
+  time with text, also the text of the default. With EDNS off, it counts EDNS. It then does not
+  count the DO bit or the payload size. A change of Server, Transport, Name or Type does not
+  count.
+- `tests/features/dns-client/servers.test.ts` (task 8c): each public entry against its form, its
+  port and the table of the sources, and no text twice.
+- `localServers` in the same file: each list of listeners, a device, and a wildcard of each
+  family. A port left out of each list, a port 0, and an IPv6 address with a port. A name from
+  `tls_server_name`, a name from `acme_names` after a wildcard, and no name. The path of
+  `http_path`.
+- `serverMatches` in the same file: an empty text, the text of an entry, and a part of a text. A
+  provider, a transport word, a case that differs, and no match.
+- `tests/features/dns-client/words.test.ts`: the words of the new keys, and the scan finds the
+  new files. It also holds that "Server" keeps `autoComplete="off"` and `spellCheck={false}` in
+  `server-box.tsx`, and that its root has no `name`.
 - By hand, against a server of `main`, ask these servers:
   - A plain address over UDP and over TCP, and a public server over DoT, DoH, DoH3 and DoQ, by
     its address and by its host name.
@@ -1161,6 +1396,8 @@ The tests of the DNS client:
     (`422 unusable-query`) in Options.
   - Two queries at once from two tabs (`429 dns-client-busy`), and 61 in one minute
     (`429 dns-client-rate`).
+  - Each public entry of the list once, and each entry of the group This server on a node with
+    listeners of each kind (task 8c).
 - Then add the records of an answer to a zone, save them on the zone page, and make a refusal of
   a line, such as `outside-zone`.
 - Look at the page with the keyboard, in both themes and at 360 px. Open Options with Enter and
@@ -1210,3 +1447,24 @@ the option that this design recommended.
     source. No switch drops the TTL.
 13. No link leads into the page for now, because the page keeps nothing in the address (ADR-079).
     A link that fills only the name and the type can come later.
+
+The maintainer gave feedback on the DNS client on 2026-11-17 (decision 740), with tasks 8a to 8c.
+
+14. The first row is Transport, Name and Type, then Ask, and the Server row comes second, because
+    the name is what the user tests. Options opens under the rows, and Ask never moves.
+15. The help under a field is one short sentence at the whole width, and the whole help opens
+    from the info button of the settings pages, for every field.
+16. Server is a combobox with free text and a list of known servers by provider: Cloudflare,
+    Quad9, Google and This server. Each entry shows its transport, its port and what it does.
+    The user can still type any server.
+17. The button "Options" gives the count of the options that differ from the defaults.
+
+Zeus, the main agent, decided these on 2026-11-17 (decision 741), each with the option that this
+design recommended.
+
+18. The field Server wraps `Autocomplete` of Base UI in the feature, because the Combobox of
+    shadcn takes no free text (ADR-081).
+19. The public list stays static data in the feature. It agrees with the forwarder catalog of the
+    server.
+20. The list gives an entry only where the page of the provider states it. So DoH3 is for
+    Cloudflare 1.1.1.1 alone.
