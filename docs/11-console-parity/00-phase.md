@@ -18,7 +18,7 @@ engine of a later phase stays with that phase, and the list at the end of this f
 - [x] A zone file imports through the API, as a new zone and into a zone that exists.
 - [ ] A list file uploads through the API and blocks its names in the next revision. A source of
       plain names allows those names.
-- [ ] The DNS client of the API asks a named server over UDP, TCP, DoT (DNS over TLS), DoH
+- [x] The DNS client of the API asks a named server over UDP, TCP, DoT (DNS over TLS), DoH
       (DNS over HTTPS) and DoQ (DNS over QUIC). It answers with the message and the time it took. `tadoru dig` does the same from the command line.
 - [ ] The console reads the recent lines of the server log through the API, by level and by time.
 - [ ] The downloads of blocklists, the requests of ACME, the update check and the encrypted

@@ -1788,7 +1788,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       `tadoru dig` over TLS. Each read takes only regular files, up to a cap. The error names a
       refused file. Tests: a FIFO, a link to a FIFO, and a file over the cap each fail at once,
       with their path in the words. [about 150]
-- [ ] 19. Tests and docs: the exit criterion of the phase. It changes no code that runs. Tests:
+- [x] 19. Tests and docs: the exit criterion of the phase. It changes no code that runs. Tests:
       - the route asks a test server over UDP, TCP, DoT, DoH, DoQ and DoH on HTTP/3, and answers
         each with the message and the time it took
       - `tadoru dig` does the same for each transport, `h3` included (11.05 task 21)
@@ -1844,6 +1844,33 @@ Notes for Zeus:
   server.
 - **Fuzz.** `dns_client_reply` for the conversion, and `message_parse` of `dns-proto` for the
   reader under it. Each runs a smoke campaign of 60 seconds in its task.
+
+**As built in task 19.** The exit criterion has three tests, each on loopback with no network,
+and each on servers that the tree had already: the plain UDP and TCP servers of the tests of the
+task, and the DoT, DoH, DoQ and HTTP/3 servers of `resolver::testing::Peer`. Each wait has a bound
+of seconds that fails rather than hangs.
+
+- `dns_client_route::tests::exit::the_route_asks_over_each_transport_with_the_message_and_its_time`
+  asks `POST /api/dns-client` on the socket of the API, through the guard, the handler, the
+  channel, the real task and the real network part. The six servers are in the list of the
+  listeners, so the rule passes each one for its own transport. Each answer is `200` and
+  `answered`, with one attempt of its transport, the message with its question, and an
+  `elapsed_us` above 0. The handshake of an encrypted transport is inside that time, and UDP and
+  TCP have none. DoH and HTTP/3 show the status 200.
+- `cli::dig::tests::each_transport_answers_with_the_message_and_its_time` asks the same six
+  servers through `cli::dig::ask`, as `tadoru dig` does, with the TLS clients of the roots of the
+  four servers in place of the trust store of the machine. The text of the command names the
+  transport of the server and of the attempt, with its time, and the exit code is 0.
+- `dns_client_route::tests::exit::the_zone_lines_of_an_answer_go_into_a_zone` asks a DoH server
+  that answers with nine records and a SOA, each with a TTL of 3600, which is not the 300 of the
+  zone. Seven of the records have a `zone_line`, and each is the line that the test writes by
+  hand: the text forms of A, AAAA, MX, TXT with quotes, a backslash and an octet past ASCII, SRV
+  and CAA, and the generic form of an unknown type. The record of class CH, the RRSIG and the SOA
+  have none, with
+  the reasons `class`, `signer-type` and `soa`. The seven lines go as they are in `add` of
+  `POST /api/zones/{id}/records` on the same socket, each is `applied`, and the records of the
+  zone after the change are those before it and the seven lines, octet for octet, with the serial
+  of the SOA moved once.
 
 ## References
 

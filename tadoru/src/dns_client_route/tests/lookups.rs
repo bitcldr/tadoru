@@ -232,7 +232,7 @@ async fn truncating_pair() -> (SocketAddr, Arc<AtomicUsize>) {
 }
 
 /// A plain server over TCP alone, on `127.0.0.1`.
-async fn echo_over_tcp() -> SocketAddr {
+pub(super) async fn echo_over_tcp() -> SocketAddr {
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = tcp.local_addr().unwrap();
     tokio::spawn(serve_tcp(tcp, None));
