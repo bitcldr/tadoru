@@ -771,6 +771,76 @@ pub enum Error {
     #[error("cannot write the request file {path}: {detail}")]
     Request { path: PathBuf, detail: String },
 
+    #[error(
+        "the release with the id {id} is no longer the draft that the run decided on: {detail}. A list of GitHub may lag behind a write, so the run writes nothing more; re-run the failed jobs after a few minutes"
+    )]
+    StaleDraft {
+        id: crate::publication::ReleaseId,
+        detail: String,
+    },
+
+    #[error(
+        "GitHub holds the published release {tag} (id {id}), which the list of releases did not show; the list lags behind, so the run makes no second release. Re-run the failed jobs after a few minutes"
+    )]
+    StaleList {
+        tag: String,
+        id: crate::publication::ReleaseId,
+    },
+
+    #[error(
+        "the step '{step}' failed ({answer}), and GitHub does not show it done; this run writes nothing more. Re-run the failed jobs: the rerun reads GitHub again and writes only what is missing.{hint}"
+    )]
+    WriteFailed {
+        step: String,
+        answer: String,
+        hint: String,
+    },
+
+    #[error(
+        "the step '{step}' gave no answer that it is done ({answer}), and GitHub shows it done; re-run the failed jobs to finish"
+    )]
+    WriteUnanswered { step: String, answer: String },
+
+    #[error(
+        "the step '{step}' failed ({answer}), and the run could not read what GitHub holds after it: {read}. Nothing is known of the step; re-run the failed jobs, which read GitHub again first"
+    )]
+    WriteUnknown {
+        step: String,
+        answer: String,
+        read: String,
+    },
+
+    #[error(
+        "the step '{step}' ended without an error, and after {seconds} s GitHub or the registry does not show it; this run writes nothing more, so the step is never made twice. Wait a few minutes, then re-run the failed jobs"
+    )]
+    WriteUnseen { step: String, seconds: u64 },
+
+    #[error(
+        "after the step '{step}', GitHub or the registry holds {found}, which is not what this run wrote; check the release and the image on GitHub before anything else"
+    )]
+    WriteConflict { step: String, found: String },
+
+    #[error(
+        "the final stage found steps that the draft stage did not finish: {steps}; re-run the failed jobs"
+    )]
+    StageIncomplete { steps: String },
+
+    #[error(
+        "publication stopped after the uploads on purpose (stop_after_upload, attempt 1); re-run the failed jobs to finish it with the same artifacts"
+    )]
+    StoppedAfterUpload,
+
+    #[error(
+        "--stop-after-upload belongs to a run by hand, and this run is a {event}; run it by hand to prove the recovery"
+    )]
+    StopNotByHand { event: String },
+
+    #[error("--stop-after-upload belongs to the draft stage, not to the final one")]
+    StopOnFinal,
+
+    #[error("publication met a state it should never reach: {detail}")]
+    Internal { detail: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

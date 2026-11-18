@@ -2,10 +2,6 @@
 //! for the rate limit of GitHub that the reads keep, and comes at least `PACE` after the one
 //! before it. What it answered is all it gives: the loop of `flow.rs` reads GitHub again to see
 //! what the write did.
-#![cfg_attr(
-    test,
-    expect(dead_code, reason = "the loop of the next commit runs the writes")
-)]
 
 use std::path::Path;
 use std::time::Duration;

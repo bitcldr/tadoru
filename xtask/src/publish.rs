@@ -25,6 +25,7 @@ use crate::publication::{
 use crate::registry;
 use crate::run::{self, Attempt, Limits, Vars};
 
+pub mod flow;
 mod write;
 
 /// A program that publication runs.
@@ -183,10 +184,6 @@ pub struct Reader<'r, 'a> {
     /// Whether skopeo was found to be the supported one.
     skopeo_checked: bool,
     /// When the last write ended, or the run started: the next write starts `PACE` after it.
-    #[cfg_attr(
-        test,
-        expect(dead_code, reason = "the loop of the next commit runs the writes")
-    )]
     last_write: Option<Instant>,
 }
 
