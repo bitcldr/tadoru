@@ -6,7 +6,9 @@ import { LabeledRecord } from "@/components/records/labeled-record"
 import type { DnsClientMessage, DnsClientReply } from "@/lib/api/dns-client"
 import { formatCount } from "@/lib/format"
 import { textOf } from "@/lib/phrase"
+import { AddToZone } from "@/features/dns-client/add-drawer"
 import { type EdnsFacts, ednsShown, headerFacts, sectionsOf } from "@/features/dns-client/reply"
+import { canAdd } from "@/features/dns-client/zone-pick"
 
 // The message of the reply under the path: the header, EDNS and the four sections
 // (docs/07-parity/04-tools.md, "The result"). The path stays the one bold element, so the message
@@ -15,7 +17,7 @@ export function AskedMessage({ reply, message }: { reply: DnsClientReply; messag
   return (
     <>
       <Header reply={reply} message={message} />
-      <Records reply={reply} />
+      <Records reply={reply} message={message} />
     </>
   )
 }
@@ -111,13 +113,16 @@ function EdnsLines({ facts: edns }: { facts: EdnsFacts }) {
   )
 }
 
-function Records({ reply }: { reply: DnsClientReply }) {
+function Records({ reply, message }: { reply: DnsClientReply; message: DnsClientMessage }) {
   const { t, i18n } = useTranslation()
   const { tooLarge, sections } = sectionsOf(reply)
   const ttlInfo = t("dnsClient.ttlInfo")
   return (
     <div className="flex flex-col gap-4 border-t pt-5">
-      <h2 className="text-base font-semibold">{t("dnsClient.sections.title")}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-semibold">{t("dnsClient.sections.title")}</h2>
+        {canAdd(message) ? <AddToZone message={message} /> : null}
+      </div>
       {tooLarge ? <p className="text-muted-foreground max-w-prose">{t("dnsClient.sections.tooLarge")}</p> : null}
       {sections.map((section) => (
         <div key={section.title.key} className="flex flex-col gap-2">

@@ -17,6 +17,7 @@ import {
   stopsOf,
   transportWord,
 } from "../../../features/dns-client/reply.ts"
+import { pickErrors, reasonOf } from "../../../features/dns-client/zone-pick.ts"
 import type { DnsClientAttempt, DnsClientReply } from "../../../lib/api/dns-client.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english, laterWord, ROOT, wordsTable } from "../../helpers.ts"
@@ -260,9 +261,15 @@ test("each pattern of the scan catches its lines, and none catches the code of a
   }
 })
 
+// The files of the handoff to the page of a zone, which hold the lines of a reply too (ADR-080).
+const HANDOFF_FILES = ["contexts/records-handoff.tsx", "lib/records-handoff.ts"]
+
 test("the source of the DNS client keeps nothing of a query outside the state of its page", () => {
-  const sources = featureSources()
-  assert.ok(sources.length >= 3, "the scan found no file of the feature")
+  const sources: [string, string][] = [
+    ...featureSources(),
+    ...HANDOFF_FILES.map((path): [string, string] => [path, withoutComments(readFileSync(join(ROOT, path), "utf8"))]),
+  ]
+  assert.ok(sources.length >= 3 + HANDOFF_FILES.length, "the scan found no file of the feature")
   for (const [name, source] of sources) {
     for (const { what, pattern } of REFUSED) assert.ok(!pattern.test(source), `${name} uses ${what}`)
   }
@@ -360,4 +367,50 @@ test("message.tsx shows each word of the message that it names, and reply.ts giv
     const named = key.replace(/_one$/, "")
     assert.ok(MESSAGE_WORDS.includes(named) || helpers.includes(`"${named}"`), `neither file shows ${key}`)
   }
+})
+
+// The handoff to the page of a zone (ADR-080): its type holds the id of the zone and the lines
+// alone, and the drawer gives it the zone lines of the picked records and nothing else.
+test("the handoff carries the id of the zone and the lines for it alone", () => {
+  const rules = withoutComments(readFileSync(join(ROOT, "lib", "records-handoff.ts"), "utf8"))
+  const type = /export type RecordsHanded = \{([^}]*)\}/.exec(rules)?.[1]
+  assert.ok(type !== undefined, "lib/records-handoff.ts has no type RecordsHanded")
+  const context = withoutComments(readFileSync(join(ROOT, "contexts", "records-handoff.tsx"), "utf8"))
+  assert.ok(!/\btype RecordsHanded\s*=/.test(context), "the context makes a type of its own")
+  assert.deepEqual(
+    type
+      .split(";")
+      .map((field) => field.trim())
+      .filter((field) => field !== ""),
+    ["zone: string", "lines: readonly string[]"],
+  )
+  const drawer = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "add-drawer.tsx"), "utf8"))
+  assert.deepEqual(drawer.match(/\bgive\(.*\)/g), ["give({ zone, lines })"])
+  assert.ok(
+    drawer.includes("const lines = pickedLines(picks.records, picked)"),
+    "the lines do not come from pickedLines",
+  )
+})
+
+test("each key of the drawer that zone-pick.ts gives has a text and a row", () => {
+  const table = new Map(rows())
+  const keys = [
+    ...["class", "soa", "signer-type", "opt", "not-data", "data", "glue"].map((reason) => reasonOf(reason).key),
+    ...Object.values(pickErrors(0, null) ?? {}).map((phrase) => phrase.key),
+  ]
+  for (const key of keys) {
+    assert.ok(table.has(key), `the words table has no ${key}`)
+    assert.equal(typeof english(key), "string", key)
+  }
+})
+
+// A record line holds the tips of TTL and of the type, which are buttons. Inside the label of a
+// checkbox, a click on a tip would open it in place of ticking the box.
+test("no record line of the drawer sits inside a label", () => {
+  const drawer = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "add-drawer.tsx"), "utf8"))
+  assert.ok(drawer.includes("<LabeledRecord"), "the drawer shows no record line")
+  for (const label of drawer.match(/<label\b[\s\S]*?<\/label>/g) ?? []) {
+    assert.ok(!label.includes("<LabeledRecord"), "a record line sits inside a label")
+  }
+  assert.ok(drawer.includes("aria-labelledby={`${id}-${record.id}-line`}"), "the checkbox takes no name from its line")
 })

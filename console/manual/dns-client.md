@@ -117,6 +117,27 @@ For a reply that is too large, "EDNS" says "The reply is too large to show its O
 "Records" says that it shows no section. The counts of the header still give the number of
 records, and the count of "Additional" can hold the OPT record.
 
+## Add records to a zone
+
+Where a record of the reply can go into a zone, "Records" has the button "Add to a zone". Click
+it, and a panel opens:
+
+1. Under "Records", pick the records to add. The records of "Answer" start picked.
+2. Under "Zone", pick the zone. The list holds the primary zones that are on and not frozen. The
+   field starts on the zone with the longest name that holds every picked name.
+3. Click "Open the zone with 2 records". The page of the zone opens, with the records under "New
+   records". Nothing is saved yet. Review and save them there, as any change of the records.
+
+Each record keeps the TTL of the reply. A resolver gives the time that is left in its cache, so
+ask the server that holds the zone, with "Ask the server to resolve the name (RD)" off, to add the
+TTL of the source. Under the zone, the panel lists the records that cannot go into a zone, with
+the reason, such as "A zone has one SOA record, which the server writes.". Where no zone can take
+records, the panel says so, with a link to Zones. If the zone froze or went off before its page opened, the page of
+the zone adds nothing and says why.
+
+The records go to the page of the zone in the memory of the browser, and nothing else of the query
+goes with them. A log out drops records that no page of a zone took. Back on the DNS client, the form is empty.
+
 ## When the server refuses
 
 - An empty server or name, or a payload size or time that is not a whole number, sends nothing.

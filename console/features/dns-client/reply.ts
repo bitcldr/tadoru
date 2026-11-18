@@ -3,7 +3,13 @@
 // under "The result". The component calls `t`, so this file gives keys of common.json and no
 // English. The words of an outcome and of a transport are closed for one version of the server,
 // so a word of a later server gets its `other` key with the word as it came.
-import type { DnsClientAttempt, DnsClientEdns, DnsClientMessage, DnsClientReply } from "../../lib/api/dns-client.ts"
+import type {
+  DnsClientAttempt,
+  DnsClientEdns,
+  DnsClientMessage,
+  DnsClientRecord,
+  DnsClientReply,
+} from "../../lib/api/dns-client.ts"
 import { formatDuration } from "../../lib/format.ts"
 import type { PathLine, PathStop, PathValues } from "../../lib/path-line.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -291,6 +297,11 @@ function classed(recordClass: string, type: string): string {
   return recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`
 }
 
+// The parts of a record that LabeledRecord labels.
+export function recordParts(record: DnsClientRecord): RecordParts {
+  return { owner: record.owner, ttl: String(record.ttl), type: classed(record.class, record.type), data: record.data }
+}
+
 // The count of Additional in the header holds the OPT record, which shows under EDNS and not in the
 // section, so the two numbers differ by one.
 function optCounted(message: DnsClientMessage): boolean {
@@ -305,15 +316,7 @@ export function sectionsOf(reply: DnsClientReply): Sections {
     return { tooLarge: reply.outcome === "too-large", sections: [] }
   }
   const records = (list: DnsClientMessage["answer"]): SectionRow[] =>
-    list.map((record) => ({
-      parts: {
-        owner: record.owner,
-        ttl: String(record.ttl),
-        type: classed(record.class, record.type),
-        data: record.data,
-      },
-      wireTtl: record.wire_ttl ?? null,
-    }))
+    list.map((record) => ({ parts: recordParts(record), wireTtl: record.wire_ttl ?? null }))
   return {
     tooLarge: false,
     sections: [

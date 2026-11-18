@@ -23,6 +23,8 @@ import { RecordsImportDrawer } from "@/features/zones/records-import-form"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
 import { ZoneMenu } from "@/features/zones/zone-menu"
 import { useCrumb } from "@/contexts/crumb"
+import { type RecordsHanded, useRecordsHandoff } from "@/contexts/records-handoff"
+import { handoffStep } from "@/lib/records-handoff"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
 import { importOpen } from "@/features/zones/records-import"
@@ -54,6 +56,7 @@ import {
   rowEdits,
   setOfLine,
   draftTtls,
+  withAdds,
   withEdit,
   ttlCheck,
   ttlConflicts,
@@ -120,6 +123,28 @@ function ZoneBody({ id }: { id: string }) {
   const [size, setSize] = useState(RECORDS_SHOWN)
   const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: recordsTag, reload })
   const { draft, setDraft } = save
+  // The lines that "Add to a zone" of the DNS client handed to this zone go into the draft once, as
+  // adds, under "New records", once the zone has loaded and the role can change its records
+  // (ADR-080). Otherwise a line says why they did not go in. Either way the handoff lets them go.
+  const handoff = useRecordsHandoff()
+  const [taken, setTaken] = useState<RecordsHanded | null>(null)
+  const step = handoffStep(
+    handoff.held,
+    taken,
+    id,
+    zone?.data ?? null,
+    error !== null && !reading && zoneGone(error),
+    role,
+  )
+  if (step.kind !== "wait") {
+    setTaken(step.handed)
+    if (step.kind === "take") setDraft((current) => withAdds(current, step.handed.lines))
+    else if (step.why !== "gone") setRecordsNotice({ key: `zones.edit.handoff.${step.why}`, values: {} })
+  }
+  const { release } = handoff
+  useEffect(() => {
+    if (taken !== null) release(taken)
+  }, [taken, release])
   // "Import records from a file" of the menu (ADR-075).
   const imports = useRecordsImport({
     id,

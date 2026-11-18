@@ -3072,7 +3072,13 @@
       "ttlDiffers": "This record must have the TTL of the other records of this name and type, else the save is refused. Undo it, and add it again with an empty TTL or their TTL.",
       "waitsKind": "These changes wait. This kind of zone takes no change of records.",
       "savedSameSerial": "Changes saved to {{name}}. The serial stays at {{serial}}.",
-      "reviewHelpNotes": "Save changes sends them as one change of the zone. A comment and an expiry time do not move the serial."
+      "reviewHelpNotes": "Save changes sends them as one change of the zone. A comment and an expiry time do not move the serial.",
+      "handoff": {
+        "kind": "The records from the DNS client did not go into your changes, because this kind of zone takes no change of records.",
+        "role": "The records from the DNS client did not go into your changes, because your role cannot change records.",
+        "frozen": "The records from the DNS client did not go into your changes, because the zone is frozen. Thaw it, then add them again.",
+        "off": "The records from the DNS client did not go into your changes, because the zone is off. Turn it on, then add them again."
+      }
     },
     "form": {
       "addTitle": "Add a record",
