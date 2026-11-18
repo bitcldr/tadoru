@@ -42,10 +42,12 @@ fn ledger_put_back(roots: &Roots, staged: &state::backup::Staged) -> PathBuf {
 }
 
 /// A scratch directory of the witness under the staging directory, which the restore removes.
-/// It lies beside the staged state root, so no entry of the manifest names it.
+/// It lies beside the staged state root, so no entry of the manifest names it. It is made new, and
+/// one that is there already refuses: the stage refuses any name beside `state`, and a directory
+/// that came from the archive could hold a side file of a scratch store (review PB-A-001).
 fn scratch(staged: &state::backup::Staged, name: &str) -> Result<PathBuf, String> {
     let path = staged.directory.path().join(name);
-    std::fs::create_dir_all(&path).map_err(|error| {
+    std::fs::create_dir(&path).map_err(|error| {
         format!(
             "could not make {} for the serial witness of the restore: {error}. Nothing was \
              replaced",

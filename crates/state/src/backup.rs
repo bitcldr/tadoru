@@ -181,10 +181,28 @@ fn in_secret_directory(path: &Path) -> bool {
     SECRET_DIRECTORIES.contains(&first)
 }
 
-/// Whether this path is one of the SQLite databases.
+/// Whether this path is one of the SQLite databases. No database opens under `generations/`, whose
+/// files are those of the config root under any name a person gives them, so a file there is never
+/// one (review PB-A-002).
 fn is_database(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("sqlite"))
+    database_place(path)
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("sqlite"))
+}
+
+/// The ends that SQLite gives the side files of a database `<name>`: its write-ahead log, its
+/// shared memory and its rollback journal. One list for the backup, the restore and the dry run of
+/// the witness (review PB-A-006).
+pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// Whether `path`, a path of an archive, lies where a database of the archive can open or be put in
+/// place: anywhere but under `generations/`, whose files are the files of the config root, which a
+/// person names (review PB-A-002).
+fn database_place(path: &Path) -> bool {
+    path.components()
+        .next()
+        .is_none_or(|first| !first.as_os_str().eq_ignore_ascii_case("generations"))
 }
 
 /// The file that says a restore started and did not finish.
@@ -889,8 +907,16 @@ pub fn stage(
         ));
     }
 
-    let directory = tempfile::tempdir()
-        .map_err(|error| StoreError::failed("making a place to stage the restore", &error))?;
+    // Owner-only from its make, whatever the umask: no other user enters the staged tree, whatever
+    // modes the archive gives the directories in it, so nothing comes into it between the checks
+    // below and the opens of its databases (review PB-Y-002).
+    let directory = {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+    }
+    .map_err(|error| StoreError::failed("making a place to stage the restore", &error))?;
     let file = std::fs::File::open(archive)
         .map_err(|error| StoreError::failed("opening the archive", &error))?;
 
@@ -975,9 +1001,10 @@ pub fn stage(
     }
 
     // The entries of the archive itself, beside the paths of its manifest: an entry that the
-    // manifest does not list is unpacked all the same, so the refusal of the names of the times
-    // of records reads the staged state root too (R-RT5-001).
-    unlisted_record_times(&directory.path().join("state"))?;
+    // manifest does not list is unpacked all the same, so the refusals of the reserved names and of
+    // the side files of a database read the staged state root too, before any staged database
+    // opens (R-RT5-001, reviews PB-P-008 and PB-P-009).
+    unpacked_entries(directory.path())?;
 
     let mut sealed = Vec::new();
     for entry in &manifest.entries {
@@ -1139,15 +1166,17 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     // another database's pages. Also found by review.
     let database = is_database(&entry.path);
     if database {
-        for beside in ["-wal", "-shm"] {
+        // The rollback journal too: a hot journal of the store that was here would roll its pages
+        // back over the restored file at the next open (task 18a).
+        for beside in SIDE_FILES {
             let mut leftover = name.to_os_string();
             leftover.push(beside);
             match rustix::fs::unlinkat(&directory, leftover.as_os_str(), AtFlags::empty()) {
                 Ok(()) | Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
                     return Err(failed_at(
-                        "removing a database's leftover write-ahead log",
-                        &shown,
+                        "removing a leftover side file of a database",
+                        &shown.with_file_name(&leftover),
                         error,
                     ));
                 }
@@ -2200,70 +2229,28 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     let first = folded(path);
     let first = first.split('/').next().unwrap_or_default();
 
-    // The locks of the node: their holders hold an inode, and a file put back over one is another
-    // lock (ADR-151, ADR-176). No archive that this writes holds them. Compared case-blind: a
-    // volume that ignores case makes `OWNER.SQLITE` the lock itself (C-001).
-    if [
-        crate::prune_lock::FILE,
-        crate::owner::FILE,
-        crate::auth_lock::FILE,
-        crate::auth_lock::GATE,
-    ]
-    .contains(&first)
-    {
-        return Err(refused(
-            "is a lock of the node that the archive came from, which no archive holds",
-        ));
+    // A first part that only a node writes, which no archive holds ([`reserved`]).
+    if let Some(why) = reserved(first) {
+        return Err(refused(why));
     }
 
-    // The serial witness of the node, under each of its names and below them: a restore merges
-    // the copy that the archive holds under `witness-copy/` into it, and never puts a file in its
-    // place (ADR-194 Decision 13, ADR-317). No backup writes an entry at one of these names.
-    if first.starts_with(crate::witness::FILE) {
-        return Err(refused(
-            "is the serial witness of the node, which a restore merges and never replaces",
-        ));
-    }
-
-    // The file of the zone clock, under each of its names and below them: `aging.clock`, its `.new`
-    // and its `.damaged` copy. It belongs to the node, no backup writes it, and a restore keeps it
-    // (`05-storage-layout.md`). A planted entry could end a hold of the resume, or replace the copy
-    // that a person keeps (decision 517, review ZC2-A-008). Compared case-blind, as the locks are.
-    if first.starts_with(ZONE_CLOCK_FILE) {
-        return Err(refused(
-            "is the file of the zone clock of the node, which no archive holds and a restore \
-             keeps",
-        ));
-    }
-
-    // The times of records, under each name of the store, its side files and the names that a
-    // start moves it to: they are this node's, no backup writes them, and a restore deletes them
-    // (ADR-307 point 8). A planted entry would put rows of another installation in place, as times
-    // that no change of this node gave. Compared case-blind, as the locks are, below them too.
-    if first.starts_with(crate::record_times::FILE) {
-        return Err(refused(RECORD_TIMES_REFUSAL));
-    }
-
-    // The copies of overwritten edits and the record of what this server wrote into the config
-    // root belong to the node, and no backup writes them. A restore leaves both as they are, so
-    // a planted entry can replace neither the only copy of an edit nor the record (R-RSC2-001).
-    // Compared case-blind, as the locks are, below them too.
-    if NODE_NAMES.contains(&first) {
-        return Err(refused(
-            "is a copy of an overwritten edit or the record of the projection of the node, which \
-             no archive holds and a restore leaves as it is",
-        ));
-    }
-
-    // The record of the lists of bytes that a pass of the watcher owes, its name before its rename
-    // and each copy set aside, below them too: this node's, no backup writes them, and a restore
-    // deletes the record. A planted entry would make a file that no source names enter as a list
-    // (task 10d, review PL10-P-003). Compared case-blind, as the locks are.
-    if first.starts_with(PENDING_LISTS) {
-        return Err(refused(
-            "is the record of the lists that a pass of the watcher of the node owes, which no \
-             archive holds and a restore deletes",
-        ));
+    // Where a database can open or be put in place, so anywhere but under `generations/`: every
+    // part in ASCII, since a volume that folds Unicode takes `control.ſqlite-wal` as a side file
+    // (review PB-X-001), and no side file of a database, which no backup writes, since each
+    // database goes in through the online backup of SQLite as one file. A planted log beside a
+    // database that the restore opens is read over it, with rows of another store (task 18a of
+    // `11-console-parity/04-logs-and-stats.md`). A file of the config root keeps any name below
+    // `generations/` (review PB-A-002).
+    if database_place(path) {
+        if !path.as_os_str().is_ascii() {
+            return Err(refused(OUTSIDE_ASCII_REFUSAL));
+        }
+        if path
+            .components()
+            .any(|part| side_file(&part.as_os_str().to_string_lossy()))
+        {
+            return Err(refused(SIDE_FILE_REFUSAL));
+        }
     }
 
     // A name that a backup writes at the root, spelled in another case. On a volume that ignores
@@ -2290,33 +2277,268 @@ pub const ZONE_CLOCK_FILE: &str = "aging.clock";
 const RECORD_TIMES_REFUSAL: &str = "is the store of the times of records of a node, which no \
      archive holds and a restore deletes";
 
-/// Refuse a staged archive whose state root, `staged_state`, holds an entry under a name of the
-/// times of records, in any case, whether or not its manifest lists it: a file, a directory or a
-/// hard link, as `tar` unpacked it. Only the first part of a path is such a name, so a file below
-/// `generations/` that a zone names so stays.
-fn unlisted_record_times(staged_state: &Path) -> Result<(), StoreError> {
-    let unread = |error: std::io::Error| StoreError::failed("checking the archive", &error);
-    let names = match std::fs::read_dir(staged_state) {
-        Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(unread(error)),
+/// Why an archive that holds a side file of a database is refused, after the name.
+const SIDE_FILE_REFUSAL: &str = "is a side file of a database, which no backup writes";
+
+/// Why an archive with a name outside ASCII where a database can open is refused, after the name.
+const OUTSIDE_ASCII_REFUSAL: &str =
+    "holds a part outside ASCII outside generations/, where no backup writes one";
+
+/// Whether `name`, one part of a path, is the name of a side file of a database, in any case: a
+/// name that ends with `.sqlite` and one of [`SIDE_FILES`].
+fn side_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SIDE_FILES.iter().any(|side| {
+        name.strip_suffix(side)
+            .is_some_and(|database| database.ends_with(".sqlite"))
+    })
+}
+
+/// Why `first`, the first part of a path in an archive folded to lowercase, names a file or a
+/// directory of the node that no archive holds, or `None`. One rule for the paths of the manifest
+/// and for the entries that `tar` unpacked (review PB-P-009).
+fn reserved(first: &str) -> Option<&'static str> {
+    // The locks of the node: their holders hold an inode, and a file put back over one is another
+    // lock (ADR-151, ADR-176). No archive that this writes holds them. Compared case-blind: a
+    // volume that ignores case makes `OWNER.SQLITE` the lock itself (C-001).
+    if [
+        crate::prune_lock::FILE,
+        crate::owner::FILE,
+        crate::auth_lock::FILE,
+        crate::auth_lock::GATE,
+    ]
+    .contains(&first)
+    {
+        return Some("is a lock of the node that the archive came from, which no archive holds");
+    }
+    // The serial witness of the node, under each of its names and below them: a restore merges
+    // the copy that the archive holds under `witness-copy/` into it, and never puts a file in its
+    // place (ADR-194 Decision 13, ADR-317). No backup writes an entry at one of these names.
+    if first.starts_with(crate::witness::FILE) {
+        return Some(
+            "is the serial witness of the node, which a restore merges and never replaces",
+        );
+    }
+    // The file of the zone clock, under each of its names and below them: `aging.clock`, its `.new`
+    // and its `.damaged` copy. It belongs to the node, no backup writes it, and a restore keeps it
+    // (`05-storage-layout.md`). A planted entry could end a hold of the resume, or replace the copy
+    // that a person keeps (decision 517, review ZC2-A-008).
+    if first.starts_with(ZONE_CLOCK_FILE) {
+        return Some(
+            "is the file of the zone clock of the node, which no archive holds and a restore keeps",
+        );
+    }
+    // The times of records, under each name of the store, its side files and the names that a
+    // start moves it to: they are this node's, no backup writes them, and a restore deletes them
+    // (ADR-307 point 8). A planted entry would put rows of another installation in place, as times
+    // that no change of this node gave.
+    if first.starts_with(crate::record_times::FILE) {
+        return Some(RECORD_TIMES_REFUSAL);
+    }
+    // The copies of overwritten edits and the record of what this server wrote into the config
+    // root belong to the node, and no backup writes them. A restore leaves both as they are, so
+    // a planted entry can replace neither the only copy of an edit nor the record (R-RSC2-001).
+    if NODE_NAMES.contains(&first) {
+        return Some(
+            "is a copy of an overwritten edit or the record of the projection of the node, which \
+             no archive holds and a restore leaves as it is",
+        );
+    }
+    // The record of the lists of bytes that a pass of the watcher owes, its name before its rename
+    // and each copy set aside: this node's, no backup writes them, and a restore deletes the
+    // record. A planted entry would make a file that no source names enter as a list (task 10d,
+    // review PL10-P-003).
+    if first.starts_with(PENDING_LISTS) {
+        return Some(
+            "is the record of the lists that a pass of the watcher of the node owes, which no \
+             archive holds and a restore deletes",
+        );
+    }
+    None
+}
+
+/// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
+/// staged database opens (R-RT5-001, reviews PB-P-008, PB-P-009, PB-A-001, PB-A-003, PB-X-001 and
+/// PB-X-002):
+///
+/// - at the top of `staging`, any name but `manifest.json`, a regular file, and `state`, a
+///   directory that is no link. The restore makes the scratch stores of the serial witness beside
+///   `state`, so a planted directory there would hold a side file of one;
+/// - in `state`, walked through directory handles that follow no link: a first part under a name
+///   that [`reserved`] gives; outside `generations/`, a name outside ASCII or the name of a side
+///   file of a database; and any link, which would take the checks and the opens of a file that the
+///   manifest lists to another place, under any spelling on a volume that ignores case.
+///
+/// Each refusal names the path inside the archive, never where a link points.
+fn unpacked_entries(staging: &Path) -> Result<(), StoreError> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    let refused = |name: &Path, why: &str| {
+        StoreError::failed(
+            "checking the archive",
+            &Message(format!(
+                "{} {why}, so this archive is not one to unpack",
+                name.display()
+            )),
+        )
     };
-    for name in names {
-        let name = name.map_err(unread)?.file_name();
-        let name = name.to_string_lossy();
-        if name
-            .to_ascii_lowercase()
-            .starts_with(crate::record_times::FILE)
-        {
-            return Err(StoreError::failed(
-                "checking the archive",
-                &Message(format!(
-                    "{name} {RECORD_TIMES_REFUSAL}, so this archive is not one to unpack"
-                )),
-            ));
+    let unread = |name: &Path, error: rustix::io::Errno| {
+        StoreError::failed(
+            "checking the archive",
+            &Message(format!(
+                "{} could not be read in the staging directory: {}",
+                name.display(),
+                std::io::Error::from(error)
+            )),
+        )
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let kind_of = |directory: &std::os::fd::OwnedFd, name: &std::ffi::CStr, shown: &Path| {
+        rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map(|stat| FileType::from_raw_mode(stat.st_mode))
+            .map_err(|error| unread(shown, error))
+    };
+
+    // The top of the staging directory.
+    let top = rustix::fs::openat(rustix::fs::CWD, staging, flags, Mode::empty())
+        .map_err(|error| unread(Path::new("."), error))?;
+    let mut state = None;
+    for entry in rustix::fs::Dir::read_from(&top).map_err(|error| unread(Path::new("."), error))? {
+        let entry = entry.map_err(|error| unread(Path::new("."), error))?;
+        let bytes = entry.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        let shown = PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
+        let kind = kind_of(&top, entry.file_name(), &shown)?;
+        match (bytes, kind) {
+            (b"manifest.json", FileType::RegularFile) => {}
+            (b"state", FileType::Directory) => {
+                state = Some(
+                    rustix::fs::openat(&top, entry.file_name(), flags, Mode::empty())
+                        .map_err(|error| unread(&shown, error))?,
+                );
+            }
+            (b"state", _) => return Err(refused(&shown, "is no directory, or is a link")),
+            _ => {
+                return Err(refused(
+                    &shown,
+                    "is beside the state root in the archive, where a backup writes nothing but \
+                     its manifest",
+                ));
+            }
+        }
+    }
+    let Some(state) = state else {
+        return Ok(());
+    };
+
+    let mut directories = vec![(state, PathBuf::new())];
+    while let Some((directory, relative)) = directories.pop() {
+        let shown_directory = Path::new("state").join(&relative);
+        let listing = rustix::fs::Dir::read_from(&directory)
+            .map_err(|error| unread(&shown_directory, error))?;
+        for entry in listing {
+            let entry = entry.map_err(|error| unread(&shown_directory, error))?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let inside = relative.join(&text);
+            let kind = kind_of(&directory, entry.file_name(), &inside)?;
+            if relative.as_os_str().is_empty()
+                && let Some(why) = reserved(&text.to_ascii_lowercase())
+            {
+                return Err(refused(&inside, why));
+            }
+            if database_place(&inside) {
+                if !bytes.is_ascii() {
+                    return Err(refused(&inside, OUTSIDE_ASCII_REFUSAL));
+                }
+                if side_file(&text) {
+                    return Err(refused(&inside, SIDE_FILE_REFUSAL));
+                }
+            }
+            match kind {
+                FileType::Directory => {
+                    let opened =
+                        rustix::fs::openat(&directory, entry.file_name(), flags, Mode::empty())
+                            .map_err(|error| unread(&inside, error))?;
+                    directories.push((opened, inside));
+                }
+                // No backup writes a link, and a link under any spelling can stand for a directory
+                // or a file that the manifest names, on a volume that ignores case too (review
+                // PB-Y-001).
+                FileType::Symlink => {
+                    return Err(refused(&inside, "is a link, which no backup writes"));
+                }
+                _ => {}
+            }
         }
     }
     Ok(())
+}
+
+/// The side files of each database that a restore puts in place, as they stand in the state root
+/// of `root`, where one is no file and no link: a directory, say, which the restore cannot remove
+/// before it renames the database in. Read before the mark, so such a name refuses the restore
+/// before anything is replaced, and the preview names it (review PB-A-004). A database that the
+/// restore leaves sealed, and the copy of the witness, are not put in place, and are passed over.
+///
+/// # Errors
+///
+/// Where a name does not read for another cause than that it is not there.
+pub fn database_side_blockers(
+    staged: &Staged,
+    root: &PinnedRoot,
+) -> Result<Vec<PathBuf>, StoreError> {
+    use rustix::fs::{AtFlags, FileType};
+    let mut found = Vec::new();
+    for entry in &staged.manifest.entries {
+        if staged.sealed.contains(&entry.path)
+            || under_witness_copy(&entry.path)
+            || !is_database(&entry.path)
+        {
+            continue;
+        }
+        let Some(name) = entry.path.file_name() else {
+            continue;
+        };
+        let parent = entry.path.parent().unwrap_or(Path::new(""));
+        let directory = match parent.as_os_str().is_empty() {
+            true => rustix::fs::openat(
+                root.handle(),
+                ".",
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map_err(|error| failed_at("opening the state root", root.path(), error))?,
+            false => match open_directory(root.handle(), parent, &root.path().join(parent)) {
+                Ok(opened) => opened,
+                Err(error) if error.missing => continue,
+                Err(error) => return Err(error.into()),
+            },
+        };
+        for side in SIDE_FILES {
+            let mut leftover = name.to_os_string();
+            leftover.push(side);
+            let path = root.path().join(parent).join(&leftover);
+            match rustix::fs::statat(&directory, leftover.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::RegularFile | FileType::Symlink => {}
+                    _ => found.push(path),
+                },
+                Err(rustix::io::Errno::NOENT) => {}
+                Err(error) => {
+                    return Err(failed_at("reading a side file of a database", &path, error));
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// The directory of the copies of overwritten edits, at the root of the state root. `config`
@@ -2862,12 +3084,16 @@ mod witness_copy_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod side_file_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
     /// [`put_in_place`] over the state root at `state_root`, pinned now, made where it is not
     /// there yet, as the roots of a restore are made before its claim.
-    fn placed(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    pub(super) fn placed(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
         std::fs::create_dir_all(state_root).unwrap();
         put_in_place(staged, &PinnedRoot::open(state_root)?)
     }
@@ -2876,7 +3102,7 @@ mod tests {
     ///
     /// No config root: an archive carries the generation, which is what the server runs,
     /// and a restore writes the config root from it (ADR-013).
-    fn a_server() -> (tempfile::TempDir, What) {
+    pub(super) fn a_server() -> (tempfile::TempDir, What) {
         let dir = tempfile::tempdir().unwrap();
         let state_root = dir.path().join("state");
         std::fs::create_dir_all(state_root.join("generations/1")).unwrap();
@@ -3325,7 +3551,7 @@ mod tests {
     }
 
     /// Write an archive again with a manifest of our own, for the damage test.
-    fn rewrite_with(from: &Path, to: &Path, manifest: &Manifest) {
+    pub(super) fn rewrite_with(from: &Path, to: &Path, manifest: &Manifest) {
         rewrite(from, to, manifest, &[]);
     }
 
@@ -4540,7 +4766,11 @@ mod tests {
 
     /// The archive `from` again at `to`, with each entry that it holds and then what `extra`
     /// appends, which its manifest does not list.
-    fn with_unlisted(from: &Path, to: &Path, extra: impl FnOnce(&mut tar::Builder<Vec<u8>>)) {
+    pub(super) fn with_unlisted(
+        from: &Path,
+        to: &Path,
+        extra: impl FnOnce(&mut tar::Builder<Vec<u8>>),
+    ) {
         let mut writing = tar::Builder::new(Vec::new());
         let file = std::fs::File::open(from).unwrap();
         let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file));

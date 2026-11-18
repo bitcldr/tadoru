@@ -1360,6 +1360,33 @@ As built (task 17c):
   descriptor and the identity of that directory. A start cleans the leftovers of a rewrite at the
   effective place alone, and never at an old copy (ADR-363).
 
+As built (task 18a, plan passes PB-P, PB-Q and PB-R, reviews PB-X and PB-A, decision 726):
+
+- Outside `generations/`, where a database of an archive can open or be put in place, an archive
+  whose manifest names a side file of a database, a part of a path that ends with `.sqlite-wal`,
+  `.sqlite-shm` or `.sqlite-journal` in any case, is refused, and so is a part outside ASCII, which
+  a volume that folds Unicode can take as such a name (review PB-X-001). Under `generations/` a file
+  of the config root keeps any name, since no database opens there (reviews PB-X-003 and PB-A-002),
+  and `is_database` is never true there.
+- After the unpack and before `stage` returns, so before any staged database opens, the top of the
+  staging directory may hold `manifest.json`, a regular file, and `state`, a directory that is no
+  link, and nothing else: the restore makes the scratch stores of the witness beside `state`, and
+  makes each with `create_dir`, so one that is there already refuses (review PB-A-001). The state
+  root is then walked through directory handles that follow no link, with the same rules for the
+  entries that the manifest does not list, and any link refuses, since one under another spelling
+  can stand for a listed directory on a volume that ignores case (review PB-Y-001). Each refusal
+  names the path inside the archive (reviews PB-X-002 and PB-A-003). The staging directory is made
+  0700, so no other user enters the staged tree between the checks and the opens, whatever modes the
+  archive gives its directories (review PB-Y-002).
+- `put_file` removes the `-journal` of a database that it restores, beside its `-wal` and its
+  `-shm`, so no hot journal of the store that was there rolls its pages back over the new file. A
+  side file that is no file refuses the restore before its mark (`database_side_blockers`), and an
+  error names the side file (review PB-A-004). One list, `backup::SIDE_FILES`, serves the restore
+  and the copies of the dry run of the witness, which now take a `-journal` too (review PB-A-006).
+- `reserved` holds the reserved first parts of a node, with the words of each refusal. The check of
+  the manifest and the walk both call it, so an unlisted entry under a reserved name is refused as a
+  listed one is (review PB-P-009).
+
 `retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
 places.
 
@@ -2002,6 +2029,17 @@ top. The estimate of each is in brackets.
       - a restore in memory mode with no mount: telemetry left out, and nothing deleted later
       - a rewrite in memory mode with too little room: it refuses, names the room, and every row
         stays (review A339-001) [about 400]
+      - [x] 18a. `state`: an archive with a side file of a database is refused, in its manifest and
+        among the entries that it unpacks, and a restore removes the `-journal` of a database that
+        it replaces. One rule of the reserved names serves both (reviews PB-P-008 and PB-P-009)
+        [about 160]
+      - [ ] 18b. `state` and `tadoru`: the record of the place fails closed, and backup and rewrite
+        take the query log only in the state root (decision 720), with the reserved names
+        `telemetry.place`, `telemetry.reset`, `telemetry-` and `logs`, and the new ADR (decision
+        721) [about 430]
+      - [ ] 18c. `state` and `tadoru`: a restore installs the query log only into the state root, and
+        a restore whose configuration keeps the log in memory leaves it as it is (decisions 717 and
+        722) [about 330]
 - [ ] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
       `telemetry_memory_mib`, with their rules and the wait for a restart, the field `telemetry` of
       the full health, and `RuntimeDirectoryPreserve=yes` in the unit. The five places that say a

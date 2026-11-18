@@ -551,9 +551,10 @@ impl WitnessRestore<'_> {
     }
 }
 
-/// Copy the database `name` of `from`, with its `-wal` and its `-shm` where they stand, into the
-/// directory `to`, which it makes, for the dry run of a restore. A name is opened with no link
-/// followed, and must be a regular file.
+/// Copy the database `name` of `from`, with its side files where they stand (`-wal`, `-shm` and
+/// `-journal`, `state::backup::SIDE_FILES`), into the directory `to`, which it makes, for the dry
+/// run of a restore. A hot journal of the store goes with it, so the copy opens as the store does.
+/// A name is opened with no link followed, and must be a regular file.
 fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreError> {
     use rustix::fs::{FileType, Mode, OFlags};
     let failed = |error: &dyn std::fmt::Display| StoreError::Failed {
@@ -565,7 +566,7 @@ fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreEr
     let here = |error: &dyn std::fmt::Display| WitnessRestoreError::Store(failed(error));
     let scratch = |error: &dyn std::fmt::Display| WitnessRestoreError::Scratch(failed(error));
     std::fs::create_dir_all(to).map_err(|error| scratch(&error))?;
-    for side in ["", "-wal", "-shm"] {
+    for side in std::iter::once("").chain(state::backup::SIDE_FILES) {
         let file = format!("{name}{side}");
         let path = from.join(&file);
         let opened = match rustix::fs::open(

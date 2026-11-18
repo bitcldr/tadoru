@@ -81,6 +81,19 @@ archive while it runs.
 A database goes in through SQLite's own backup interface rather than as a file copy. A copy
 of a live database is missing whatever is in its write-ahead log.
 
+So an archive holds no side file of a database: no `-wal`, `-shm` or `-journal` beside a `.sqlite`
+file, outside `generations/`. A restore refuses an archive whose manifest names one, or that
+unpacks one that its manifest does not list, in any case, before it opens any database of the
+archive. A planted log beside a database would be read over it, with the rows of another store. A
+file of the config root keeps its name under `generations/`, whatever it is, since no database
+opens there. Outside `generations/`, every name in an archive is ASCII, and beside its state root an
+archive holds its manifest and nothing else. A restore refuses an archive that holds a link, since
+no backup writes one. The restore unpacks the archive into a directory that only its own user can
+enter, whatever modes the archive gives. Before a restore puts a database in place, it deletes the `-wal`, the `-shm` and the
+`-journal` of that database here, so no page of the store that was there is read over the restored
+one. Where one of those names is no file, such as a directory, the restore refuses before it
+replaces anything, and the preview names it.
+
 The configuration files you edit are not in it, and that is deliberate. The generation is
 what the server runs. The config root is a copy of it you can edit, so a restore writes that
 copy from the generation it put back. An archive carrying both restores an edit nobody
@@ -139,7 +152,9 @@ of what the server wrote into the config root, is never in the archive either. A
 an archive that names either one, in any case, so a crafted archive cannot replace them.
 `pending-lists.toml`, the record of the lists that a change of files still owes, is never in the
 archive. A restore deletes it and `pending-lists.toml.new`, under its mark and at each run, keeps
-each copy set aside, and refuses an archive that names one of them.
+each copy set aside, and refuses an archive that names one of them. Each refusal of a name of
+the machine covers a file that an archive unpacks and that its manifest does not list, as well as a
+name of the manifest.
 [Troubleshooting](troubleshooting.md) says what they are and how to delete them.
 
 `record_times.sqlite` in the state root is the store of the time at which each record of a zone
