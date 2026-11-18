@@ -61,6 +61,11 @@ export const OPTION_FIELDS: ReadonlySet<AskField> = new Set([
   "timeout",
 ])
 
+// Whether the errors name a field under "Options", which then opens, so the user sees the error.
+export function opensOptions(errors: AskErrors): boolean {
+  return Object.keys(errors).some((field) => OPTION_FIELDS.has(field as AskField))
+}
+
 // The error of each field: a phrase of the page, or the words of the server as they came.
 export type AskErrors = Partial<Record<AskField, Phrase | string>>
 

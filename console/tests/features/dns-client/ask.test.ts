@@ -5,6 +5,7 @@ import {
   type AskFields,
   fieldOf,
   NEW_FIELDS,
+  opensOptions,
   queryOf,
   SETTING_FIELDS,
   TRANSPORT_CHOICES,
@@ -168,4 +169,15 @@ test("the transports of the field are those of DnsClientTransport", () => {
   const schema = readFixture().components?.schemas?.DnsClientTransport as { enum?: string[] } | undefined
   assert.ok(schema?.enum, "the fixture has no DnsClientTransport")
   assert.deepEqual(TRANSPORT_CHOICES.filter((choice) => choice !== "auto").toSorted(), schema.enum.toSorted())
+})
+
+test("an error of a field under Options opens Options, and an error of another field does not", () => {
+  for (const field of ["class", "dnssec", "payloadSize", "timeout"] as const) {
+    assert.equal(opensOptions({ [field]: "words" }), true, field)
+  }
+  for (const field of ["server", "transport", "name", "type"] as const) {
+    assert.equal(opensOptions({ [field]: "words" }), false, field)
+  }
+  assert.equal(opensOptions({}), false)
+  assert.equal(opensOptions({ server: "words", timeout: { key: "dnsClient.wholeNumber", values: {} } }), true)
 })

@@ -3614,7 +3614,7 @@
       "answered": "Answered in {{time}}",
       "timeout": {
         "title": "No answer in time",
-        "help": "Nothing that answers came back in time. Make sure that the server listens on that port."
+        "help": "Nothing that answers came back in time. Make sure that the server listens on that port, or give each attempt more time in Options."
       },
       "unreachable": {
         "title": "The server cannot be reached",
