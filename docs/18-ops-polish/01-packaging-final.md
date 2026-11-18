@@ -230,7 +230,15 @@ contract.
 - **C5.** A git tag at another commit: stop. A tag with no release: in a tag run, the triggering tag at the
   planned commit goes on. In a build of main, stop. A tag at the commit with its published release goes on.
 - **C6.** A draft whose target is not the planned commit: stop.
-- **C7.** A registry read that fails for another reason than "manifest unknown": stop.
+- **C7.** A registry read that fails for another reason than "manifest unknown": stop. The publish job pins
+  skopeo 1.13.3 and runs it with `LC_ALL=C`. The reader reads "missing" only from the whole error line that
+  this version prints for a missing tag:
+  `time="<RFC 3339>" level=fatal msg="Error parsing image name \"docker://<image>:<version>\": reading manifest <version> in <image>: manifest unknown"`,
+  with exit 1 and no output. GHCR gave it on 2026-11-18 for a package that did not exist yet and for a
+  missing tag of a package that exists. That wording is an assumption. Another wording, another version, a
+  401 or 403, a network error, a read past its deadline, or an output past its limit stops the run, and
+  never counts as missing. A package that this repository cannot read may give the same line. The push that
+  follows then fails for want of access.
 - **C8.** A dev version needs a run number at or above the floor of P2, in every state and before C0. So a
   rerun of a pruned version never makes it again, and never completes a pruning that stopped. A new dev
   release also needs G8 again, in the group.
@@ -325,21 +333,35 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       rerun after a newer tag or a newer dev release writes nothing new and asks no comparison. A draft and no
       release after a newer stable tag. Releases and tags out of order and past 100 items. The commit of an
       annotated tag. [about 350]
-- [ ] 17. `xtask`: registry reads with C7, and the check after publication. Tests: "manifest unknown" is
-      missing, 401, 403 and a network error stop, a tag at another commit fails. [about 300]
+- [x] 17. `xtask`: registry reads with C7, and the check after publication. One deadline for each skopeo
+      command and its output, the command killed at the deadline, and limits on the output. Tests: the
+      measured "manifest unknown" line is missing; 401, 403, a network error, another envelope, the deadline,
+      and an output past its limit stop; another skopeo is refused before any read; a tag at another commit
+      fails the check. [about 1250, in three commits]
 - [ ] 18. `xtask`: `release publish` and W4, the reads of publication, and the full `check-payload` with `--sums`
-      and `--image-digest` before the expected bytes are built. Tests against fake `gh` and `skopeo`: a stop
-      after each write, each write stopped before GitHub accepts it and with its answer lost, a resume to the
-      end, `stop_after_upload` on attempt 1 and off on attempt 2. What GitHub gives as the target of a draft
-      whose tag exists. [about 380]
-- [ ] 19. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. [about 250]
+      and `--image-digest` before the expected bytes are built. After a push or an uncertain write, a bounded
+      read-only observation that never turns a missing answer into a second write. The check after
+      publication is the success exit of every path, C0 and a repair of the image alone included, and runs
+      before pruning. Bounded read retries with a deadline and backoff. No write is retried. Tests against
+      fake `gh` and `skopeo`: a stop after each write, each write stopped before GitHub accepts it and with its
+      answer lost, an image that reads missing after its push and then present, a resume to the end,
+      `stop_after_upload` on attempt 1 and off on attempt 2 with the same payload, C0 and an image-only rerun
+      that both reach the check. What GitHub gives as the target of a draft whose tag exists. [about 450, in
+      two commits]
+- [ ] 19. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. The job
+      installs skopeo 1.13.3 and checks `skopeo --version`, sets `LC_ALL=C`, and keeps its login in
+      `$RUNNER_TEMP/registry-auth.json` through `REGISTRY_AUTH_FILE`, removed in a final step that always runs
+      and kept out of every cache and artifact. A failed login stops the job before any read. [about 250]
 - [ ] 20. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
       and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
       candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.
       [about 300]
 - [ ] 21. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 18: a
       stop after each deletion, objects already gone, both endpoints. [about 280]
-- [ ] 22. The go-live steps and the first release. [about 60]
+- [ ] 22. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:
+      push its image archive with the command of publication to a throwaway tag, read it back by tag and by
+      digest, require both to hash to `image_digest=` and that digest to differ from both platform digests and
+      from the archive's `index.json`, then delete the tag. [about 60]
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (not designed yet).
 - [ ] A Debian package (not designed yet).
