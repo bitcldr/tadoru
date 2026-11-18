@@ -2,9 +2,8 @@
 //! `docs/18-ops-polish/01-packaging-final.md`: what the image tag of a release holds in GHCR, read
 //! with `skopeo inspect --raw`. A tag that answers gives the SHA-256 of the raw bytes of its
 //! manifest, the digest that `check-payload` prints for the image index. A missing tag is read only
-//! from the exact error that the one supported skopeo prints for it, parsed as a whole, and no such
-//! error is known yet: that rule waits for a measurement against GHCR. Every other answer stops the
-//! run as C7.
+//! from the exact error that the one supported skopeo printed for it on GHCR when it was measured,
+//! parsed as a whole. Every other answer stops the run as C7.
 #![cfg_attr(
     not(test),
     expect(
@@ -37,8 +36,12 @@ const LIMITS: Limits = Limits {
 };
 
 /// The errors of the supported skopeo that mean the tag is missing, with `{reference}`, `{tag}`
-/// and `{repository}` put in. None is known yet.
-const MISSING: &[&str] = &[];
+/// and `{repository}` put in. Measured on 2026-11-18 with skopeo 1.13.3 of Ubuntu 24.04, logged in
+/// to GHCR: a package that does not exist yet and a missing tag of a package that exists both give
+/// this error, and a refused token gives another.
+const MISSING: &[&str] = &[
+    "Error parsing image name \"{reference}\": reading manifest {tag} in {repository}: manifest unknown",
+];
 
 /// The exit code with which the supported skopeo reports an error.
 const FAILED: i32 = 1;
@@ -310,11 +313,8 @@ mod tests {
         }
     }
 
-    /// A candidate error of a missing tag: the message of the captured line.
-    const CANDIDATE: &str = "Error parsing image name \"{reference}\": reading manifest {tag} in {repository}: manifest unknown";
-
     fn classify(attempt: &Attempt) -> Result<ImageTag, Error> {
-        image_tag(REFERENCE, VERSION, attempt, &[CANDIDATE])
+        image_tag(REFERENCE, VERSION, attempt, MISSING)
     }
 
     #[test]
@@ -422,15 +422,8 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_tag_is_read_only_from_a_known_error_as_a_whole() {
+    fn a_missing_tag_is_read_only_from_the_measured_error_as_a_whole() {
         let missing = ended(Some(1), b"", MISSING_LINE);
-        // No error of a missing tag is known yet, so the captured one stops the run.
-        let found = image_tag(REFERENCE, VERSION, &missing, MISSING);
-        assert!(
-            matches!(found, Err(Error::RegistryRead { .. })),
-            "{found:?}"
-        );
-        // With the candidate known, it reads as missing, and only as a whole.
         assert_eq!(classify(&missing).ok(), Some(ImageTag::Missing));
         let nested =
             MISSING_LINE.replace("manifest unknown\"", "manifest unknown: manifest unknown\"");
@@ -592,11 +585,7 @@ mod tests {
             code: 1,
             ..PRESENT
         });
-        let found = read(&path, DEADLINE);
-        assert!(
-            matches!(found, Err(Error::RegistryRead { .. })),
-            "no error of a missing tag is known yet: {found:?}"
-        );
+        assert_eq!(read(&path, DEADLINE).ok(), Some(ImageTag::Missing));
         // Partial stdout and then a failure is never a digest.
         let (_dir, path) = fake(&Fake {
             out: b"{\"sch",
