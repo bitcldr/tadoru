@@ -801,10 +801,7 @@ async fn a_failure_of_the_proxy_sends_nothing_direct() {
         ..Serving::default()
     })
     .await;
-    let down = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
+    let (_refusing, down) = crate::scripted::closed_tcp();
     let cases = [
         (
             None,
@@ -1174,10 +1171,7 @@ async fn a_route_through_a_proxy_takes_tcp_alone_and_a_name_goes_as_a_name() {
 /// `UpstreamError::Proxy` in `stream_error`.
 #[tokio::test]
 async fn a_direct_failure_keeps_its_error() {
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
+    let (_refusing, closed) = crate::scripted::closed_tcp();
     let client = client(&RootCertStore::empty());
     let name = rustls::pki_types::ServerName::try_from(NAME).unwrap();
     let error = failure(ask(&client, &Upstream::tls(name, [closed])).await, "direct");

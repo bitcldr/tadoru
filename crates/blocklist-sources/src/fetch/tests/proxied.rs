@@ -728,11 +728,23 @@ fn a_way_prints_no_credential() {
 /// words of `did not accept a connection` (Q3 of the plan).
 #[tokio::test]
 async fn a_direct_connection_that_fails_names_its_kind() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // A port that refuses: bound, and never listening. A listener dropped is no such port, because
+    // a child of another test can hold a copy of it until its `exec`, which takes the connect.
+    // Linux refuses a connect to such a socket. Another system can drop the SYN instead, so one
+    // connect must be refused within a second, and the test fails at once where it is not.
+    let refusing = tokio::net::TcpSocket::new_v4().unwrap();
+    refusing.bind((LOOPBACK, 0).into()).unwrap();
+    let closed = refusing.local_addr().unwrap();
+    let connected =
+        std::net::TcpStream::connect_timeout(&closed, std::time::Duration::from_secs(1));
+    assert!(
+        connected
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused),
+        "a socket bound and never listening at {closed} does not refuse a connect on this system: \
+         {connected:?}"
+    );
+    let port = closed.port();
     let fixture = Lookups::new(&[("lists.lan", LOOPBACK)]);
     let fetcher = Fetcher::with_roots(tokio_rustls::rustls::RootCertStore::empty(), "test")
         .with_net(fixture.net());

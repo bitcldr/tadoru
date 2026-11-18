@@ -255,10 +255,7 @@ async fn a_failure_that_is_no_lost_large_datagram_keeps_the_offer() {
     });
 
     // A port nobody listens on, which answers with an ICMP port unreachable.
-    let closed = {
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        socket.local_addr().unwrap()
-    };
+    let closed = crate::scripted::closed_udp();
 
     // A TCP upstream that accepts and says nothing.
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))

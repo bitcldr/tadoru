@@ -5554,14 +5554,29 @@ mod tests {
         assert_eq!(NextReads::default().next_at(source, &blocking), None);
     }
 
-    /// The address of a host that refuses the connection: a port of loopback that nothing holds.
-    async fn refusing() -> String {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        format!("https://localhost:{port}/list.txt")
+    /// The address of a host that refuses the connection, and the socket that holds its port of
+    /// loopback: bound, and never listening, so each connect is refused. A listener dropped is no
+    /// such port: a child of another test can hold a copy of it until its `exec`, which takes the
+    /// connect. Keep the socket, under a name, while the source is read.
+    ///
+    /// Linux refuses a connect to such a socket. Another system can drop the SYN instead, so one
+    /// connect here must be refused within a second, and the test fails at once where it is not.
+    fn refusing() -> (tokio::net::TcpSocket, String) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = socket.local_addr().unwrap();
+        let connected = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1));
+        assert!(
+            connected
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused),
+            "a socket bound and never listening at {address} does not refuse a connect on this \
+             system: {connected:?}"
+        );
+        (
+            socket,
+            format!("https://localhost:{}/list.txt", address.port()),
+        )
     }
 
     /// `next_at` after the pass of `a`, while the sweep is held before `down`: the interval of the
@@ -5572,10 +5587,8 @@ mod tests {
     #[tokio::test]
     async fn the_next_read_is_the_deadline_of_the_sweep() {
         let origin = crate::fetch::tests::Origin::start(Vec::new()).await;
-        let down = format!(
-            "[[source]]\nid = \"down\"\nurl = \"{}\"\n",
-            refusing().await
-        );
+        let (_refusing, url) = refusing();
+        let down = format!("[[source]]\nid = \"down\"\nurl = \"{url}\"\n");
         let text = format!("{}{down}", path_source("a"));
         let bench = Bench::new(&text, Some(origin.fetcher()));
         bench.list("a", &names("a", 200));

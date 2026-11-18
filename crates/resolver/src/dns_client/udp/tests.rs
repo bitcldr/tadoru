@@ -521,7 +521,7 @@ fn the_attempt_holds_its_place_until_it_ends() {
         assert_eq!(attempt.outcome(), &AttemptOutcome::Timeout(Timeout::Silent));
         assert!(budget.acquire().is_ok(), "the timeout gave the place back");
 
-        let closed = closed_port();
+        let closed = crate::scripted::closed_udp();
         let attempt = over_udp(&query_to(closed), Gate::Local, &transports, soon(2000)).await;
         assert!(
             matches!(attempt.outcome(), AttemptOutcome::Unreachable(_)),
@@ -531,18 +531,12 @@ fn the_attempt_holds_its_place_until_it_ends() {
     });
 }
 
-/// A port of 127.0.0.1 that a socket held and let go.
-pub(crate) fn closed_port() -> SocketAddr {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.local_addr().unwrap()
-}
-
 /// A closed port gives `unreachable`, through the ICMP refusal that the connected socket lets in.
 #[test]
 fn a_closed_port_is_unreachable() {
     watchdog(10, false, || async {
         let attempt = over_udp(
-            &query_to(closed_port()),
+            &query_to(crate::scripted::closed_udp()),
             Gate::Local,
             &transports(),
             soon(2000),

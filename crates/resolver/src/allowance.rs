@@ -548,10 +548,7 @@ mod exchange_tests {
         let client = UpstreamClient::new().with_encrypted(crate::Encrypted::new(
             &crate::TlsClients::new(peer.roots.clone()).unwrap(),
         ));
-        let closed = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let (_refused, closed) = crate::scripted::closed_tcp();
         let refusing =
             crate::upstream::Upstream::tls(peer.address.server_name().cloned().unwrap(), [closed]);
         let refusing = refusing.addresses()[0].clone();

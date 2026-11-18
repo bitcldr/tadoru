@@ -568,8 +568,7 @@ fn no_time_left_or_a_query_not_for_tcp_opens_nothing() {
 #[test]
 fn a_closed_tcp_port_is_unreachable() {
     watchdog(10, false, || async {
-        let (listener, address) = listen().await;
-        drop(listener);
+        let (_refusing, address) = crate::scripted::closed_tcp();
         let attempt = ask(address, soon(2000)).await;
         assert_eq!(
             attempt.outcome(),
