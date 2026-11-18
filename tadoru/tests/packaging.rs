@@ -1515,3 +1515,329 @@ fn a_file_that_git_ignores_is_no_entry_of_the_console() {
         "{entries:?}"
     );
 }
+
+/// `packaging/release/unpack-payload.sh` run for real on a payload made here: the step that every
+/// job of a call runs before it uses a byte of the payload. The script needs GNU tar, `od` and
+/// `sha256sum`, so this runs on Linux, which CI is. It passes a good payload for the machine of
+/// the host, and refuses each payload that the step must refuse, with the step's own message.
+#[cfg(target_os = "linux")]
+mod unpack_payload {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use super::root;
+
+    const VERSION: &str = "0.1.0-dev.7";
+
+    /// The release name of the machine of the host, and of the other machine.
+    fn machines() -> (&'static str, &'static str) {
+        match std::env::consts::ARCH {
+            "x86_64" => ("amd64", "arm64"),
+            "aarch64" => ("arm64", "amd64"),
+            other => panic!("a release has no binary for {other}"),
+        }
+    }
+
+    /// The start of an ELF file of 64 bits, little endian, for the machine of `arch`.
+    fn elf(arch: &str) -> Vec<u8> {
+        let mut bytes = vec![0x7f, b'E', b'L', b'F', 2, 1, 1];
+        bytes.resize(16, 0);
+        bytes.extend([2, 0]);
+        bytes.extend(if arch == "amd64" {
+            [0x3e, 0]
+        } else {
+            [0xb7, 0]
+        });
+        bytes.resize(64, 0);
+        bytes
+    }
+
+    /// Runs `program` in `dir`, outside any repository of the caller, and requires success.
+    fn run(dir: &Path, program: &str, args: &[&str]) -> String {
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("the tool starts");
+        assert!(
+            output.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("the tool writes text")
+    }
+
+    /// The plan as the helper writes it, of the commit `sha`.
+    fn plan(sha: &str) -> String {
+        format!(
+            "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"main\",\n  \"tag\": \"v{VERSION}\",\n  \
+             \"version\": \"{VERSION}\",\n  \"cargo_version\": \"0.1.0\",\n  \
+             \"image\": \"ghcr.io/owner/tadoru\",\n  \"notes_from\": null,\n  \"run_id\": 1,\n  \
+             \"run_number\": 7,\n  \"helper_sha256\": \"{}\"\n}}\n",
+            "0".repeat(64)
+        )
+    }
+
+    /// A checkout of one commit, and a payload of both machines that names it.
+    struct Payload {
+        dir: tempfile::TempDir,
+        sha: String,
+    }
+
+    impl Payload {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let checkout = dir.path().join("checkout");
+            std::fs::create_dir_all(dir.path().join("payload")).expect("the payload directory");
+            std::fs::create_dir(&checkout).expect("the checkout");
+            run(&checkout, "git", &["init", "-q"]);
+            run(
+                &checkout,
+                "git",
+                &[
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "payload",
+                ],
+            );
+            let sha = run(&checkout, "git", &["rev-parse", "HEAD"])
+                .trim()
+                .to_owned();
+            let payload = Self { dir, sha };
+            for arch in ["amd64", "arm64"] {
+                payload.archive(arch, &elf(arch), &[]);
+            }
+            payload.write("plan.json", &plan(&payload.sha));
+            payload.sums();
+            payload
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.path("payload").join(name), text).expect("a file of the payload");
+        }
+
+        /// The archive of `arch` with `binary` as `tadoru`, and `extra` changes: `link` makes
+        /// `install.sh` a link, and `more` adds a fifth file.
+        fn archive(&self, arch: &str, binary: &[u8], extra: &[&str]) {
+            let files = self.path(&format!("files-{arch}"));
+            let _ = std::fs::remove_dir_all(&files);
+            std::fs::create_dir(&files).expect("the files of an archive");
+            for (name, bytes) in [
+                ("LICENSE", b"license\n".as_slice()),
+                ("tadoru", binary),
+                ("tadoru.service", b"[Unit]\n".as_slice()),
+            ] {
+                std::fs::write(files.join(name), bytes).expect("a file of an archive");
+            }
+            let mut names = vec!["LICENSE", "install.sh", "tadoru", "tadoru.service"];
+            if extra.contains(&"link") {
+                std::os::unix::fs::symlink("tadoru.service", files.join("install.sh"))
+                    .expect("a link");
+            } else {
+                std::fs::write(files.join("install.sh"), "#!/bin/sh\n").expect("the installer");
+            }
+            if extra.contains(&"more") {
+                std::fs::write(files.join("more"), "more\n").expect("a fifth file");
+                names.push("more");
+            }
+            let archive = self
+                .path("payload")
+                .join(format!("tadoru-{VERSION}-linux-{arch}.tar.gz"));
+            let archive = archive.to_str().expect("a path of text");
+            let mut args = vec!["-czf", archive];
+            args.extend(names);
+            run(&files, "tar", &args);
+        }
+
+        fn sums(&self) {
+            let names: Vec<String> = ["amd64", "arm64"]
+                .map(|arch| format!("tadoru-{VERSION}-linux-{arch}.tar.gz"))
+                .into();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let sums = run(&self.path("payload"), "sha256sum", &names);
+            self.write("SHA256SUMS", &sums);
+        }
+
+        /// The step for `arch` and `sha`, with `bin` first on the path.
+        fn unpack(&self, sha: &str, arch: &str, bin: Option<&Path>) -> Output {
+            let mut path = std::env::var_os("PATH").unwrap_or_default();
+            if let Some(bin) = bin {
+                let mut first = bin.as_os_str().to_owned();
+                first.push(":");
+                first.push(&path);
+                path = first;
+            }
+            let payload = self.path("payload");
+            let out = self.path("out");
+            Command::new(root().join("packaging/release/unpack-payload.sh"))
+                .args([
+                    payload.as_os_str(),
+                    sha.as_ref(),
+                    arch.as_ref(),
+                    out.as_os_str(),
+                ])
+                .current_dir(self.path("checkout"))
+                .env("PATH", path)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .expect("the script starts")
+        }
+
+        fn refused(&self, sha: &str, arch: &str, bin: Option<&Path>, message: &str) {
+            let output = self.unpack(sha, arch, bin);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && said.contains(message),
+                "the step did not refuse with `{message}`: {said}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "a refusal wrote lines for the job"
+            );
+        }
+    }
+
+    #[test]
+    fn a_good_payload_passes_with_the_lines_of_the_job() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        let output = payload.unpack(&payload.sha, host, None);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let out = payload.path("out");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!(
+                "VERSION={VERSION}\nARCHIVE_DIR={}\nEXPECTED_VERSION=tadoru {VERSION} ({})\n",
+                out.display(),
+                payload.sha
+            )
+        );
+        assert_eq!(
+            std::fs::read(out.join("tadoru")).expect("the binary"),
+            elf(host)
+        );
+    }
+
+    #[test]
+    fn an_archive_with_the_binary_of_the_other_machine_is_refused() {
+        let payload = Payload::new();
+        let (host, other) = machines();
+        payload.archive(host, &elf(other), &[]);
+        payload.sums();
+        payload.refused(&payload.sha, host, None, "has the ELF machine bytes");
+    }
+
+    /// The right machine bytes in a file that is no ELF file at all.
+    #[test]
+    fn an_archive_binary_that_is_not_elf_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        let mut binary = elf(host);
+        binary[..4].copy_from_slice(b"#!/b");
+        payload.archive(host, &binary, &[]);
+        payload.sums();
+        payload.refused(
+            &payload.sha,
+            host,
+            None,
+            "is no 64-bit little-endian ELF file",
+        );
+    }
+
+    #[test]
+    fn a_runner_of_the_other_machine_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        let bin = payload.path("bin");
+        std::fs::create_dir(&bin).expect("the directory of the shim");
+        let other = if host == "amd64" { "aarch64" } else { "x86_64" };
+        let shim = bin.join("uname");
+        std::fs::write(&shim, format!("#!/bin/sh\necho {other}\n")).expect("the shim");
+        std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("the mode of the shim");
+        payload.refused(&payload.sha, host, Some(&bin), "this runner is");
+    }
+
+    #[test]
+    fn a_checkout_or_a_plan_of_another_commit_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        let other = "1".repeat(40);
+        payload.refused(&other, host, None, "the checkout is");
+        payload.write("plan.json", &plan(&other));
+        payload.refused(&payload.sha, host, None, "plan.json names the commit");
+    }
+
+    /// A nested `sha` must not stand in for the top one, whatever the indent.
+    #[test]
+    fn a_plan_that_is_not_flat_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        let nested = format!(
+            "{{\n \"sha\": \"{}\",\n \"metadata\": {{\n  \"sha\": \"{}\",\n  \"version\": \"{VERSION}\"\n }}\n}}\n",
+            "1".repeat(40),
+            payload.sha
+        );
+        payload.write("plan.json", &nested);
+        payload.refused(&payload.sha, host, None, "is not the flat plan");
+        let inner = plan(&payload.sha).replace(
+            "  \"notes_from\": null,",
+            "  \"notes_from\": {\n    \"sha\": \"x\"\n  },",
+        );
+        payload.write("plan.json", &inner);
+        payload.refused(&payload.sha, host, None, "is not the flat plan");
+    }
+
+    /// A JSON reader takes the last of two equal names, so a second `sha` or `version` with any
+    /// value must not pass behind the first.
+    #[test]
+    fn a_plan_that_names_a_field_twice_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        for second in ["  \"sha\": null,", "  \"version\": \"9.9.9\","] {
+            let twice = plan(&payload.sha).replacen("{\n", &format!("{{\n{second}\n"), 1);
+            payload.write("plan.json", &twice);
+            payload.refused(&payload.sha, host, None, "names a field twice");
+        }
+    }
+
+    #[test]
+    fn an_archive_with_a_link_or_another_file_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        payload.archive(host, &elf(host), &["link"]);
+        payload.sums();
+        payload.refused(&payload.sha, host, None, "is not a regular file");
+        payload.archive(host, &elf(host), &["more"]);
+        payload.sums();
+        payload.refused(&payload.sha, host, None, "not the four files");
+    }
+
+    #[test]
+    fn a_sum_that_does_not_match_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        payload.archive(host, &elf(host), &["more"]);
+        payload.refused(&payload.sha, host, None, "SHA256SUMS does not list");
+    }
+}
