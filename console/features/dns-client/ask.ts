@@ -61,6 +61,62 @@ export const OPTION_FIELDS: ReadonlySet<AskField> = new Set([
   "timeout",
 ])
 
+// The fields in the order of the form on the screen: the first row, Server, then Options.
+export const FORM_ORDER: readonly AskField[] = [
+  "transport",
+  "name",
+  "type",
+  "server",
+  "class",
+  "recursion",
+  "checkingDisabled",
+  "edns",
+  "dnssec",
+  "payloadSize",
+  "tcpAfterTruncation",
+  "timeout",
+]
+
+// The field of the first error in the order of the form, which takes the focus, or null.
+export function firstError(errors: AskErrors): AskField | null {
+  return FORM_ORDER.find((field) => errors[field] !== undefined) ?? null
+}
+
+// The options that hide while EDNS is off, because they live in the OPT record. The query does
+// not send them then.
+const EDNS_FIELDS: ReadonlySet<AskField> = new Set(["dnssec", "payloadSize"])
+
+// The defaults of the server for the two options of free text, which an empty field takes. The
+// placeholders of the two fields show them.
+export const PAYLOAD_SIZE_DEFAULT = 1232
+export const TIMEOUT_DEFAULT_MS = 3000
+
+const TEXT_DEFAULTS: Partial<Record<AskField, number>> = {
+  payloadSize: PAYLOAD_SIZE_DEFAULT,
+  timeout: TIMEOUT_DEFAULT_MS,
+}
+
+// How many options differ from the defaults, for the words of the button "Options". A switch or
+// the class counts where it is not the value of NEW_FIELDS. A field of free text counts where it
+// holds a whole number other than the default of the server. So an empty field, the default
+// typed, and text that is no whole number do not count. While EDNS is off, the DO bit and the
+// payload size do not go, so they do not count, whatever they hold.
+export function changedOptions(fields: AskFields): number {
+  let count = 0
+  for (const field of OPTION_FIELDS) {
+    if (!fields.edns && EDNS_FIELDS.has(field)) continue
+    const fallback = TEXT_DEFAULTS[field]
+    let changed: boolean
+    if (fallback === undefined) changed = fields[field] !== NEW_FIELDS[field]
+    else {
+      const value = wholeNumber(String(fields[field]))
+      changed = typeof value === "number" && value !== fallback
+    }
+    if (changed) count += 1
+  }
+  return count
+}
+
 // Whether the errors name a field under "Options", which then opens, so the user sees the error.
 export function opensOptions(errors: AskErrors): boolean {
   return Object.keys(errors).some((field) => OPTION_FIELDS.has(field as AskField))
