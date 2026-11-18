@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension as _};
 
 pub(super) mod redaction;
 
+use super::upkeep::Deadline;
 use crate::error::StoreError;
 
 /// The migration that copies `queries`.
@@ -667,6 +668,23 @@ pub(super) fn held_now(connection: &Connection, path: &Path) -> bool {
     matches!(checkpoint_now(connection, path), Checkpointed::Held { .. })
 }
 
+thread_local! {
+    /// The pages that a give-back gave back before the budget of the open paused it, on the writer thread, so
+    /// the first pass of the writer goes on with it rather than waiting for the share of free pages
+    /// to start one again.
+    static PAUSED_AT_OPEN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keep the give-back of the open that the budget paused, which gave `freed` pages back.
+pub(super) fn paused_at_open(freed: u64) {
+    PAUSED_AT_OPEN.with(|slot| slot.set(Some(freed)));
+}
+
+/// The give-back of the open that the budget paused on this thread, once.
+pub(super) fn take_paused_at_open() -> Option<u64> {
+    PAUSED_AT_OPEN.with(std::cell::Cell::take)
+}
+
 /// How many pages one chunk of the give-back frees. 16 MiB at the page of 4 KiB, so one chunk is a
 /// short transaction. A write-ahead log that a reader holds grows by a few times one chunk at
 /// most: a chunk moves its pages and writes the pages that point at them. The tests take chunks of
@@ -712,6 +730,9 @@ pub(super) enum GaveBack {
     Unfolded { stays_bytes: u64 },
     /// A stop came. This many bytes stay in the file.
     Stopped { stays_bytes: u64 },
+    /// The budget of the upkeep of the pass ended with free pages left, so the next pass goes on
+    /// (ADR-364). This many bytes stay in the file until then.
+    Paused { stays_bytes: u64 },
     /// A chunk failed. This many bytes stay in the file.
     Failed { stays_bytes: u64 },
 }
@@ -725,13 +746,42 @@ pub(super) enum GaveBack {
 /// crash in it loses that chunk alone. The trigger is the shape of the file, not the migration,
 /// so the next start, or the prune, goes on where this one ended.
 ///
-/// `stopped` says whether a stop came. It is read before each chunk.
+/// `stopped` says whether a stop came. It is read before each chunk. This give-back has no budget
+/// of time: the command line and a store opened by [`super::TelemetryStore::open`] wait for it.
 pub(super) fn give_back(
     connection: &Connection,
     path: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> GaveBack {
-    let gave_back = chunks(connection, path, stopped);
+    give_back_within(
+        connection,
+        path,
+        stopped,
+        &Deadline::none(path),
+        Begin::Start,
+    )
+}
+
+/// How a give-back begins (ADR-364).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Begin {
+    /// A new give-back, which runs only where the file is mostly free.
+    Start,
+    /// A give-back that earlier passes began, and which gave `freed` pages back. It goes on while a
+    /// page is free, whatever the share of free pages left, and its line counts those pages too.
+    Continue { freed: u64 },
+}
+
+/// [`give_back`] within the budget of the upkeep of a pass: the budget is read before each chunk
+/// but the first, and a give-back that it ends is [`GaveBack::Paused`].
+pub(super) fn give_back_within(
+    connection: &Connection,
+    path: &Path,
+    stopped: &dyn Fn() -> bool,
+    deadline: &Deadline,
+    begin: Begin,
+) -> GaveBack {
+    let gave_back = chunks(connection, path, stopped, deadline, begin);
     match gave_back {
         GaveBack::NotNeeded => {}
         GaveBack::Skipped => tracing::info!(
@@ -754,14 +804,27 @@ pub(super) fn give_back(
             "the stop came while the query log gave back free space. Its upgrade is done, and the \
              next start goes on with the rest"
         ),
+        GaveBack::Paused { stays_bytes } => tracing::debug!(
+            stays_bytes,
+            "the budget of the pass ended the give-back of free space of the query log, and the \
+             next pass goes on"
+        ),
         // Logged where it failed, with its error.
         GaveBack::Failed { .. } => {}
     }
     gave_back
 }
 
-fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> GaveBack {
-    if !super::mostly_free(connection) {
+fn chunks(
+    connection: &Connection,
+    path: &Path,
+    stopped: &dyn Fn() -> bool,
+    deadline: &Deadline,
+    begin: Begin,
+) -> GaveBack {
+    // The share of free pages starts a give-back. One that began goes on while any page is free,
+    // so it does not stop where its own chunks took the file under the share (review LS-P-006).
+    if begin == Begin::Start && !super::mostly_free(connection) {
         return GaveBack::NotNeeded;
     }
     if !incremental(connection) {
@@ -784,11 +847,32 @@ fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> G
             stays_bytes: stays_bytes(),
         };
     }
-    let before = super::pragma_number(connection, "freelist_count");
-    let mut free = before;
+    let mut free = super::pragma_number(connection, "freelist_count");
+    // The pages that the file gave back, counted by its page count, so pages that new rows took
+    // between two passes do not count as given back (review LS-A-009).
+    let freed_before = match begin {
+        Begin::Start => 0,
+        Begin::Continue { freed } => freed,
+    };
+    let pages_at_start = super::pragma_number(connection, "page_count");
+    let given = || {
+        freed_before
+            .saturating_add(
+                pages_at_start.saturating_sub(super::pragma_number(connection, "page_count")),
+            )
+            .saturating_mul(page_size)
+    };
+    if free == 0 {
+        return GaveBack::Done { bytes: given() };
+    }
     loop {
         if stopped() {
             return GaveBack::Stopped {
+                stays_bytes: stays_bytes(),
+            };
+        }
+        if !deadline.may_go() {
+            return GaveBack::Paused {
                 stays_bytes: stays_bytes(),
             };
         }
@@ -813,6 +897,7 @@ fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> G
                 stays_bytes: stays_bytes(),
             };
         }
+        deadline.stepped(super::upkeep::Step::GiveBackChunk);
         super::gate::reach(super::gate::Point::GiveBack, path);
         let left = super::pragma_number(connection, "freelist_count");
         let checkpointed = checkpoint_now(connection, path);
@@ -821,11 +906,7 @@ fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> G
         // a held or failed checkpoint ends as it does after any other chunk (SM-01).
         let last = left == 0 || left >= free;
         match checkpointed {
-            Checkpointed::Truncated if last => {
-                return GaveBack::Done {
-                    bytes: before.saturating_sub(left).saturating_mul(page_size),
-                };
-            }
+            Checkpointed::Truncated if last => return GaveBack::Done { bytes: given() },
             Checkpointed::Truncated => free = left,
             Checkpointed::Held { .. } => {
                 return GaveBack::Held {

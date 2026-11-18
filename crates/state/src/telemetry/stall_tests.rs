@@ -960,8 +960,11 @@ fn in_memory_a_reader_ends_the_catch_up_after_its_chunk() {
         over,
         store.path(),
         None,
-        &deadline,
-        Some(0),
+        &mut prune::Upkeep {
+            deadline: &deadline,
+            catch_up: Some(0),
+            give_backs: &mut prune::GiveBacks::default(),
+        },
     );
     in_a_chunk::clear(store.path());
     assert_eq!(
@@ -1027,4 +1030,218 @@ fn on_the_real_clock_the_passes_bring_the_store_under() {
     assert!(data_bytes(&connection) <= size_of(&limits));
     assert!(rows_in(&connection) <= 6000, "the old rows stayed");
     drop(reader);
+}
+
+/// A store of about 4000 pages, 1500 of them free, with a file of incremental vacuum, and limits
+/// that keep every row.
+fn mostly_free() -> (tempfile::TempDir, Connection, PathBuf, Limits) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE keep (b BLOB); INSERT INTO keep VALUES (zeroblob(2500 * 4092));
+             CREATE TABLE ballast (b BLOB); INSERT INTO ballast VALUES (zeroblob(1500 * 4092));
+             DROP TABLE ballast;",
+        )
+        .unwrap();
+    room::checkpoint_now(&connection, &path);
+    let free = pragma_number(&connection, "freelist_count");
+    let total = pragma_number(&connection, "page_count");
+    assert!(
+        (1500..1520).contains(&free) && total < 4200,
+        "{free} of {total} pages free is not the case"
+    );
+    let limits = Limits::new(Retention::default());
+    limits.set(Retention {
+        max_bytes: u64::MAX,
+        ..Retention::default()
+    });
+    (dir, connection, path, limits)
+}
+
+fn free_pages(connection: &Connection) -> u64 {
+    pragma_number(connection, "freelist_count")
+}
+
+const GAVE_BACK: &str = "gave back free space of the query log";
+
+/// A give-back starts where the file is mostly free, and goes on while a page is free: at 15 ms a
+/// chunk of 128 pages, the first pass gives back 7 chunks and pauses, under the share of free pages
+/// that starts one. The next pass is due at once and goes on to the end, and its line counts every
+/// page since the start. A new pruning, as after a restart, starts nothing below the share. Breaks:
+/// check the share on a give-back that goes on, and the second pass gives nothing back; no debt of
+/// the pause, and the next pass waits its minute.
+#[test]
+fn a_give_back_goes_on_under_the_share_that_started_it() {
+    let (dir, connection, path, limits) = mostly_free();
+    let began = free_pages(&connection);
+    let pages = pragma_number(&connection, "page_count");
+    let controlled = clock::control(dir.path());
+    controlled.cost(Step::GiveBackChunk, Duration::from_millis(15));
+    let mut pruning = Pruning::new();
+    let (guard, log) = captured();
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(controlled.steps(), [Step::GiveBackChunk; 7]);
+    let left = free_pages(&connection);
+    // Seven chunks of 128 pages.
+    assert_eq!(left, began - 896);
+    assert!(!mostly_free_now(&connection), "control: under the share");
+    assert!(pruning.due(), "the paused give-back waits for the minute");
+
+    // A restart loses the debt: below the share nothing starts.
+    let mut restarted = Pruning::new();
+    restarted.run(&connection, &limits, &path);
+    assert_eq!(controlled.steps(), []);
+    assert_eq!(free_pages(&connection), left);
+
+    pruning.run(&connection, &limits, &path);
+    drop(guard);
+    assert_eq!(controlled.steps().len(), 5);
+    assert_eq!(free_pages(&connection), 0);
+    assert!(!pruning.due(), "a give-back that ended is still owed");
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains(GAVE_BACK))
+        .expect("the line of the give-back");
+    let gone = pages - pragma_number(&connection, "page_count");
+    assert!(
+        line.contains(&format!("bytes={}", gone * 4096)),
+        "the line counts this pass alone: {line}"
+    );
+}
+
+/// The line of a give-back counts the pages that left the file, not the free pages where it began:
+/// new rows take 100 of them between two passes, and the line counts the drop of the page count.
+/// Break: count from the free pages where it began, and the line claims the 100 pages too.
+#[test]
+fn the_line_of_a_give_back_counts_the_pages_that_left_the_file() {
+    let (dir, connection, path, limits) = mostly_free();
+    let pages = pragma_number(&connection, "page_count");
+    let controlled = clock::control(dir.path());
+    controlled.cost(Step::GiveBackChunk, Duration::from_millis(15));
+    let mut pruning = Pruning::new();
+    let (guard, log) = captured();
+    pruning.run(&connection, &limits, &path);
+    connection
+        .execute_batch("INSERT INTO keep VALUES (zeroblob(100 * 4092));")
+        .unwrap();
+    pruning.run(&connection, &limits, &path);
+    drop(guard);
+    assert_eq!(free_pages(&connection), 0);
+    let gone = pages - pragma_number(&connection, "page_count");
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains(GAVE_BACK))
+        .expect("the line of the give-back");
+    assert!(
+        line.contains(&format!("bytes={}", gone * 4096)),
+        "{gone} pages left the file: {line}"
+    );
+}
+
+fn mostly_free_now(connection: &Connection) -> bool {
+    super::mostly_free(connection)
+}
+
+const HELD_PAGES: &str =
+    "a reader holds the query log's write-ahead log, so part of its free space";
+
+/// A reader holds the log, so the give-back moves no page. It waits a minute of its own, whatever
+/// makes the passes due: five passes try once, and after the minute the next tries again. Once the
+/// reader ends, the give-back runs. Break: no wait of its own, and each pass tries, with a
+/// checkpoint each time.
+#[test]
+fn a_held_give_back_waits_a_minute_of_its_own() {
+    let (dir, connection, path, limits) = mostly_free();
+    let controlled = clock::control(dir.path());
+    let reader = held_read(dir.path());
+    let mut pruning = Pruning::new();
+    let (guard, log) = captured();
+    for _ in 0..5 {
+        pruning.run(&connection, &limits, &path);
+    }
+    assert_eq!(lines_with(&log, HELD_PAGES), 1);
+    controlled.advance(PRUNE_EVERY);
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(lines_with(&log, HELD_PAGES), 2);
+    drop(reader);
+    controlled.advance(PRUNE_EVERY);
+    pruning.run(&connection, &limits, &path);
+    drop(guard);
+    assert_eq!(free_pages(&connection), 0);
+}
+
+/// A checkpoint that fails after a chunk ends the give-back `Unfolded`: it waits its minute, and then
+/// goes on under the share of free pages, to the end. Break: forget the give-back after the
+/// failure, and nothing starts under the share.
+#[test]
+fn a_give_back_after_a_failed_checkpoint_goes_on_after_its_minute() {
+    let (dir, connection, path, limits) = mostly_free();
+    let controlled = clock::control(dir.path());
+    let mut pruning = Pruning::new();
+    room::failing::fail(dir.path());
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(controlled.steps(), [Step::GiveBackChunk]);
+    room::failing::clear(dir.path());
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(controlled.steps(), [], "it did not wait its minute");
+    // Under the share by now, as a pass that the failure cut can leave it.
+    connection
+        .execute_batch("INSERT INTO keep VALUES (zeroblob(1200 * 4092));")
+        .unwrap();
+    assert!(!mostly_free_now(&connection), "control: under the share");
+    controlled.advance(PRUNE_EVERY);
+    pruning.run(&connection, &limits, &path);
+    assert!(!controlled.steps().is_empty(), "it did not go on");
+    assert_eq!(free_pages(&connection), 0);
+}
+
+/// The give-back of the open has the budget of a pass: the log reaches its last check before it is
+/// ready after 7 chunks, with free pages left under the share, and the first pass of the writer goes
+/// on with the rest, before the scrub of the start. The open of the command line has no budget,
+/// and gives every page back. Breaks: no budget at the open, and it gives every page back before it
+/// is ready; no debt from the open, and the first pass gives nothing back, which leaves the rest to
+/// the scrub.
+#[test]
+fn the_give_back_of_the_open_has_the_budget_of_a_pass() {
+    let (dir, connection, path, limits) = mostly_free();
+    drop(connection);
+    let controlled = clock::control(dir.path());
+    controlled.cost(Step::GiveBackChunk, Duration::from_millis(15));
+    let ready = gate::Gate::hold(dir.path(), gate::Point::BeforeReady).unwrap();
+    let telemetry = TelemetryStore::start(dir.path(), Retention::default());
+    telemetry.store.reload(limits.get(), true, true);
+    assert!(
+        ready.reached(Duration::from_secs(30)),
+        "the open did not end"
+    );
+    assert_eq!(controlled.steps(), [Step::GiveBackChunk; 7]);
+    let reader = Connection::open(&path).unwrap();
+    assert!(free_pages(&reader) > 0, "control: pages are left");
+    assert!(!mostly_free_now(&reader), "control: under the share");
+    // The first prune that the test asks for comes after the first turn, so after the chunks that it
+    // gives back (review LS-X-003).
+    let pruned = prune_now::ask(&path, 0);
+    ready.release();
+    pruned
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the writer did not prune");
+    assert_eq!(controlled.steps(), [Step::GiveBackChunk; 5]);
+    assert_eq!(free_pages(&reader), 0);
+    drop(reader);
+    drop(telemetry);
+
+    let (dir, connection, _path, _limits) = mostly_free();
+    drop(connection);
+    let controlled = clock::control(dir.path());
+    controlled.cost(Step::GiveBackChunk, Duration::from_millis(15));
+    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+    assert_eq!(
+        free_pages(&Connection::open(dir.path().join(FILE)).unwrap()),
+        0
+    );
+    drop(telemetry);
 }

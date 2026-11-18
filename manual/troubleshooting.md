@@ -3701,8 +3701,10 @@ the upgrade again from the last step that committed.
 
 The upgrade to this build copies the query log once, to give each row an identifier. That copy is
 most of the time the log takes to open after the upgrade. After the copy, the log gives the space
-of the old copy back to the disk before it is open, which takes some more time. A stop in that
-part leaves the upgrade done, and the next start gives back the rest.
+of the old copy back to the disk, about 100 ms of it before it is open, and the rest in steps of
+about 100 ms between batches of rows once it is open. A stop in that part leaves the upgrade done.
+The next start gives back the rest where the file is still mostly free space. Below that, the free
+space stays in the file, and new rows take it.
 
 ## The query log is off after an upgrade
 

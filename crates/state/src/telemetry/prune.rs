@@ -68,6 +68,69 @@ pub(super) struct Swept {
     pub(super) age_left: bool,
 }
 
+/// The upkeep of one pass, which the prune of the rows and the give-back share (ADR-364): its
+/// budget, the data that the last pass ended with where it ended over its size, and the give-back
+/// that goes on across passes.
+#[derive(Debug)]
+pub(super) struct Upkeep<'a> {
+    pub(super) deadline: &'a Deadline,
+    pub(super) catch_up: Option<u64>,
+    pub(super) give_backs: &'a mut GiveBacks,
+}
+
+/// A give-back of free pages across passes of the writer: the pages that it gave back so far, and
+/// when it may try again after a reader held the log or a checkpoint failed (review LS-P-005).
+#[derive(Debug, Default)]
+pub(super) struct GiveBacks {
+    freed: Option<u64>,
+    retry_at: Option<Instant>,
+}
+
+impl GiveBacks {
+    /// The give-back that the open began, which gave `freed` pages back before its budget paused
+    /// it.
+    pub(super) fn paused_at(freed: Option<u64>) -> Self {
+        Self {
+            freed,
+            retry_at: None,
+        }
+    }
+
+    /// The pages that the give-back that goes on gave back so far, if one goes on.
+    pub(super) const fn freed(&self) -> Option<u64> {
+        self.freed
+    }
+
+    /// Whether a give-back may try now: no retry waits, or its time has come.
+    pub(super) fn may_try(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Whether a give-back goes on at the next pass, with no retry to wait for.
+    pub(super) const fn owed(&self) -> bool {
+        self.freed.is_some() && self.retry_at.is_none()
+    }
+
+    /// After a give-back that has given `freed` pages back in all ended as `gave`, at `now`.
+    pub(super) fn after(&mut self, gave: room::GaveBack, freed: u64, now: Instant) {
+        use room::GaveBack;
+        match gave {
+            GaveBack::Paused { .. } => {
+                self.freed = Some(freed);
+                self.retry_at = None;
+            }
+            GaveBack::Held { .. } | GaveBack::Unfolded { .. } | GaveBack::Failed { .. } => {
+                self.freed = Some(freed);
+                self.retry_at = Some(now + PRUNE_EVERY);
+            }
+            GaveBack::NotNeeded
+            | GaveBack::Skipped
+            | GaveBack::Done { .. }
+            | GaveBack::Stopped { .. } => *self = Self::default(),
+        }
+    }
+}
+
 /// What the prune knows of the lists of the hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Known {
@@ -107,8 +170,7 @@ pub(super) struct Passed {
 /// the maintainer's decision 124). `may_try_lists` is false while a failed measure or cut waits
 /// its minute. Then the rows give way by size without a measure, as after a failure. `recount`
 /// measures the lists where their count is not known. `held` is the log that a fold holds.
-/// `deadline` is the budget of the upkeep of the pass, and `catch_up` the data that the last pass
-/// ended with where it ended over its size (`prune_within`, ADR-364).
+/// `upkeep` is the budget of the pass and what it carries from the last (`prune_within`, ADR-364).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     connection: &Connection,
@@ -118,7 +180,7 @@ pub(super) fn pass(
     may_try_lists: bool,
     recount: &mut Recount,
     held: Option<HeldLog>,
-    (deadline, catch_up): (&Deadline, Option<u64>),
+    upkeep: &mut Upkeep<'_>,
 ) -> Option<Passed> {
     let retention = limits.for_a_pass()?;
     #[cfg(test)]
@@ -186,8 +248,7 @@ pub(super) fn pass(
         },
         path,
         held,
-        deadline,
-        catch_up,
+        upkeep,
     );
     if swept.vacuumed {
         // A measure that runs can hold the pages before the `VACUUM`, and the forget after it can
@@ -236,6 +297,8 @@ pub(super) struct Pruning {
     /// The last pass left old rows or gap records for the prune by age, so the next follows at once
     /// (review LS-A-001).
     age_left: bool,
+    /// The give-back of free pages that goes on across passes.
+    give_backs: GiveBacks,
 }
 
 impl Pruning {
@@ -250,7 +313,14 @@ impl Pruning {
             wal: WalSaid::default(),
             catch_up: None,
             age_left: false,
+            give_backs: GiveBacks::default(),
         }
+    }
+
+    /// This pruning, with the give-back that the budget of the open paused, if it did.
+    pub(super) fn giving_back(mut self, freed: Option<u64>) -> Self {
+        self.give_backs = GiveBacks::paused_at(freed);
+        self
     }
 
     /// This pruning, with its recount reading `file`, the store with its held directory.
@@ -305,6 +375,7 @@ impl Pruning {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
         self.over
             || self.age_left
+            || self.give_backs.owed()
             || (self.recount.ended() && may_try_lists)
             || self.last.elapsed() >= PRUNE_EVERY
             || self
@@ -337,7 +408,11 @@ impl Pruning {
             may_try_lists,
             &mut self.recount,
             held,
-            (&deadline, self.catch_up),
+            &mut Upkeep {
+                deadline: &deadline,
+                catch_up: self.catch_up,
+                give_backs: &mut self.give_backs,
+            },
         );
         if let Some(passed) = passed {
             self.catch_up = match passed.pruned {
