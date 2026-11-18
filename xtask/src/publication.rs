@@ -1,0 +1,906 @@
+//! The decision of publication, C0 to C6 of "Publication" in
+//! `docs/18-ops-polish/01-packaging-final.md`: what GitHub and the registry hold for the planned
+//! release, and what is still to write. It is pure: the reader of the publish job fills its inputs
+//! from `gh api` and `skopeo`, and calls it again after every write that failed or whose answer was
+//! lost, so it never acts on an old observation.
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "release publish of a later task reads GitHub and calls it"
+    )
+)]
+
+use serde::Deserialize;
+use tadoru_core::Version;
+
+use crate::error::Error;
+use crate::event::Sha;
+use crate::plan::{Kind, Plan};
+
+/// A digest as GitHub and the registry write it: `sha256:` and 64 lower-case hexadecimal digits.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Digest(String);
+
+impl TryFrom<String> for Digest {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Error> {
+        let hex = value.strip_prefix("sha256:").unwrap_or_default();
+        let digits = hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if digits {
+            Ok(Self(value))
+        } else {
+            Err(Error::BadDigest { value })
+        }
+    }
+}
+
+impl std::fmt::Display for Digest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The ID of a release on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct ReleaseId(u64);
+
+/// The ID of a release asset on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct AssetId(u64);
+
+impl std::fmt::Display for ReleaseId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A release, as the list of releases gives it, drafts included.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Release {
+    pub id: ReleaseId,
+    pub tag_name: String,
+    pub draft: bool,
+    /// The commit or branch that a draft names. GitHub ignores it where the tag exists.
+    pub target_commitish: String,
+}
+
+/// An asset of a release. `state` is `uploaded` once its upload ended. `digest` may be null.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Asset {
+    pub id: AssetId,
+    pub name: String,
+    pub state: String,
+    pub digest: Option<Digest>,
+}
+
+/// A git tag, as the list of tags gives it: `commit` is the commit, also for an annotated tag.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TagAt {
+    pub name: String,
+    pub commit: TagCommit,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TagCommit {
+    pub sha: Sha,
+}
+
+/// What the registry holds at the image tag of the version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageTag {
+    Missing,
+    At(Digest),
+}
+
+/// The bytes of this run, from a payload that passed the full check. The assets are the two
+/// archives and `SHA256SUMS`: the image archive goes to the registry, and `plan.json` stays in
+/// the run, so neither is uploaded.
+#[derive(Debug, Clone)]
+pub struct Expected {
+    assets: Vec<ExpectedAsset>,
+    image: Digest,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExpectedAsset {
+    pub name: String,
+    pub digest: Digest,
+}
+
+impl Expected {
+    /// Refuses an empty set of assets and a name that comes twice.
+    pub fn new(assets: Vec<ExpectedAsset>, image: Digest) -> Result<Self, Error> {
+        let twice = assets
+            .iter()
+            .enumerate()
+            .find(|(at, asset)| assets[..*at].iter().any(|seen| seen.name == asset.name));
+        if let Some((_, asset)) = twice {
+            return Err(Error::ExpectedAssets {
+                detail: format!("{} comes twice", asset.name),
+            });
+        }
+        if assets.is_empty() {
+            return Err(Error::ExpectedAssets {
+                detail: "there is none".to_owned(),
+            });
+        }
+        Ok(Self { assets, image })
+    }
+}
+
+/// The release of the planned tag and its assets.
+#[derive(Debug, Clone, Copy)]
+pub struct Own<'a> {
+    pub release: &'a Release,
+    pub assets: &'a [Asset],
+}
+
+/// The mark of a release: a dev version and a pre-release tag are pre-releases, and a stable tag
+/// is the latest release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marks {
+    Prerelease,
+    Latest,
+}
+
+/// The release that a step writes to: the draft that `CreateDraft` makes, or one that exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum On {
+    Created,
+    Release(ReleaseId),
+}
+
+/// One write, in the order that publication makes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// The draft targets the full planned commit.
+    CreateDraft {
+        marks: Marks,
+    },
+    DeleteAsset {
+        release: ReleaseId,
+        asset: AssetId,
+        name: String,
+    },
+    UploadAsset {
+        on: On,
+        name: String,
+    },
+    PushImage,
+    Publish {
+        on: On,
+        marks: Marks,
+    },
+}
+
+/// What publication still needs. An empty list is C0: only the check after publication runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Write(Vec<Step>),
+}
+
+/// The one release whose tag is the planned tag, or none. Two are refused: drafts can share a tag.
+pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'a Release>, Error> {
+    let own: Vec<&Release> = releases
+        .iter()
+        .filter(|release| release.tag_name == plan.tag)
+        .collect();
+    match own[..] {
+        [] => Ok(None),
+        [release] => Ok(Some(release)),
+        _ => Err(Error::ReleaseTwice {
+            tag: plan.tag.clone(),
+            ids: own.iter().map(|release| release.id).collect(),
+        }),
+    }
+}
+
+/// C2 to C6: the writes still missing for the release of `plan`, or the rule that refuses it.
+pub fn decide(
+    plan: &Plan,
+    expected: &Expected,
+    own: Option<Own<'_>>,
+    tags: &[TagAt],
+    image: &ImageTag,
+) -> Result<Decision, Error> {
+    let sha = plan.sha.as_str();
+    let marks = marks(plan)?;
+    let mut named = tags.iter().filter(|tag| tag.name == plan.tag);
+    let tag = named.next();
+    if named.next().is_some() {
+        return Err(Error::TagTwice {
+            tag: plan.tag.clone(),
+        });
+    }
+    // C5: a tag never moves.
+    if let Some(tag) = tag.filter(|tag| tag.commit.sha != plan.sha) {
+        return Err(Error::TagElsewhere {
+            tag: plan.tag.clone(),
+            commit: tag.commit.sha.as_str().to_owned(),
+            sha: sha.to_owned(),
+        });
+    }
+    if let Some(own) = own.filter(|own| !own.release.draft) {
+        return Err(Error::PublishedUnchecked {
+            tag: plan.tag.clone(),
+            id: own.release.id,
+        });
+    }
+    let (on, mut steps, kept) = match own {
+        None if tag.is_some() && plan.kind == Kind::Main => {
+            return Err(Error::TagWithoutRelease {
+                tag: plan.tag.clone(),
+                sha: sha.to_owned(),
+            });
+        }
+        None => (On::Created, vec![Step::CreateDraft { marks }], Vec::new()),
+        Some(own) => {
+            let (deletions, kept) = draft(plan, expected, own, tag.is_some())?;
+            (On::Release(own.release.id), deletions, kept)
+        }
+    };
+    let missing = expected
+        .assets
+        .iter()
+        .filter(|asset| !kept.contains(&asset.name.as_str()));
+    steps.extend(missing.map(|asset| Step::UploadAsset {
+        on,
+        name: asset.name.clone(),
+    }));
+    steps.extend(image_step(plan, expected, image)?);
+    steps.push(Step::Publish { on, marks });
+    Ok(Decision::Write(steps))
+}
+
+const UPLOADED: &str = "uploaded";
+
+fn marks(plan: &Plan) -> Result<Marks, Error> {
+    let prerelease = match plan.kind {
+        Kind::Main => true,
+        Kind::Tag => Version::parse(&plan.version)?.prerelease(),
+    };
+    Ok(if prerelease {
+        Marks::Prerelease
+    } else {
+        Marks::Latest
+    })
+}
+
+/// C6, C2 and C3: a draft of the planned commit whose uploaded assets are of this run. It gives the
+/// deletions of the assets whose upload did not end, and the names of the assets it keeps. Where the
+/// tag exists, GitHub publishes the draft at the tag and ignores its target: a tag run then takes
+/// the draft whatever it targets, after C5 held the tag at the commit. A build of main makes its
+/// tag at publication, so its draft must target the commit.
+fn draft<'a>(
+    plan: &Plan,
+    expected: &Expected,
+    own: Own<'a>,
+    tagged: bool,
+) -> Result<(Vec<Step>, Vec<&'a str>), Error> {
+    let release = own.release;
+    let by_tag = tagged && plan.kind == Kind::Tag;
+    if !by_tag && release.target_commitish != plan.sha.as_str() {
+        return Err(Error::DraftElsewhere {
+            tag: plan.tag.clone(),
+            id: release.id,
+            target: release.target_commitish.clone(),
+            sha: plan.sha.as_str().to_owned(),
+        });
+    }
+    if tagged && plan.kind == Kind::Main {
+        return Err(Error::TagWithoutRelease {
+            tag: plan.tag.clone(),
+            sha: plan.sha.as_str().to_owned(),
+        });
+    }
+    let differs = |asset: &Asset, wanted: String| Error::DraftDiffers {
+        tag: plan.tag.clone(),
+        id: release.id,
+        asset: asset.name.clone(),
+        found: found(asset),
+        expected: wanted,
+    };
+    let mut steps = Vec::new();
+    let mut kept: Vec<&str> = Vec::new();
+    for asset in own.assets {
+        let wanted = expected
+            .assets
+            .iter()
+            .find(|wanted| wanted.name == asset.name);
+        let Some(wanted) = wanted else {
+            return Err(differs(asset, "no such asset".to_owned()));
+        };
+        if asset.state != UPLOADED {
+            steps.push(Step::DeleteAsset {
+                release: release.id,
+                asset: asset.id,
+                name: asset.name.clone(),
+            });
+            continue;
+        }
+        if kept.contains(&asset.name.as_str()) || asset.digest.as_ref() != Some(&wanted.digest) {
+            return Err(differs(asset, wanted.digest.to_string()));
+        }
+        kept.push(&asset.name);
+    }
+    Ok((steps, kept))
+}
+
+/// C4: the image tag holds the image of this run, or nothing yet, which gives the push.
+fn image_step(plan: &Plan, expected: &Expected, image: &ImageTag) -> Result<Option<Step>, Error> {
+    match image {
+        ImageTag::Missing => Ok(Some(Step::PushImage)),
+        ImageTag::At(digest) if *digest == expected.image => Ok(None),
+        ImageTag::At(digest) => Err(Error::ImageOther {
+            image: plan.image.clone(),
+            version: plan.version.clone(),
+            found: digest.to_string(),
+            expected: expected.image.to_string(),
+        }),
+    }
+}
+
+/// What an asset holds, for a refusal.
+fn found(asset: &Asset) -> String {
+    match (&asset.digest, asset.state.as_str()) {
+        (_, state) if state != UPLOADED => format!("an upload in the state {state:?}"),
+        (Some(digest), _) => digest.to_string(),
+        (None, _) => "no digest".to_owned(),
+    }
+}
+
+/// The IDs of releases, for a message.
+pub fn ids(ids: &[ReleaseId]) -> String {
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    ids.join(", ")
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
+    const DEV: &str = "0.1.0-dev.42";
+    const ON: On = On::Release(ReleaseId(5));
+
+    /// `sha256:` and 64 times the hexadecimal digit `c`.
+    fn digest(c: char) -> String {
+        format!("sha256:{}", c.to_string().repeat(64))
+    }
+
+    fn plan(kind: Kind, version: &str) -> Plan {
+        Plan {
+            sha: Sha::read("sha", SHA).expect("sha"),
+            kind,
+            tag: format!("v{version}"),
+            version: version.to_owned(),
+            cargo_version: version.to_owned(),
+            image: "ghcr.io/bitcldr/tadoru".to_owned(),
+            notes_from: None,
+            run_id: 9000,
+            run_number: 42,
+            helper_sha256: "0".repeat(64),
+        }
+    }
+
+    fn main() -> Plan {
+        plan(Kind::Main, DEV)
+    }
+
+    fn stable() -> Plan {
+        plan(Kind::Tag, "0.2.0")
+    }
+
+    /// The names of the assets of `version`: the two archives and `SHA256SUMS`.
+    fn names(version: &str) -> [String; 3] {
+        let archive = |arch| format!("tadoru-{version}-linux-{arch}.tar.gz");
+        [archive("amd64"), archive("arm64"), "SHA256SUMS".to_owned()]
+    }
+
+    fn expected_of(version: &str) -> Expected {
+        let assets = names(version)
+            .into_iter()
+            .zip(['a', 'b', 'c'])
+            .map(|(name, c)| ExpectedAsset {
+                name,
+                digest: Digest::try_from(digest(c)).expect("digest"),
+            })
+            .collect();
+        Expected::new(assets, Digest::try_from(digest('e')).expect("digest")).expect("expected")
+    }
+
+    fn release(draft: bool, prerelease: bool, target: &str) -> Release {
+        release_of(&format!("v{DEV}"), draft, prerelease, target)
+    }
+
+    fn release_of(tag: &str, draft: bool, prerelease: bool, target: &str) -> Release {
+        let release = json!({ "id": 5, "tag_name": tag, "draft": draft,
+            "prerelease": prerelease, "target_commitish": target, "name": "x" });
+        serde_json::from_value(release).expect("release")
+    }
+
+    /// An asset as GitHub lists it, with the digest digit `c`, or a null digest.
+    fn asset(id: u64, name: &str, state: &str, c: Option<char>) -> Asset {
+        let digest = c.map_or(Value::Null, |c| json!(digest(c)));
+        let asset = json!({ "id": id, "name": name, "state": state, "digest": digest,
+            "size": 10, "label": "" });
+        serde_json::from_value(asset).expect("asset")
+    }
+
+    fn uploaded_of(version: &str) -> Vec<Asset> {
+        let [amd, arm, sums] = names(version);
+        vec![
+            asset(1, &amd, "uploaded", Some('a')),
+            asset(2, &arm, "uploaded", Some('b')),
+            asset(3, &sums, "uploaded", Some('c')),
+        ]
+    }
+
+    fn uploaded() -> Vec<Asset> {
+        uploaded_of(DEV)
+    }
+
+    /// The tags `(name, commit)`, as the list of tags gives them.
+    fn tags(list: &[(&str, &str)]) -> Vec<TagAt> {
+        let list = list
+            .iter()
+            .map(|(name, sha)| {
+                json!({ "name": name, "commit": { "sha": sha, "url": "u" }, "node_id": "n" })
+            })
+            .collect();
+        serde_json::from_value(Value::Array(list)).expect("tags")
+    }
+
+    fn tag_at(name: &str, sha: &str) -> Vec<TagAt> {
+        tags(&[(name, sha)])
+    }
+
+    fn image(c: Option<char>) -> ImageTag {
+        c.map_or(ImageTag::Missing, |c| {
+            ImageTag::At(Digest::try_from(digest(c)).expect("digest"))
+        })
+    }
+
+    fn run(
+        plan: &Plan,
+        own: Option<(&Release, &[Asset])>,
+        tags: &[TagAt],
+        image: &ImageTag,
+    ) -> Result<Decision, Error> {
+        let own = own.map(|(release, assets)| Own { release, assets });
+        decide(plan, &expected_of(&plan.version), own, tags, image)
+    }
+
+    fn up(on: On, name: &str) -> Step {
+        Step::UploadAsset {
+            on,
+            name: name.to_owned(),
+        }
+    }
+
+    fn steps(found: Result<Decision, Error>) -> Vec<Step> {
+        match found {
+            Ok(Decision::Write(steps)) => steps,
+            Err(error) => panic!("refused: {error}"),
+        }
+    }
+
+    #[test]
+    fn with_nothing_on_github_a_draft_is_made_with_every_write() {
+        let [amd, arm, sums] = names(DEV);
+        let mut all = vec![Step::CreateDraft {
+            marks: Marks::Prerelease,
+        }];
+        all.extend([&amd, &arm, &sums].map(|name| up(On::Created, name)));
+        all.extend([
+            Step::PushImage,
+            Step::Publish {
+                on: On::Created,
+                marks: Marks::Prerelease,
+            },
+        ]);
+        assert_eq!(steps(run(&main(), None, &[], &image(None))), all);
+        // A stable tag is the latest release, and a pre-release tag is not.
+        for (version, marks) in [("0.2.0", Marks::Latest), ("0.2.0-rc.1", Marks::Prerelease)] {
+            let tagged = plan(Kind::Tag, version);
+            let tags = tag_at(&tagged.tag, SHA);
+            let found = steps(run(&tagged, None, &tags, &image(Some('e'))));
+            assert_eq!(
+                found.first(),
+                Some(&Step::CreateDraft { marks }),
+                "{version}"
+            );
+            let publish = Step::Publish {
+                on: On::Created,
+                marks,
+            };
+            assert_eq!(found.last(), Some(&publish), "{version}");
+            assert_eq!(found.len(), 5, "{version}: the image is there");
+        }
+    }
+
+    #[test]
+    fn an_empty_draft_of_the_commit_resumes_with_every_upload() {
+        let draft = release(true, true, SHA);
+        let found = run(&main(), Some((&draft, &[])), &[], &image(None));
+        let mut all: Vec<Step> = names(DEV).iter().map(|name| up(ON, name)).collect();
+        all.extend([
+            Step::PushImage,
+            Step::Publish {
+                on: ON,
+                marks: Marks::Prerelease,
+            },
+        ]);
+        assert_eq!(steps(found), all);
+    }
+
+    #[test]
+    fn an_unfinished_asset_is_deleted_and_uploaded_again() {
+        let [amd, arm, sums] = names(DEV);
+        let draft = release(true, true, SHA);
+        let delete = |asset: u64, name: &str| Step::DeleteAsset {
+            release: ReleaseId(5),
+            asset: AssetId(asset),
+            name: name.to_owned(),
+        };
+        // A starter with no digest, an open upload, and a starter that holds an older digest.
+        let assets = [
+            asset(1, &amd, "uploaded", Some('a')),
+            asset(2, &arm, "starter", None),
+            asset(3, &sums, "open", Some('c')),
+        ];
+        let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+        let publish = Step::Publish {
+            on: ON,
+            marks: Marks::Prerelease,
+        };
+        let all = vec![
+            delete(2, &arm),
+            delete(3, &sums),
+            up(ON, &arm),
+            up(ON, &sums),
+            publish,
+        ];
+        assert_eq!(steps(found), all);
+        let obsolete = [asset(7, &amd, "starter", Some('f'))];
+        let found = run(&main(), Some((&draft, &obsolete)), &[], &image(Some('e')));
+        assert_eq!(steps(found)[..2], [delete(7, &amd), up(ON, &amd)]);
+    }
+
+    #[test]
+    fn a_deleted_asset_is_uploaded_again() {
+        // The crash came after the deletion of the asset of arm64 and before its upload.
+        let [amd, arm, sums] = names(DEV);
+        let draft = release(true, true, SHA);
+        let assets = [
+            asset(1, &amd, "uploaded", Some('a')),
+            asset(3, &sums, "uploaded", Some('c')),
+        ];
+        let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+        let publish = Step::Publish {
+            on: ON,
+            marks: Marks::Prerelease,
+        };
+        assert_eq!(steps(found), vec![up(ON, &arm), publish]);
+    }
+
+    #[test]
+    fn a_complete_draft_pushes_the_image_and_publishes() {
+        let draft = release(true, true, SHA);
+        let publish = Step::Publish {
+            on: ON,
+            marks: Marks::Prerelease,
+        };
+        let found = run(&main(), Some((&draft, &uploaded())), &[], &image(None));
+        assert_eq!(steps(found), vec![Step::PushImage, publish.clone()]);
+        let found = run(&main(), Some((&draft, &uploaded())), &[], &image(Some('e')));
+        assert_eq!(steps(found), vec![publish]);
+    }
+
+    #[test]
+    fn a_hand_made_draft_with_wrong_marks_is_corrected_at_publication() {
+        let draft = release(true, false, SHA);
+        let found = run(&main(), Some((&draft, &uploaded())), &[], &image(Some('e')));
+        let publish = Step::Publish {
+            on: ON,
+            marks: Marks::Prerelease,
+        };
+        assert_eq!(steps(found), vec![publish]);
+    }
+
+    #[test]
+    fn a_tag_run_with_its_tag_and_no_release_goes_on() {
+        let tags = tag_at("v0.2.0", SHA);
+        let found = steps(run(&stable(), None, &tags, &image(Some('e'))));
+        let create = Step::CreateDraft {
+            marks: Marks::Latest,
+        };
+        assert_eq!(found.first(), Some(&create));
+        // A build of main never takes a tag that it did not make.
+        let tags = tag_at("v0.1.0-dev.42", SHA);
+        let found = run(&main(), None, &tags, &image(Some('e')));
+        assert!(
+            matches!(found, Err(Error::TagWithoutRelease { .. })),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_tag_run_takes_its_draft_whatever_its_target() {
+        // GitHub publishes the draft at the existing tag, so the target does not decide. The
+        // assets are held all the same.
+        for (version, marks) in [("0.2.0", Marks::Latest), ("0.2.0-rc.1", Marks::Prerelease)] {
+            let tagged = plan(Kind::Tag, version);
+            let tags = tag_at(&tagged.tag, SHA);
+            let [amd, arm, sums] = names(version);
+            let assets = [
+                asset(1, &amd, "uploaded", Some('a')),
+                asset(2, &arm, "starter", None),
+            ];
+            for target in [SHA, "main", OTHER] {
+                let draft = release_of(&tagged.tag, true, marks == Marks::Prerelease, target);
+                let found = run(&tagged, Some((&draft, &assets)), &tags, &image(None));
+                let all = vec![
+                    Step::DeleteAsset {
+                        release: ReleaseId(5),
+                        asset: AssetId(2),
+                        name: arm.clone(),
+                    },
+                    up(ON, &arm),
+                    up(ON, &sums),
+                    Step::PushImage,
+                    Step::Publish { on: ON, marks },
+                ];
+                assert_eq!(steps(found), all, "{version} {target}");
+            }
+            let changed = |replace: Asset| [asset(1, &amd, "uploaded", Some('a')), replace];
+            for (case, assets, name) in [
+                (
+                    "other digest",
+                    changed(asset(2, &arm, "uploaded", Some('f'))),
+                    &arm,
+                ),
+                ("no digest", changed(asset(2, &arm, "uploaded", None)), &arm),
+                (
+                    "twice",
+                    changed(asset(2, &amd, "uploaded", Some('a'))),
+                    &amd,
+                ),
+                (
+                    "unknown name",
+                    changed(asset(2, "notes.txt", "uploaded", Some('d'))),
+                    &"notes.txt".to_owned(),
+                ),
+            ] {
+                let draft = release_of(&tagged.tag, true, marks == Marks::Prerelease, OTHER);
+                let found = run(&tagged, Some((&draft, &assets)), &tags, &image(None));
+                assert!(
+                    matches!(&found, Err(Error::DraftDiffers { asset, .. }) if asset == name),
+                    "{version} {case}: {found:?}"
+                );
+            }
+        }
+        // A build of main makes its tag at publication, and its draft must target the commit.
+        let draft = release(true, true, "main");
+        let found = run(&main(), Some((&draft, &[])), &[], &image(Some('e')));
+        assert!(
+            matches!(&found, Err(Error::DraftElsewhere { target, .. }) if target == "main"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_main_build_with_its_tag_and_a_draft_names_the_draft_first() {
+        let tags = tag_at("v0.1.0-dev.42", SHA);
+        let other = release(true, true, OTHER);
+        let found = run(&main(), Some((&other, &[])), &tags, &image(Some('e')));
+        assert!(
+            matches!(&found, Err(Error::DraftElsewhere { id: ReleaseId(5), target, .. })
+                if target == OTHER),
+            "{found:?}"
+        );
+        let draft = release(true, true, SHA);
+        let found = run(&main(), Some((&draft, &[])), &tags, &image(Some('e')));
+        assert!(
+            matches!(found, Err(Error::TagWithoutRelease { .. })),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_draft_asset_of_other_bytes_is_refused() {
+        let [amd, ..] = names(DEV);
+        let draft = release(true, true, SHA);
+        let mut other = uploaded();
+        other[0] = asset(1, &amd, "uploaded", Some('f'));
+        let mut no_digest = uploaded();
+        no_digest[0] = asset(1, &amd, "uploaded", None);
+        let mut unknown = uploaded();
+        unknown.push(asset(4, "notes.txt", "starter", None));
+        let mut twice = uploaded();
+        twice.push(asset(4, &amd, "uploaded", Some('a')));
+        for (case, assets, name) in [
+            ("other digest", other, amd.as_str()),
+            ("no digest", no_digest, &amd),
+            ("unknown name", unknown, "notes.txt"),
+            ("twice", twice, &amd),
+        ] {
+            let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+            assert!(
+                matches!(&found, Err(Error::DraftDiffers { asset, .. }) if asset == name),
+                "{case}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_image_tag_with_another_digest_is_refused() {
+        let draft = release(true, true, SHA);
+        let mut created = vec![Step::CreateDraft {
+            marks: Marks::Prerelease,
+        }];
+        created.extend(names(DEV).iter().map(|name| up(On::Created, name)));
+        created.push(Step::Publish {
+            on: On::Created,
+            marks: Marks::Prerelease,
+        });
+        let publish = vec![Step::Publish {
+            on: ON,
+            marks: Marks::Prerelease,
+        }];
+        for (own, tags, all) in [
+            (None, &[][..], created),
+            (Some((&draft, &uploaded()[..])), &[][..], publish),
+        ] {
+            let found = run(&main(), own, tags, &image(Some('f')));
+            assert!(
+                matches!(&found, Err(Error::ImageOther { found, .. }) if *found == digest('f')),
+                "{found:?}"
+            );
+            // The control: the image of this run adds no step.
+            assert_eq!(steps(run(&main(), own, tags, &image(Some('e')))), all);
+        }
+    }
+
+    #[test]
+    fn a_tag_at_another_commit_is_refused() {
+        for (plan, prerelease) in [(main(), true), (stable(), false)] {
+            let tags = tag_at(&plan.tag, OTHER);
+            let draft = release_of(&plan.tag, true, prerelease, SHA);
+            let assets = uploaded_of(&plan.version);
+            for own in [None, Some((&draft, &assets[..]))] {
+                let found = run(&plan, own, &tags, &image(Some('e')));
+                assert!(
+                    matches!(&found, Err(Error::TagElsewhere { commit, .. }) if commit == OTHER),
+                    "{found:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tag_named_twice_is_refused_in_either_order() {
+        let draft = release_of("v0.2.0", true, false, SHA);
+        let assets = uploaded_of("0.2.0");
+        let own = Some((&draft, &assets[..]));
+        let name = "v0.2.0";
+        for list in [[(name, SHA), (name, OTHER)], [(name, OTHER), (name, SHA)]] {
+            let found = run(&stable(), own, &tags(&list), &image(Some('e')));
+            assert!(matches!(found, Err(Error::TagTwice { .. })), "{found:?}");
+        }
+        let list = tags(&[(name, SHA), ("v0.1.0", OTHER)]);
+        let found = steps(run(&stable(), own, &list, &image(Some('e'))));
+        let publish = Step::Publish {
+            on: ON,
+            marks: Marks::Latest,
+        };
+        assert_eq!(found, vec![publish], "the control");
+    }
+
+    #[test]
+    fn an_empty_draft_for_another_commit_is_refused() {
+        for target in [OTHER, "main"] {
+            let draft = release(true, true, target);
+            let found = run(&main(), Some((&draft, &[])), &[], &image(None));
+            assert!(
+                matches!(&found, Err(Error::DraftElsewhere { target: t, .. }) if t == target),
+                "{found:?}"
+            );
+        }
+        let draft = release(true, true, SHA);
+        let found = run(&main(), Some((&draft, &[])), &[], &image(None));
+        let mut all: Vec<Step> = names(DEV).iter().map(|name| up(ON, name)).collect();
+        all.extend([
+            Step::PushImage,
+            Step::Publish {
+                on: ON,
+                marks: Marks::Prerelease,
+            },
+        ]);
+        assert_eq!(steps(found), all, "the control");
+    }
+
+    #[test]
+    fn two_releases_of_one_tag_are_refused() {
+        let list = |tags: &[(u64, &str)]| -> Vec<Release> {
+            let list = tags
+                .iter()
+                .map(|(id, tag)| {
+                    json!({ "id": id, "tag_name": tag, "draft": true,
+                    "prerelease": true, "target_commitish": SHA })
+                })
+                .collect();
+            serde_json::from_value(Value::Array(list)).expect("releases")
+        };
+        let one = list(&[(9, "v0.1.0-dev.50"), (5, "v0.1.0-dev.42"), (3, "v0.1.0")]);
+        let found = own_release(&main(), &one).expect("one");
+        assert_eq!(found.map(|release| release.id), Some(ReleaseId(5)));
+        assert!(matches!(own_release(&main(), &one[..1]), Ok(None)));
+        let two = list(&[(5, "v0.1.0-dev.42"), (3, "v0.1.0"), (8, "v0.1.0-dev.42")]);
+        let found = own_release(&main(), &two);
+        assert!(
+            matches!(&found, Err(Error::ReleaseTwice { ids, .. })
+                if *ids == [ReleaseId(5), ReleaseId(8)]),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_expected_assets_are_not_empty_and_named_once() {
+        let image = || Digest::try_from(digest('e')).expect("digest");
+        let asset = |name: &str| ExpectedAsset {
+            name: name.to_owned(),
+            digest: Digest::try_from(digest('a')).expect("digest"),
+        };
+        let found = Expected::new(vec![], image());
+        assert!(matches!(found, Err(Error::ExpectedAssets { .. })), "empty");
+        let found = Expected::new(vec![asset("a"), asset("b"), asset("a")], image());
+        assert!(
+            matches!(&found, Err(Error::ExpectedAssets { detail }) if detail.starts_with("a ")),
+            "twice"
+        );
+        let found = Expected::new(vec![asset("a"), asset("b")], image()).expect("the control");
+        assert_eq!(found.assets.len(), 2);
+    }
+
+    #[test]
+    fn a_digest_is_sha256_and_64_lower_hex() {
+        assert_eq!(
+            Digest::try_from(digest('a')).expect("digest").to_string(),
+            digest('a')
+        );
+        for bad in [
+            format!("sha256:{}", "A".repeat(64)),
+            format!("sha256:{}", "g".repeat(64)),
+            format!("sha256:{}", "a".repeat(63)),
+            format!("sha256:{}", "a".repeat(65)),
+            format!("sha512:{}", "a".repeat(64)),
+            "a".repeat(64),
+            String::new(),
+        ] {
+            let found = Digest::try_from(bad.clone());
+            assert!(
+                matches!(found, Err(Error::BadDigest { value }) if value == bad),
+                "{bad}"
+            );
+            let asset =
+                json!({ "id": 1, "name": "SHA256SUMS", "state": "uploaded", "digest": bad });
+            assert!(serde_json::from_value::<Asset>(asset).is_err(), "{bad}");
+        }
+        let null = json!({ "id": 1, "name": "SHA256SUMS", "state": "starter", "digest": null });
+        let null: Asset = serde_json::from_value(null).expect("a null digest");
+        assert_eq!(null.digest, None);
+    }
+}
