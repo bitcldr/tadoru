@@ -925,6 +925,18 @@ routes. Each prints the result of the reload.
   `secrets::routes` first: it answers what waits, `Stopping` for a change, and joins each change
   that it took, and then the secret task stops (review SR-P-002).
 
+**As built (task 9, after the plan pass of decision 760 and the review of decision 763).** Three
+commits, 9a to 9c.
+
+- 9a, `api::guard` and `api::node_secrets`. The three rows take the socket. The guard admits the
+  kernel's word on a row of an admin that takes it, and a test holds the table to exactly `PUT`
+  and `DELETE /api/node/secrets/{name}`. Each handler checks again on its own: the kernel's word
+  counts on the socket's door alone, where no credential arrived, and then the actor is `uid:N`.
+  It is not an admin: `changer` takes it for these two routes, and no `Caller` of the role of an
+  admin is made. A token or a session that arrived decides, the forgery token of a session
+  included, also in a second `Cookie` header. The tests hold the guard and the handlers apart,
+  with a check of each taken out once (review SK-P-003).
+
 **As built (task 10, after the plan pass of decision 695).** `tadoru/src/cli/secret.rs`.
 
 - Task 9 was not there, so task 10 brings the command group, `set` and `clear`, and the reader of
@@ -1424,6 +1436,15 @@ brackets.
       reader of the value. `manual/cli.md`. Tests:
       - the socket writes and reads, and a bearer token or a cookie on the socket decides instead of
         the user [about 250]
+
+      It lands in three parts (decision 762):
+- [x] 9a. `api`: the grant of the socket for the three routes, with the guard and each handler
+      tested apart. `manual/api.md`, regenerated, and `manual/accounts.md`. [about 100]
+- [ ] 9b. `tadoru`: `socket::held`, one connection to the process that holds the lock of the state
+      root, and `tadoru secret list` over it. `manual/cli.md`. [about 350]
+- [ ] 9c. `tadoru`: `tadoru secret set` and `clear` over the socket, in front of the stopped path of
+      task 10. `manual/cli.md`, `manual/troubleshooting.md` and `manual/encrypted-dns.md`.
+      [about 450]
 - [x] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the
       state root. `manual/cli.md` and `manual/troubleshooting.md`, with the start that a password
       stops. The reader of the value comes here, before task 9 (decision 695). Tests: a write with

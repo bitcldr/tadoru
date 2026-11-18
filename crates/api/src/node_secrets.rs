@@ -1,6 +1,11 @@
 //! The three routes of the secrets of the node: `GET /api/node/secrets`, and `PUT` and `DELETE
 //! /api/node/secrets/{name}` (`11-console-parity/07-web-service.md`, "The secrets of a node",
-//! ADR-343 points 6 to 9).
+//! ADR-343 points 6 to 10).
+//!
+//! On the socket, the kernel's word proves the caller of all three where no credential arrived:
+//! root and the uid of the server can write `secrets/node/` on the disk already (ADR-343 point
+//! 10). It proves them for these routes alone, and gives them no role of an admin. A credential
+//! that arrives decides, as on every door.
 //!
 //! The handlers write no file. A change travels over a channel to a task of the binary, which hands
 //! it to the secret task, the one writer of `secrets/node/`, and answers on a oneshot, as the cache
@@ -104,7 +109,8 @@ pub enum SecretAsk {
 pub struct ChangeAsk {
     pub secret: NodeSecret,
     pub change: SecretChange,
-    /// Who asked, as the log line names them: the identifier of the account.
+    /// Who asked, as the log line names them: the identifier of the account, or `uid:N` for the
+    /// kernel's word on the socket.
     pub actor: String,
     pub reply: oneshot::Sender<ChangeAnswer>,
     /// Held until the change is answered and logged, and dropped then.
@@ -292,7 +298,7 @@ impl From<Reload> for SecretChanged {
     tag = "configuration",
     responses(
         (status = 200, body = NodeSecrets, description = "Every secret of the node, set or not", example = json!({"secrets": [{"name": "tls_pkcs12_password", "set": true, "readable": true, "changed_at": 1763100000}, {"name": "outbound_proxy_password", "set": false, "readable": true}]})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing answers the routes of the secrets, or the list did not come within its wait"),
     ),
@@ -300,9 +306,14 @@ impl From<Reload> for SecretChanged {
 pub(crate) async fn read_node_secrets(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::operator_reader(&state, &headers, client, now_seconds).await {
+    // The kernel's word stands for an operator, which reads the list.
+    let read = auth::reader_or_socket(&state, &headers, local, client, now_seconds)
+        .await
+        .and_then(|caller| caller.may_read_as_operator());
+    if let Err(problem) = read {
         return problem.into_response();
     }
     let Some(control) = state.node_secrets.clone() else {
@@ -345,7 +356,7 @@ pub(crate) async fn read_node_secrets(
     responses(
         (status = 200, body = SecretChanged, description = "The value is in place and durable, with what its reload did", example = json!({"reload": "served"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
         (status = 413, body = Problem, content_type = "application/problem+json", description = "`secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB"),
@@ -358,14 +369,15 @@ pub(crate) async fn read_node_secrets(
 pub(crate) async fn write_node_secret(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     client: crate::guard::Client,
     Path(name): Path<String>,
     charge: Option<axum::Extension<Arc<Charge>>>,
     // Read after the credential is checked, so a stranger learns about their rights first.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match changer(&state, &headers, client).await {
-        Ok(caller) => caller,
+    let actor = match changer(&state, &headers, local, client).await {
+        Ok(actor) => actor,
         Err(problem) => return problem.into_response(),
     };
     let Some(secret) = NodeSecret::from_name(&name) else {
@@ -387,7 +399,7 @@ pub(crate) async fn write_node_secret(
     }
     // The value is a copy of the body, so the ask keeps its charge (task 26e).
     let keep = charge.map(|axum::Extension(charge)| charge);
-    change(&state, caller, secret, SecretChange::Write(value), keep).await
+    change(&state, actor, secret, SecretChange::Write(value), keep).await
 }
 
 /// Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a
@@ -400,7 +412,7 @@ pub(crate) async fn write_node_secret(
     params(("name" = SecretName, Path, description = "The name of the secret")),
     responses(
         (status = 200, body = SecretChanged, description = "The secret is not set, and durable, with what its reload did", example = json!({"reload": "none"})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "`secret-refused`: a running source does not open its file with no password, or cannot serve with none, and the value stays"),
@@ -411,36 +423,45 @@ pub(crate) async fn write_node_secret(
 pub(crate) async fn clear_node_secret(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     client: crate::guard::Client,
     Path(name): Path<String>,
 ) -> axum::response::Response {
-    let caller = match changer(&state, &headers, client).await {
-        Ok(caller) => caller,
+    let actor = match changer(&state, &headers, local, client).await {
+        Ok(actor) => actor,
         Err(problem) => return problem.into_response(),
     };
     let Some(secret) = NodeSecret::from_name(&name) else {
         return no_such_secret().into_response();
     };
-    change(&state, caller, secret, SecretChange::Clear, None).await
+    change(&state, actor, secret, SecretChange::Clear, None).await
 }
 
-/// Who asks for a change: a credential of an admin, and the forgery token of a session. The guard
-/// checks both first, and this holds the handler to them on its own.
+/// Who asks for a change, as the line of the change names them: the kernel's word on the socket
+/// where no credential arrived (ADR-343 point 10), and otherwise a credential of an admin, with the
+/// forgery token of a session. The guard checks the same first, and this holds the handler to it on
+/// its own. `FromSocket` holds a word of the socket's door alone.
 async fn changer(
     state: &ApiState,
     headers: &HeaderMap,
+    local: auth::FromSocket,
     client: crate::guard::Client,
-) -> Result<auth::Caller, Problem> {
+) -> Result<String, Problem> {
+    if let Some(local) = local.0
+        && !auth::presented(headers)
+    {
+        return Ok(local.actor());
+    }
     let caller = auth::caller(state, headers, client.0, now_seconds, auth::Changes::Yes).await?;
     caller.may_change_secrets()?;
-    Ok(caller)
+    Ok(caller.id)
 }
 
 /// Send one change and answer with what it did. The ask carries `keep`, the charge of the body of
 /// a write, so the bytes stay counted while the task holds the value, also past the answer.
 async fn change(
     state: &ApiState,
-    caller: auth::Caller,
+    actor: String,
     secret: NodeSecret,
     change: SecretChange,
     keep: Option<Arc<Charge>>,
@@ -455,7 +476,7 @@ async fn change(
     let ask = SecretAsk::Change(ChangeAsk {
         secret,
         change,
-        actor: caller.id,
+        actor,
         reply,
         permit,
         keep,

@@ -205,7 +205,11 @@ zone, `POST /api/zones/{id}/records/import`, takes it when that route lands. ADR
 `blocking.toml` and `clients.toml`, as each one lands. `GET /api/blocking` is the first,
 `PATCH /api/blocking` the second, `PUT /api/blocking` the third, `POST /api/blocking/check` the
 fourth, `GET /api/clients` the fifth, `PATCH /api/clients` the sixth, `PUT /api/clients` the
-seventh, and `POST /api/clients/check` the eighth. `HEAD` of a read follows its `GET`. The
+seventh, and `POST /api/clients/check` the eighth. ADR-343 point 10 adds the three routes of the
+secrets of the node: `GET /api/node/secrets`, and `PUT` and `DELETE /api/node/secrets/{name}`.
+The last two need an admin, and they are the only routes of an admin that take the kernel's word.
+The word still stands for an operator there and proves no role of an admin anywhere else
+(`11-console-parity/07-web-service.md`). `HEAD` of a read follows its `GET`. The
 kernel's word counts on the socket alone: the extractor of the handler reads it only on that door,
 so a TCP door never carries it, behind the guard or not.
 
