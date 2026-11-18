@@ -10,6 +10,7 @@ import { test } from "node:test"
 import { NEW_FIELDS, queryOf } from "../../../features/dns-client/ask.ts"
 import {
   ednsFacts,
+  ednsShown,
   headerFacts,
   outcomeOf,
   sectionsOf,
@@ -132,8 +133,10 @@ function replies(): DnsClientReply[] {
             { code: 99, text: "" },
           ],
           options: [
+            { code: 8, length: 7 },
             { code: 10, length: 8 },
             { code: 12, length: 1 },
+            { code: 99, length: 2 },
           ],
         },
       },
@@ -156,12 +159,23 @@ test("each key that the helpers give has a text and a row", () => {
       const header = headerFacts(message)
       phrases.push(...header.flags.map((flag) => ({ key: flag.info, values: {} })))
       phrases.push(...header.counts.map((count) => count.label))
+      if (header.opcodeInfo !== null) phrases.push({ key: header.opcodeInfo, values: {} })
       const edns = ednsFacts(message.edns)
       assert.ok(edns)
       phrases.push(edns.dnssecOk, ...edns.options)
-      for (const error of edns.errors) phrases.push(error.line, ...(error.text === null ? [] : [error.text]))
+      for (const error of edns.errors) phrases.push(error.line)
+      for (const edns of [message.edns, undefined]) {
+        const shown = ednsShown(reply, { ...message, edns })
+        if (shown.kind === "line") phrases.push(shown.line)
+      }
+      for (const opcode of ["QUERY", "IQUERY", "STATUS", "NOTIFY", "UPDATE", "OPCODE7"]) {
+        const info = headerFacts({ ...message, opcode }).opcodeInfo
+        if (info !== null) phrases.push({ key: info, values: {} })
+      }
     }
-    phrases.push(...sectionsOf(reply).sections.map((each) => each.title))
+    for (const section of sectionsOf(reply).sections) {
+      phrases.push(section.title, ...(section.note === null ? [] : [section.note]))
+    }
   }
   for (const transport of TRANSPORTS) phrases.push(transportWord(transport))
   const checked = queryOf({ ...NEW_FIELDS, name: "bü cher", payloadSize: "x", timeout: "y" })
@@ -281,4 +295,69 @@ test("the browser keeps no list of what the user types in Server, and does not c
   const input = serverInput()
   assert.ok(input.includes('autoComplete="off"'), "Server has no autoComplete off")
   assert.ok(input.includes("spellCheck={false}"), "Server has no spellCheck off")
+})
+
+// The rows of the table for the message of a reply: the header, EDNS and the sections.
+const MESSAGE_KEY = /^dnsClient\.(header|edns|sections)\.|^dnsClient\.(ttlInfo|wireTtl)$/
+
+// The words of the message that message.tsx names itself. The helpers of reply.ts give the rest.
+const MESSAGE_WORDS = [
+  "dnsClient.header.title",
+  "dnsClient.header.id",
+  "dnsClient.header.opcode",
+  "dnsClient.header.rcode",
+  "dnsClient.header.flags",
+  "dnsClient.header.noFlags",
+  "dnsClient.header.counts",
+  "dnsClient.edns.title",
+  "dnsClient.edns.version",
+  "dnsClient.edns.payloadSize",
+  "dnsClient.edns.bytes",
+  "dnsClient.edns.dnssecOk",
+  "dnsClient.edns.errorText",
+  "dnsClient.sections.title",
+  "dnsClient.sections.empty",
+  "dnsClient.sections.tooLarge",
+  "dnsClient.ttlInfo",
+  "dnsClient.wireTtl",
+]
+
+const featureFile = (name: string) => withoutComments(readFileSync(join(ROOT, "features", "dns-client", name), "utf8"))
+
+// Each key that a component of the feature names as a literal, such as t("dnsClient.header.id").
+function componentKeys(): [string, string][] {
+  return featureSources()
+    .filter(([path]) => path.endsWith(".tsx"))
+    .flatMap(([path, source]) =>
+      [...source.matchAll(/\bt\("(dnsClient\.[\w.-]+)"/g)].map((match): [string, string] => [path, match[1] ?? ""]),
+    )
+}
+
+test("each key that a component of the feature names has a text and a row", () => {
+  const table = new Map(rows())
+  const keys = componentKeys()
+  assert.ok(keys.length >= 40, `the components gave only ${keys.length} keys`)
+  for (const [path, key] of keys) {
+    // A text with a count has its key with no ending and its form for one.
+    assert.ok(table.has(key) || table.has(`${key}_one`), `${path} names ${key}, which the words table does not have`)
+    assert.equal(typeof english(key), "string", `${path}: ${key}`)
+  }
+})
+
+test("message.tsx shows each word of the message that it names, and reply.ts gives each other one", () => {
+  const table = new Map(rows())
+  for (const key of MESSAGE_WORDS) assert.ok(table.has(key), `the words table has no ${key}`)
+  const message = featureFile("message.tsx")
+  for (const key of MESSAGE_WORDS) assert.ok(message.includes(`"${key}"`), `message.tsx does not show ${key}`)
+  const helpers = featureFile("reply.ts")
+  const keys = rows()
+    .map(([key]) => key)
+    .filter((key) => MESSAGE_KEY.test(key))
+  assert.ok(keys.length >= 30, `the table gave only ${keys.length} keys of the message`)
+  for (const key of keys) {
+    // A text with a count has its form for one in the key that ends in _one, and the code names the
+    // key with no ending.
+    const named = key.replace(/_one$/, "")
+    assert.ok(MESSAGE_WORDS.includes(named) || helpers.includes(`"${named}"`), `neither file shows ${key}`)
+  }
 })

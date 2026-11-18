@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import {
   ednsFacts,
+  ednsShown,
   headerFacts,
   outcomeOf,
   sectionsOf,
@@ -251,6 +252,39 @@ test("the header gives each flag that is set, in order, with its description", (
   assert.deepEqual(headerFacts({ ...MESSAGE, flags: NO_FLAGS }).flags, [])
 })
 
+test("the opcode of a name has the key of its description, and an opcode with no name has none", () => {
+  for (const opcode of ["QUERY", "IQUERY", "STATUS", "NOTIFY", "UPDATE"]) {
+    assert.equal(headerFacts({ ...MESSAGE, opcode }).opcodeInfo, `dnsClient.opcodes.${opcode}`)
+  }
+  assert.equal(headerFacts({ ...MESSAGE, opcode: "OPCODE7" }).opcodeInfo, null)
+})
+
+test("EDNS shows its facts, says where the reply has no OPT record, and where it is too large to show it", () => {
+  const edns = { version: 0, payload_size: 1232, dnssec_ok: false, extended_errors: [], options: [] }
+  const answered = reply({ message: { ...MESSAGE, edns } })
+  assert.equal(ednsShown(answered, { ...MESSAGE, edns }).kind, "facts")
+  assert.deepEqual(ednsShown(answered, { ...MESSAGE, edns: undefined }), {
+    kind: "line",
+    line: { key: "dnsClient.edns.none", values: {} },
+  })
+  const big = { ...MESSAGE, question: [], answer: [], authority: [], additional: [], edns: undefined }
+  assert.deepEqual(ednsShown(reply({ outcome: "too-large", message: big }), big), {
+    kind: "line",
+    line: { key: "dnsClient.edns.tooLarge", values: {} },
+  })
+})
+
+test("Additional says that the header counts the OPT record, where its count differs from its records by it", () => {
+  const edns = { version: 0, payload_size: 1232, dnssec_ok: false, extended_errors: [], options: [] }
+  const note = (message: DnsClientMessage) => sectionsOf(reply({ message })).sections.at(-1)?.note ?? null
+  const counted = { ...MESSAGE, edns, additional: [], counts: { ...MESSAGE.counts, additional: 1 } }
+  assert.deepEqual(note(counted), { key: "dnsClient.sections.optCounted", values: {} })
+  assert.equal(note({ ...counted, edns: undefined }), null)
+  assert.equal(note({ ...counted, counts: { ...MESSAGE.counts, additional: 0 } }), null)
+  assert.equal(note({ ...counted, counts: { ...MESSAGE.counts, additional: 3 } }), null)
+  for (const section of sectionsOf(reply({ message: counted })).sections.slice(0, 3)) assert.equal(section.note, null)
+})
+
 test("the header gives the four counts with their labels", () => {
   assert.deepEqual(
     headerFacts(MESSAGE).counts.map((count) => [keyOf(count.label), count.count]),
@@ -275,7 +309,12 @@ test("EDNS gives its facts, each extended error with a name, with none and with 
       { code: 77, text: "a reason" },
       { code: 5, name: "", text: "" },
     ],
-    options: [{ code: 10, length: 1 }],
+    options: [
+      { code: 10, length: 1 },
+      { code: 8, length: 7 },
+      { code: 12, length: 3 },
+      { code: 65001, length: 4 },
+    ],
   })
   assert.deepEqual(facts, {
     version: 0,
@@ -285,11 +324,16 @@ test("EDNS gives its facts, each extended error with a name, with none and with 
       { line: { key: "dnsClient.edns.error", values: { code: 18, name: "Prohibited" } }, text: null },
       {
         line: { key: "dnsClient.edns.errorUnknown", values: { code: 77 } },
-        text: { key: "dnsClient.edns.errorText", values: { text: "a reason" } },
+        text: "a reason",
       },
       { line: { key: "dnsClient.edns.errorUnknown", values: { code: 5 } }, text: null },
     ],
-    options: [{ key: "dnsClient.edns.option", values: { code: 10, count: 1 } }],
+    options: [
+      { key: "dnsClient.edns.cookie", values: { code: 10, count: 1 } },
+      { key: "dnsClient.edns.clientSubnet", values: { code: 8, count: 7 } },
+      { key: "dnsClient.edns.padding", values: { code: 12, count: 3 } },
+      { key: "dnsClient.edns.option", values: { code: 65001, count: 4 } },
+    ],
   })
   const plain = ednsFacts({ version: 0, payload_size: 512, dnssec_ok: false, extended_errors: [], options: [] })
   assert.deepEqual(plain?.dnssecOk, { key: "dnsClient.edns.notSet", values: {} })
@@ -394,5 +438,5 @@ test("each text of the other server or of the path shows its hidden characters a
     extended_errors: [{ code: 18, name: "Prohibited", text: hidden }],
     options: [],
   })
-  assert.deepEqual(edns?.errors[0]?.text, { key: "dnsClient.edns.errorText", values: { text: shown } })
+  assert.equal(edns?.errors[0]?.text, shown)
 })

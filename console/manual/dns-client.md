@@ -88,6 +88,35 @@ Under the top line, the path of the query runs from top to bottom:
 
 A red dot marks an attempt or a query that failed. A green dot on "Reply" marks an answer.
 
+### The message
+
+Under the path, a reply shows the message that came back:
+
+- "Header": the ID, the opcode and the response code. Rest the pointer on the opcode or on the
+  code, or click it, to read what it means. "Flags" gives each flag that is set, such as `QR`,
+  `AA` or `RD`, each with what it means. "Counts" gives the number of records in each section, as
+  the header says it.
+- "EDNS": the version, the payload size, and whether the server set "DNSSEC OK (DO)". Then each
+  extended error, with its code, its name and the words of the server, and each other option by
+  its code and its length. Client subnet (8), Cookie (10) and Padding (12) show their names. A
+  reply with no OPT record says "The reply has no OPT record.".
+- "Records": the sections "Question", "Answer", "Authority" and "Additional", each with its number
+  of records. Each record shows its name, its TTL, its type and its data. The TTL is the one that
+  the server sent. A resolver gives the time that is left in its cache. A section with no record
+  says "No record in this section.".
+
+The OPT record counts in "Additional" of the header, but it shows under "EDNS", and not under
+"Records". So "Additional" of the header can be one more than the records of the section, and a
+gray line under the heading "Additional" says so.
+
+A server that breaks the rule of RFC 2181 can send a TTL with its top bit set. The record then
+shows the TTL 0, which is how a resolver reads it, and a gray line under it gives the number that
+the server sent.
+
+For a reply that is too large, "EDNS" says "The reply is too large to show its OPT record.", and
+"Records" says that it shows no section. The counts of the header still give the number of
+records, and the count of "Additional" can hold the OPT record.
+
 ## When the server refuses
 
 - An empty server or name, or a payload size or time that is not a whole number, sends nothing.

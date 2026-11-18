@@ -7,6 +7,7 @@ import { useSession } from "@/contexts/session"
 import type { DnsClientQuery } from "@/lib/api/dns-client"
 import { canOpen, DNS_CLIENT_PATH } from "@/lib/navigation"
 import { AskForm, fieldId } from "@/features/dns-client/form"
+import { AskedMessage } from "@/features/dns-client/message"
 import { AskedPath } from "@/features/dns-client/path"
 import { placeOf, refusalOf, shownProblem } from "@/features/dns-client/states"
 import { useAsk } from "@/features/dns-client/use-ask"
@@ -98,7 +99,12 @@ function DnsClient() {
           ) : problem !== null ? (
             <Failure problem={shownProblem(problem, t)} onRetry={retry} />
           ) : ask.data === undefined ? null : (
-            <AskedPath reply={ask.data} />
+            <div className="flex flex-col gap-5">
+              <AskedPath reply={ask.data} />
+              {ask.data.message === undefined || ask.data.message === null ? null : (
+                <AskedMessage reply={ask.data} message={ask.data.message} />
+              )}
+            </div>
           )}
         </section>
       ) : null}

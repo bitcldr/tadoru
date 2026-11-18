@@ -24,7 +24,7 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
       picker, and shows the time of the next refresh. Note: tasks 5c, 6, 7a and 7b of
       `03-blocklists.md` give the upload, the accept of a smaller list, and the row of an
       uploaded list with "Delete" and no "Remove" (ADR-069.6).
-- [ ] The DNS client page asks a server over UDP, TCP, DoT (DNS over TLS), DoH (DNS over HTTPS)
+- [x] The DNS client page asks a server over UDP, TCP, DoT (DNS over TLS), DoH (DNS over HTTPS)
       and DoQ (DNS over QUIC). It shows the answer and the time it took.
 - [x] The Search lists page says which rule blocks a name for a device. Note: it came ahead of the
       rest of this phase (decision 175).

@@ -687,28 +687,35 @@ The result has three parts: the outcome, the path and the message.
   - Where the outcome is `unresolved` or `refused`, the answer has no attempt. The stop "Server"
     then has a `crimson` dot, and the path goes from it to "Reply".
 - The message, where the answer has one:
-  - "Header": labeled facts. "ID", "Opcode", "Response code" with its tip, "Flags" and "Counts".
+  - "Header": labeled facts. "ID", "Opcode" with its tip, "Response code" with its tip, "Flags"
+    and "Counts". An opcode with no name, such as `OPCODE7`, has no tip.
     "Flags" gives each flag that is set, in capitals in the mono face, each with its tip in
     `CodeTip`, such as "AA: the server holds the zone of the name, so the answer is
     authoritative.". With no flag set, it says "None". "Counts" gives the four counts of the
     header, each with its label.
   - "EDNS": "Version", "Payload size" and "DNSSEC OK (DO)", then each Extended DNS Error, with its
-    code, its name where the server knows it, and its text. Then each other option, by its code
-    and its length. A reply without an OPT record says "The reply has no OPT record."
+    code, its name where the server knows it, and its text after "The server says:". Only the text
+    of the server goes in `<bdi>`. Then each other option, by its code and its length, with the
+    name of Client subnet (8), Cookie (10) and Padding (12). A reply without an OPT record says
+    "The reply has no OPT record.". The answer of a `too-large` reply holds no OPT record, so it
+    says "The reply is too large to show its OPT record." in its place (`ednsShown`).
   - "Records": the four sections in their order, "Question", "Answer", "Authority" and
     "Additional", each with the count of its records in its heading. A record is a
     `LabeledRecord`: "Name", "TTL", "Type" and "Data". A class other than IN goes before the type,
     such as "CH TXT", as `splitRecord` gives it. A question has no TTL and no data. A section with
     no record says "No record in this section.". The TTL tip says that it is the TTL that the
-    server sent.
+    server sent. The count of "Additional" in the header holds the OPT record, which shows under
+    "EDNS". Where the two counts differ by it, a gray line under the heading "Additional" says so.
   - A record with `wire_ttl` adds a gray line under it: "The server sent the TTL 2147483648 with
     its top bit set, which reads as 0."
   - For `too-large`, "Records" says "The reply is too large to show its records. The counts of
-    the header give their number." and shows no section.
+    the header give their number, and the count of Additional can hold the OPT record." and
+    shows no section.
 - `features/dns-client/reply.ts` gives each part as phrases: `outcomeOf(reply, lang)`,
-  `stopsOf(reply, lang)`, `headerFacts(message)`, `ednsFacts(edns)` and `sectionsOf(reply)`. A
-  time goes through `formatDuration`, such as "23 ms" or "3.0 s", and the addresses of a lookup
-  through `Intl.ListFormat`, such as "9.9.9.9 and 2620:fe::fe". The size of a reply and its `Age`
+  `stopsOf(reply, lang)`, `headerFacts(message)`, `ednsFacts(edns)`, `ednsShown(reply,
+message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as "23 ms" or
+  "3.0 s", and the addresses of a lookup through `Intl.ListFormat`, such as "9.9.9.9 and
+  2620:fe::fe". The size of a reply and its `Age`
   are exact counts, with a form for one. `headerFacts` gives the key of the description of the
   response code (`rcodeInfo`) and of each flag (`dnsClient.flags.*`). Each string of the schema has
   a word for an unknown value.
@@ -904,6 +911,11 @@ The result has three parts: the outcome, the path and the message.
 | `dnsClient.flags.ra`                    | RA: the server resolves names for its clients.                                                                                                                                   |
 | `dnsClient.flags.ad`                    | AD: the server checked the signatures of the answer with DNSSEC.                                                                                                                 |
 | `dnsClient.flags.cd`                    | CD: the query asked the server not to check signatures.                                                                                                                          |
+| `dnsClient.opcodes.QUERY`               | QUERY: a usual question.                                                                                                                                                         |
+| `dnsClient.opcodes.IQUERY`              | IQUERY: an inverse query, which servers no longer answer.                                                                                                                        |
+| `dnsClient.opcodes.STATUS`              | STATUS: a question about the state of the server.                                                                                                                                |
+| `dnsClient.opcodes.NOTIFY`              | NOTIFY: a primary server says that a zone changed.                                                                                                                               |
+| `dnsClient.opcodes.UPDATE`              | UPDATE: a dynamic update, which changes the records of a zone.                                                                                                                   |
 | `dnsClient.edns.title`                  | EDNS                                                                                                                                                                             |
 | `dnsClient.edns.version`                | Version                                                                                                                                                                          |
 | `dnsClient.edns.payloadSize`            | Payload size                                                                                                                                                                     |
@@ -913,17 +925,25 @@ The result has three parts: the outcome, the path and the message.
 | `dnsClient.edns.notSet`                 | Not set                                                                                                                                                                          |
 | `dnsClient.edns.error`                  | Extended error {{code}}: {{name}}                                                                                                                                                |
 | `dnsClient.edns.errorUnknown`           | Extended error {{code}}                                                                                                                                                          |
-| `dnsClient.edns.errorText`              | The server says: {{text}}                                                                                                                                                        |
+| `dnsClient.edns.errorText`              | The server says:                                                                                                                                                                 |
 | `dnsClient.edns.option_one`             | Option {{code}}, {{count}} byte                                                                                                                                                  |
 | `dnsClient.edns.option`                 | Option {{code}}, {{count}} bytes                                                                                                                                                 |
+| `dnsClient.edns.clientSubnet_one`       | Client subnet, option {{code}}, {{count}} byte                                                                                                                                   |
+| `dnsClient.edns.clientSubnet`           | Client subnet, option {{code}}, {{count}} bytes                                                                                                                                  |
+| `dnsClient.edns.cookie_one`             | Cookie, option {{code}}, {{count}} byte                                                                                                                                          |
+| `dnsClient.edns.cookie`                 | Cookie, option {{code}}, {{count}} bytes                                                                                                                                         |
+| `dnsClient.edns.padding_one`            | Padding, option {{code}}, {{count}} byte                                                                                                                                         |
+| `dnsClient.edns.padding`                | Padding, option {{code}}, {{count}} bytes                                                                                                                                        |
 | `dnsClient.edns.none`                   | The reply has no OPT record.                                                                                                                                                     |
+| `dnsClient.edns.tooLarge`               | The reply is too large to show its OPT record.                                                                                                                                   |
 | `dnsClient.sections.title`              | Records                                                                                                                                                                          |
 | `dnsClient.sections.question`           | Question                                                                                                                                                                         |
 | `dnsClient.sections.answer`             | Answer                                                                                                                                                                           |
 | `dnsClient.sections.authority`          | Authority                                                                                                                                                                        |
 | `dnsClient.sections.additional`         | Additional                                                                                                                                                                       |
+| `dnsClient.sections.optCounted`         | The header counts the OPT record here too. It shows under EDNS.                                                                                                                  |
 | `dnsClient.sections.empty`              | No record in this section.                                                                                                                                                       |
-| `dnsClient.sections.tooLarge`           | The reply is too large to show its records. The counts of the header give their number.                                                                                          |
+| `dnsClient.sections.tooLarge`           | The reply is too large to show its records. The counts of the header give their number, and the count of Additional can hold the OPT record.                                     |
 | `dnsClient.ttlInfo`                     | The TTL that the server sent, in seconds. A resolver gives the time that is left in its cache.                                                                                   |
 | `dnsClient.wireTtl`                     | The server sent the TTL {{ttl}} with its top bit set, which reads as 0.                                                                                                          |
 | `dnsClient.add.open`                    | Add to a zone                                                                                                                                                                    |
@@ -1042,9 +1062,10 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       Payload size and Time of one attempt, and the open of Options by a refusal of one of its
       fields. Add the section "Options" to `manual/dns-client.md`. About 150 lines. Task 6a was
       about 725 lines, so it is two commits (decision 623).
-- [ ] 6b. Build the message: the header, EDNS, and the four sections with their records. Tick the
-      exit criterion of the DNS client in `00-phase.md`. Update `manual/dns-client.md`. About 300
-      lines.
+- [x] 6b. Build the message: the header, EDNS, and the four sections with their records, in
+      `message.tsx`. Tick the exit criterion of the DNS client in `00-phase.md`. Update
+      `manual/dns-client.md`. The words test also holds each word of the message in the table to
+      `message.tsx`, which shows it, or to `reply.ts`, which gives it. About 300 lines.
 - [ ] 7a. Move `canChangeZone` and `canChangeRecords` from `features/zones/view.ts` to
       `lib/zone-rights.ts`, with their tests (ADR-048.3). The Zones page does not change. A
       `refactor` commit of about 80 lines.
