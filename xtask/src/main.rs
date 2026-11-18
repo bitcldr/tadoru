@@ -12,6 +12,7 @@ mod image;
 mod layer;
 mod payload;
 mod plan;
+mod publication;
 mod run;
 mod tools;
 

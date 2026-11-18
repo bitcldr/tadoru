@@ -568,6 +568,82 @@ pub enum Error {
     )]
     ImageBinaryDiffers { arch: &'static str },
 
+    #[error(
+        "{value:?} is not a digest; GitHub and the registry write sha256: and 64 hexadecimal digits"
+    )]
+    BadDigest { value: String },
+
+    #[error(
+        "{count} releases name the tag {tag} (ids {list}); check which of them a release run made, and that no run is publishing the others, then delete the others and re-run the failed jobs",
+        count = .ids.len(),
+        list = crate::publication::ids(.ids)
+    )]
+    ReleaseTwice {
+        tag: String,
+        ids: Vec<crate::publication::ReleaseId>,
+    },
+
+    #[error(
+        "the list of tags names {tag} twice, so it does not say which commit the tag names; re-run the failed jobs, and if this stays, check the tags of the repository on GitHub"
+    )]
+    TagTwice { tag: String },
+
+    #[error("the payload gives no set of release assets that can be published: {detail}")]
+    ExpectedAssets { detail: String },
+
+    #[error(
+        "the tag {tag} names the commit {commit}, and this run releases {sha}; a tag never moves, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new release"
+    )]
+    TagElsewhere {
+        tag: String,
+        commit: String,
+        sha: String,
+    },
+
+    #[error(
+        "the tag {tag} is at {sha} and no published release holds it, and a build of main makes its own tag; check who made the tag and that no release run is publishing it, then delete the tag and re-run the failed jobs"
+    )]
+    TagWithoutRelease { tag: String, sha: String },
+
+    #[error(
+        "the release {tag} (id {id}) is published, and this helper cannot check a published release yet"
+    )]
+    PublishedUnchecked {
+        tag: String,
+        id: crate::publication::ReleaseId,
+    },
+
+    #[error(
+        "the draft release {tag} (id {id}) targets {target}, and this run releases {sha}; check that no release run is publishing that draft, then delete it and re-run the failed jobs"
+    )]
+    DraftElsewhere {
+        tag: String,
+        id: crate::publication::ReleaseId,
+        target: String,
+        sha: String,
+    },
+
+    #[error(
+        "the draft release {tag} (id {id}) holds {asset} as {found}, and this run made {expected}; check that no release run is publishing that draft, then delete it and re-run the failed jobs"
+    )]
+    DraftDiffers {
+        tag: String,
+        id: crate::publication::ReleaseId,
+        asset: String,
+        found: String,
+        expected: String,
+    },
+
+    #[error(
+        "the image {image}:{version} has the digest {found}, and this run built {expected}; an image tag is never replaced, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new image"
+    )]
+    ImageOther {
+        image: String,
+        version: String,
+        found: String,
+        expected: String,
+    },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
