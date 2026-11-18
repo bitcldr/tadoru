@@ -59,6 +59,12 @@ pub struct ReleaseId(u64);
 #[serde(transparent)]
 pub struct AssetId(u64);
 
+impl std::fmt::Display for AssetId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl std::fmt::Display for ReleaseId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
@@ -373,7 +379,7 @@ pub fn decide(
     Ok(Decision::Write(steps))
 }
 
-const UPLOADED: &str = "uploaded";
+pub const UPLOADED: &str = "uploaded";
 
 /// G8 again, for a build of main: the planned commit is not the commit of the newest dev release,
 /// nor an ancestor of it. Gives the base where the relation is still to read.
@@ -599,7 +605,7 @@ pub fn verify(
 
 impl Step {
     /// The step in words, for a message.
-    fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         match self {
             Self::CreateDraft { .. } => "create the draft".to_owned(),
             Self::DeleteAsset { name, .. } => format!("delete the asset {name}"),
