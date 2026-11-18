@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useRef } from "react"
+import { Fragment, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedback/states"
@@ -8,6 +8,7 @@ import { conflictId } from "@/features/settings/conflict"
 import { Setting } from "@/features/settings/field"
 import { sectionId, settingId } from "@/features/settings/find"
 import { Review } from "@/features/settings/review"
+import { SecretRow } from "@/features/settings/secret"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { fieldsInDraft } from "@/features/settings/blocking"
@@ -19,10 +20,10 @@ import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useFind } from "@/features/settings/use-find"
 import { useSettingsForm } from "@/features/settings/use-settings-form"
 import { problemText } from "@/lib/feedback/problem-message"
-import { canWrite } from "@/lib/session/store"
+import { canWrite, type Role } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
-import type { Field as SettingField, SettingsFile } from "@/lib/drafts/fields"
+import { type Field as SettingField, SECRETS, type SettingsFile } from "@/lib/drafts/fields"
 import { changedKeys, historyHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
 import type { Refusal } from "@/lib/drafts/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
@@ -102,6 +103,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
           waiting={waiting}
           refusal={refusal}
           writer={writer}
+          role={session?.identity.role ?? "viewer"}
           onInput={edit}
           onPick={pick}
         />
@@ -159,6 +161,8 @@ type FormTabsProps = {
   waiting: readonly string[]
   refusal: Refusal | null
   writer: boolean
+  // The role picks what the row of a secret shows: a viewer gets no read, an operator no button.
+  role: Role
   onInput: (key: string, input: Input) => void
   onPick: (key: string, pick: Choice) => void
 }
@@ -168,7 +172,7 @@ type FormTabsProps = {
 // is ?tab= in the address. A field that the server refused, or the first
 // setting in conflict after a merge, opens its tab and takes the focus.
 function FormTabs(props: FormTabsProps) {
-  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, onInput, onPick } = props
+  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, role, onInput, onPick } = props
   // The fields that the draft shows, such as the addresses of blocking.toml
   // only with the mode address. A field in conflict or refused always shows.
   const shownAnyway = [...conflicts.map((conflict) => conflict.key), ...(refusal?.field ? [refusal.field] : [])]
@@ -238,23 +242,29 @@ function FormTabs(props: FormTabsProps) {
                   .map((field) => {
                     const value = draft.base[field.key]
                     const edited = draft.edits[field.key]
+                    // Each secret shows right after the field that it follows (docs/07-parity/01-new-settings.md).
+                    const secrets = SECRETS.filter((secret) => secret.file === file && secret.after === field.key)
                     return (
-                      <Setting
-                        key={field.key}
-                        field={field}
-                        value={value}
-                        input={edited !== undefined ? edited : inputOf(field, value)}
-                        changed={changed.includes(field.key)}
-                        error={changes.errors[field.key]}
-                        refusal={refusal?.field === field.key ? problemText(refusal.problem, t) : undefined}
-                        refusedAt={refusal?.field === field.key ? refusal.problem.setting : undefined}
-                        conflict={conflicts.find((conflict) => conflict.key === field.key)}
-                        inherited={inheritedPhrase(field, draft, props.fields)}
-                        resolution={field.key === "forwarders" ? resolutionInput(props.fields, draft) : undefined}
-                        writer={writer}
-                        onInput={onInput}
-                        onPick={onPick}
-                      />
+                      <Fragment key={field.key}>
+                        <Setting
+                          field={field}
+                          value={value}
+                          input={edited !== undefined ? edited : inputOf(field, value)}
+                          changed={changed.includes(field.key)}
+                          error={changes.errors[field.key]}
+                          refusal={refusal?.field === field.key ? problemText(refusal.problem, t) : undefined}
+                          refusedAt={refusal?.field === field.key ? refusal.problem.setting : undefined}
+                          conflict={conflicts.find((conflict) => conflict.key === field.key)}
+                          inherited={inheritedPhrase(field, draft, props.fields)}
+                          resolution={field.key === "forwarders" ? resolutionInput(props.fields, draft) : undefined}
+                          writer={writer}
+                          onInput={onInput}
+                          onPick={onPick}
+                        />
+                        {secrets.map((secret) => (
+                          <SecretRow key={secret.name} secret={secret} role={role} />
+                        ))}
+                      </Fragment>
                     )
                   })}
               </Section>

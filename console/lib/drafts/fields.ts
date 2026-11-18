@@ -9,6 +9,7 @@
 // settingsFields.<file>.<key>.label, .short and .help. The design is in
 // docs/04-server/01-forms.md.
 
+import type { SecretName } from "../api/secrets.ts"
 import { formatBytes } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
 
@@ -290,6 +291,9 @@ export const FIELDS: readonly Field[] = [
     list("http3_listen"),
     text("tls_certificate_file"),
     text("tls_private_key_file"),
+    // A PKCS #12 file in place of the two PEM files (server 11.07 task 15). Its password is the
+    // secret tls_pkcs12_password, which SECRETS puts right after it.
+    text("tls_pkcs12_file"),
     text("tls_server_name"),
     flag("advertise_encrypted"),
     // The page that a browser gets at the DoH path (server 11.07 task 4). It
@@ -366,6 +370,18 @@ export const FIELDS: readonly Field[] = [
     { ...whole("max_compiled_bytes", "bytes"), inWords: true },
     whole("max_count_drift_percent", "percent"),
   ]),
+]
+
+// A secret of the node: a password in a file of the node, not a setting of node.toml. No route
+// returns its value, so it is no field of the draft, and the draft, the review, the save bar and
+// the leave guard never see it. The row of the form shows whether it is set, and a drawer of its
+// own writes it (docs/07-parity/01-new-settings.md, "The secret"). `after` is the field of the
+// same section that it follows. Its words are settingsFields.node.<name>.label, .short and .help,
+// as for a field. A test holds each name to the closed set of the secret routes.
+export type Secret = { name: SecretName; file: "node"; section: string; after: string }
+
+export const SECRETS: readonly Secret[] = [
+  { name: "tls_pkcs12_password", file: "node", section: "encrypted", after: "tls_pkcs12_file" },
 ]
 
 // The fields of one file, in the order of the page. A scope keeps only the

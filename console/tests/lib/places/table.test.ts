@@ -5,7 +5,7 @@ import { test } from "node:test"
 
 import { ACCOUNT_TABS } from "../../../features/accounts/tabs.ts"
 import { RULE_TABS } from "../../../features/rules/view.ts"
-import { FIELDS, TABS } from "../../../lib/drafts/fields.ts"
+import { FIELDS, SECRETS, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
 import { ACCOUNTS_PATH, SERVER_LOG_PATH, visibleNavigation } from "../../../lib/navigation.ts"
 import { COPIED_TABS, placeEntries, placesFor, seesZones, zonePlaces } from "../../../lib/places/table.ts"
@@ -25,7 +25,7 @@ const t = (key: string) => {
 
 test("each setting of the table has one place, on the page and the tab that show it", () => {
   const settings = placeEntries().filter((entry) => entry.kind === "setting")
-  assert.equal(settings.length, FIELDS.length)
+  assert.equal(settings.length, FIELDS.length + SECRETS.length)
   for (const field of FIELDS) {
     const found = settings.filter((entry) => entry.key === field.key && entry.id.startsWith(`setting:${field.file}:`))
     assert.equal(found.length, 1, field.key)
@@ -93,7 +93,7 @@ test("a viewer gets no place of the Server log, and an operator and an admin get
 
 test("a viewer gets each setting, because a viewer reads them on the settings pages", () => {
   const settings = placesFor("viewer", t).filter((place) => place.kind === "setting")
-  assert.equal(settings.length, FIELDS.length)
+  assert.equal(settings.length, FIELDS.length + SECRETS.length)
 })
 
 test("the copies of the tabs of Rules and Your account are the tabs of those features", () => {
@@ -188,4 +188,20 @@ test("the root zone shows as a dot", () => {
 
 test("no list gives no zone", () => {
   assert.deepEqual(zonePlaces([], "admin", t), [])
+})
+
+// docs/07-parity/01-new-settings.md, "The secret". The box finds each secret as it finds a field,
+// right after the field that it follows, and opens it on its tab.
+test("each secret has one place right after the field that it follows, on the tab of its section", () => {
+  const settings = placeEntries().filter((entry) => entry.kind === "setting")
+  for (const secret of SECRETS) {
+    const index = settings.findIndex((entry) => entry.id === `setting:${secret.file}:${secret.name}`)
+    assert.ok(index > 0, secret.name)
+    const entry = settings[index]
+    assert.equal(settings[index - 1]?.key, secret.after, secret.name)
+    const tab = TABS[secret.file].find((each) => each.sections.includes(secret.section))
+    assert.equal(entry?.trail[1], tab?.label, secret.name)
+    assert.equal(entry?.label, `settingsFields.${secret.file}.${secret.name}.label`)
+    assert.equal(entry?.href, `/settings/node/?tab=${tab?.id}&setting=${secret.name}`)
+  }
 })

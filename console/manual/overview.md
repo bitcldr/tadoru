@@ -100,8 +100,8 @@ no certificate serves until then.
 A secret of this node, such as a password, is a file under `secrets/node/` of the state root of
 the server. When the server cannot read one, the panel names the secret and the reason, for
 example "The server cannot read the secret tls_pkcs12_password: the mode of its file is not 0600".
-The problem needs your attention, and has no link, because no page of the console changes a secret
-yet. The gray line under it says what the reason means, and in most cases what to change on the
+The problem needs your attention. Its link opens the row of the password on the This node page,
+where an admin can write it again. The gray line under it says what the reason means, and in most cases what to change on the
 machine of the server. The console never shows the value of a secret. The troubleshooting page of
 the server manual lists each reason.
 

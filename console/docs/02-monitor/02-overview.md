@@ -185,8 +185,8 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
   `reason`, one of the 15 words of the server, such as `overview.health.secret.wrong_mode`. A reason
   that the console does not know gives `overview.health.secret.other` with the `reason`. The line of
   help follows the group of the reason, as in the table of the troubleshooting page of the server:
-  `mode`, `owner`, `kind`, `directory_kind`, `value`, `unread`, `unsettled`, or `other`. No page of the console edits
-  a secret yet, so the problem has no link. The server sends no value, so none can show.
+  `mode`, `owner`, `kind`, `directory_kind`, `value`, `unread`, `unsettled`, or `other`. The problem links to the row of
+  the secret, `/settings/node/?setting=<name>` (07.01 task 12). The server sends no value, so none can show.
 - A `last_failure` at or below the running revision is not a problem. A later change that works
   clears it.
 - A clock in the state `unconfirmed` is normal at start, and is not a problem.

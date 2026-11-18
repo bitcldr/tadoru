@@ -199,20 +199,20 @@ function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field"
 // characters of the short text, and the input fills the rest (ADR-025,
 // ADR-067). A thin line under each row leads the eye from the label to its
 // input.
-const ROW =
+export const ROW =
   "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:grid-rows-[auto_1fr] @4xl:gap-x-8 @4xl:gap-y-1 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
 // The label and its button share a line as high as the button. Beside an
 // input, the line starts lower, so that it meets the middle of the input.
 // Beside a tall input, the label stays at the top.
-const LABEL = "flex min-h-6 items-center gap-1 @4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
+export const LABEL = "flex min-h-6 items-center gap-1 @4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
 const LABEL_BESIDE_INPUT = "@4xl:pt-1"
 // The kinds whose input is a group of parts, named by the label of the row.
 const GROUPS: readonly SettingField["kind"][] = ["table", "access"]
-const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
+export const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
 // A switch is 18 px high, and the line of the label 24 px. The switch starts
 // 3 px lower, so the middles of the two meet.
 const SWITCH_BESIDE_LABEL = "@4xl:pt-0.75"
-const TEXT = "flex flex-col gap-2 @4xl:col-start-1 @4xl:row-start-2"
+export const TEXT = "flex flex-col gap-2 @4xl:col-start-1 @4xl:row-start-2"
 
 type SettingInputProps = {
   id: string

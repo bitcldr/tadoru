@@ -453,6 +453,61 @@
       "recurse": "Resolution mode is recurse, and the server refuses forwarders in that mode. This pick also sets it to forward.",
       "pickService": "Pick a service.",
       "use": "Use this forwarder"
+    },
+    "secret": {
+      "set": "Set",
+      "notSet": "Not set",
+      "changedAt": "Changed {{time}}",
+      "unreadable": "Set, but the server cannot read it. Write it again, or make sure that its file belongs to the server account with mode 0600.",
+      "unreadableDirectory": "Set, but the server cannot read the folder of the secrets. Make sure that secrets/ and secrets/node/ of the state root belong to the server account with mode 0700.",
+      "unreadableUnsettled": "The last change did not end in a known state. Save the password again.",
+      "stateNow": "The state of the password on the server:",
+      "adminOnly": "An admin can change this password.",
+      "viewer": "An operator or an admin can see whether this password is set.",
+      "unread": "The state of the password did not load.",
+      "setButton": "Set password",
+      "change": "Change password",
+      "clear": "Clear password",
+      "formTitle": "Change the password",
+      "formTitleNew": "Set the password",
+      "newPassword": "New password",
+      "missing": "Type a password.",
+      "save": "Save password",
+      "formHelp": {
+        "tls_pkcs12_password": "The server opens the file with it first. A wrong password changes nothing."
+      },
+      "clearAsk": {
+        "tls_pkcs12_password": "Clear the password of the PKCS #12 file?"
+      },
+      "clearDescription": {
+        "tls_pkcs12_password": "The server first opens the file with no password. If the file needs one, the server keeps this password."
+      },
+      "saved": {
+        "served": "Password saved. The certificate of the file serves now.",
+        "failed": "Password saved, but the certificate did not reload.",
+        "nextRequest": "Password saved. The next request through the proxy uses it.",
+        "none": "Password saved. No setting of this node uses it now.",
+        "other": "Password saved."
+      },
+      "cleared": {
+        "served": "Password cleared. The certificate of the file serves now.",
+        "failed": "Password cleared, but the certificate did not reload.",
+        "nextRequest": "Password cleared. Requests through an HTTP proxy send an empty password, and through a SOCKS5 proxy with a user they fail.",
+        "none": "Password cleared. No setting of this node used it.",
+        "other": "Password cleared."
+      },
+      "unwritten": "The server did not write the password. The old password stays.",
+      "uncertain": "The server could not confirm the password. Look at its state, and save it again if it did not change.",
+      "unknown": "The server did not say whether it saved the password. Save it again to ask.",
+      "unwrittenClear": "The server did not clear the password. The old password stays.",
+      "uncertainClear": "The server could not confirm the clear. Look at the state of the password, and clear it again if it did not change.",
+      "unknownClear": "The server did not say whether it cleared the password. Clear it again to ask.",
+      "reason": {
+        "does_not_open": "The PKCS #12 file does not open.",
+        "refused": "The certificate of the file cannot serve. The health of the server says why.",
+        "moved": "The settings changed while the server reloaded. The next reload takes the password.",
+        "other": "The server gave the reason {{reason}}."
+      }
     }
   },
   "settingsSections": {
@@ -1003,6 +1058,16 @@
         "label": "Private key file",
         "short": "The full path of the PEM file with the private key of the certificate.",
         "help": "The full path of the PEM file with the private key of the certificate. The server reads the key where it is and never copies it, so a backup does not hold it. Not set by default."
+      },
+      "tls_pkcs12_file": {
+        "label": "PKCS #12 file",
+        "short": "The full path of a PKCS #12 file with the certificate chain and its key.",
+        "help": "The full path of a PKCS #12 file (.p12 or .pfx), which holds the certificate chain and its key in one file, in place of the two PEM files. It is one source of the certificate at a time, so it cannot go with \"Certificate file\", \"Private key file\" or the ACME names. The file belongs to root or to the server account, with no permission for other users and no group write, and it is at most 64 KiB. The server reads it where it is and never copies it. Its password is \"Password of the PKCS #12 file\", never this file. The server first tries the password that is set, else the empty one, and refuses a file that does not open with it. To change the file and its password, put the new file at the same path, then set its password. Or take two saves: first another source of the certificate, such as the two PEM files, then the new password, then the new file. Not set by default."
+      },
+      "tls_pkcs12_password": {
+        "label": "Password of the PKCS #12 file",
+        "short": "The password that opens the PKCS #12 file, which the console never shows.",
+        "help": "The password that opens the PKCS #12 file. It lives in a file of this node, not in the settings, so no revision holds it, a rollback does not change it, and other nodes keep their own. The console never shows it, and only an admin can change it. With no password set, the server tries the empty one. The server opens the file of the running settings with a new password first, and a wrong password changes nothing. To change the file and its password, put the new file at the same path, then set its password. Or take two saves: first another source of the certificate, such as the two PEM files, then the new password, then the new file."
       },
       "tls_server_name": {
         "label": "Server name",

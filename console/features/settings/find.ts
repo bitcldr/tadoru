@@ -3,7 +3,7 @@
 // docs/01-foundation/09-search.md, under "The move to a place" (ADR-064).
 
 import type { Field, SettingsFile } from "../../lib/drafts/fields.ts"
-import { fieldsOf, TABS } from "../../lib/drafts/fields.ts"
+import { fieldsOf, SECRETS, TABS } from "../../lib/drafts/fields.ts"
 
 // The id of the input of a setting, also for the scroll to a refused field.
 export function settingId(field: Pick<Field, "file" | "key">): string {
@@ -26,12 +26,14 @@ export function sectionId(section: string): string {
 // gives the focus to the first id of `focus` that takes it: the input, the
 // row of a setting with no input, or the section of a setting that the draft
 // hides. It marks the first id of `mark` that the page holds: the row, or
-// the section. "drop": no field of the file has the key.
+// the section. A secret goes the same way: its first button, its row, its
+// section. "drop": no field and no secret of the file has the key.
 export type SettingStep =
   { kind: "open"; tab: string } | { kind: "show"; focus: readonly string[]; mark: readonly string[] } | { kind: "drop" }
 
 export function settingStep(file: SettingsFile, key: string, active: string): SettingStep {
-  const field = fieldsOf(file).find((entry) => entry.key === key)
+  const secret = SECRETS.find((entry) => entry.file === file && entry.name === key)
+  const field = secret ? { file, key, section: secret.section } : fieldsOf(file).find((entry) => entry.key === key)
   const tab = field === undefined ? undefined : TABS[file].find((each) => each.sections.includes(field.section))
   if (field === undefined || tab === undefined) return { kind: "drop" }
   if (tab.id !== active) return { kind: "open", tab: tab.id }

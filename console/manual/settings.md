@@ -65,6 +65,8 @@ The page opens on the tab of the setting. The setting moves to the middle of the
 focus goes to its input. For a viewer, and for a setting that the console only shows, the focus
 goes to the whole setting. The background of the setting shows in gray for a moment, then fades.
 If your computer asks for less motion, the gray stays for the same time with no fade.
+The box also finds "Password of the PKCS #12 file", which is no setting of the file. The focus
+then goes to its first button where the state of the password is in, else to its whole row.
 
 The address of the page then holds the tab, such as `/settings/dns/?tab=zones`. An address that
 also names a setting, such as `/settings/dns/?tab=zones&setting=zones.ns_ttl`, opens that
@@ -848,7 +850,8 @@ The sections hold these settings:
 - "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
   HTTP to the server.
 - "Encrypted DNS": the addresses of DNS over TLS, HTTPS, QUIC and HTTP/3, the certificate and its
-  key, the name of this node, and the page that a browser gets at the DoH address.
+  key or a PKCS #12 file with its password, the name of this node, and the page that a browser
+  gets at the DoH address.
 - "Certificates (ACME)": the server gets and renews its certificate by itself from a certificate
   authority such as Let's Encrypt. ACME is the protocol for this. It works only after you turn on
   "Agree to the terms".
@@ -912,6 +915,63 @@ addresses" alone answers only the proxies in "Trusted proxies". When you move an
 both lists, or out of one of them, the server keeps its listener. "URL path" cannot be under
 `/.well-known/acme-challenge/`, because the check uses that path. The server refuses such a path.
 Its words show in the row of "URL path" in the review, and under the field after "Back".
+
+### A PKCS #12 file and its password
+
+"Encrypted DNS" can take the certificate of this node from one PKCS #12 file, a `.p12` or `.pfx`
+file that holds the certificate chain and its key. Write its full path in "PKCS #12 file", after
+"Private key file". It is one source of the certificate at a time, so it cannot go with
+"Certificate file", "Private key file" or the ACME names. The file belongs to root or to the
+server account, with no permission for other users and no group write.
+
+The password of the file is in the row "Password of the PKCS #12 file", right under it. The
+password is not a setting: it lives in a file of this node, so no revision of History holds it,
+a rollback does not change it, and other nodes keep their own. The console never shows it. With
+no password set, the server tries the empty one.
+
+The row shows the state of the password:
+
+- "Set", and "Changed" with the date and the time of the last change, in the time zone of the
+  browser.
+- "Not set".
+- "Set, but the server cannot read it.", in red. Write the password again, or make sure that its
+  file belongs to the server account with mode 0600. The status icon of the overview names the
+  cause, and its line opens this row.
+- "Set, but the server cannot read the folder of the secrets.", in red, where `secrets/` or
+  `secrets/node/` of the state root is wrong. Each must belong to the server account with mode 0700.
+- "The last change did not end in a known state.", in red. Save the password again.
+
+An admin sees "Set password" where none is set, and "Change password" and "Clear password" where
+one is set. An operator sees the state and the line "An admin can change this password.". A
+viewer sees the line "An operator or an admin can see whether this password is set.", because
+the server does not give a viewer the state.
+
+"Set password" and "Change password" open a panel with one field, "New password". Type the
+password and click "Save password". An empty field gives "Type a password." and sends nothing.
+The server first opens the file with the new password, and a wrong password changes nothing: the
+panel stays, with the words of the server under the field. When the password is saved, the panel
+closes and a message says what the server did, such as "Password saved. The certificate of the
+file serves now.". "Password saved, but the certificate did not reload." says why on its second
+line.
+
+The server can answer that it could not confirm the change, or no answer can come. Then the panel
+stays, with your password in the field. The console reads the state again and shows it in the
+panel, under "The state of the password on the server:". Look at the time of "Changed". A save of
+the same password again ends in the same state, so it is safe.
+
+"Clear password" asks first: "Clear the password of the PKCS #12 file?". The server first opens
+the file with no password. If the file needs one, the server keeps the password, and an error
+message gives its words.
+
+A password and its file cannot change in one save, because the server tries a new password on
+the file that serves now, and a new file with the password that is set now. Two ways work:
+
+1. Put the new file at the same path, then set its password.
+2. Take two saves. First save another source of the certificate, such as the two PEM files. Then
+   set the new password. Then save the new file in "PKCS #12 file".
+
+A node with no PKCS #12 file yet starts at the second step of the second way: set the password,
+then save the file.
 
 ### The DoH help page
 

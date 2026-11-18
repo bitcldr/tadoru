@@ -7,6 +7,7 @@ import {
   type Field,
   fieldsOf,
   limitsPhrase,
+  SECRETS,
   SECTIONS,
   type SettingsFile,
   sizeInWords,
@@ -164,6 +165,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "http3_listen",
       "tls_certificate_file",
       "tls_private_key_file",
+      "tls_pkcs12_file",
       "tls_server_name",
       "advertise_encrypted",
       "http_help_page",
@@ -209,7 +211,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: { tls_pkcs12_file: "07.01 task 12" },
+  node: {},
   blocking: {},
 }
 
@@ -747,4 +749,34 @@ test("limitsPhrase gives the backlog its range and default, and each UDP buffer 
       key,
     )
   }
+})
+
+// docs/07-parity/01-new-settings.md, "The secret". A secret is no setting of node.toml, so the test
+// holds its name to the closed set of the secret routes (SecretName), and never to NodePatch.
+test("each name of SECRETS is in the closed set of the secret routes, once, and no secret is a field or a setting", () => {
+  const names = SECRETS.map((secret) => secret.name)
+  const closed = (fixture.components.schemas as unknown as Record<string, { enum?: string[] }>).SecretName?.enum ?? []
+  assert.ok(closed.length > 0, "the schema has no closed set of the names of the secrets")
+  for (const name of names) assert.ok(closed.includes(name), `${name} is not a name of the secret routes`)
+  assert.equal(new Set(names).size, names.length)
+  const keys = new Set(FIELDS.map((field) => field.key))
+  for (const name of names) {
+    assert.ok(!keys.has(name), `${name} is a field`)
+    assert.ok(!(name in SCHEMAS.node), `${name} is a setting of NodePatch`)
+  }
+})
+
+test("each secret follows a field of its file and its section", () => {
+  for (const secret of SECRETS) {
+    const field = fieldsOf(secret.file).find((entry) => entry.key === secret.after)
+    assert.ok(field, `${secret.name} follows ${secret.after}, which is no field of ${secret.file}`)
+    assert.equal(field.section, secret.section, secret.name)
+  }
+})
+
+test("tls_pkcs12_file is a text field right after tls_private_key_file, and its password follows it", () => {
+  const keys = fieldsOf("node").map((field) => field.key)
+  assert.equal(keys[keys.indexOf("tls_private_key_file") + 1], "tls_pkcs12_file")
+  assert.equal(fieldsOf("node").find((field) => field.key === "tls_pkcs12_file")?.kind, "text")
+  assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
 })

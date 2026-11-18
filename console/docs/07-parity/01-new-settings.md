@@ -308,7 +308,7 @@ not a field of the draft.
 
 ```
 +----------------------------------------------------------------------------+
-| Password of the PKCS #12 file (i)    Set. Changed 7 Nov 2026, 14:02        |
+| Password of the PKCS #12 file (i)    Set  Changed 2026-11-07 14:02         |
 | The password that opens the file.    [Change password] [Clear password]    |
 +----------------------------------------------------------------------------+
 ```
@@ -318,7 +318,10 @@ The layout of the row:
 - The row is no `Field` of the draft, but it takes the columns of a field. From 56rem, it has the
   two columns of ADR-025 and ADR-067: the label with the button of its help and the short text on
   the left, and the state and the buttons on the right. Under 56rem, it is one column.
-- At 360 px, the state line goes under the short text, and the buttons wrap under the state line.
+- At 360 px, the state line and the buttons come under the label, and the short text comes under
+  them. The buttons wrap where the line is too short.
+- The buttons are keyed by their place, so the focus stays on the first button of the row after a
+  set and after a clear, when "Set password" becomes "Change password" or back.
 
 The row, by role:
 
@@ -331,11 +334,15 @@ The row, by role:
 
 The state:
 
-- `set` and `readable`: "Set", and "Changed 7 Nov 2026, 14:02" from `changed_at`, in the time of
-  the browser.
+- `set` and `readable`: "Set", and "Changed 2026-11-07 14:02" from `changed_at`, in the time of
+  the browser, in the form of the other times of the console (`formatHourOfDate`).
 - Not `set`: "Not set".
-- `set` and not `readable`: a warning icon in `crimson`, and "Set, but the server cannot read it.
-  Write it again, or make sure that its file belongs to the server account with mode 0600.".
+- `set` and not `readable`: a warning icon in `crimson`, and words by `reason`. `unsettled`: "The
+  last change did not end in a known state. Save the password again.". A reason that starts with
+  `directory_`: "Set, but the server cannot read the folder of the secrets. Make sure that
+  secrets/ and secrets/node/ of the state root belong to the server account with mode 0700.".
+  Every other reason: "Set, but the server cannot read it. Write it again, or make sure that its
+  file belongs to the server account with mode 0600.".
 - Loading: one gray row (`Loading`). A failed read: "The state of the password did not load.",
   with the words of the server and "Try again".
 - A 404 of `GET /api/node/secrets` means a server without the routes, and the secret rows do not
@@ -406,6 +413,9 @@ The answers, from `secretOutcome(change, result)` of `features/settings/secret-o
   claim the clear.
 - The second line of the warning of a 200 `failed` gives its `reason`: `does_not_open`, `refused`
   or `moved`. A reason that this console does not know shows as it is.
+- After a 503 `secret-uncertain`, a network problem or a bad body, the drawer shows "The state of
+  the password on the server:" and the state line of the read again under its words, so the admin
+  can look at the state and the time of "Changed" without a close.
 - A write of the same value again ends in the same state (server 11.07). So "Save it again" after
   a network problem is safe, as the help of the line says.
 - Each answer that can change the state reads `GET /api/node/secrets` again, and marks the health
@@ -506,64 +516,71 @@ table, so its setting shows on "Other settings", read-only.
 
 The words of the frame:
 
-| Key                                                | Text                                                                                                                         |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `settings.unit.KiB`                                | KiB                                                                                                                          |
-| `settings.inherits`                                | Not set, so it takes the value of "{{label}}": {{value}} {{unit}}.                                                           |
-| `settings.inheritsBare`                            | Not set, so it takes the value of "{{label}}": {{value}}.                                                                    |
-| `settings.access.allow`                            | Allow                                                                                                                        |
-| `settings.access.deny`                             | Deny                                                                                                                         |
-| `settings.access.action`                           | Entry {{number}}, allow or deny                                                                                              |
-| `settings.access.entry`                            | Entry {{number}}, address or subnet                                                                                          |
-| `settings.access.placeholder`                      | 192.168.1.0/24                                                                                                               |
-| `settings.access.add`                              | Add an entry                                                                                                                 |
-| `settings.access.remove`                           | Remove                                                                                                                       |
-| `settings.access.removeEntry`                      | Remove entry {{number}}                                                                                                      |
-| `settings.access.empty`                            | No entries.                                                                                                                  |
-| `settings.access.nobody.allow_recursion`           | Nobody can use the resolver.                                                                                                 |
-| `settings.access.nobody.encrypted_allow_recursion` | Nobody can use the encrypted resolver.                                                                                       |
-| `settings.access.nobody.api_trust`                 | The console and the API trust no proxy.                                                                                      |
-| `settings.access.nobody.http_trust`                | No proxy at an address names a client in a header.                                                                           |
-| `settings.access.bang`                             | Pick Deny in place of a ! before the address.                                                                                |
-| `settings.access.line.allow`                       | Allow <entry>{{entry}}</entry>                                                                                               |
-| `settings.access.line.deny`                        | Deny <entry>{{entry}}</entry>                                                                                                |
-| `settings.secret.set`                              | Set                                                                                                                          |
-| `settings.secret.notSet`                           | Not set                                                                                                                      |
-| `settings.secret.changedAt`                        | Changed {{time}}                                                                                                             |
-| `settings.secret.unreadable`                       | Set, but the server cannot read it. Write it again, or make sure that its file belongs to the server account with mode 0600. |
-| `settings.secret.adminOnly`                        | An admin can change this password.                                                                                           |
-| `settings.secret.viewer`                           | An operator or an admin can see whether this password is set.                                                                |
-| `settings.secret.unread`                           | The state of the password did not load.                                                                                      |
-| `settings.secret.setButton`                        | Set password                                                                                                                 |
-| `settings.secret.change`                           | Change password                                                                                                              |
-| `settings.secret.clear`                            | Clear password                                                                                                               |
-| `settings.secret.formTitle`                        | Change the password                                                                                                          |
-| `settings.secret.formTitleNew`                     | Set the password                                                                                                             |
-| `settings.secret.newPassword`                      | New password                                                                                                                 |
-| `settings.secret.missing`                          | Type a password.                                                                                                             |
-| `settings.secret.save`                             | Save password                                                                                                                |
-| `settings.secret.clearAsk.tls_pkcs12_password`     | Clear the password of the PKCS #12 file?                                                                                     |
-| `settings.secret.clearAsk.outbound_proxy_password` | Clear the password of the proxy?                                                                                             |
-| `settings.secret.saved.served`                     | Password saved. The certificate of the file serves now.                                                                      |
-| `settings.secret.saved.failed`                     | Password saved, but the certificate did not reload.                                                                          |
-| `settings.secret.saved.nextRequest`                | Password saved. The next request through the proxy uses it.                                                                  |
-| `settings.secret.saved.none`                       | Password saved. No setting of this node uses it now.                                                                         |
-| `settings.secret.saved.other`                      | Password saved.                                                                                                              |
-| `settings.secret.cleared.served`                   | Password cleared. The certificate of the file serves now.                                                                    |
-| `settings.secret.cleared.failed`                   | Password cleared, but the certificate did not reload.                                                                        |
-| `settings.secret.cleared.nextRequest`              | Password cleared. Requests through an HTTP proxy send an empty password, and through a SOCKS5 proxy with a user they fail.   |
-| `settings.secret.cleared.none`                     | Password cleared. No setting of this node used it.                                                                           |
-| `settings.secret.cleared.other`                    | Password cleared.                                                                                                            |
-| `settings.secret.unwritten`                        | The server did not write the password. The old password stays.                                                               |
-| `settings.secret.uncertain`                        | The server could not confirm the password. Look at its state, and save it again if it did not change.                        |
-| `settings.secret.unknown`                          | The server did not say whether it saved the password. Save it again to ask.                                                  |
-| `settings.secret.unwrittenClear`                   | The server did not clear the password. The old password stays.                                                               |
-| `settings.secret.uncertainClear`                   | The server could not confirm the clear. Look at the state of the password, and clear it again if it did not change.          |
-| `settings.secret.unknownClear`                     | The server did not say whether it cleared the password. Clear it again to ask.                                               |
-| `settings.secret.reason.does_not_open`             | The PKCS #12 file does not open.                                                                                             |
-| `settings.secret.reason.refused`                   | The certificate of the file cannot serve. The health of the server says why.                                                 |
-| `settings.secret.reason.moved`                     | The settings changed while the server reloaded. The next reload takes the password.                                          |
-| `settings.secret.reason.other`                     | The server gave the reason {{reason}}.                                                                                       |
+| Key                                                        | Text                                                                                                                                                                |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settings.unit.KiB`                                        | KiB                                                                                                                                                                 |
+| `settings.inherits`                                        | Not set, so it takes the value of "{{label}}": {{value}} {{unit}}.                                                                                                  |
+| `settings.inheritsBare`                                    | Not set, so it takes the value of "{{label}}": {{value}}.                                                                                                           |
+| `settings.access.allow`                                    | Allow                                                                                                                                                               |
+| `settings.access.deny`                                     | Deny                                                                                                                                                                |
+| `settings.access.action`                                   | Entry {{number}}, allow or deny                                                                                                                                     |
+| `settings.access.entry`                                    | Entry {{number}}, address or subnet                                                                                                                                 |
+| `settings.access.placeholder`                              | 192.168.1.0/24                                                                                                                                                      |
+| `settings.access.add`                                      | Add an entry                                                                                                                                                        |
+| `settings.access.remove`                                   | Remove                                                                                                                                                              |
+| `settings.access.removeEntry`                              | Remove entry {{number}}                                                                                                                                             |
+| `settings.access.empty`                                    | No entries.                                                                                                                                                         |
+| `settings.access.nobody.allow_recursion`                   | Nobody can use the resolver.                                                                                                                                        |
+| `settings.access.nobody.encrypted_allow_recursion`         | Nobody can use the encrypted resolver.                                                                                                                              |
+| `settings.access.nobody.api_trust`                         | The console and the API trust no proxy.                                                                                                                             |
+| `settings.access.nobody.http_trust`                        | No proxy at an address names a client in a header.                                                                                                                  |
+| `settings.access.bang`                                     | Pick Deny in place of a ! before the address.                                                                                                                       |
+| `settings.access.line.allow`                               | Allow <entry>{{entry}}</entry>                                                                                                                                      |
+| `settings.access.line.deny`                                | Deny <entry>{{entry}}</entry>                                                                                                                                       |
+| `settings.secret.set`                                      | Set                                                                                                                                                                 |
+| `settings.secret.notSet`                                   | Not set                                                                                                                                                             |
+| `settings.secret.changedAt`                                | Changed {{time}}                                                                                                                                                    |
+| `settings.secret.unreadable`                               | Set, but the server cannot read it. Write it again, or make sure that its file belongs to the server account with mode 0600.                                        |
+| `settings.secret.unreadableDirectory`                      | Set, but the server cannot read the folder of the secrets. Make sure that secrets/ and secrets/node/ of the state root belong to the server account with mode 0700. |
+| `settings.secret.unreadableUnsettled`                      | The last change did not end in a known state. Save the password again.                                                                                              |
+| `settings.secret.stateNow`                                 | The state of the password on the server:                                                                                                                            |
+| `settings.secret.adminOnly`                                | An admin can change this password.                                                                                                                                  |
+| `settings.secret.viewer`                                   | An operator or an admin can see whether this password is set.                                                                                                       |
+| `settings.secret.unread`                                   | The state of the password did not load.                                                                                                                             |
+| `settings.secret.setButton`                                | Set password                                                                                                                                                        |
+| `settings.secret.change`                                   | Change password                                                                                                                                                     |
+| `settings.secret.clear`                                    | Clear password                                                                                                                                                      |
+| `settings.secret.formTitle`                                | Change the password                                                                                                                                                 |
+| `settings.secret.formTitleNew`                             | Set the password                                                                                                                                                    |
+| `settings.secret.newPassword`                              | New password                                                                                                                                                        |
+| `settings.secret.missing`                                  | Type a password.                                                                                                                                                    |
+| `settings.secret.save`                                     | Save password                                                                                                                                                       |
+| `settings.secret.clearAsk.tls_pkcs12_password`             | Clear the password of the PKCS #12 file?                                                                                                                            |
+| `settings.secret.clearAsk.outbound_proxy_password`         | Clear the password of the proxy?                                                                                                                                    |
+| `settings.secret.clearDescription.tls_pkcs12_password`     | The server first opens the file with no password. If the file needs one, the server keeps this password.                                                            |
+| `settings.secret.clearDescription.outbound_proxy_password` | With a SOCKS5 proxy and a user, every request through the proxy then fails. With an HTTP proxy, requests send an empty password.                                    |
+| `settings.secret.formHelp.tls_pkcs12_password`             | The server opens the file with it first. A wrong password changes nothing.                                                                                          |
+| `settings.secret.formHelp.outbound_proxy_password`         | The server does not test the password with the proxy. The next request through the proxy uses it.                                                                   |
+| `settings.secret.saved.served`                             | Password saved. The certificate of the file serves now.                                                                                                             |
+| `settings.secret.saved.failed`                             | Password saved, but the certificate did not reload.                                                                                                                 |
+| `settings.secret.saved.nextRequest`                        | Password saved. The next request through the proxy uses it.                                                                                                         |
+| `settings.secret.saved.none`                               | Password saved. No setting of this node uses it now.                                                                                                                |
+| `settings.secret.saved.other`                              | Password saved.                                                                                                                                                     |
+| `settings.secret.cleared.served`                           | Password cleared. The certificate of the file serves now.                                                                                                           |
+| `settings.secret.cleared.failed`                           | Password cleared, but the certificate did not reload.                                                                                                               |
+| `settings.secret.cleared.nextRequest`                      | Password cleared. Requests through an HTTP proxy send an empty password, and through a SOCKS5 proxy with a user they fail.                                          |
+| `settings.secret.cleared.none`                             | Password cleared. No setting of this node used it.                                                                                                                  |
+| `settings.secret.cleared.other`                            | Password cleared.                                                                                                                                                   |
+| `settings.secret.unwritten`                                | The server did not write the password. The old password stays.                                                                                                      |
+| `settings.secret.uncertain`                                | The server could not confirm the password. Look at its state, and save it again if it did not change.                                                               |
+| `settings.secret.unknown`                                  | The server did not say whether it saved the password. Save it again to ask.                                                                                         |
+| `settings.secret.unwrittenClear`                           | The server did not clear the password. The old password stays.                                                                                                      |
+| `settings.secret.uncertainClear`                           | The server could not confirm the clear. Look at the state of the password, and clear it again if it did not change.                                                 |
+| `settings.secret.unknownClear`                             | The server did not say whether it cleared the password. Clear it again to ask.                                                                                      |
+| `settings.secret.reason.does_not_open`                     | The PKCS #12 file does not open.                                                                                                                                    |
+| `settings.secret.reason.refused`                           | The certificate of the file cannot serve. The health of the server says why.                                                                                        |
+| `settings.secret.reason.moved`                             | The settings changed while the server reloaded. The next reload takes the password.                                                                                 |
+| `settings.secret.reason.other`                             | The server gave the reason {{reason}}.                                                                                                                              |
 
 The words of the new sections:
 
@@ -709,8 +726,10 @@ control.
 - `lib/api/secrets.ts`: the three route functions. `lib/api/keys.ts`: `keys.nodeSecrets` and its
   change.
 - `features/settings/access-field.tsx`, `set-field.tsx` and `secret.tsx`: the three components.
-  `features/settings/secret-outcome.ts`: `secretOutcome`, a pure file. `field.tsx` calls the first
-  two by kind, and `form.tsx` puts each secret after its field.
+  `features/settings/secret-outcome.ts`: `secretOutcome`, and `secret-row.ts`: `secretRow`, both
+  pure files. `field.tsx` calls the first two by kind, and exports the classes of its row, which
+  `secret.tsx` takes. `form.tsx` puts each secret after its field, and `find.ts` finds a secret
+  for the search box.
 - `lib/places/table.ts`: the places of `SECRETS`.
 - No feature imports another feature (ADR-048). Everything above is in the core or in
   `features/settings/`.
@@ -1058,9 +1077,9 @@ Server feature 11.07:
     `http_path` names `/.well-known/acme-challenge/`, which the server refuses for it.
     `tests/features/settings/words.test.ts` holds the labels and the path. `manual/settings.md`
     says what each sender of a shared address gets, and which device it listens on.
-- [ ] 12. The secret, after 11.07 tasks 8 and 15. About 400 lines. Where it passes 400 lines, the
+- [x] 12. The secret, after 11.07 tasks 8 and 15. About 400 lines. Where it passes 400 lines, the
       route functions and `secretOutcome` land first, and the row second, with
-      `tests/features/settings/secret.test.tsx`. The parts:
+      `tests/features/settings/secret-row.test.ts`. The parts:
   - `lib/api/secrets.ts`, `SECRETS`, and `features/settings/secret.tsx` with its drawer and its
     question
   - `secretOutcome`, `keys.nodeSecrets` and its row in the table "Changes" of `07-server-state.md`
@@ -1069,17 +1088,20 @@ Server feature 11.07:
   - Tests: `tests/lib/api/secrets.test.ts`. Each route sends its method, its path and the forgery
     token, and a `PUT` sends `{"value": ...}`.
   - Tests: `tests/features/settings/secret-outcome.test.ts`, for each row of the table of answers
-  - Tests: `tests/features/settings/secret.test.tsx`. An `admin` sees "Set password" where it is
-    not set, and "Change password" and "Clear password" where it is set. An `operator` sees the
-    state and the line of `adminOnly`, and no button. A `viewer` sees the line of `viewer`, and no
-    request is sent. The states: set, not set, set but unreadable, loading, a failed read, and a
-    404 that hides the rows. The drawer: "Type a password." sends nothing, Escape closes it, and
-    the armed Cancel says "Discard changes".
+  - Tests: `tests/features/settings/secret-row.test.ts`, on the pure rules of the row
+    (`secretRow`, `secretRead`, `missingValue`), because Node does not run a `.tsx` test. An
+    `admin` sees "Set password" where it is not set, and "Change password" and "Clear password"
+    where it is set. An `operator` sees the state and the line of `adminOnly`, and no button. A
+    `viewer` sees the line of `viewer`, and no request is sent. The states: set, not set, set but
+    unreadable, loading, a failed read, and a 404 that hides the rows. "Type a password." sends
+    nothing. Escape and the armed Cancel of the drawer are those of `FormDrawer`, checked by hand
+    in the browser.
   - Tests: `tests/lib/drafts/fields.test.ts`. Each name of `SECRETS` is in the closed set of the
     routes, and no secret is in `FIELDS`.
   - Tests: `tests/lib/drafts/draft.test.ts`, with no secret in `changesOf` and `bodyOf`
-  - Tests: `tests/lib/places/table.test.ts`, `tests/lib/api/keys.test.ts`, and a test that the
-    value leaves the cache of changes after the answer
+  - Tests: `tests/lib/places/table.test.ts`, `tests/features/settings/find.test.ts`,
+    `tests/lib/api/keys.test.ts`, and a test that the value leaves the cache of changes after the
+    answer
 - [ ] 13. `tls_self_signed` and the new help of `tls_server_name`, after 11.07 tasks 17 and 18.
       `console_http3`, after tasks 20 and 21, because the browser finds HTTP/3 only through the
       `Alt-Svc` of task 21. About 80 lines. Tests:

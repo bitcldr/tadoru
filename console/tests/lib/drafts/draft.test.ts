@@ -11,6 +11,7 @@ import {
   restartPhrase,
   revisionOf,
 } from "../../../lib/drafts/draft.ts"
+import { SECRETS } from "../../../lib/drafts/fields.ts"
 import { rulesOf } from "../../../lib/drafts/rules.ts"
 import { readFixture, serverTag } from "../../helpers.ts"
 
@@ -298,4 +299,21 @@ test("the switch enabled sends null when it turns on, and false when it turns of
 test("a switch whose on is not the default still sends true", () => {
   const draft = editDraft(newDraft({ ...BASE, dnssec_validation: false }, serverTag(41)), "dnssec_validation", true)
   assert.deepEqual(bodyOf(changesOf(draft).changes), { dnssec_validation: true })
+})
+
+// docs/07-parity/01-new-settings.md, "The secret". A secret is no field of the draft: its value never
+// goes into the edits, the review list or the body of a save, even where a read names it.
+test("no secret is in the edits, changesOf or bodyOf, beside the field that it follows", () => {
+  for (const secret of SECRETS) {
+    let draft = newDraft({ [secret.after]: null, [secret.name]: null }, serverTag(41))
+    draft = editDraft(draft, secret.after, "/etc/tadoru/server.p12")
+    draft = editDraft(draft, secret.name, "a password")
+    assert.deepEqual(Object.keys(draft.edits), [secret.after], secret.name)
+    const changes = changesOf(draft)
+    assert.deepEqual(
+      changes.changes.map((change) => change.key),
+      [secret.after],
+    )
+    assert.deepEqual(bodyOf(changes.changes), { [secret.after]: "/etc/tadoru/server.p12" })
+  }
 })

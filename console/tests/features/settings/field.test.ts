@@ -25,7 +25,10 @@ test("the line after Use the default comes from resetLine", () => {
 // error are in the left column, and the input is in the right column, over
 // both lines. The parts keep the order label, button, input, short text in
 // the page.
-const classes = (name: string) => SOURCE.match(new RegExp(`^const ${name} =\\s+"([^"]*)"`, "m"))?.[1]?.split(" ") ?? []
+// The row of a secret takes the same classes (features/settings/secret.tsx), so the four of the row
+// are exported.
+const classes = (name: string) =>
+  SOURCE.match(new RegExp(`^(?:export )?const ${name} =\\s+"([^"]*)"`, "m"))?.[1]?.split(" ") ?? []
 
 test("a wide row has the label and the short text on the left and the input on the right", () => {
   const text = classes("TEXT")
