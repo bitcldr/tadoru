@@ -190,14 +190,26 @@ On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-z
 
 ### The tests of the payload
 
-`packaging.yml` takes `payload-artifact-id` and `sha`. The calling job gives `contents: read` and
-`actions: read`. Each job checks out `sha`. Its group is `packaging-${{ github.workflow }}-${{ github.ref }}`,
+`packaging.yml` takes `payload-artifact-id` and `sha`. The calling job gives `contents: read` alone. An
+artifact of the same run downloads without a token, so the jobs need no `actions: read`. Each job checks out
+`sha`. Its group is `packaging-${{ github.workflow }}-${{ github.ref }}`,
 so it never equals the group of its caller. On amd64 and on `ubuntu-24.04-arm`, each with its own bytes:
 
 - `image`: every existing step on the loaded image, the binary equals the archive binary, the version line is
   exact, and port 53 works through the capability.
 - `unit`: the archive's `install.sh` and every existing systemd step.
 - `oldest-libc`: the archive binary in `debian:bullseye` prints its version.
+
+A run without a call keeps its own jobs on amd64, and builds from source. In a call, `image` and `unit` run
+once for each machine, and no job compiles or builds an image. Each job first runs
+`packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong machine and a checkout of
+another commit. It refuses a plan of another commit, a plan that is not the flat plan of the helper, and a
+sum that does not match. It refuses an archive that holds a link or a name other than its four files. It
+reads the machine of the archive binary from its ELF header. So an arm64 archive with the amd64 binary
+fails, also on a runner with an emulator. Docker loads no OCI archive without a `manifest.json`. So `skopeo`
+copies the image of the runner's machine into the form that `docker load` reads. The version line is exact:
+`tadoru <version> (<commit>)`, with the full commit hash. `debian:bullseye` is pinned by the digest of its
+index.
 
 ### Publication
 
