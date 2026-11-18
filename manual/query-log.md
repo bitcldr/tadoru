@@ -46,7 +46,13 @@ The health report says where the log is, in the `query_log` field of `GET /api/h
 line of `tadoru health`. `opening` is the wait above. `ready` means the database is open and the routes of the log answer. A later write that fails shows as lost rows in the server log and the loss counter, not in this field.
 `off` means the database did not open, and the server logs why. It stays off until the next
 start, the rows of its queries are counted as lost, and the routes of the log answer 503
-`unavailable`. None of the three makes `tadoru health` fail, because the server answers DNS.
+`unavailable`. The log is off too at a start that cannot write or sync `telemetry.place` in the
+state root where the place of the query log, or its directory in memory, changes, and at a start
+that cannot sync the state root after it reads that file. So the file names the place of each store
+that took rows, or its pending record, for the backup and the rewrite. Free room on the disk of the
+state root, or fix its owner, and start again. Where `telemetry.place` does not read, the place is
+not known: on the disk the log still runs in the state root, and no backup carries it and no rewrite
+takes it until the file is reset. None of the three makes `tadoru health` fail, because the server answers DNS.
 
 ## What a row holds
 

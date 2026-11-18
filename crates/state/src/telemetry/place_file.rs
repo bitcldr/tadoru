@@ -175,6 +175,35 @@ impl Recorded {
     }
 }
 
+/// The root of the query log of a state root, as a command reads it with the server stopped or
+/// beside it: `tadoru backup` and `tadoru rewrite` take the query log only in the state root
+/// (decision 720). The start writes the file before the log takes a row at a new place, and keeps
+/// the log off where it cannot (task 18b), so each store that took rows is at the place that the
+/// file names or at its pending record. Where the file does not read, the place is not known: the
+/// log of a server on the disk still runs in the state root, and no command takes it until a person
+/// resets the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryLogRoot {
+    /// The file names the state root, or is missing, as before ADR-340.
+    State,
+    /// The file names the runtime root: the query log is in memory.
+    Runtime,
+    /// The file does not read, so the place is not known.
+    Unknown(PlaceUnread),
+}
+
+/// Where the query log of `state_root` is, by [`read`] alone. It reads, and writes nothing.
+pub fn query_log_root(state_root: &Path) -> QueryLogRoot {
+    match read(state_root) {
+        PlaceFile::Missing => QueryLogRoot::State,
+        PlaceFile::Read(recorded) => match recorded.place.root() {
+            Root::State => QueryLogRoot::State,
+            Root::Runtime => QueryLogRoot::Runtime,
+        },
+        PlaceFile::Unread(unread) => QueryLogRoot::Unknown(unread),
+    }
+}
+
 /// Read the file in `state_root`. A link at its name, or anything that is not a regular file, is
 /// damage, and only a missing name is [`PlaceFile::Missing`].
 pub fn read(state_root: &Path) -> PlaceFile {

@@ -543,3 +543,98 @@ fn a_sweep_that_cannot_take_the_lock_of_the_accounts_stops_the_start() {
     );
     assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
 }
+
+/// `telemetry.place` in `state`, naming `root`, with the identity of the state root.
+fn place_naming(state: &Path, root: state::telemetry::Root) {
+    let metadata = std::fs::metadata(state).unwrap();
+    state::telemetry::place_file::write(
+        state,
+        &state::telemetry::place_file::Recorded {
+            place: state::telemetry::Place::new(
+                root,
+                state::telemetry::StoreId::from_bytes([0x42; 16]),
+            ),
+            identity: (metadata.dev(), metadata.ino()),
+            boot: None,
+            cleanup: None,
+        },
+    )
+    .unwrap();
+}
+
+/// The bytes of each file of the query log in `state`, by name.
+fn query_log_files(state: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(state)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(state::telemetry::FILE)
+        })
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Task 18b, decision 720. Where `telemetry.place` names the runtime root, the query log is in
+/// memory: a rewrite that chooses it refuses before any sweep or write, and the old copy in the state
+/// root, with a copy of a rewrite beside it, stays byte for byte. `--only auth` beside it rewrites
+/// `auth.sqlite` (the control). Where the file does not read, the same refusal with its reason.
+/// Where it names the state root, the query log is rewritten as before. Break: drop the refusal, and
+/// the old copy is swept and rewritten.
+#[test]
+fn a_query_log_in_memory_is_not_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stores(dir.path());
+    std::fs::write(state.join("telemetry.sqlite.rewrite"), b"a copy").unwrap();
+    place_naming(&state, state::telemetry::Root::Runtime);
+    let before = query_log_files(&state);
+    for args in [&[][..], &["--only", "telemetry"][..]] {
+        let refused = rewrite(dir.path(), args);
+        assert!(!refused.status.success(), "{args:?}");
+        let said = text(&refused.stderr);
+        assert!(
+            said.contains(
+                "the query log is in memory, and tadoru rewrite takes only a query log in the \
+                 state root"
+            ),
+            "{said}"
+        );
+        assert_eq!(query_log_files(&state), before, "{args:?}");
+    }
+    let telemetry = inodes(&state)[4].1;
+    let auth = inodes(&state)[0].1;
+    let done = rewrite(dir.path(), &["--only", "auth"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    assert_ne!(inodes(&state)[0].1, auth);
+    assert_eq!(inodes(&state)[4].1, telemetry);
+    assert_eq!(query_log_files(&state), before);
+
+    std::fs::write(
+        state.join(state::telemetry::place_file::PLACE_FILE),
+        b"damaged\n",
+    )
+    .unwrap();
+    let refused = rewrite(dir.path(), &["--only", "telemetry"]);
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused.stderr).contains("so where the query log is cannot be known"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert_eq!(query_log_files(&state), before);
+
+    place_naming(&state, state::telemetry::Root::State);
+    let telemetry = inodes(&state)[4].1;
+    let done = rewrite(dir.path(), &["--only", "telemetry"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    assert_ne!(inodes(&state)[4].1, telemetry);
+}

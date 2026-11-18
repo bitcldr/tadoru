@@ -869,12 +869,12 @@ old copy is gone.
   run before went with the reboot, and there is nothing to delete. The start makes a new store. The
   server never deletes an old copy (ADR-363). The look of task 17 takes a directory in memory as the
   old copy only in the boot and the identity that its record keeps (review SR-A-015).
-- A command that runs with the server stopped, such as `tadoru backup` or `tadoru rewrite`, reads
-  the store at the effective place where its identity matches. Where it does not, the command says
-  that the store in memory went with a reboot, and works without it.
+- `tadoru backup` and `tadoru rewrite` take the query log only where `telemetry.place` names the
+  state root or is missing, and leave it out or refuse it in memory mode (decision 720, ADR-365,
+  task 18b).
 
-Each reader of the store reads the effective place: the writer, `GET /api/queries`, the stats
-routes, `tadoru backup` and `tadoru rewrite`.
+Each reader of the store in the server reads the effective place: the writer, `GET /api/queries`
+and the stats routes.
 
 **The memory mount.** A start in memory mode runs three checks before the store opens (decision 7).
 Reviews LG-P-011, LG-P-014, LG-A-003 and LG-A-009 shaped them. Each runs on the held directory of
@@ -1344,7 +1344,10 @@ As built (task 17c):
   boot, is taken for the old one. Its directory of the id is absent, the record ends, and the old
   copy stays, unreported, until a reboot. No row is lost. Task 17d records that identity.
 
-**Backup, restore and rewrite (reviews LG-P-013 and LG-A-006).**
+**Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365).**
+The three plan passes of task 18 found the memory case of these commands too wide to hold, so the
+maintainer narrowed them to the state root (decision 720). The bullets below are the design of
+before. "As built (task 18b)" and "As built (task 18c)" give what holds.
 
 - `backup::What` gains the directory of the store, the effective place. `tadoru backup` with
   telemetry copies the store from there.
@@ -1386,6 +1389,36 @@ As built (task 18a, plan passes PB-P, PB-Q and PB-R, reviews PB-X and PB-A, deci
 - `reserved` holds the reserved first parts of a node, with the words of each refusal. The check of
   the manifest and the walk both call it, so an unlisted entry under a reserved name is refused as a
   listed one is (review PB-P-009).
+
+As built (task 18b, decisions 720, 721 and 725, ADR-365):
+
+- The record of the place fails closed (`placing.rs`). A start runs its store only where
+  `telemetry.place` durably names it: on the disk its root, and in memory its id and the identity
+  and the boot of its directory (review PB-X-101). Where the write of a change fails before its rename, or after it at the sync of the
+  state root, the log is off with `Off::PlaceUnrecorded`, before `Ready`, so no row goes to a place
+  that the file does not name (review PB-R-001). The sync of the state root after a read of the file
+  is a gate too. A missing file in memory whose rename took and whose sync failed keeps the log off,
+  and on the disk it runs, since a missing file names the state root. A write that changes the
+  pending record alone stays a warning. So each store that took rows is at the place that the file
+  names or at its pending record: after a rename whose sync failed, the file names the new place,
+  where that start took no row, and the store before it is the pending record, which that start
+  still reports (review PB-X-102). Where the file does not read, the place is not known: on the
+  disk the log still runs in the state root, and no backup carries it and no rewrite takes it until
+  a person resets the file.
+- `place_file::query_log_root` reads the file alone. `backup::write` carries the query log only for
+  `QueryLogRoot::State`, and `Backed::telemetry_left_out` says why it carries none, which `tadoru
+  backup` prints. Beside a running server the same read holds, by the record above. No test runs a
+  backup beside a running server for this yet (task 18d). `tadoru rewrite` refuses the
+  query log before any sweep, look or write where the file names the runtime root or does not read,
+  so the files of an old copy in the state root stay as they are (ADR-363 point 1).
+- `telemetry.place`, its `.new`, `logs`, `telemetry.reset` and the names `telemetry-*` join
+  `reserved`, so no archive plants the place of the store, a log file, a marker of a reset or a
+  directory of a store in memory, listed or unlisted.
+- A start that takes the state root again as its place, where `telemetry.place` names the runtime
+  root or does not read, looks for the asides of a rewrite of the query log there, which the sweep of
+  that start left alone (`rewrite::asides`). One stops the start before the query log opens, with the
+  names, as ADR-330 point 6 asks (review PB-Q-007). `telemetry_place::asked` is fallible for it. The
+  check comes after other stores opened, where the start asks for the place (task 15b).
 
 `retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
 places.
@@ -2129,13 +2162,16 @@ top. The estimate of each is in brackets.
         among the entries that it unpacks, and a restore removes the `-journal` of a database that
         it replaces. One rule of the reserved names serves both (reviews PB-P-008 and PB-P-009)
         [about 160]
-      - [ ] 18b. `state` and `tadoru`: the record of the place fails closed, and backup and rewrite
-        take the query log only in the state root (decision 720), with the reserved names
-        `telemetry.place`, `telemetry.reset`, `telemetry-` and `logs`, and the new ADR (decision
-        721) [about 430]
+      - [x] 18b. `state` and `tadoru`: the record of the place fails closed, and backup and rewrite
+        take the query log only in the state root (decision 720, ADR-365), with the reserved names
+        `telemetry.place`, `telemetry.reset`, `telemetry-` and `logs`, and a start that stops on an
+        aside of a rewrite at the state root that it takes again [about 430]
       - [ ] 18c. `state` and `tadoru`: a restore installs the query log only into the state root, and
         a restore whose configuration keeps the log in memory leaves it as it is (decisions 717 and
         722) [about 330]
+- [ ] 18d. Tests: a `tadoru backup --include-telemetry` beside a running server, in each place that
+      `telemetry.place` names, which carries the rows of the running store or leaves the log out
+      (review PB-A-107)
 - [ ] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
       `telemetry_memory_mib`, with their rules and the wait for a restart, the field `telemetry` of
       the full health, and `RuntimeDirectoryPreserve=yes` in the unit. The five places that say a

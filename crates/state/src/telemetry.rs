@@ -130,6 +130,8 @@ mod placing;
 mod prune;
 #[cfg(test)]
 mod prune_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod record_closed_tests;
 mod recount;
 #[cfg(test)]
 mod recount_tests;
@@ -143,7 +145,7 @@ mod redact_fold_tests;
 mod redact_room_tests;
 #[cfg(test)]
 mod redact_walk_tests;
-mod reset;
+pub(crate) mod reset;
 #[cfg(all(test, target_os = "linux"))]
 mod reset_tests;
 mod room;
@@ -3094,16 +3096,27 @@ fn place_in_thread(
     // The place is recorded after the last check of the directory, and before the log is ready
     // (step 5). Then the start looks at the old copy that a change left, and reports it, or ends
     // its record where it is gone (steps 6 to 8). Nothing at the old place is deleted (ADR-363).
+    // A record of the place, the identity or the boot that is not durable keeps the log off, so
+    // `telemetry.place` always names the store that takes rows (task 18b).
     let record = || {
         if let Some(keeping) = &prepared.keeping {
-            match placing::record(keeping, &placed) {
-                Some(watch) => {
+            let recorded = placing::record(keeping, &placed);
+            match (recorded.watch, recorded.off) {
+                (Some(watch), off) => {
                     gate::reach(gate::Point::AfterRecord, &asked.state_root.join(FILE));
                     stage.look_at_old_copy(watch);
+                    if let Some(off) = off {
+                        return Err(off);
+                    }
                 }
-                None => stage.no_old_copy(),
+                (None, None) => stage.no_old_copy(),
+                // A record that failed and brings no watch of its own: the file is as it was
+                // found, so the report and the watch of its pending record, which the look before
+                // the open took, stay (review PB-Y-001).
+                (None, Some(off)) => return Err(off),
             }
         }
+        Ok(())
     };
     open_in_thread(&placed.file, stage, stopping, &record)
         .map(|connection| (connection, placed.file))
@@ -3111,7 +3124,7 @@ fn place_in_thread(
 
 /// Open the database of `file` on the writer thread, and say where it is then. `before_ready` runs
 /// once the database opened and its directory passed its last check, before the log is ready: the
-/// write of `telemetry.place`.
+/// write of `telemetry.place`. Where it gives a reason, the log is off, and is never ready.
 ///
 /// `None` is a database that did not open, a directory that moved, or a stop that came first.
 /// The guard of the thread sets `Failed` for the last. Where a directory is held, nothing is
@@ -3121,7 +3134,7 @@ fn open_in_thread(
     file: &mount::StoreFile,
     stage: &Stage,
     stopping: &std::sync::atomic::AtomicBool,
-    before_ready: &dyn Fn(),
+    before_ready: &dyn Fn() -> Result<(), Off>,
 ) -> Option<Connection> {
     let path = file.path();
     let moved = || Off::Moved {
@@ -3285,7 +3298,10 @@ fn open_in_thread(
                 );
             }
         }
-        before_ready();
+        if let Err(off) = before_ready() {
+            drop(opened);
+            return turned_off(stage, off);
+        }
     }
     match opened {
         Ok(connection) if stage.reach(Lifecycle::Ready) => {

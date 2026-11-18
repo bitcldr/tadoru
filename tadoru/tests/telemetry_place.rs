@@ -521,3 +521,82 @@ fn a_relative_root_reports_an_absolute_directory() {
     );
     drop(server);
 }
+
+/// Task 18b, review PB-Q-007. A start that takes the state root again as the place of the query log
+/// while `telemetry.place` names the runtime root left its asides alone in the sweep, so an aside
+/// of a rewrite of the query log there stops the start before the query log opens, and the line
+/// names it. With the aside gone, the same start runs and takes the store again (the control).
+/// Break: no look for the asides, and the server starts beside one.
+#[test]
+fn an_aside_in_the_state_root_that_a_start_takes_again_stops_it() {
+    let roots = Roots::new("aside-taken-back");
+    let _old = plant_a_store_in_memory(&roots);
+    let aside = roots
+        .state()
+        .join("telemetry.sqlite.rewrite-aside-1-2-3-0000");
+    std::fs::write(&aside, b"a file that a rewrite held aside").expect("an aside");
+    let store_files = |state: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = ["telemetry.sqlite", "telemetry.sqlite-wal"]
+            .iter()
+            .filter_map(|name| {
+                std::fs::read(state.join(name))
+                    .ok()
+                    .map(|bytes| ((*name).to_owned(), bytes))
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let kept = store_files(&roots.state());
+    assert!(
+        !kept.is_empty(),
+        "the store of the first start is in the state root"
+    );
+    let listen = format!("127.0.0.1:{}", port());
+    std::fs::write(
+        roots.dir.join("config").join("node.toml"),
+        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
+    )
+    .expect("node.toml can be written");
+    let mut process = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(&roots.dir)
+        .arg("--runtime-dir")
+        .arg(&roots.runtime)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the server starts");
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = process.try_wait().expect("a status") {
+            break status;
+        }
+        if began.elapsed() > LIMIT {
+            let _ = process.kill();
+            panic!("the start did not stop in {LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut said = String::new();
+    process
+        .stderr
+        .take()
+        .expect("standard error")
+        .read_to_string(&mut said)
+        .expect("standard error reads");
+    assert!(!status.success(), "{said}");
+    assert!(
+        said.contains("telemetry.sqlite.rewrite-aside-1-2-3-0000")
+            && said.contains("which a rewrite of the query log left"),
+        "{said}"
+    );
+    assert_eq!(
+        store_files(&roots.state()),
+        kept,
+        "the store of the state root stays"
+    );
+    std::fs::remove_file(&aside).expect("the aside goes");
+    let (server, _) = roots.start();
+    drop(server);
+}

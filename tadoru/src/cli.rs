@@ -2791,6 +2791,10 @@ fn backup_reporting(
             roots.state.path.join(state::witness::FILE).display()
         ))?;
     }
+    // The query log only in the state root (decision 720, task 18b).
+    if let Some(why) = &backed.telemetry_left_out {
+        say(format!("{why}. The archive carries no query log"))?;
+    }
     if backed.manifest.encryption.is_some() {
         say(String::from(
             "the secrets are encrypted with the passphrase you gave. It is not stored, \
@@ -10232,6 +10236,8 @@ mod tests {
         super::import_zone(roots, zone, name, None, from)
     }
 
+    /// A backup takes the query log only from the state root (11.04 task 18b).
+    mod backup_query_log;
     /// `blocklist import` against a running server, and the choice of the path (11.02 task 27).
     mod blocklist_import;
     /// The options of `zone change` that replace a set and set the notes of a record (11.01 task 26a).

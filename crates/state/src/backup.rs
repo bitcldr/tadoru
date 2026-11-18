@@ -84,6 +84,10 @@ pub struct Backed {
     /// stands: the file is no witness that a restore can read, such as a database with no witness
     /// schema. A restore refuses a copy that it cannot read, so none goes in (C-002 of r-b14).
     pub witness_left_out: Option<String>,
+    /// Why the archive carries no query log where [`What::telemetry`] asked for it:
+    /// `telemetry.place` names the runtime root, or does not read. A backup takes the query log only
+    /// in the state root (decision 720), and in memory mode the file there is an old copy.
+    pub telemetry_left_out: Option<String>,
 }
 
 /// What to put in the archive.
@@ -332,10 +336,28 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     // The revisions this archive holds, which is not always the ones the caller named.
     let mut carried: Vec<u64> = Vec::new();
 
+    // The query log only where `telemetry.place` names the state root, or is missing (decision
+    // 720, task 18b). Where it names the runtime root, the file of the state root is an old copy of
+    // a change, and no archive carries it as the log.
+    let telemetry_left_out = match what.telemetry {
+        false => None,
+        true => match crate::telemetry::place_file::query_log_root(&what.state_root) {
+            crate::telemetry::place_file::QueryLogRoot::State => None,
+            crate::telemetry::place_file::QueryLogRoot::Runtime => Some(String::from(
+                "the query log is in memory, and a backup carries only a query log in the state \
+                 root",
+            )),
+            crate::telemetry::place_file::QueryLogRoot::Unknown(unread) => Some(format!(
+                "{unread}, so where the query log is cannot be known"
+            )),
+        },
+    };
+    let telemetry = what.telemetry && telemetry_left_out.is_none();
+
     // The databases first, each through SQLite rather than through a file copy.
     for (name, always) in DATABASES {
         let source = what.state_root.join(name);
-        if !source.exists() || (!*always && !what.telemetry) {
+        if !source.exists() || (!*always && !telemetry) {
             continue;
         }
         let copy = staging.path().join(name);
@@ -647,6 +669,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
             Carry::Everything => None,
         },
         witness_left_out,
+        telemetry_left_out,
     })
 }
 
@@ -2354,8 +2377,31 @@ fn reserved(first: &str) -> Option<&'static str> {
              archive holds and a restore deletes",
         );
     }
+    // The place of the query log and its `.new`: an archive must not plant where the store of this
+    // node is (ADR-340 point 8, review LG-A-006).
+    if first.starts_with(crate::telemetry::place_file::PLACE_FILE) {
+        return Some(
+            "is the record of the place of the query log of the node, which no archive holds and a \
+             restore leaves as it is",
+        );
+    }
+    // The log files of the node, which the prune of the logs counts (ADR-339).
+    if first == LOGS {
+        return Some(
+            "is the directory of the log files of the node, which no archive holds and a restore \
+             leaves as it is",
+        );
+    }
+    // The marker of a reset of the query log in memory (task 16e), and the directory of a store in
+    // memory. They live in the runtime root, and no backup writes either.
+    if first.starts_with(crate::telemetry::reset::MARKER) || first.starts_with("telemetry-") {
+        return Some("is a file of the query log in memory, which no archive holds");
+    }
     None
 }
+
+/// The directory of the log files of a node, at the root of the state root (ADR-339).
+const LOGS: &str = "logs";
 
 /// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
 /// staged database opens (R-RT5-001, reviews PB-P-008, PB-P-009, PB-A-001, PB-A-003, PB-X-001 and
@@ -3085,6 +3131,10 @@ mod witness_copy_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod side_file_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod telemetry_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

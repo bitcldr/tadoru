@@ -377,10 +377,10 @@ fn a_missing_file_that_cannot_be_written_turns_only_memory_off() {
     assert_eq!(place_file::read(&roots.state), PlaceFile::Missing);
 }
 
-/// A crash in the write of a change, before its rename: the store ran at the new place, and the
-/// file still names the old one, with a `.new` beside it. The next start removes the `.new`, takes
-/// the same steps with the same id, keeps the rows of the new place, and records it. Break: draw a
-/// new id at the next start.
+/// A crash in the write of a change, before its rename: the file still names the old place, with a
+/// `.new` beside it, so the log is off at that start and takes no row at the new place (task 18b,
+/// review PB-R-001). The next start removes the `.new`, takes the same steps with the same id, and
+/// records the new place. Break: draw a new id at the next start.
 #[test]
 fn a_crash_in_the_write_of_a_change_is_finished_by_the_next_start() {
     let roots = roots();
@@ -389,14 +389,18 @@ fn a_crash_in_the_write_of_a_change_is_finished_by_the_next_start() {
     let before = recorded(&roots);
     hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Crash);
     let telemetry = started(asked(&roots, Storage::Memory));
-    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
-    assert_eq!(rows(&telemetry.store, 1), 1);
+    assert!(
+        matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. })),
+        "{:?}",
+        telemetry.store.off()
+    );
     drop(telemetry);
     assert_eq!(recorded(&roots), before);
     assert!(roots.state.join(PLACE_FILE_NEW).exists());
 
     let telemetry = started(asked(&roots, Storage::Memory));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
+    telemetry.log.record(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
     assert!(!roots.state.join(PLACE_FILE_NEW).exists());
     let after = recorded(&roots);

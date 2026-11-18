@@ -11873,3 +11873,40 @@ LS-P-001 to LS-P-014.
     cut of the lists, or the full `VACUUM` of a file without incremental vacuum; by the delete of
     the gap records by age; and by the catch-up of point 4. The line of a slow turn names the part
     of the turn that took the time, such as `prune`, and not the operation inside it.
+
+## ADR-365: A backup, a restore and a rewrite take the query log only in the state root, and the record of its place fails closed (amends point 8 of ADR-340, and points 1, 2 and 8 of ADR-330 as ADR-340 amended them)
+
+Decided 2026-11-17 by the maintainer (decisions 717, 720 and 722) and Zeus (decisions 721 and 725), for task 18 of
+`11-console-parity/04-logs-and-stats.md`. The reviews are the three plan passes of task 18, PB-P, PB-Q and PB-R, and
+the reviews of its code. The landing fixes the number.
+
+- **Context:**
+  - ADR-340 point 8 had the backup, the restore and the rewrite follow the effective place of the query log, in memory
+    too. The three plan passes found that the memory case needs a hold of the store in memory, a measure of its peak
+    against `telemetry_memory_mib`, a recovery of a restore of its own, and a proof that a backup beside a running
+    server reads the store that runs. Each fix of one gap opened another (decision 720).
+  - A start let the store run where its write of `telemetry.place` failed. The file could then name a place where the
+    store did not run, and a backup read an old copy as the log (PB-P-001, PB-R-001).
+- **Decision:**
+  1. **The source of a backup and of a rewrite** is the query log in the state root, where `telemetry.place` names the
+     state root or is missing. Where it names the runtime root, a backup leaves the log out and says so, and a rewrite
+     refuses the query log before it writes anything and says why. The files of the query log in the state root are
+     then an old copy, which neither reads as the log nor changes (ADR-363 point 1). Where the file does not read, a
+     backup leaves the log out and a rewrite refuses it, each with its reason.
+  2. **The record fails closed.** A start runs its store only where `telemetry.place` durably names it: on the disk
+     its root, and in memory its id and the identity and the boot of its directory. A write or a sync of the file that
+     fails where one of those changes, and a sync of the state root after its read that fails, keep the log off at
+     that start. A write that changes no more than that, such as the pending record alone, stays a warning. So each
+     store that took rows is at the place that the file names, or at its pending record. Where the file does not
+     read, the place is not known: on the disk the log still runs in the state root, and no backup carries it and no
+     rewrite takes it until a person resets the file.
+- **What it changes of older rules:** point 8 of ADR-340, and points 1, 2 and 8 of ADR-330 as ADR-340 amended them: no
+  rewrite runs in memory, so the rewrite of ADR-330 stays one of the state root. The rule of task 16b that a failed
+  write is a warning, for a change of the place.
+- **Rejected:** the memory case of the plans v1 to v3 of task 18: a restore into `telemetry-<id>` with the hold of
+  ADR-330, the peak of the room, an intent in the mark of the restore, the identity of the copy, and a field of the
+  health that an online backup would read for the place of the running store.
+- **Consequences:**
+  - A query log in memory is in no archive, and no command rewrites it.
+  - A state root that cannot take a write or a sync of `telemetry.place` keeps the log off at a start that changes its
+    place, or that reads the file.

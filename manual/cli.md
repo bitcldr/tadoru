@@ -1768,6 +1768,12 @@ same rows, and the run lists the stores that it rewrote and the stores that it d
 second run is safe, and rewrites every store again. [Troubleshooting](troubleshooting.md#tadoru-rewrite-refuses)
 has each refusal.
 
+The query log is rewritten only in the state root. Where `telemetry.place` names the runtime root,
+the query log is in memory, and a rewrite that chooses it refuses before it writes anything: the
+files of the query log in the state root are then the old copy of a change, and stay as they are.
+Where `telemetry.place` does not read, the rewrite refuses the query log too. Run it with `--only`
+for the other stores.
+
 A store at an older schema is refused until a start of the server has brought it up: stop the
 server again, and run the rewrite. That start serves, so the query log can take new rows
 meanwhile, and the rewrite keeps them as rows.

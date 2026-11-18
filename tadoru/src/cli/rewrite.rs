@@ -128,6 +128,30 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
     });
     root.still_here().map_err(|error| error.to_string())?;
 
+    // The query log only in the state root (decision 720, task 18b). In memory mode the files of the
+    // query log in the state root are the old copy of a change, which no sweep, look or rewrite
+    // touches (ADR-363), so the run refuses before any of them.
+    if chosen.contains(&Store::Telemetry) {
+        match state::telemetry::place_file::query_log_root(&roots.state.path) {
+            state::telemetry::place_file::QueryLogRoot::State => {}
+            state::telemetry::place_file::QueryLogRoot::Runtime => {
+                return Err(String::from(
+                    "the query log is in memory, and tadoru rewrite takes only a query log in the \
+                     state root. The files of the query log in the state root are the old copy of \
+                     a change, and stay as they are. Nothing was rewritten. Run it with --only for \
+                     the other stores",
+                ));
+            }
+            state::telemetry::place_file::QueryLogRoot::Unknown(unread) => {
+                return Err(format!(
+                    "{unread}, so where the query log is cannot be known, and nothing was \
+                     rewritten. Stop the server, delete telemetry.place, and start the server \
+                     once, or run this with --only for the other stores"
+                ));
+            }
+        }
+    }
+
     // The copies that an earlier rewrite left, a copy of `auth.sqlite` with its verifiers among
     // them, go first, whether their store is there or not.
     for store in &chosen {
