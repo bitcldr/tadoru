@@ -4,13 +4,6 @@
 //! says what GitHub holds. Right before a deletion, an upload or a publication, the release is
 //! read again by its ID and must still be a draft. The check after publication, on fresh reads,
 //! is the only success of the final stage.
-#![cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "the tests of the next commit run the loop against a fake"
-    )
-)]
 
 use std::path::Path;
 
@@ -474,8 +467,265 @@ fn check(job: &Job<'_>, observation: &Observation) -> Outcome {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    use serde_json::Value;
+    use sha2::{Digest as _, Sha256};
+
     use super::*;
+    use crate::publication::{Digest, ExpectedAsset};
+    use crate::publish::tests::{BASE, Hub, REPO, SHA, VERSION, plan, release, run_in, tag, words};
+
+    /// A payload copy in a new directory: the two archives, the sums, and the image archive, with
+    /// bytes of their own, and the bytes that this run expects of them.
+    fn payload(version: &str) -> (tempfile::TempDir, Expected) {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        std::fs::create_dir(dir.path().join("requests")).expect("requests");
+        let names = [
+            format!("tadoru-{version}-linux-amd64.tar.gz"),
+            format!("tadoru-{version}-linux-arm64.tar.gz"),
+            "SHA256SUMS".to_owned(),
+        ];
+        let digest = |bytes: &[u8]| {
+            Digest::try_from(format!("sha256:{:x}", Sha256::digest(bytes))).expect("digest")
+        };
+        let mut assets = Vec::new();
+        for name in names {
+            let bytes = format!("the bytes of {name}").into_bytes();
+            std::fs::write(dir.path().join(&name), &bytes).expect("file");
+            assets.push(ExpectedAsset {
+                name,
+                digest: digest(&bytes),
+            });
+        }
+        let image = b"{\"schemaVersion\":2,\"index\":true}".to_vec();
+        let file = dir.path().join(crate::image::file(version));
+        std::fs::write(file, &image).expect("image");
+        let expected = Expected::new(assets, digest(&image)).expect("expected");
+        (dir, expected)
+    }
+
+    /// Runs `stage` of `plan` against `hub`, with the payload in `dir`. None where the job died.
+    fn stage(
+        hub: Hub,
+        plan: &Plan,
+        dir: &tempfile::TempDir,
+        expected: &Expected,
+        stage: Stage,
+        stop: bool,
+    ) -> (Option<Result<Done, Error>>, Hub) {
+        let requests = dir.path().join("requests");
+        let job = Job {
+            plan,
+            expected,
+            repository: REPO,
+            payload: dir.path(),
+            requests: &requests,
+            stage,
+            stop_after_upload: stop,
+        };
+        let (found, hub, _) = run_in(hub, plan, |reader| publish(reader, &job));
+        (found, hub)
+    }
+
+    /// Both stages, the final one only where the draft stage succeeded.
+    fn both(
+        hub: Hub,
+        plan: &Plan,
+        dir: &tempfile::TempDir,
+        expected: &Expected,
+    ) -> (Option<Result<Done, Error>>, Hub) {
+        let (drafted, hub) = stage(hub, plan, dir, expected, Stage::Draft, false);
+        match drafted {
+            Some(Ok(_)) => stage(hub, plan, dir, expected, Stage::Final, false),
+            other => (other, hub),
+        }
+    }
+
+    /// The writes that the hub saw, by their words.
+    fn writes(hub: &Hub) -> Vec<String> {
+        words(hub)
+            .into_iter()
+            .filter(|call| {
+                (call.contains(" -X ") && !call.contains("generate-notes"))
+                    || call.starts_with("copy ")
+            })
+            .collect()
+    }
+
+    /// How many writes of each kind: drafts, deletions, uploads, pushes, publications.
+    fn counts(hub: &Hub) -> [usize; 5] {
+        let all = writes(hub);
+        let count = |test: &dyn Fn(&str) -> bool| all.iter().filter(|call| test(call)).count();
+        [
+            count(&|call| call.contains("-X POST repos/")),
+            count(&|call| call.contains("-X DELETE")),
+            count(&|call| call.contains("uploads.github.com")),
+            count(&|call| call.starts_with("copy ")),
+            count(&|call| call.contains("-X PATCH")),
+        ]
+    }
+
+    fn verified(found: Option<Result<Done, Error>>) {
+        match found {
+            Some(Ok(Done::Verified(proof))) => {
+                assert!(proof.of(&plan(), REPO), "{proof:?}");
+                assert_eq!(proof.tag(), format!("v{VERSION}"));
+            }
+            other => panic!("not verified: {other:?}"),
+        }
+    }
+
+    /// The tag of the newest dev release and its release, for G8: an older commit, behind.
+    fn history() -> Hub {
+        Hub {
+            releases: vec![release(4, "v0.1.0-dev.41", false)],
+            tags: vec![tag("v0.1.0-dev.41", BASE)],
+            relations: vec![(format!("{BASE}...{SHA}"), "ahead")],
+            ..Hub::default()
+        }
+    }
+
+    #[test]
+    fn a_publication_runs_from_nothing_to_the_check() {
+        let (dir, expected) = payload(VERSION);
+        let (found, hub) = stage(history(), &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(found, Some(Ok(Done::Drafted { next: "publish" }))),
+            "{found:?}"
+        );
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final, false);
+        verified(found);
+        let d = dir.path().display();
+        let upload = |name: &str| {
+            format!(
+                "api --include -X POST -H Content-Type: application/octet-stream https://uploads.github.com/repos/bitcldr/tadoru/releases/1001/assets?name={name} --input {d}/{name} --jq {{name}}"
+            )
+        };
+        assert_eq!(
+            writes(&hub),
+            [
+                format!(
+                    "api --include -X POST repos/bitcldr/tadoru/releases --input {d}/requests/create.json --jq {{id}}"
+                ),
+                upload("tadoru-0.1.0-dev.42-linux-amd64.tar.gz"),
+                upload("tadoru-0.1.0-dev.42-linux-arm64.tar.gz"),
+                upload("SHA256SUMS"),
+                format!(
+                    "copy --all --preserve-digests oci-archive:{d}/tadoru-0.1.0-dev.42-image.tar docker://ghcr.io/bitcldr/tadoru:0.1.0-dev.42"
+                ),
+                format!(
+                    "api --include -X PATCH repos/bitcldr/tadoru/releases/1001 --input {d}/requests/publish.json --jq {{id}}"
+                ),
+            ]
+        );
+        let notes = words(&hub)
+            .into_iter()
+            .find(|call| call.contains("generate-notes"));
+        assert_eq!(
+            notes.as_deref(),
+            Some(format!("api --include -X POST repos/bitcldr/tadoru/releases/generate-notes -f tag_name=v{VERSION} -f target_commitish={SHA} --jq {{body}}").as_str())
+        );
+        let create: Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("requests/create.json")).expect("create"),
+        )
+        .expect("json");
+        assert_eq!(
+            create,
+            serde_json::json!({ "tag_name": "v0.1.0-dev.42", "target_commitish": SHA,
+                "name": "v0.1.0-dev.42", "body": "## What changed\n", "draft": true, "prerelease": true })
+        );
+        let publish: Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("requests/publish.json")).expect("publish"),
+        )
+        .expect("json");
+        assert_eq!(
+            publish,
+            serde_json::json!({ "draft": false, "prerelease": true, "make_latest": "false" })
+        );
+        // Before the draft, the release of the tag is read by its tag, and GitHub has none.
+        let all = words(&hub);
+        let by_tag = all
+            .iter()
+            .position(|call| call.contains("/releases/tags/v0.1.0-dev.42"));
+        let create = all
+            .iter()
+            .position(|call| call.contains("releases --input"));
+        assert!(by_tag.is_some() && by_tag < create, "{all:#?}");
+    }
+
+    /// The start of each write, with the time that each call takes.
+    fn write_starts(hub: &Hub) -> Vec<std::time::Duration> {
+        hub.calls
+            .iter()
+            .zip(&hub.starts)
+            .filter(|((_, args, _), _)| {
+                let call = args.join(" ");
+                (call.contains(" -X ") && !call.contains("generate-notes"))
+                    || call.starts_with("copy ")
+            })
+            .map(|(_, start)| *start)
+            .collect()
+    }
+
+    #[test]
+    fn each_write_starts_a_second_after_the_end_of_the_one_before_across_stages() {
+        let (dir, expected) = payload(VERSION);
+        // Writes take 400 ms, and reads no time, so the pace alone keeps the writes apart.
+        let cost = std::time::Duration::from_millis(400);
+        let hub = Hub {
+            write_cost: cost,
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        let starts = write_starts(&hub);
+        assert_eq!(
+            starts.len(),
+            6,
+            "the publication of the final stage included"
+        );
+        // The end of a write to the start of the next, and the publication, in a new run, too.
+        let gaps: Vec<_> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(
+            gaps.iter().all(|gap| *gap >= cost + write::PACE),
+            "{gaps:?}"
+        );
+    }
+
+    #[test]
+    fn stop_after_upload_stops_attempt_one_at_the_end_of_the_uploads() {
+        let (dir, expected) = payload(VERSION);
+        // Attempt 1 from nothing: the draft and the uploads, then the stop before the push.
+        let (found, hub) = stage(history(), &plan(), &dir, &expected, Stage::Draft, true);
+        assert!(
+            matches!(&found, Some(Err(Error::StoppedAfterUpload))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 0, 0]);
+        // The same stop where the next step is the publication, and where nothing is left.
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(found, Some(Ok(Done::Drafted { next: "publish" }))),
+            "{found:?}"
+        );
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, true);
+        assert!(
+            matches!(&found, Some(Err(Error::StoppedAfterUpload))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        // Attempt 2, the same payload: the push already made, the publication and the check.
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, true);
+        assert!(
+            matches!(&found, Some(Err(Error::StoppedAfterUpload))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+    }
 
     #[test]
     fn stop_after_upload_belongs_to_attempt_one_of_a_run_by_hand() {
@@ -515,5 +765,44 @@ mod tests {
                 "{attempt}: {found:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_final_stage_publishes_alone_and_the_draft_stage_never_does() {
+        let (dir, expected) = payload(VERSION);
+        let (found, hub) = stage(history(), &plan(), &dir, &expected, Stage::Final, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StageIncomplete { .. }))),
+            "{found:?}"
+        );
+        assert!(writes(&hub).is_empty());
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(found, Some(Ok(Done::Drafted { next: "publish" }))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub)[4], 0);
+    }
+
+    #[test]
+    fn g8_in_the_loop_reads_the_relation_once_and_refuses_an_older_commit() {
+        let (dir, expected) = payload(VERSION);
+        let (found, hub) = both(history(), &plan(), &dir, &expected);
+        verified(found);
+        let compares = words(&hub)
+            .iter()
+            .filter(|call| call.contains("/compare/"))
+            .count();
+        assert_eq!(compares, 2, "once in each stage");
+        let hub = Hub {
+            relations: vec![(format!("{BASE}...{SHA}"), "behind")],
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::OldCommit { .. }))),
+            "{found:?}"
+        );
+        assert!(writes(&hub).is_empty());
     }
 }
