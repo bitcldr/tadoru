@@ -97,7 +97,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
 }
 
 /// The API on a socket of a temporary directory, with the task of this module behind it.
-struct Rig {
+pub(super) struct Rig {
     _dir: tempfile::TempDir,
     socket: std::path::PathBuf,
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -110,8 +110,18 @@ async fn rig() -> Rig {
 
 /// The API on a socket, with `control` behind the route.
 async fn rig_on(control: DnsClientControl) -> Rig {
+    rig_with(control, |_| {}).await
+}
+
+/// The same, with `prepare` run on the state of the API before it is served, such as to put a zone
+/// in its configuration.
+pub(super) async fn rig_with(
+    control: DnsClientControl,
+    prepare: impl FnOnce(&api::ApiState),
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let state = operator_state(dir.path(), control);
+    prepare(&state);
     let runtime_dir = dir.path().join("run");
     let socket = runtime_dir.join(api::SOCKET);
     let serving = tokio::spawn(async move { api::serve(&runtime_dir, state).await });
@@ -132,8 +142,22 @@ async fn rig_on(control: DnsClientControl) -> Rig {
 impl Rig {
     /// One question of `name` to `server` over a new connection of the socket, with the token: the
     /// status and the body.
-    async fn ask(&self, server: &str, name: &str) -> (u16, serde_json::Value) {
+    pub(super) async fn ask(&self, server: &str, name: &str) -> (u16, serde_json::Value) {
         let body = json!({"server": server, "name": name}).to_string();
+        let request = hyper::Request::builder()
+            .method("POST")
+            .uri("/api/dns-client")
+            .header("content-type", "application/json");
+        self.send(request, body).await
+    }
+
+    /// `request` with `body`, over a new connection of the socket, with the token and the host
+    /// added: the status and the body as JSON, or `null` where it does not read as JSON.
+    pub(super) async fn send(
+        &self,
+        request: hyper::http::request::Builder,
+        body: String,
+    ) -> (u16, serde_json::Value) {
         tokio::time::timeout(BOUND, async {
             let stream = tokio::net::UnixStream::connect(&self.socket).await.unwrap();
             let (mut sender, connection) =
@@ -141,12 +165,9 @@ impl Rig {
                     .await
                     .unwrap();
             tokio::spawn(connection);
-            let request = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/dns-client")
+            let request = request
                 .header("host", "localhost")
                 .header("authorization", format!("Bearer {TOKEN}"))
-                .header("content-type", "application/json")
                 .body(http_body_util::Full::new(hyper::body::Bytes::from(body)))
                 .unwrap();
             let answer = sender.send_request(request).await.unwrap();
@@ -161,7 +182,7 @@ impl Rig {
 
     /// The same, asked again while the permit of an earlier query is not back yet: only a
     /// `dns-client-busy` is asked again.
-    async fn ask_when_free(&self, server: &str, name: &str) -> (u16, serde_json::Value) {
+    pub(super) async fn ask_when_free(&self, server: &str, name: &str) -> (u16, serde_json::Value) {
         let deadline = std::time::Instant::now() + BOUND;
         loop {
             let answer = self.ask(server, name).await;

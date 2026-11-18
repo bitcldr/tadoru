@@ -1,6 +1,7 @@
 //! Tests of the query of `tadoru dig` (11.03 task 17): each option reaches its field of the query,
 //! the default server of `node.toml`, a lookup through the resolver that the test gives, a
-//! certificate for another name, and each transport of a host name.
+//! certificate for another name, each transport of a host name, and an answer over each of the six
+//! transports (task 19).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -487,6 +488,114 @@ async fn an_h3_host_name_is_asked_over_http3() {
     assert_eq!(reply.attempts[0].transport, DnsClientTransport::Http3);
     assert_eq!(reply.attempts[0].status, Some(200));
     assert_eq!(reply.server.path.as_deref(), Some(Peer::PATH));
+}
+
+/// `tadoru dig` asks a server of the test on 127.0.0.1 over UDP, TCP, DoT, DoH, DoQ and DoH on
+/// HTTP/3, each named by its scheme, and each answer holds the message and the time that it took.
+/// The text of the command names the transport of the server and of the attempt, with the time,
+/// and the exit code is 0 (11.03 task 19). Breaks: a transport that the command asks over another
+/// one, or an attempt whose time is not kept.
+#[tokio::test]
+async fn each_transport_answers_with_the_message_and_its_time() {
+    let udp = echo_over_udp(Arc::new(Mutex::new(Vec::new()))).await;
+    let tcp = echo_over_tcp().await;
+    let tls = Peer::over_tls(echoed).await;
+    let https = Peer::over_https(echoed).await;
+    let quic = Peer::over_quic(echoed).await;
+    let http3 = Peer::over_http3(echoed).await;
+    let mut roots = rustls::RootCertStore::empty();
+    for peer in [&tls, &https, &quic, &http3] {
+        roots.extend(peer.roots.roots.iter().cloned());
+    }
+    let transports = plain().with_tls(&resolver::TlsClients::new(roots).unwrap());
+    let (name, path) = (Peer::NAME, Peer::PATH);
+    let targets = [
+        (udp.to_string(), udp.port(), DnsClientTransport::Udp, "udp"),
+        (
+            format!("tcp://{tcp}"),
+            tcp.port(),
+            DnsClientTransport::Tcp,
+            "tcp",
+        ),
+        (
+            format!("tls://{name}:{} (127.0.0.1)", tls.socket.port()),
+            tls.socket.port(),
+            DnsClientTransport::Tls,
+            "tls",
+        ),
+        (
+            format!("https://{name}:{}{path} (127.0.0.1)", https.socket.port()),
+            https.socket.port(),
+            DnsClientTransport::Https,
+            "https",
+        ),
+        (
+            format!("quic://{name}:{} (127.0.0.1)", quic.socket.port()),
+            quic.socket.port(),
+            DnsClientTransport::Quic,
+            "quic",
+        ),
+        (
+            format!("h3://{name}:{}{path} (127.0.0.1)", http3.socket.port()),
+            http3.socket.port(),
+            DnsClientTransport::Http3,
+            "h3",
+        ),
+    ];
+    let query_time = u64::try_from(DnsClientControl::QUERY_TIME.as_micros()).unwrap();
+    for (server, port, transport, word) in targets {
+        let reply = asked(
+            options(&server, "Exit.Test"),
+            no_default,
+            &transports,
+            no_lookup,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reply.outcome,
+            DnsClientOutcome::Answered,
+            "{word}: {reply:?}"
+        );
+        assert_eq!(reply.attempts.len(), 1, "{word}: {reply:?}");
+        let attempt = &reply.attempts[0];
+        assert_eq!(attempt.transport, transport, "{word}");
+        assert!(
+            attempt.elapsed_us > 0 && attempt.elapsed_us < query_time,
+            "{word}: the time it took, {} us",
+            attempt.elapsed_us
+        );
+        assert_eq!(
+            attempt.handshake_us.is_some(),
+            !matches!(word, "udp" | "tcp"),
+            "{word}: {attempt:?}"
+        );
+        if let Some(handshake) = attempt.handshake_us {
+            assert!(
+                handshake > 0 && handshake <= attempt.elapsed_us,
+                "{word}: {attempt:?}"
+            );
+        }
+        let message = reply.message.as_ref().expect("the message of the answer");
+        assert!(message.flags.qr, "{word}");
+        assert_eq!(message.question[0].name, "Exit.Test.", "{word}");
+
+        let done = finished(Ok(reply), false);
+        assert_eq!(done.code, 0, "{word}: {done:?}");
+        assert_eq!(done.stderr, "", "{word}");
+        assert!(
+            done.stdout
+                .starts_with(&format!(";; server 127.0.0.1 port {port} over {word}")),
+            "{}",
+            done.stdout
+        );
+        assert!(
+            done.stdout
+                .contains(&format!(";; attempt 1 over {word}: answered in ")),
+            "{}",
+            done.stdout
+        );
+    }
 }
 
 /// A lookup that gives no address, fails, or does not end in the time of one attempt asks

@@ -6,6 +6,7 @@
 
 use super::*;
 
+mod exit;
 mod lookups;
 mod route;
 
