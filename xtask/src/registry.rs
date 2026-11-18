@@ -30,7 +30,7 @@ pub const SKOPEO_VERSION: &str = "skopeo version 1.13.3\n";
 pub const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The most output kept of one skopeo command: room for any manifest, and for its errors.
-const LIMITS: Limits = Limits {
+pub const LIMITS: Limits = Limits {
     stdout: 4 << 20,
     stderr: 64 << 10,
 };
@@ -50,8 +50,25 @@ const FAILED: i32 = 1;
 const LOCALE: [(&str, &str); 1] = [("LC_ALL", "C")];
 
 /// A skopeo command, in the C locale.
-fn skopeo(path: &Path, args: &[&str]) -> Command {
+pub fn skopeo(path: &Path, args: &[&str]) -> Command {
     run::command(Path::new("."), path, args, Vars::Add(&LOCALE))
+}
+
+/// The arguments that ask skopeo for its version.
+pub const VERSION_ARGS: [&str; 1] = ["--version"];
+
+/// The arguments that read the manifest of the tag `version` of `image`.
+pub fn inspect_args(image: &str, version: &str) -> [String; 3] {
+    [
+        "inspect".to_owned(),
+        "--raw".to_owned(),
+        reference(image, version),
+    ]
+}
+
+/// The reference of the tag `version` of `image`, as skopeo takes it.
+pub fn reference(image: &str, version: &str) -> String {
+    format!("docker://{image}:{version}")
 }
 
 /// Reads the tag `version` of `image`, such as `ghcr.io/bitcldr/tadoru`, with the skopeo at
@@ -62,32 +79,73 @@ pub fn read_image_tag(
     version: &str,
     deadline: Duration,
 ) -> Result<ImageTag, Error> {
-    let reference = format!("docker://{image}:{version}");
-    match run::attempt(skopeo(path, &["--version"]), deadline, LIMITS)? {
+    check_version(&run::attempt(
+        skopeo(path, &VERSION_ARGS),
+        deadline,
+        LIMITS,
+    )?)?;
+    let args = inspect_args(image, version);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let attempt = run::attempt(skopeo(path, &args), deadline, LIMITS)?;
+    read_tag(image, version, &attempt)
+}
+
+/// The answer of `skopeo --version` names the supported skopeo.
+pub fn check_version(attempt: &Attempt) -> Result<(), Error> {
+    match attempt {
         Attempt::Ended {
             code: Some(0),
             stdout,
             ..
-        } => {
-            if stdout != SKOPEO_VERSION.as_bytes() {
-                return Err(Error::SkopeoVersion {
-                    found: escaped(&String::from_utf8_lossy(&stdout)),
-                    expected: SKOPEO_VERSION.trim_end().to_owned(),
-                });
-            }
-        }
-        other => {
-            return Err(Error::SkopeoFailed {
-                answer: answer(&other),
-            });
-        }
+        } if stdout.as_slice() == SKOPEO_VERSION.as_bytes() => Ok(()),
+        Attempt::Ended {
+            code: Some(0),
+            stdout,
+            ..
+        } => Err(Error::SkopeoVersion {
+            found: escaped(&String::from_utf8_lossy(stdout)),
+            expected: SKOPEO_VERSION.trim_end().to_owned(),
+        }),
+        other => Err(Error::SkopeoFailed {
+            answer: answer(other),
+        }),
     }
-    let attempt = run::attempt(
-        skopeo(path, &["inspect", "--raw", &reference]),
-        deadline,
-        LIMITS,
-    )?;
-    image_tag(&reference, version, &attempt, MISSING)
+}
+
+/// Whether an answer of skopeo is a refusal of its login or its access, which another try gives
+/// again: an explicit HTTP 401 or 403 at any request, such as the 403 at the bearer token that
+/// GHCR gave for a refused token on 2026-11-18, or `error parsing HTTP 403 response body` of a
+/// manifest request (containers/image, `docker/distribution_error.go`), or `unauthorized` or
+/// `denied`.
+pub fn refused(attempt: &Attempt) -> bool {
+    let Attempt::Ended {
+        code: Some(FAILED),
+        stderr,
+        ..
+    } = attempt
+    else {
+        return false;
+    };
+    let Some(message) = envelope(stderr) else {
+        return false;
+    };
+    [
+        "invalid status code from registry 401",
+        "invalid status code from registry 403",
+        "error parsing HTTP 401 response body",
+        "error parsing HTTP 403 response body",
+        "unexpected HTTP status: 401",
+        "unexpected HTTP status: 403",
+        "unauthorized: ",
+        "denied: ",
+    ]
+    .iter()
+    .any(|words| message.contains(words))
+}
+
+/// C7: what the answer of `skopeo inspect --raw` for the tag `version` of `image` says.
+pub fn read_tag(image: &str, version: &str, attempt: &Attempt) -> Result<ImageTag, Error> {
+    image_tag(&reference(image, version), version, attempt, MISSING)
 }
 
 /// C7: what an answer of `skopeo inspect --raw <reference>` says of the tag. `missing` holds the
@@ -440,6 +498,45 @@ mod tests {
                 "{case}: {found:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_explicit_401_or_403_at_any_request_is_a_refusal_and_nothing_else_is() {
+        let line = |cause: &str| {
+            format!(
+                "time=\"2026-11-18T13:15:52Z\" level=fatal msg=\"Error parsing image name \\\"docker://ghcr.io/bitcldr/tadoru:1.0.0\\\": {cause}\"\n"
+            )
+        };
+        let manifest = "reading manifest 1.0.0 in ghcr.io/bitcldr/tadoru";
+        for cause in [
+            format!(
+                "{manifest}: error parsing HTTP 403 response body: invalid character '<' looking for beginning of value"
+            ),
+            format!(
+                "{manifest}: error parsing HTTP 401 response body: unexpected end of JSON input"
+            ),
+            format!("{manifest}: received unexpected HTTP status: 403 Forbidden"),
+            format!("{manifest}: unauthorized: authentication required"),
+            "Requesting bearer token: invalid status code from registry 401 (Unauthorized)"
+                .to_owned(),
+        ] {
+            assert!(refused(&ended(Some(1), b"", &line(&cause))), "{cause}");
+        }
+        assert!(refused(&ended(Some(1), b"", FORBIDDEN_LINE)));
+        // The controls: a 500, the network, and the measured missing tag are no refusal.
+        for stderr in [
+            line(&format!(
+                "{manifest}: error parsing HTTP 500 response body: invalid character '<'"
+            )),
+            line("pinging container registry ghcr.io: dial tcp: lookup ghcr.io: no such host"),
+            MISSING_LINE.to_owned(),
+        ] {
+            assert!(!refused(&ended(Some(1), b"", &stderr)), "{stderr}");
+        }
+        assert_eq!(
+            classify(&ended(Some(1), b"", MISSING_LINE)).ok(),
+            Some(ImageTag::Missing)
+        );
     }
 
     #[test]

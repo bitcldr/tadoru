@@ -31,6 +31,10 @@ emulation takes too long to run on each push.
   days.
 - A draft release has no tag until it is published, but it names its target commit. Each asset carries
   `digest` (`sha256:<hex>`) and `state`.
+- Measured on 2026-11-18: a draft created with a full commit as `target_commitish` keeps that commit in its
+  answer and in the list. A draft makes no git tag, and `releases/tags/{tag}` does not find it. The answer of an
+  upload already holds `state: "uploaded"` and the SHA-256 digest of the bytes, and the asset list shows the
+  same at once.
 - An OCI (Open Container Initiative) image layout lists its images in `index.json`. The image digest is the
   digest of the descriptor there, not of the file.
 - [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) section 11: `0.1.0-dev.42` comes before
@@ -220,6 +224,12 @@ The `release-publish` group (W3) is the one writer. Every write of publication a
 one run at a time. A person or tool that writes releases, tags or images at the same time is outside this
 contract.
 
+Publication reads GitHub through lists, which can lag behind a write, and through reads of one release by its
+ID, which it takes to show every write that GitHub answered before them. Right before it deletes an asset,
+uploads one or publishes, it reads the release by its ID and requires a draft. A second push of the image
+pushes the same bytes of the same payload, so it replaces nothing. A list that misses a new draft can lead to a
+second draft of the same tag, which the next run refuses as two releases of one tag.
+
 - **C0.** A release with the same tag, commit and bytes exists: check it and complete it. No order rule
   refuses it, so a rerun after a newer tag still finishes and writes no new object. A dev version below the
   floor of P2 is the exception: C8 refuses it first (ADR-366).
@@ -272,6 +282,11 @@ The update check reads the 150 newest releases, so dev releases past the newest 
 A download and an image pull need a login. The update check reports `unavailable`. The deferred Pi deployment
 will need a read-only token. There are no attestations. Before it goes public, the maintainer sets "Require
 approval for all external contributors" and turns the attestation steps on.
+
+Before the attestation steps are turned on, their contract needs a design of its own. The provenance must name
+the planned commit as its source, also where the run's `github.sha` is a newer commit of main. Its subjects
+must be the archives and the image digest, and `publish --stage final` must require that the attestation steps
+succeeded.
 
 ### Go-live
 
@@ -338,27 +353,33 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       measured "manifest unknown" line is missing; 401, 403, a network error, another envelope, the deadline,
       and an output past its limit stop; another skopeo is refused before any read; a tag at another commit
       fails the check. [about 1250, in three commits]
-- [ ] 18. `xtask`: `release publish` and W4, the reads of publication, and the full `check-payload` with `--sums`
-      and `--image-digest` before the expected bytes are built. After a push or an uncertain write, a bounded
-      read-only observation that never turns a missing answer into a second write. The check after
+- [x] 18. `xtask`: the reads of publication. The answers of `gh api --include` with their status, pages and
+      rate limits; a private copy of the payload, opened without links and without blocking, and the expected
+      bytes from the checked `SHA256SUMS`; the observation of GitHub and the registry with one deadline for each
+      phase, read retries with backoff, and the waits of GitHub's rate limits. A failed read is never data. A
+      login or permission failure stops at once. [about 2400, in three commits]
+- [ ] 19. `xtask`: `release publish --stage draft|final` and W4, with the full `check-payload` on the private
+      copy. After each write, a bounded read-only observation until the write shows with its expected digest. A
+      failed or unanswered write stops the run after a bounded reconciliation read. Right before a deletion, an
+      upload or a publication, the release is read again by its ID and must still be a draft. The check after
       publication is the success exit of every path, C0 and a repair of the image alone included, and runs
-      before pruning. Bounded read retries with a deadline and backoff. No write is retried. Tests against
-      fake `gh` and `skopeo`: a stop after each write, each write stopped before GitHub accepts it and with its
-      answer lost, an image that reads missing after its push and then present, a resume to the end,
-      `stop_after_upload` on attempt 1 and off on attempt 2 with the same payload, C0 and an image-only rerun
-      that both reach the check. What GitHub gives as the target of a draft whose tag exists. [about 450, in
-      two commits]
-- [ ] 19. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. The job
+      before pruning. No write is retried. Tests against fake `gh` and `skopeo`, and real-process tests: a stop
+      after each write, and an abrupt stop; each write stopped before GitHub accepts it, and each with its
+      answer lost; stale reads after a lost publication and after a push; an image that reads missing after its
+      push, then present; a resume to the end; `stop_after_upload` at each boundary, on attempt 1 and off on
+      attempt 2, with the same payload; C0 and an image-only rerun that both reach the check. [about 1600]
+- [ ] 20. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. The job
       installs skopeo 1.13.3 and checks `skopeo --version`, sets `LC_ALL=C`, and keeps its login in
       `$RUNNER_TEMP/registry-auth.json` through `REGISTRY_AUTH_FILE`, removed in a final step that always runs
-      and kept out of every cache and artifact. A failed login stops the job before any read. [about 250]
-- [ ] 20. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
+      and kept out of every cache and artifact. A failed login stops the job before any read. The job also checks that `gh --version` is 2.104.0
+      or later, and stops before any read where it is older or does not answer. [about 250]
+- [ ] 21. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
       and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
       candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.
       [about 300]
-- [ ] 21. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 18: a
+- [ ] 22. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 19: a
       stop after each deletion, objects already gone, both endpoints. [about 280]
-- [ ] 22. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:
+- [ ] 23. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:
       push its image archive with the command of publication to a throwaway tag, read it back by tag and by
       digest, require both to hash to `image_digest=` and that digest to differ from both platform digests and
       from the archive's `index.json`, then delete the tag. [about 60]

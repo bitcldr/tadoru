@@ -6,7 +6,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "release publish of a later commit of task 18 reads GitHub through it"
+        reason = "release publish of task 19 reads GitHub through it"
     )
 )]
 
