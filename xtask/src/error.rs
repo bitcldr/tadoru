@@ -607,6 +607,16 @@ pub enum Error {
     },
 
     #[error(
+        "GitHub gave the comparison status {status:?}, and only identical, behind, ahead and diverged are known; re-run the failed jobs, and if this stays, check the compare API of GitHub"
+    )]
+    CompareStatus { status: String },
+
+    #[error(
+        "the newest dev release {tag} has no single tag in the repository, so the run cannot find its commit; check who changed the tag, then create it again at the commit of that release and re-run the failed jobs"
+    )]
+    DevTagGone { tag: String },
+
+    #[error(
         "the tag {tag} names the commit {commit}, and this run releases {sha}; a tag never moves, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new release"
     )]
     TagElsewhere {
