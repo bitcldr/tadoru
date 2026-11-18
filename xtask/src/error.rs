@@ -588,6 +588,11 @@ pub enum Error {
     )]
     TagTwice { tag: String },
 
+    #[error(
+        "the tag {tag} that started this run is gone, and a tag run never makes its own tag; check who deleted it after the run started. To release {sha}, push the tag again at that commit, then re-run the failed jobs"
+    )]
+    TagGone { tag: String, sha: String },
+
     #[error("the payload gives no set of release assets that can be published: {detail}")]
     ExpectedAssets { detail: String },
 
@@ -606,11 +611,33 @@ pub enum Error {
     TagWithoutRelease { tag: String, sha: String },
 
     #[error(
-        "the release {tag} (id {id}) is published, and this helper cannot check a published release yet"
+        "the release {tag} (id {id}) is published, and the repository has no tag {tag}; check who deleted the tag, then create it again at {sha} and re-run the failed jobs"
     )]
-    PublishedUnchecked {
+    PublishedNoTag {
         tag: String,
         id: crate::publication::ReleaseId,
+        sha: String,
+    },
+
+    #[error(
+        "the published release {tag} (id {id}) has prerelease {found}, and this version needs {expected}; check the release on GitHub, correct the mark by hand, then re-run the failed jobs"
+    )]
+    PublishedMarks {
+        tag: String,
+        id: crate::publication::ReleaseId,
+        found: bool,
+        expected: bool,
+    },
+
+    #[error(
+        "the published release {tag} (id {id}) holds {asset} as {found}, and this run made {expected}; a published release is never replaced, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new release"
+    )]
+    PublishedDiffers {
+        tag: String,
+        id: crate::publication::ReleaseId,
+        asset: String,
+        found: String,
+        expected: String,
     },
 
     #[error(

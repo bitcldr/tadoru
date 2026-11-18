@@ -11787,3 +11787,27 @@ PC-X-009 and PC-A-001 to PC-A-012. The landing fixes the number.
     so the two share one store, and the report of the copy can name the store of the original. An
     open task of the feature file binds the id to its state root. Until then the manual tells a
     person to check the path before they delete.
+
+## ADR-364: A pruned dev version is never completed again (amends point 10 of ADR-358)
+
+Decided 2026-11-17 by the maintainer, with task 15 of `18-ops-polish/01-packaging-final.md`, after the plan pass of
+Codex.
+
+- **Context:**
+  - Point 10 of ADR-358 says that a rerun adds what is missing and keeps what matches. Rule C0 of the feature file
+    completes a release with the same tag, commit and bytes, and no order rule refuses it.
+  - Pruning deletes a dev version in three steps: the image, the release, the tag (P4). A pruning that stops after
+    the image leaves a complete release with no image. C0 would then push the image of a pruned version again.
+- **Decision:**
+  1. A dev version whose run number is below the floor of pruning is refused in every state, before C0. The floor
+     is the lowest N of the 20 published dev releases with the highest N, and a version at the floor completes.
+  2. The floor comes from the releases that exist when publication runs. With fewer than 20 dev releases there is no
+     floor.
+- **What it changes of older rules:** point 10 of ADR-358: a rerun adds what is missing, except for a dev version
+  below the floor, which it refuses.
+- **Consequences:**
+  - A rerun of a pruned run fails, also where its release is still there. The next build of main makes a new version.
+  - A dev release deleted by hand lowers the floor, so a pruned run can publish again. Do not delete dev releases by
+    hand.
+- **Rejected:** a floor kept in a file or a variable of its own. It is a second source of truth that pruning must
+  write, and the releases already hold it.

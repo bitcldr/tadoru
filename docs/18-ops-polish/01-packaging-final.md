@@ -216,8 +216,13 @@ index.
 `publish` logs in with `skopeo` before any registry read. Then: the draft and its missing assets, the image,
 attestations once public, publication, the check, and pruning.
 
+The `release-publish` group (W3) is the one writer. Every write of publication and pruning runs in that group,
+one run at a time. A person or tool that writes releases, tags or images at the same time is outside this
+contract.
+
 - **C0.** A release with the same tag, commit and bytes exists: check it and complete it. No order rule
-  refuses it, so a rerun after a newer tag still finishes and writes no new object.
+  refuses it, so a rerun after a newer tag still finishes and writes no new object. A dev version below the
+  floor of P2 is the exception: C8 refuses it first (ADR-364).
 - **C1.** A published release whose assets differ: stop.
 - **C2.** A draft asset of another digest: stop. **C3.** A draft asset whose `state` is not `uploaded`: delete
   it and upload it again.
@@ -226,8 +231,9 @@ attestations once public, publication, the check, and pruning.
   planned commit goes on. In a build of main, stop. A tag at the commit with its published release goes on.
 - **C6.** A draft whose target is not the planned commit: stop.
 - **C7.** A registry read that fails for another reason than "manifest unknown": stop.
-- **C8.** In the group, a new dev release needs a run number above the floor of P2, and G8 again. So a rerun
-  of a pruned version never makes it again.
+- **C8.** A dev version needs a run number at or above the floor of P2, in every state and before C0. So a
+  rerun of a pruned version never makes it again, and never completes a pruning that stopped. A new dev
+  release also needs G8 again, in the group.
 - The check after publication requires every asset and digest, the image digest, and the tag at the commit.
 
 Nothing is ever replaced. The recovery is "Re-run failed jobs" within 30 days, with the same artifacts. A
@@ -242,6 +248,9 @@ The update check reads the 150 newest releases, so dev releases past the newest 
 
 - **P1.** A dev version has a tag that ends in `-dev.N` or `.dev.N`. A stable, alpha, beta or rc tag never goes.
 - **P2.** The 20 dev releases with the highest N stay, and the lowest of them is the floor. A draft stays.
+  The floor comes from the dev releases that exist when publication runs, and with fewer than 20 there is none.
+  A dev release deleted by hand lowers the floor, and a pruned run can then publish again. So delete dev
+  releases only through pruning.
 - **P3.** A dev version below the floor goes where a published release, a git tag with no release, or an image
   version holds it. A dev tag below the floor with no release is the rest of a pruning that stopped, so it
   goes. A tag that C5 meets is never below the floor.
@@ -305,22 +314,32 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       the image as outputs of `build`. [about 330]
 - [x] 14. `packaging.yml` in payload mode on amd64 and arm64. Tests: a run by hand proves the checkout, the
       download and the commit. An arm64 archive with the amd64 binary fails. [about 280]
-- [ ] 15. `xtask`: C0 to C6, C8 and V5 again. Tests: each state from nothing to verified, and each refusal. A crash after
-      publication. A tag run with its tag and no release. An empty draft for another commit. A lower version
-      after a higher one. C0: a dev rerun after a newer tag writes nothing new. C8: a rerun after a complete
-      and after a stopped pruning is refused. [about 380]
-- [ ] 16. `xtask`: registry reads with C7, and the check after publication. Tests: "manifest unknown" is
+- [x] 15. `xtask`: the decision of publication over typed observations, C0 to C6, the release marks, and one
+      step per write. Tests: each state from nothing to verified, and each refusal. A crash after publication.
+      A tag run with its tag and no release, and with its tag gone. An empty draft for another commit. A
+      `starter` asset, several unfinished assets, and a deleted asset not yet uploaded again. A hand-made draft
+      and a published release with wrong marks. A published release with a missing, a matching and another
+      image. [about 1200, in two commits]
+- [ ] 16. `xtask`: C8, V5 and G8 again in the decision. Tests: a rerun at the floor completes and one below is
+      refused, after a complete and after a stopped pruning. A lower version after a higher one. C0: a dev
+      rerun after a newer tag or a newer dev release writes nothing new and asks no comparison. A draft and no
+      release after a newer stable tag. Releases and tags out of order and past 100 items. The commit of an
+      annotated tag. [about 350]
+- [ ] 17. `xtask`: registry reads with C7, and the check after publication. Tests: "manifest unknown" is
       missing, 401, 403 and a network error stop, a tag at another commit fails. [about 300]
-- [ ] 17. `xtask`: `release publish` and W4. Tests against fake `gh` and `skopeo`: a stop after each write, a
-      resume to the end, `stop_after_upload` on attempt 1 and off on attempt 2. [about 380]
-- [ ] 18. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. [about 250]
-- [ ] 19. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
+- [ ] 18. `xtask`: `release publish` and W4, the reads of publication, and the full `check-payload` with `--sums`
+      and `--image-digest` before the expected bytes are built. Tests against fake `gh` and `skopeo`: a stop
+      after each write, each write stopped before GitHub accepts it and with its answer lost, a resume to the
+      end, `stop_after_upload` on attempt 1 and off on attempt 2. What GitHub gives as the target of a draft
+      whose tag exists. [about 380]
+- [ ] 19. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. [about 250]
+- [ ] 20. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
       and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
       candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.
       [about 300]
-- [ ] 20. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 17: a
+- [ ] 21. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 18: a
       stop after each deletion, objects already gone, both endpoints. [about 280]
-- [ ] 21. The go-live steps and the first release. [about 60]
+- [ ] 22. The go-live steps and the first release. [about 60]
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (not designed yet).
 - [ ] A Debian package (not designed yet).
