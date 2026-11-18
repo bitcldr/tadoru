@@ -3720,10 +3720,17 @@
       "notSet": "Not set",
       "error": "Extended error {{code}}: {{name}}",
       "errorUnknown": "Extended error {{code}}",
-      "errorText": "The server says: {{text}}",
+      "errorText": "The server says:",
       "option_one": "Option {{code}}, {{count}} byte",
       "option": "Option {{code}}, {{count}} bytes",
-      "none": "The reply has no OPT record."
+      "none": "The reply has no OPT record.",
+      "tooLarge": "The reply is too large to show its OPT record.",
+      "clientSubnet_one": "Client subnet, option {{code}}, {{count}} byte",
+      "clientSubnet": "Client subnet, option {{code}}, {{count}} bytes",
+      "cookie_one": "Cookie, option {{code}}, {{count}} byte",
+      "cookie": "Cookie, option {{code}}, {{count}} bytes",
+      "padding_one": "Padding, option {{code}}, {{count}} byte",
+      "padding": "Padding, option {{code}}, {{count}} bytes"
     },
     "sections": {
       "title": "Records",
@@ -3732,7 +3739,8 @@
       "authority": "Authority",
       "additional": "Additional",
       "empty": "No record in this section.",
-      "tooLarge": "The reply is too large to show its records. The counts of the header give their number."
+      "tooLarge": "The reply is too large to show its records. The counts of the header give their number, and the count of Additional can hold the OPT record.",
+      "optCounted": "The header counts the OPT record here too. It shows under EDNS."
     },
     "ttlInfo": "The TTL that the server sent, in seconds. A resolver gives the time that is left in its cache.",
     "wireTtl": "The server sent the TTL {{ttl}} with its top bit set, which reads as 0.",
@@ -3772,7 +3780,14 @@
     "ednsHelp": "Turn this off to ask as an old client does. DNSSEC records and the payload size need EDNS.",
     "payloadSizeHelp": "The largest UDP reply that this query takes, from 512 to 4096 bytes. Empty means 1232.",
     "tcpAfterTruncationHelp": "A UDP reply that is too large comes back cut short. With this on, the query asks the same server again over TCP.",
-    "timeoutHelp": "How long one attempt waits, in milliseconds, from 100 to 5000. Empty means 3000."
+    "timeoutHelp": "How long one attempt waits, in milliseconds, from 100 to 5000. Empty means 3000.",
+    "opcodes": {
+      "QUERY": "QUERY: a usual question.",
+      "IQUERY": "IQUERY: an inverse query, which servers no longer answer.",
+      "STATUS": "STATUS: a question about the state of the server.",
+      "NOTIFY": "NOTIFY: a primary server says that a zone changed.",
+      "UPDATE": "UPDATE: a dynamic update, which changes the records of a zone."
+    }
   },
   "searchBox": {
     "button": "Search",

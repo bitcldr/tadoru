@@ -189,11 +189,16 @@ function replyStop(reply: DnsClientReply): ResultStop {
 // The flags of the header, in the order of RFC 1035 and RFC 4035.
 const FLAGS = ["qr", "aa", "tc", "rd", "ra", "ad", "cd"] as const
 
-// The facts of the header. `flags` holds each flag that is set, in capitals, with the key of its
+// The opcodes that have a description. An opcode with no name comes as `OPCODE7`, with none.
+const OPCODES = new Set(["QUERY", "IQUERY", "STATUS", "NOTIFY", "UPDATE"])
+
+// The facts of the header. `opcodeInfo` and `rcodeInfo` are the keys of the descriptions of the
+// codes, or null. `flags` holds each flag that is set, in capitals, with the key of its
 // description. `counts` gives the four counts of the header with their labels.
 export type HeaderFacts = {
   id: number
   opcode: string
+  opcodeInfo: string | null
   rcode: string
   rcodeInfo: string | null
   flags: { code: string; info: string }[]
@@ -205,6 +210,7 @@ export function headerFacts(message: DnsClientMessage): HeaderFacts {
   return {
     id: message.id,
     opcode: message.opcode,
+    opcodeInfo: OPCODES.has(message.opcode) ? `dnsClient.opcodes.${message.opcode}` : null,
     rcode: message.rcode,
     rcodeInfo: responseCodeInfoKey(message.rcode),
     flags: FLAGS.filter((flag) => message.flags[flag]).map((flag) => ({
@@ -221,13 +227,22 @@ export function headerFacts(message: DnsClientMessage): HeaderFacts {
 }
 
 // The facts of the OPT record, or null where the reply has none. Each extended error has its line
-// and the text of the server under it, where it has one.
+// and the text of the server, with its hidden characters as escapes, where it has one. The page
+// puts the text alone in <bdi>, after its label.
 export type EdnsFacts = {
   version: number
   payloadSize: number
   dnssecOk: Phrase
-  errors: { line: Phrase; text: Phrase | null }[]
+  errors: { line: Phrase; text: string | null }[]
   options: Phrase[]
+}
+
+// The options that have a name, by their code: Client Subnet (RFC 7871), Cookie (RFC 7873) and
+// Padding (RFC 7830). Every other option gives its code and its length.
+const OPTION_NAMES: Readonly<Record<number, string>> = {
+  8: "dnsClient.edns.clientSubnet",
+  10: "dnsClient.edns.cookie",
+  12: "dnsClient.edns.padding",
 }
 
 export function ednsFacts(edns: DnsClientEdns | undefined | null): EdnsFacts | null {
@@ -241,17 +256,31 @@ export function ednsFacts(edns: DnsClientEdns | undefined | null): EdnsFacts | n
         error.name === undefined || error.name === null || error.name === ""
           ? phrase("dnsClient.edns.errorUnknown", { code: error.code })
           : phrase("dnsClient.edns.error", { code: error.code, name: error.name }),
-      text: error.text === "" ? null : phrase("dnsClient.edns.errorText", { text: visibleText(error.text) }),
+      text: error.text === "" ? null : visibleText(error.text),
     })),
-    options: edns.options.map((option) => phrase("dnsClient.edns.option", { code: option.code, count: option.length })),
+    options: edns.options.map((option) =>
+      phrase(OPTION_NAMES[option.code] ?? "dnsClient.edns.option", { code: option.code, count: option.length }),
+    ),
   }
+}
+
+// What "EDNS" shows: the facts of the OPT record, or one line. A reply with no OPT record says so.
+// A reply that is too large holds no OPT record in its answer, whatever the server sent, so it says
+// that instead.
+export type EdnsShown = { kind: "facts"; facts: EdnsFacts } | { kind: "line"; line: Phrase }
+
+export function ednsShown(reply: DnsClientReply, message: DnsClientMessage): EdnsShown {
+  if (reply.outcome === "too-large") return { kind: "line", line: phrase("dnsClient.edns.tooLarge") }
+  const facts = ednsFacts(message.edns)
+  return facts === null ? { kind: "line", line: phrase("dnsClient.edns.none") } : { kind: "facts", facts }
 }
 
 // One line of a section: the parts that LabeledRecord labels, and the TTL of the wire where its
 // top bit was set.
 export type SectionRow = { parts: RecordParts; wireTtl: number | null }
 
-export type Section = { title: Phrase; rows: SectionRow[] }
+// `note` is a gray line under the heading, or null.
+export type Section = { title: Phrase; rows: SectionRow[]; note: Phrase | null }
 
 // The four sections in their order, or none for a reply that is too large: its message holds the
 // header and the counts alone.
@@ -260,6 +289,14 @@ export type Sections = { tooLarge: boolean; sections: Section[] }
 // A class other than IN goes before the type, as splitRecord gives it.
 function classed(recordClass: string, type: string): string {
   return recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`
+}
+
+// The count of Additional in the header holds the OPT record, which shows under EDNS and not in the
+// section, so the two numbers differ by one.
+function optCounted(message: DnsClientMessage): boolean {
+  return (
+    message.edns !== undefined && message.edns !== null && message.counts.additional === message.additional.length + 1
+  )
 }
 
 export function sectionsOf(reply: DnsClientReply): Sections {
@@ -286,10 +323,15 @@ export function sectionsOf(reply: DnsClientReply): Sections {
           parts: { owner: question.name, ttl: "", type: classed(question.class, question.type), data: "" },
           wireTtl: null,
         })),
+        note: null,
       },
-      { title: phrase("dnsClient.sections.answer"), rows: records(message.answer) },
-      { title: phrase("dnsClient.sections.authority"), rows: records(message.authority) },
-      { title: phrase("dnsClient.sections.additional"), rows: records(message.additional) },
+      { title: phrase("dnsClient.sections.answer"), rows: records(message.answer), note: null },
+      { title: phrase("dnsClient.sections.authority"), rows: records(message.authority), note: null },
+      {
+        title: phrase("dnsClient.sections.additional"),
+        rows: records(message.additional),
+        note: optCounted(message) ? phrase("dnsClient.sections.optCounted") : null,
+      },
     ],
   }
 }
