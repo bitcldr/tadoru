@@ -76,9 +76,13 @@ The list is the same for every user. It never holds a server that you typed.
 
 ### Options
 
-Click "Options" to open the other fields under the two rows. Each one starts at the value that
-the server takes when you leave it alone. The button says how many options differ from their
-start value, such as "Options (2 changed)".
+Click "Options" to open the other fields under the two rows. Where the form is about 900 pixels
+wide or more, they stand in two columns, and you read them across, row by row. The Tab key goes
+through them in that order too. The width of the form counts, not the width of the screen, and
+the sidebar takes part of the screen. With less width, and on a phone, they stand in one column.
+A tablet held sideways can show two columns, most often with the sidebar folded. Each option
+starts at the value that the server takes when you leave it alone. The button says how many
+options differ from their start value, such as "Options (2 changed)".
 
 | Field                                            | What it does                                                 | Start |
 | ------------------------------------------------ | ------------------------------------------------------------ | ----- |

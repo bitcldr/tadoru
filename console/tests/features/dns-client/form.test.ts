@@ -75,8 +75,54 @@ test("from 40rem, Ask is at the end of the first row and Server fills the second
   // Options sits outside the grid of the two rows, so its opening never moves Ask.
   const grid = SOURCE.indexOf("sm:grid-cols-[")
   const options = SOURCE.indexOf("aria-expanded={opened}")
-  const gridEnd = SOURCE.lastIndexOf('</div>\n      </div>\n      <div className="flex flex-col gap-4">', options)
+  const gridEnd = SOURCE.lastIndexOf("</div>\n      </div>\n      {/* The options read across", options)
   assert.ok(grid >= 0 && gridEnd > grid && gridEnd < options, "Options is inside the grid of the two rows")
+})
+
+// From 56rem of the form, the options fill two columns row by row, at most 64rem wide, and
+// narrower they stand in one column (ADR-082). The grid places them in the order of the source, so
+// the eye, the Tab key and a screen reader meet them in one order: no class of the panel, or of
+// the parts that draw its fields, moves a field out of it.
+const MOVES_A_FIELD = /grid-flow-(col|dense|row-dense)|columns-\d|["\s:]order-|(col|row)-(start|end|span)-|-reverse\b/
+
+// The body of a function of form.tsx, from its name to the brace that closes it.
+function bodyOf(name: string): string {
+  const start = SOURCE.indexOf(`function ${name}(`)
+  assert.ok(start >= 0, `form.tsx has no function ${name}`)
+  const end = SOURCE.indexOf("\n}\n", start)
+  assert.ok(end > start, `form.tsx does not close ${name}`)
+  return SOURCE.slice(start, end)
+}
+
+test("from 56rem of the form, the options fill two columns, row by row, in the order of the source", () => {
+  const start = SOURCE.indexOf("<div\n          id={optionsId}")
+  const end = SOURCE.indexOf("\n        </div>\n      </div>\n    </form>")
+  assert.ok(start >= 0 && end > start, "form.tsx has no panel of Options")
+  const panel = SOURCE.slice(start, end)
+  assert.match(SOURCE, /<div className="@container flex flex-col gap-4">/)
+  assert.match(
+    panel,
+    /className="grid max-w-2xl items-start gap-5 border-l pl-4 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-8"/,
+  )
+  for (const [part, text] of [
+    ["the panel of Options", panel],
+    ["Toggle", bodyOf("Toggle")],
+    ["NumberField", bodyOf("NumberField")],
+    ["FieldHead", bodyOf("FieldHead")],
+  ] as const) {
+    assert.doesNotMatch(text, MOVES_A_FIELD, `${part} moves a field out of the order of the source`)
+  }
+  // "Ask for DNSSEC records" and "Payload size" hide together. They are the fifth and sixth field
+  // of Options, so they fill one row, and a switch of EDNS moves no field to the other column.
+  const options = FORM_ORDER.slice(FORM_ORDER.indexOf("class"))
+  assert.equal(options.length, 8)
+  assert.equal(options.indexOf("dnssec") % 2, 0)
+  assert.equal(options.indexOf("payloadSize"), options.indexOf("dnssec") + 1)
+  const hidden = panel.slice(panel.indexOf("{fields.edns ? ("), panel.indexOf(") : null}"))
+  assert.deepEqual(
+    [...hidden.matchAll(/fieldId\(id, "(\w+)"\)/g)].map((place) => place[1]),
+    ["dnssec", "payloadSize"],
+  )
 })
 
 test("the button Options gives the count of the changed options", () => {
