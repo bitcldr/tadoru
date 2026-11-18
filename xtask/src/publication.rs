@@ -1,8 +1,8 @@
-//! The decision of publication, C0 to C6 of "Publication" in
-//! `docs/18-ops-polish/01-packaging-final.md`: what GitHub and the registry hold for the planned
-//! release, and what is still to write. It is pure: the reader of the publish job fills its inputs
-//! from `gh api` and `skopeo`, and calls it again after every write that failed or whose answer was
-//! lost, so it never acts on an old observation.
+//! The decision of publication, C0 to C6 and C8 of "Publication" in
+//! `docs/18-ops-polish/01-packaging-final.md`, with V5 again: what GitHub and the registry hold
+//! for the planned release, and what is still to write. It is pure: the reader of the publish job
+//! fills its inputs from `gh api` and `skopeo`, and calls it again after every write that failed or
+//! whose answer was lost, so it never acts on an old observation.
 #![cfg_attr(
     not(test),
     expect(
@@ -16,6 +16,7 @@ use tadoru_core::Version;
 
 use crate::error::Error;
 use crate::event::Sha;
+use crate::gate;
 use crate::plan::{Kind, Plan};
 
 /// A digest as GitHub and the registry write it: `sha256:` and 64 lower-case hexadecimal digits.
@@ -92,6 +93,18 @@ pub struct TagAt {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TagCommit {
     pub sha: Sha,
+}
+
+impl AsRef<str> for TagAt {
+    fn as_ref(&self) -> &str {
+        &self.name
+    }
+}
+
+/// What C8 and V5 read beside the release of the planned tag: every release, drafts included.
+#[derive(Debug, Clone, Copy)]
+pub struct History<'a> {
+    pub releases: &'a [Release],
 }
 
 /// What the registry holds at the image tag of the version.
@@ -211,16 +224,31 @@ pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'
     }
 }
 
-/// C0 to C6: the writes still missing for the release of `plan`, or the rule that refuses it.
+/// C0 to C6 and C8, and V5 again: the writes still missing for the release of `plan`, or the rule
+/// that refuses it.
 pub fn decide(
     plan: &Plan,
     expected: &Expected,
     own: Option<Own<'_>>,
     tags: &[TagAt],
     image: &ImageTag,
+    history: History<'_>,
 ) -> Result<Decision, Error> {
     let sha = plan.sha.as_str();
     let marks = marks(plan)?;
+    // C8, before every other rule: a pruned dev version never comes back (ADR-364).
+    let releases = history
+        .releases
+        .iter()
+        .map(|r| (r.tag_name.as_str(), r.draft));
+    let floor = gate::floor(releases).filter(|floor| plan.run_number < *floor);
+    if let Some(floor) = floor.filter(|_| plan.kind == Kind::Main) {
+        return Err(Error::BelowFloor {
+            version: plan.version.clone(),
+            number: plan.run_number,
+            floor,
+        });
+    }
     let mut named = tags.iter().filter(|tag| tag.name == plan.tag);
     let tag = named.next();
     if named.next().is_some() {
@@ -267,6 +295,8 @@ pub fn decide(
             (On::Release(own.release.id), deletions, kept)
         }
     };
+    // V5 again, in the group, for a release that is not yet published.
+    gate::order(&Version::parse(&plan.version)?, tags)?;
     let missing = expected
         .assets
         .iter()
@@ -544,7 +574,8 @@ mod tests {
         let list = list
             .iter()
             .map(|(name, sha)| {
-                json!({ "name": name, "commit": { "sha": sha, "url": "u" }, "node_id": "n" })
+                json!({ "name": name, "commit": { "sha": sha, "url": "u" },
+                    "zipball_url": "z", "tarball_url": "t", "node_id": "n" })
             })
             .collect();
         serde_json::from_value(Value::Array(list)).expect("tags")
@@ -566,8 +597,19 @@ mod tests {
         tags: &[TagAt],
         image: &ImageTag,
     ) -> Result<Decision, Error> {
+        let history = History { releases: &[] };
+        run_in(plan, own, tags, image, history)
+    }
+
+    fn run_in(
+        plan: &Plan,
+        own: Option<(&Release, &[Asset])>,
+        tags: &[TagAt],
+        image: &ImageTag,
+        history: History<'_>,
+    ) -> Result<Decision, Error> {
         let own = own.map(|(release, assets)| Own { release, assets });
-        decide(plan, &expected_of(&plan.version), own, tags, image)
+        decide(plan, &expected_of(&plan.version), own, tags, image, history)
     }
 
     fn up(on: On, name: &str) -> Step {
@@ -1124,5 +1166,227 @@ mod tests {
         }
         // A build of main makes its tag at publication.
         assert_eq!(steps(run(&main(), None, &[], &image(Some('e')))).len(), 5);
+    }
+
+    // C8, V5 and G8 again.
+
+    const THIRD: &str = "00112233445566778899aabbccddeeff00112233";
+
+    /// A build of main of run `n`.
+    fn dev(n: u64) -> Plan {
+        let mut planned = plan(Kind::Main, &format!("0.1.0-dev.{n}"));
+        planned.run_number = n;
+        planned
+    }
+
+    /// A published dev release of each run of `runs`, newest first, as the list gives them.
+    fn devs(runs: impl DoubleEndedIterator<Item = u64>) -> Vec<Release> {
+        let tag = |n| format!("v0.1.0-dev.{n}");
+        runs.rev()
+            .map(|n| release_of(&tag(n), false, true, OTHER))
+            .collect()
+    }
+
+    fn history(releases: &[Release]) -> History<'_> {
+        History { releases }
+    }
+
+    #[test]
+    fn a_rerun_at_the_floor_completes_and_one_below_is_refused() {
+        // 20 dev releases, 30 to 49: the floor is 30. The newest, 49, is at OTHER.
+        let releases = devs(30..=49);
+        let newest = ("v0.1.0-dev.49", OTHER);
+        let at = dev(30);
+        let own = release_of(&at.tag, false, true, SHA);
+        let assets = uploaded_of(&at.version);
+        let at_tags = tags(&[(at.tag.as_str(), SHA), newest]);
+        let found = run_in(
+            &at,
+            Some((&own, &assets)),
+            &at_tags,
+            &image(Some('e')),
+            history(&releases),
+        );
+        assert_eq!(
+            steps(found),
+            vec![],
+            "the floor completes, and asks no relation"
+        );
+        let below = dev(29);
+        let own = release_of(&below.tag, false, true, SHA);
+        let assets = uploaded_of(&below.version);
+        let mut stopped = releases.clone();
+        stopped.push(own.clone());
+        let own_tag = tags(&[(below.tag.as_str(), SHA), newest]);
+        let only_newest = tags(&[newest]);
+        for (case, releases, own, tags) in [
+            (
+                "a pruning stopped after the image",
+                &stopped,
+                Some((&own, &assets[..])),
+                &own_tag,
+            ),
+            (
+                "a pruning stopped before the tag",
+                &releases,
+                None,
+                &own_tag,
+            ),
+            ("a complete pruning", &releases, None, &only_newest),
+        ] {
+            let found = run_in(&below, own, tags, &image(None), history(releases));
+            assert!(
+                matches!(
+                    found,
+                    Err(Error::BelowFloor {
+                        number: 29,
+                        floor: 30,
+                        ..
+                    })
+                ),
+                "{case}: {found:?}"
+            );
+        }
+        // The control: with 19 dev releases there is no floor.
+        let nineteen = devs(31..=49);
+        let found = run_in(&below, None, &only_newest, &image(None), history(&nineteen));
+        assert_eq!(steps(found).len(), 6);
+        // The run number decides, not SemVer: the 20 highest N are 42 to 61.
+        let mut mixed: Vec<Release> = (41..=60)
+            .map(|n| release_of(&format!("v0.2.0-dev.{n}"), false, true, OTHER))
+            .collect();
+        mixed.push(release_of("v0.2.0-beta.1.dev.61", false, true, OTHER));
+        let newest = tag_at("v0.2.0-beta.1.dev.61", OTHER);
+        let beta = |n: u64| {
+            let mut planned = plan(Kind::Main, &format!("0.2.0-beta.1.dev.{n}"));
+            planned.run_number = n;
+            planned
+        };
+        let found = run_in(&beta(41), None, &newest, &image(None), history(&mixed));
+        assert!(
+            matches!(
+                found,
+                Err(Error::BelowFloor {
+                    number: 41,
+                    floor: 42,
+                    ..
+                })
+            ),
+            "{found:?}"
+        );
+        let found = run_in(&beta(62), None, &newest, &image(None), history(&mixed));
+        assert_eq!(steps(found).len(), 6, "the control");
+        // A tag run has no floor, whatever its run number.
+        let mut tagged = stable();
+        tagged.run_number = 5;
+        let tags = tag_at("v0.2.0", SHA);
+        let found = run_in(&tagged, None, &tags, &image(Some('e')), history(&releases));
+        assert_eq!(steps(found).len(), 5);
+    }
+
+    #[test]
+    fn a_lower_version_after_a_higher_one_is_refused() {
+        let draft = release_of("v0.2.0", true, false, SHA);
+        let higher = tags(&[("v0.2.0", SHA), ("v0.3.0", OTHER)]);
+        for own in [None, Some((&draft, &[][..]))] {
+            let found = run(&stable(), own, &higher, &image(Some('e')));
+            assert!(
+                matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.3.0"),
+                "{found:?}"
+            );
+        }
+        let mut late = plan(Kind::Main, "0.2.0-dev.50");
+        late.run_number = 50;
+        let found = run(&late, None, &tag_at("v0.2.0", OTHER), &image(Some('e')));
+        assert!(
+            matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.2.0"),
+            "{found:?}"
+        );
+        // The control: dev versions may go down, since V5 counts tags alone.
+        let mut down = plan(Kind::Main, "0.2.0-beta.1.dev.61");
+        down.run_number = 61;
+        let releases = [release_of("v0.2.0-dev.60", false, true, OTHER)];
+        let tags = tags(&[("v0.2.0-dev.60", OTHER), ("v0.1.0", THIRD)]);
+        let found = run_in(&down, None, &tags, &image(Some('e')), history(&releases));
+        assert_eq!(steps(found).len(), 5);
+    }
+
+    #[test]
+    fn a_dev_rerun_after_a_newer_tag_or_dev_release_writes_nothing_new() {
+        let own = release(false, true, SHA);
+        let releases = [release_of("v0.1.0-dev.50", false, true, OTHER), own.clone()];
+        let newer = tags(&[
+            ("v0.1.0-dev.42", SHA),
+            ("v0.1.0", OTHER),
+            ("v0.1.0-dev.50", OTHER),
+        ]);
+        let assets = uploaded();
+        let found = run_in(
+            &main(),
+            Some((&own, &assets)),
+            &newer,
+            &image(Some('e')),
+            history(&releases),
+        );
+        assert_eq!(steps(found), vec![], "C0 asks no relation and no order");
+        // The control: where its release is still a draft, the same run is refused by V5.
+        let draft = release(true, true, SHA);
+        let releases = [releases[0].clone(), draft.clone()];
+        let untagged = &newer[1..];
+        let found = run_in(
+            &main(),
+            Some((&draft, &assets)),
+            untagged,
+            &image(Some('e')),
+            history(&releases),
+        );
+        assert!(
+            matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.1.0"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_draft_or_no_release_after_a_newer_stable_tag_is_refused() {
+        let draft = release(true, true, SHA);
+        let newer = tag_at("v0.1.0", OTHER);
+        for own in [None, Some((&draft, &uploaded()[..]))] {
+            let found = run(&main(), own, &newer, &image(Some('e')));
+            assert!(
+                matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.1.0"),
+                "{found:?}"
+            );
+            let older = tag_at("v0.0.9", OTHER);
+            assert!(
+                !steps(run(&main(), own, &older, &image(Some('e')))).is_empty(),
+                "the control"
+            );
+        }
+    }
+
+    #[test]
+    fn decisive_items_past_the_100th_count() {
+        // 130 dev releases in no order: the floor is 111.
+        let order: Vec<u64> = (1..=130).map(|n| (n * 25) % 131).collect();
+        // The newest and the floor come after the 100th item.
+        assert_eq!(order.iter().position(|n| *n == 130), Some(109));
+        assert_eq!(order.iter().position(|n| *n == 111), Some(103));
+        let releases = devs(order.iter().rev().copied());
+        let names: Vec<String> = order.iter().map(|n| format!("v0.1.0-dev.{n}")).collect();
+        let list: Vec<(&str, &str)> = names
+            .iter()
+            .map(|name| {
+                (
+                    name.as_str(),
+                    if name.ends_with(".130") { OTHER } else { THIRD },
+                )
+            })
+            .collect();
+        let tags = tags(&list);
+        let found = run_in(&dev(110), None, &tags, &image(None), history(&releases));
+        assert!(
+            matches!(found, Err(Error::BelowFloor { floor: 111, .. })),
+            "{found:?}"
+        );
     }
 }

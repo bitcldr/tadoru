@@ -597,6 +597,16 @@ pub enum Error {
     ExpectedAssets { detail: String },
 
     #[error(
+        "the dev version {version} has the run number {number}, below {floor}, the lowest of the {kept} dev releases that stay; pruning removes it, so it is never made again. The next build of main makes a new version",
+        kept = crate::gate::KEPT_DEV_RELEASES
+    )]
+    BelowFloor {
+        version: String,
+        number: u64,
+        floor: u64,
+    },
+
+    #[error(
         "the tag {tag} names the commit {commit}, and this run releases {sha}; a tag never moves, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new release"
     )]
     TagElsewhere {

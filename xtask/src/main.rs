@@ -179,7 +179,8 @@ fn plan(out: &Path) -> Result<(), Error> {
         Trigger::Tag(tag) => gate::tag_version(tag, &declared)?,
         Trigger::Main => {
             let version = Version::parse(&dev_version(&declared, &run_number.to_string())?)?;
-            if let Some(newest) = gate::newest_dev(&releases) {
+            let published = releases.iter().map(|r| (r.tag_name.as_str(), r.draft));
+            if let Some(newest) = gate::newest_dev(published) {
                 checkout::not_older(dir, &source.sha, newest, &format!("v{version}"))?;
             }
             version

@@ -44,6 +44,12 @@ pub struct Tag {
     pub name: String,
 }
 
+impl AsRef<str> for Tag {
+    fn as_ref(&self) -> &str {
+        &self.name
+    }
+}
+
 /// G5: `run` is a passing push run of `ci.yml` for `sha`, and its one job `ci passed` succeeded.
 pub fn ci_passed(sha: &Sha, run: &CiRun, jobs: &[Job]) -> Result<(), Error> {
     if run.path != CI_WORKFLOW {
@@ -123,32 +129,48 @@ pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
     Ok(Version::parse_tag(tag)?)
 }
 
-/// G8, the choice: the tag of the published dev release with the highest N. A draft does not
-/// count.
-pub fn newest_dev(releases: &[GhRelease]) -> Option<&str> {
+/// G8, the choice: the tag of the published dev release with the highest N, of releases given as
+/// their tag and whether they are drafts. A draft does not count.
+pub fn newest_dev<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<&'a str> {
     releases
-        .iter()
-        .filter(|release| !release.draft)
-        .filter_map(|release| Some((dev_number(&release.tag_name)?, release)))
+        .into_iter()
+        .filter(|(_, draft)| !draft)
+        .filter_map(|(tag, _)| Some((dev_number(tag)?, tag)))
         .max_by_key(|(number, _)| *number)
-        .map(|(_, release)| release.tag_name.as_str())
+        .map(|(_, tag)| tag)
+}
+
+/// The number of dev releases that pruning keeps (P2).
+pub const KEPT_DEV_RELEASES: usize = 20;
+
+/// P2, the floor: the lowest N of the 20 published dev releases with the highest N, of releases
+/// given as their tag and whether they are drafts. With fewer than 20 there is none: nothing was
+/// pruned yet.
+pub fn floor<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<u64> {
+    let mut numbers: Vec<u64> = releases
+        .into_iter()
+        .filter(|(_, draft)| !draft)
+        .filter_map(|(tag, _)| dev_number(tag))
+        .collect();
+    numbers.sort_unstable_by(|one, two| two.cmp(one));
+    numbers.get(KEPT_DEV_RELEASES - 1).copied()
 }
 
 /// V5: `version` ranks above every other tag that is a version and not a dev version, with a
 /// release or without. A dev tag does not count, so a build of main never blocks a tag.
-pub fn order(version: &Version, tags: &[Tag]) -> Result<(), Error> {
+pub fn order(version: &Version, tags: &[impl AsRef<str>]) -> Result<(), Error> {
     let own = format!("v{version}");
-    for tag in tags.iter().filter(|tag| tag.name != own) {
-        if dev_number(&tag.name).is_some() {
+    for name in tags.iter().map(AsRef::as_ref).filter(|name| *name != own) {
+        if dev_number(name).is_some() {
             continue;
         }
-        let Ok(other) = Version::parse_tag(&tag.name) else {
+        let Ok(other) = Version::parse_tag(name) else {
             continue;
         };
         if other >= *version {
             return Err(Error::Order {
                 version: version.to_string(),
-                tag: tag.name.clone(),
+                tag: name.to_owned(),
             });
         }
     }
@@ -340,8 +362,52 @@ mod tests {
             ("v0.1.0-dev.11", true, true),
             ("v0.2.0", false, false),
         ]);
-        assert_eq!(newest_dev(&list), Some("v3.0.0-alpha.2.dev.10"));
-        assert_eq!(newest_dev(&list[2..]), None);
+        let pairs = |list: &[GhRelease]| -> Vec<(String, bool)> {
+            list.iter().map(|r| (r.tag_name.clone(), r.draft)).collect()
+        };
+        let all = pairs(&list);
+        let found = newest_dev(all.iter().map(|(tag, draft)| (tag.as_str(), *draft)));
+        assert_eq!(found, Some("v3.0.0-alpha.2.dev.10"));
+        let rest = pairs(&list[2..]);
+        assert_eq!(
+            newest_dev(rest.iter().map(|(tag, draft)| (tag.as_str(), *draft))),
+            None
+        );
+    }
+
+    #[test]
+    fn the_floor_is_the_lowest_of_the_20_highest_published_dev_releases() {
+        let dev = |n: u64| format!("v0.1.0-dev.{n}");
+        // 19 published dev releases, out of order, among others that do not count.
+        let mut tags: Vec<(String, bool)> = (31..=49).rev().map(|n| (dev(n), false)).collect();
+        tags.extend([
+            ("v0.1.0".to_owned(), false),
+            ("v0.2.0-rc.1".to_owned(), false),
+            ("v0.2.0-alpha.1".to_owned(), false),
+            (dev(80), true),
+            (dev(5), true),
+        ]);
+        let floor_of = |tags: &[(String, bool)]| floor(tags.iter().map(|(t, d)| (t.as_str(), *d)));
+        assert_eq!(
+            floor_of(&tags),
+            None,
+            "19 published, and drafts do not count"
+        );
+        tags.insert(7, (dev(12), false));
+        assert_eq!(floor_of(&tags), Some(12), "20: the lowest of them");
+        tags.insert(3, (dev(30), false));
+        assert_eq!(floor_of(&tags), Some(30), "21: the lowest drops out");
+        // Past 100 items, in no order: the 20 highest are 111 to 130.
+        let many: Vec<(String, bool)> = (1..=130).map(|n| (dev((n * 47) % 131), false)).collect();
+        assert_eq!(floor_of(&many), Some(111));
+        // The run number decides, not SemVer: 0.2.0-beta.1.dev.61 sorts below 0.2.0-dev.41.
+        let mut mixed: Vec<(String, bool)> = (41..=60)
+            .map(|n| (format!("v0.2.0-dev.{n}"), false))
+            .collect();
+        mixed.push(("v0.2.0-beta.1.dev.61".to_owned(), false));
+        assert_eq!(floor_of(&mixed), Some(42));
+        let newest = newest_dev(mixed.iter().map(|(tag, draft)| (tag.as_str(), *draft)));
+        assert_eq!(newest, Some("v0.2.0-beta.1.dev.61"));
     }
 
     #[test]
