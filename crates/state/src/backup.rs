@@ -839,9 +839,34 @@ pub struct Staged {
     pub manifest: Manifest,
     /// The secrets that were left sealed, because no passphrase was given.
     pub sealed: Vec<PathBuf>,
+    /// The entries that the restore leaves in the archive by its own choice: the query log, where
+    /// [`plan_query_log`] leaves it out (task 18c).
+    held_back: Vec<PathBuf>,
 }
 
 impl Staged {
+    /// Leave the query log of the archive in it: no put in place writes it, and no listing names it
+    /// as replaced (task 18c).
+    pub fn hold_back_query_log(&mut self) {
+        let file = PathBuf::from(crate::telemetry::FILE);
+        if !self.held_back.contains(&file) {
+            self.held_back.push(file);
+        }
+    }
+
+    /// Whether the restore leaves the query log of the archive in it, by the choice of its plan.
+    pub fn holds_back_query_log(&self) -> bool {
+        self.held_back
+            .iter()
+            .any(|held| held == Path::new(crate::telemetry::FILE))
+    }
+
+    /// Whether the restore leaves `path` in the archive: sealed, or held back.
+    fn left_in_archive(&self, path: &Path) -> bool {
+        self.sealed.iter().any(|sealed| sealed == path)
+            || self.held_back.iter().any(|held| held == path)
+    }
+
     /// The staged directory that holds the copy of the serial witness, for
     /// [`crate::SerialWitness::open_copy`], or `None` where the manifest names no copy. It goes
     /// by the manifest entry `witness-copy/serials.sqlite` alone (C-004): a `-wal` beside the copy
@@ -1079,6 +1104,7 @@ pub fn stage(
         directory,
         manifest,
         sealed,
+        held_back: Vec::new(),
     })
 }
 
@@ -1128,8 +1154,9 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     let mut written = Vec::new();
     for entry in &staged.manifest.entries {
         // A secret nobody could open stays in the archive rather than being written
-        // back as ciphertext, which would look like a key and not be one.
-        if staged.sealed.contains(&entry.path) {
+        // back as ciphertext, which would look like a key and not be one. A query log that the
+        // plan leaves out stays there too (task 18c).
+        if staged.left_in_archive(&entry.path) {
             continue;
         }
         // The copy of the serial witness is merged, and never put in place (ADR-317 point 2).
@@ -1408,7 +1435,7 @@ pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
         .manifest
         .entries
         .iter()
-        .filter(|entry| !staged.sealed.contains(&entry.path) && !under_witness_copy(&entry.path))
+        .filter(|entry| !staged.left_in_archive(&entry.path) && !under_witness_copy(&entry.path))
         .map(|entry| state_root.join(&entry.path))
         .filter(|path| path.exists())
         .collect()
@@ -2066,7 +2093,25 @@ pub mod stops {
         });
     }
 
+    /// End the process at the step `step` of a restore, where `TADORU_TEST_RESTORE_ABORT` names
+    /// it, as a crash there would: no unwind, and no close of a database. A line on standard error
+    /// says first that the step was reached, for the test that waits for it (task 18c).
+    pub fn abort_at(step: &str) {
+        if std::env::var("TADORU_TEST_RESTORE_ABORT").is_ok_and(|named| named == step) {
+            eprintln!("reached {step}");
+            std::process::abort();
+        }
+    }
+
     pub(super) fn reached(path: &Path, side: Side) -> Result<(), StoreError> {
+        abort_at(&format!(
+            "{}:{}",
+            path.display(),
+            match side {
+                Side::Before => "before",
+                Side::After => "after",
+            }
+        ));
         AT.with(|cell| match cell.borrow().as_ref() {
             Some((at, on)) if at == path && *on == side => Err(StoreError::failed(
                 "restoring a file",
@@ -2102,6 +2147,9 @@ mod stops {
     }
 
     pub(super) fn renaming(_: &Path) {}
+
+    /// The step of a restore where a test of the binary ends the process: nothing here.
+    pub fn abort_at(_: &str) {}
 }
 
 /// The points where a test of the sweep steps in: after a directory is listed, after each
@@ -2541,7 +2589,7 @@ pub fn database_side_blockers(
     use rustix::fs::{AtFlags, FileType};
     let mut found = Vec::new();
     for entry in &staged.manifest.entries {
-        if staged.sealed.contains(&entry.path)
+        if staged.left_in_archive(&entry.path)
             || under_witness_copy(&entry.path)
             || !is_database(&entry.path)
         {
@@ -3135,6 +3183,13 @@ mod side_file_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_tests;
+
+mod query_log;
+pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod query_log_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

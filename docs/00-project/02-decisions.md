@@ -10428,6 +10428,8 @@ LG-A-023, LG-C-001 to LG-C-006 and A339-001 to A339-012. The landing fixes the n
      `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. The mount must be writable
      by uid 65532.
 
+**Point 8 is amended by ADR-365 and ADR-368**: a backup, a restore and a rewrite take the query log only in the state root.
+
 **Point 7 is superseded by ADR-363**: the server never deletes the old copy. After a change it
 reports the copy, and the pending record ends once the copy is gone. Kept as written, because this log is append-only.
 
@@ -11934,3 +11936,32 @@ Codex.
     hand.
 - **Rejected:** a floor kept in a file or a variable of its own. It is a second source of truth that pruning must
   write, and the releases already hold it.
+
+## ADR-368: A restore installs the query log only into the state root (amends ADR-365)
+
+Decided 2026-11-18 by the maintainer (decisions 717 and 722) and Zeus (decisions 764 and 777), for task 18c of
+`11-console-parity/04-logs-and-stats.md`. The reviews are the plan passes of task 18 (PB-P, PB-Q and PB-R) and the
+reviews of 18c (PB-X-201 to PB-X-205 and PB-A-201 to PB-A-210). The landing fixes the number.
+
+- **Context:** ADR-365 took the backup and the rewrite of the query log to the state root alone, and made the record
+  of its place fail closed. A restore installs the log of an archive, so it needs a rule of where it may put it and
+  what it may write over.
+- **Decision:**
+  1. A restore installs the query log of an archive only where the restored configuration keeps it on the disk: into
+     the state root, as the store that ran there, or, where `telemetry.place` names the runtime root, into a state root
+     that holds no file of the query log, with the store in memory as the pending record. It writes `telemetry.place`
+     for the state root before its files, through the descriptor of the state root that it pinned.
+  2. It refuses before it changes anything, each refusal with its way out: where it puts the log of the archive in the
+     state root, and a rewrite of the query log left a file aside there; at a move from memory, where the state root
+     holds a file of the query log (decision 717), or that store in memory is, holds or sits inside the state root, by
+     the identities of the directories; and where it writes `telemetry.place`, and `telemetry.place.new` is no file.
+  3. A restore whose configuration keeps the log in memory leaves the query log as it is (decision 722), and so does
+     one where `telemetry.place` does not read.
+- **What it changes of older rules:** ADR-365, whose points hold for the backup and the rewrite, gains the rule of the
+  restore. ADR-365 stays as it landed.
+- **Rejected:** a restore into `telemetry-<id>` with the hold of ADR-330, and a new id that would start the log in
+  memory empty (decision 722 replaced it).
+- **Consequences:**
+  - After a restore into memory the log keeps the rows of the store that ran here, not those of the archive.
+  - After a restore to the disk from memory, the store in memory is kept and no longer runs: the server reports it as
+    an old copy until a person deletes it or a reboot takes it.

@@ -126,7 +126,7 @@ mod place_file_start_tests;
 mod place_file_tests;
 #[cfg(test)]
 mod place_tests;
-mod placing;
+pub(crate) mod placing;
 mod prune;
 #[cfg(test)]
 mod prune_tests;

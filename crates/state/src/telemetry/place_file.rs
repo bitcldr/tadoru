@@ -458,6 +458,59 @@ pub fn write(state_root: &Path, recorded: &Recorded) -> Result<(), PlaceUnwritte
         })
 }
 
+/// Write `recorded` into the file in the directory that `directory` holds, every step relative to
+/// that descriptor: `telemetry.place.new` with mode 0600, a sync, a rename over the file and a sync
+/// of the directory, as [`write`] does by a path. A restore writes through the state root that it
+/// pinned, so a root moved or swapped after its check takes no write (task 18c, review PB-X-203).
+/// `shown` names the state root in the errors and keys the failures of a test.
+pub fn write_through(
+    directory: &std::os::fd::OwnedFd,
+    shown: &Path,
+    recorded: &Recorded,
+) -> Result<(), PlaceUnwritten> {
+    let new = shown.join(PLACE_FILE_NEW);
+    let before = |what: &str, error: &dyn std::fmt::Display| PlaceUnwritten {
+        renamed: false,
+        problem: format!("{what} {}: {error}", new.display()),
+    };
+    let staged = (|| {
+        match rustix::fs::unlinkat(directory, PLACE_FILE_NEW, rustix::fs::AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(before("clearing", &std::io::Error::from(error))),
+        }
+        let fd = rustix::fs::openat(
+            directory,
+            PLACE_FILE_NEW,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            crate::open::rustix_mode(crate::open::DATABASE_MODE),
+        )
+        .map_err(|error| before("making", &std::io::Error::from(error)))?;
+        let mut file = std::fs::File::from(fd);
+        std::io::Write::write_all(&mut file, recorded.to_text().as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|error| before("writing", &error))?;
+        hook::step(shown, Step::BeforeRename).map_err(|error| before("writing", &error))?;
+        rustix::fs::renameat(directory, PLACE_FILE_NEW, directory, PLACE_FILE)
+            .map_err(|error| before("renaming", &std::io::Error::from(error)))
+    })();
+    if let Err(error) = staged {
+        if !hook::crashed(shown) {
+            let _ = rustix::fs::unlinkat(directory, PLACE_FILE_NEW, rustix::fs::AtFlags::empty());
+        }
+        return Err(error);
+    }
+    hook::step(shown, Step::SyncDirectory)
+        .and_then(|()| rustix::fs::fsync(directory).map_err(std::io::Error::from))
+        .map_err(|error| PlaceUnwritten {
+            renamed: true,
+            problem: format!(
+                "{} is written, and {} could not be synced: {error}",
+                shown.join(PLACE_FILE).display(),
+                shown.display()
+            ),
+        })
+}
+
 /// A step of [`write`] that a test can fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {

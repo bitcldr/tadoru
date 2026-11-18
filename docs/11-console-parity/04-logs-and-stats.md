@@ -1344,7 +1344,7 @@ As built (task 17c):
   boot, is taken for the old one. Its directory of the id is absent, the record ends, and the old
   copy stays, unreported, until a reboot. No row is lost. Task 17d records that identity.
 
-**Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365).**
+**Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365 and ADR-368).**
 The three plan passes of task 18 found the memory case of these commands too wide to hold, so the
 maintainer narrowed them to the state root (decision 720). The bullets below are the design of
 before. "As built (task 18b)" and "As built (task 18c)" give what holds.
@@ -1419,6 +1419,35 @@ As built (task 18b, decisions 720, 721 and 725, ADR-365):
   that start left alone (`rewrite::asides`). One stops the start before the query log opens, with the
   names, as ADR-330 point 6 asks (review PB-Q-007). `telemetry_place::asked` is fallible for it. The
   check comes after other stores opened, where the start asks for the place (task 15b).
+
+As built (task 18c, decisions 717, 720 and 722, ADR-368):
+
+- `backup::plan_query_log` reads the state root before the mark and writes nothing. The archive's
+  log goes into the state root where the restored configuration keeps it on the disk and
+  `telemetry.place` reads. Where the configuration keeps it in memory (decision 722), or the file
+  does not read, the log of the archive stays in the archive (`Staged::hold_back_query_log`), and
+  the query log here stays as it is: a store in memory keeps its rows and runs after the restore.
+- The restore refuses before its mark, each with its way out: an aside of a rewrite of the query log
+  in the state root (review PB-Q-003); a move from memory over a state root that holds any file of
+  the query log, named with its octets (decision 717, review PB-Q-006); and a move whose store in
+  memory is, holds or sits inside the state root, since its old copy could never be reported
+  (review PB-R-006).
+- Under the mark, `telemetry.place` is written for the state root before `put_in_place`, where it is
+  missing (a new id) or names the runtime root (the store in memory then is its pending record, by
+  the rule of `placing::pending_record`, which the start uses too). A run of the same archive after
+  a crash then reads the state root as the place that ran (review PB-Q-002). The write goes through
+  the descriptor of the pinned state root, each step relative to it, and syncs that descriptor
+  (`place_file::write_through`, review PB-X-203). The steps `before the place`, `after the place`
+  and each file of `put_in_place` end the process under `TADORU_TEST_RESTORE_ABORT` in a build with
+  debug assertions and the feature `test-support` (review PB-Q-009).
+- Fixes of the review of 18c (decision 764): the plan runs before `usable`, and holds a log that it
+  leaves out back itself, so `usable` neither probes nor names it (reviews PB-A-205 and PB-A-210);
+  the overlap of the store in memory and the state root is judged by the identities of the
+  directories on both canonical paths, as the look of an old copy judges it, so a bind mount is
+  found (review PB-X-202); a `telemetry.place.new` that is no file refuses before the mark (review
+  PB-X-201); the line of an old copy comes only where the plan found a store in memory in this boot
+  (reviews PB-X-204 and PB-A-203); and a run with --yes says its lines of the query log after its
+  mark, so none says that a restore goes on that a later check refuses (review PB-A-202).
 
 `retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
 places.
@@ -1741,7 +1770,8 @@ A339-002). It amends points 1, 2 and 8 of ADR-330, because the rewrite works at 
    cleanup, with the old identity, until the old copy is gone. So the next start finishes a crash
    or a failed deletion. `telemetry.place` is written atomically, and a file that does not read
    deletes nothing.
-8. A backup, a restore and a rewrite follow the effective place. No archive holds
+8. Amended by ADR-365 and ADR-368: a backup, a restore and a rewrite take the query log only in the state
+   root. The text of the draft: a backup, a restore and a rewrite follow the effective place. No archive holds
    `telemetry.place` or `logs/`, and a restore writes the place of a store that it installs.
 9. In a container, memory mode needs a `tmpfs` at `/run/tadoru` that is private to the container:
    `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. The mount must be writable
@@ -2141,23 +2171,18 @@ top. The estimate of each is in brackets.
       new version of its form, so a runtime root renamed or swapped on the same mount in one boot
       keeps the record of its old copy (review PC-Y-002, decision 714). Until then such a copy
       stays, unreported, until a reboot.
-- [ ] 18. `state` and `tadoru`: backup, restore and rewrite at the effective place. `backup::What`
-      gains the directory of the store. `telemetry.place` and `logs` join `NODE_NAMES`. A restore
-      installs at the effective place of the restored configuration, and writes the place file. A
-      rewrite keeps the checks of ADR-330 at that place. In memory mode, a rewrite whose copy does
-      not fit refuses, names the room that it needs, and keeps every row (decision 345). A start
-      cleans the leftovers of a rewrite at the effective place alone (ADR-363). No archive holds `telemetry-<id>/telemetry.reset`, the
-      marker of a reset of task 16e, and a restore that installs a store in memory leaves none.
-      The identity that `telemetry.place` records can come back after a reboot, since a new tmpfs
-      can give a new directory the device and the inode of the old one (task 16b): the look of
-      task 17 and the commands here do not take an equal identity alone as proof of the same
-      directory. Tests:
-      - a backup, a restore and a start in each mode, and across a change of mode
+- [x] 18. `state` and `tadoru`: backup, restore and rewrite of the query log in the state root
+      alone (decisions 717, 720 and 722, ADR-365 and ADR-368). `telemetry.place` and `logs` join the names that
+      no archive holds. A backup leaves a query log in memory out, a rewrite refuses it, and a
+      restore whose configuration keeps the log in memory leaves the query log here as it is. A
+      restore into the state root writes `telemetry.place` first, and refuses an old copy there.
+      The record of the place fails closed. Task 18 is split into 18a to 18c (decision 623). Tests:
+      - a backup, a restore and a start on the disk, and across a change of place
       - an archive that names `telemetry.place`, and one with a file under `logs/`: refused (review
         LG-A-006)
-      - a restore in memory mode with no mount: telemetry left out, and nothing deleted later
-      - a rewrite in memory mode with too little room: it refuses, names the room, and every row
-        stays (review A339-001) [about 400]
+      - a restore whose configuration keeps the log in memory: the log left out, and the query log
+        here byte for byte
+      - a rewrite of a query log in memory: refused, and every file stays
       - [x] 18a. `state`: an archive with a side file of a database is refused, in its manifest and
         among the entries that it unpacks, and a restore removes the `-journal` of a database that
         it replaces. One rule of the reserved names serves both (reviews PB-P-008 and PB-P-009)
@@ -2166,7 +2191,7 @@ top. The estimate of each is in brackets.
         take the query log only in the state root (decision 720, ADR-365), with the reserved names
         `telemetry.place`, `telemetry.reset`, `telemetry-` and `logs`, and a start that stops on an
         aside of a rewrite at the state root that it takes again [about 430]
-      - [ ] 18c. `state` and `tadoru`: a restore installs the query log only into the state root, and
+      - [x] 18c. `state` and `tadoru`: a restore installs the query log only into the state root, and
         a restore whose configuration keeps the log in memory leaves it as it is (decisions 717 and
         722) [about 330]
 - [ ] 18d. Tests: a `tadoru backup --include-telemetry` beside a running server, in each place that

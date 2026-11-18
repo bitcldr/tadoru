@@ -128,6 +128,20 @@ backup soon after the scrub ends: the copy can still hold cleared values in the 
 pages in use, and in a page that a prune freed since.
 [The query log](query-log.md#what-a-redaction-clears-from-the-file) says what a redaction clears.
 
+A restore puts the query log of an archive only into the state root. Where the restored
+configuration keeps the query log in memory, the log of the archive stays in the archive, and the
+query log here stays as it is: a store in memory keeps its rows and runs after the restore. Where
+the query log runs in memory here and the restored configuration keeps it on the disk, the restore
+puts the log of the archive in the state root, and the store in memory stays as an old copy, which
+the server reports and never deletes. That restore refuses before it changes anything where the
+state root holds a file of the query log already, an old copy of an earlier change: remove those
+files by hand, and run it again. It refuses too where the store in memory is, holds or sits inside
+the state root, since the server could not report it as an old copy then. A restore that puts the
+log of the archive in the state root refuses where a rewrite of the query log left a file aside
+there, and one that writes `telemetry.place` refuses where `telemetry.place.new` stands as no
+file. Where `telemetry.place` does not read, the log of the
+archive stays in the archive, and the restore says so and goes on.
+
 A query log from an older build is upgraded on the copy in the staging directory, a temporary
 directory under `TMPDIR` that the restore removes. Where that fails, the restore goes on and prints
 a note. The first two notes name the staging directory: it had too little room, or the upgrade did

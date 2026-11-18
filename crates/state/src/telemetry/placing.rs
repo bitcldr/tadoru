@@ -227,15 +227,7 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
             ),
         }
     }
-    let cleanup = match found {
-        Some(found) if found.place.root() != root => Some(Cleanup {
-            place: found.place,
-            identity: found.identity,
-            boot: found.boot,
-        }),
-        Some(found) => found.cleanup.filter(|cleanup| cleanup.place.root() != root),
-        None => None,
-    };
+    let cleanup = pending_record(found, root);
     let recorded = Recorded {
         place: Place::new(root, keeping.id),
         identity,
@@ -280,6 +272,22 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
 pub(crate) struct Record {
     pub(crate) watch: Option<Watch>,
     pub(crate) off: Option<Off>,
+}
+
+/// The pending record that a record of the place in `root` keeps, from the file as it was found:
+/// the place of before where the root changes, with the identity and the boot that the file held
+/// for it, or else the pending record of before, unless it names the root that now runs, which
+/// holds the store. One rule for a start and for a restore (task 18c).
+pub(crate) fn pending_record(found: Option<&Recorded>, root: Root) -> Option<Cleanup> {
+    match found {
+        Some(found) if found.place.root() != root => Some(Cleanup {
+            place: found.place,
+            identity: found.identity,
+            boot: found.boot,
+        }),
+        Some(found) => found.cleanup.filter(|cleanup| cleanup.place.root() != root),
+        None => None,
+    }
 }
 
 /// Whether the file as the start found it, `found`, durably names the store of `recorded`. On the
@@ -389,7 +397,7 @@ impl PlaceFile {
 
 /// The boot that a start of the store under `state_root` records: the kernel's, or the one that a
 /// test gives that state root.
-pub(super) fn boot_at(state_root: &Path) -> Option<BootId> {
+pub(crate) fn boot_at(state_root: &Path) -> Option<BootId> {
     #[cfg(test)]
     if let Some(given) = boot_for_tests::get(state_root) {
         return given;
