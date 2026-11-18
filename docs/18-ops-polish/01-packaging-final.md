@@ -320,7 +320,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       `starter` asset, several unfinished assets, and a deleted asset not yet uploaded again. A hand-made draft
       and a published release with wrong marks. A published release with a missing, a matching and another
       image. [about 1200, in two commits]
-- [ ] 16. `xtask`: C8, V5 and G8 again in the decision. Tests: a rerun at the floor completes and one below is
+- [x] 16. `xtask`: C8, V5 and G8 again in the decision. Tests: a rerun at the floor completes and one below is
       refused, after a complete and after a stopped pruning. A lower version after a higher one. C0: a dev
       rerun after a newer tag or a newer dev release writes nothing new and asks no comparison. A draft and no
       release after a newer stable tag. Releases and tags out of order and past 100 items. The commit of an

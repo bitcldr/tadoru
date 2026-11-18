@@ -1,8 +1,10 @@
 //! The decision of publication, C0 to C6 and C8 of "Publication" in
-//! `docs/18-ops-polish/01-packaging-final.md`, with V5 again: what GitHub and the registry hold
-//! for the planned release, and what is still to write. It is pure: the reader of the publish job
-//! fills its inputs from `gh api` and `skopeo`, and calls it again after every write that failed or
-//! whose answer was lost, so it never acts on an old observation.
+//! `docs/18-ops-polish/01-packaging-final.md`, with V5 and G8 again: what GitHub and the registry
+//! hold for the planned release, and what is still to write. It is pure: the reader of the publish
+//! job fills its inputs from `gh api` and `skopeo`, and calls it again after every write that failed
+//! or whose answer was lost, so it never acts on an old observation. Where G8 needs the relation of
+//! two commits, `decide` gives `Decision::Compare`: the reader reads `compare/{base}...{head}` and
+//! decides again with the answer in `History::ancestry`.
 #![cfg_attr(
     not(test),
     expect(
@@ -101,10 +103,49 @@ impl AsRef<str> for TagAt {
     }
 }
 
-/// What C8 and V5 read beside the release of the planned tag: every release, drafts included.
+/// How the head commit stands to a base commit, as the `status` of `compare/{base}...{head}`
+/// gives it: a string of four words, and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Relation {
+    /// `identical`.
+    Same,
+    /// `behind`: the head is an ancestor of the base.
+    Ancestor,
+    /// `ahead`.
+    Descendant,
+    /// `diverged`.
+    Diverged,
+}
+
+impl TryFrom<String> for Relation {
+    type Error = Error;
+
+    fn try_from(status: String) -> Result<Self, Error> {
+        match status.as_str() {
+            "identical" => Ok(Self::Same),
+            "behind" => Ok(Self::Ancestor),
+            "ahead" => Ok(Self::Descendant),
+            "diverged" => Ok(Self::Diverged),
+            _ => Err(Error::CompareStatus { status }),
+        }
+    }
+}
+
+/// The relation of `head` to `base`, which `Decision::Compare` asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ancestry {
+    pub base: Sha,
+    pub head: Sha,
+    pub relation: Relation,
+}
+
+/// What C8, V5 and G8 read beside the release of the planned tag: every release, drafts included,
+/// and the answer to the last `Decision::Compare`.
 #[derive(Debug, Clone, Copy)]
 pub struct History<'a> {
     pub releases: &'a [Release],
+    pub ancestry: Option<&'a Ancestry>,
 }
 
 /// What the registry holds at the image tag of the version.
@@ -206,6 +247,12 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Write(Vec<Step>),
+    /// G8 needs the relation of `head`, the planned commit, to `base`, the commit of the newest
+    /// dev release. Read it, and decide again with it.
+    Compare {
+        base: Sha,
+        head: Sha,
+    },
 }
 
 /// The one release whose tag is the planned tag, or none. Two are refused: drafts can share a tag.
@@ -224,8 +271,8 @@ pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'
     }
 }
 
-/// C0 to C6 and C8, and V5 again: the writes still missing for the release of `plan`, or the rule
-/// that refuses it.
+/// C0 to C6 and C8, and V5 and G8 again: the writes still missing for the release of `plan`, the
+/// relation that G8 still needs, or the rule that refuses it.
 pub fn decide(
     plan: &Plan,
     expected: &Expected,
@@ -295,8 +342,14 @@ pub fn decide(
             (On::Release(own.release.id), deletions, kept)
         }
     };
-    // V5 again, in the group, for a release that is not yet published.
+    // V5 and G8 again, in the group, for a release that is not yet published.
     gate::order(&Version::parse(&plan.version)?, tags)?;
+    if let Some(base) = not_older(plan, tags, history)? {
+        return Ok(Decision::Compare {
+            base,
+            head: plan.sha.clone(),
+        });
+    }
     let missing = expected
         .assets
         .iter()
@@ -311,6 +364,45 @@ pub fn decide(
 }
 
 const UPLOADED: &str = "uploaded";
+
+/// G8 again, for a build of main: the planned commit is not the commit of the newest dev release,
+/// nor an ancestor of it. Gives the base where the relation is still to read.
+fn not_older(plan: &Plan, tags: &[TagAt], history: History<'_>) -> Result<Option<Sha>, Error> {
+    if plan.kind == Kind::Tag {
+        return Ok(None);
+    }
+    let published = history
+        .releases
+        .iter()
+        .map(|r| (r.tag_name.as_str(), r.draft));
+    let Some(newest) = gate::newest_dev(published) else {
+        return Ok(None);
+    };
+    let mut named = tags.iter().filter(|tag| tag.name == newest);
+    let (Some(tag), None) = (named.next(), named.next()) else {
+        return Err(Error::DevTagGone {
+            tag: newest.to_owned(),
+        });
+    };
+    let base = &tag.commit.sha;
+    let relation = if *base == plan.sha {
+        Relation::Same
+    } else {
+        let asked = |ancestry: &&Ancestry| ancestry.base == *base && ancestry.head == plan.sha;
+        match history.ancestry.filter(asked) {
+            Some(ancestry) => ancestry.relation,
+            None => return Ok(Some(base.clone())),
+        }
+    };
+    match relation {
+        Relation::Same | Relation::Ancestor => Err(Error::OldCommit {
+            sha: plan.sha.as_str().to_owned(),
+            tag: newest.to_owned(),
+            release: base.as_str().to_owned(),
+        }),
+        Relation::Descendant | Relation::Diverged => Ok(None),
+    }
+}
 
 fn marks(plan: &Plan) -> Result<Marks, Error> {
     let prerelease = match plan.kind {
@@ -597,7 +689,10 @@ mod tests {
         tags: &[TagAt],
         image: &ImageTag,
     ) -> Result<Decision, Error> {
-        let history = History { releases: &[] };
+        let history = History {
+            releases: &[],
+            ancestry: None,
+        };
         run_in(plan, own, tags, image, history)
     }
 
@@ -622,6 +717,7 @@ mod tests {
     fn steps(found: Result<Decision, Error>) -> Vec<Step> {
         match found {
             Ok(Decision::Write(steps)) => steps,
+            Ok(Decision::Compare { base, .. }) => panic!("asks for the relation to {base:?}"),
             Err(error) => panic!("refused: {error}"),
         }
     }
@@ -1187,8 +1283,25 @@ mod tests {
             .collect()
     }
 
-    fn history(releases: &[Release]) -> History<'_> {
-        History { releases }
+    fn history<'a>(releases: &'a [Release], ancestry: Option<&'a Ancestry>) -> History<'a> {
+        History { releases, ancestry }
+    }
+
+    /// The relation of the planned commit to `base`.
+    fn ancestry(base: &str, relation: Relation) -> Ancestry {
+        Ancestry {
+            base: Sha::read("base", base).expect("sha"),
+            head: Sha::read("head", SHA).expect("sha"),
+            relation,
+        }
+    }
+
+    /// The question of G8 for the planned commit and `base`.
+    fn compare(base: &str) -> Decision {
+        Decision::Compare {
+            base: Sha::read("base", base).expect("sha"),
+            head: Sha::read("head", SHA).expect("sha"),
+        }
     }
 
     #[test]
@@ -1205,7 +1318,7 @@ mod tests {
             Some((&own, &assets)),
             &at_tags,
             &image(Some('e')),
-            history(&releases),
+            history(&releases, None),
         );
         assert_eq!(
             steps(found),
@@ -1234,7 +1347,7 @@ mod tests {
             ),
             ("a complete pruning", &releases, None, &only_newest),
         ] {
-            let found = run_in(&below, own, tags, &image(None), history(releases));
+            let found = run_in(&below, own, tags, &image(None), history(releases, None));
             assert!(
                 matches!(
                     found,
@@ -1247,10 +1360,16 @@ mod tests {
                 "{case}: {found:?}"
             );
         }
-        // The control: with 19 dev releases there is no floor.
+        // The control: with 19 dev releases there is no floor, and the run goes on to G8.
         let nineteen = devs(31..=49);
-        let found = run_in(&below, None, &only_newest, &image(None), history(&nineteen));
-        assert_eq!(steps(found).len(), 6);
+        let found = run_in(
+            &below,
+            None,
+            &only_newest,
+            &image(None),
+            history(&nineteen, None),
+        );
+        assert_eq!(found.ok(), Some(compare(OTHER)));
         // The run number decides, not SemVer: the 20 highest N are 42 to 61.
         let mut mixed: Vec<Release> = (41..=60)
             .map(|n| release_of(&format!("v0.2.0-dev.{n}"), false, true, OTHER))
@@ -1262,7 +1381,13 @@ mod tests {
             planned.run_number = n;
             planned
         };
-        let found = run_in(&beta(41), None, &newest, &image(None), history(&mixed));
+        let found = run_in(
+            &beta(41),
+            None,
+            &newest,
+            &image(None),
+            history(&mixed, None),
+        );
         assert!(
             matches!(
                 found,
@@ -1274,13 +1399,25 @@ mod tests {
             ),
             "{found:?}"
         );
-        let found = run_in(&beta(62), None, &newest, &image(None), history(&mixed));
-        assert_eq!(steps(found).len(), 6, "the control");
+        let found = run_in(
+            &beta(62),
+            None,
+            &newest,
+            &image(None),
+            history(&mixed, None),
+        );
+        assert_eq!(found.ok(), Some(compare(OTHER)), "the control");
         // A tag run has no floor, whatever its run number.
         let mut tagged = stable();
         tagged.run_number = 5;
         let tags = tag_at("v0.2.0", SHA);
-        let found = run_in(&tagged, None, &tags, &image(Some('e')), history(&releases));
+        let found = run_in(
+            &tagged,
+            None,
+            &tags,
+            &image(Some('e')),
+            history(&releases, None),
+        );
         assert_eq!(steps(found).len(), 5);
     }
 
@@ -1307,7 +1444,14 @@ mod tests {
         down.run_number = 61;
         let releases = [release_of("v0.2.0-dev.60", false, true, OTHER)];
         let tags = tags(&[("v0.2.0-dev.60", OTHER), ("v0.1.0", THIRD)]);
-        let found = run_in(&down, None, &tags, &image(Some('e')), history(&releases));
+        let after = ancestry(OTHER, Relation::Descendant);
+        let found = run_in(
+            &down,
+            None,
+            &tags,
+            &image(Some('e')),
+            history(&releases, Some(&after)),
+        );
         assert_eq!(steps(found).len(), 5);
     }
 
@@ -1326,10 +1470,11 @@ mod tests {
             Some((&own, &assets)),
             &newer,
             &image(Some('e')),
-            history(&releases),
+            history(&releases, None),
         );
         assert_eq!(steps(found), vec![], "C0 asks no relation and no order");
-        // The control: where its release is still a draft, the same run is refused by V5.
+        // The controls: where its release is still a draft, the same run is refused by V5, and
+        // without the newer tag it needs the relation to the newer dev release.
         let draft = release(true, true, SHA);
         let releases = [releases[0].clone(), draft.clone()];
         let untagged = &newer[1..];
@@ -1338,12 +1483,21 @@ mod tests {
             Some((&draft, &assets)),
             untagged,
             &image(Some('e')),
-            history(&releases),
+            history(&releases, None),
         );
         assert!(
             matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.1.0"),
             "{found:?}"
         );
+        let dev_only = tags(&[("v0.1.0-dev.50", OTHER)]);
+        let found = run_in(
+            &main(),
+            Some((&draft, &assets)),
+            &dev_only,
+            &image(Some('e')),
+            history(&releases, None),
+        );
+        assert!(matches!(found, Ok(Decision::Compare { .. })), "{found:?}");
     }
 
     #[test]
@@ -1365,8 +1519,110 @@ mod tests {
     }
 
     #[test]
+    fn g8_asks_for_the_relation_and_refuses_an_older_commit() {
+        let planned = dev(51);
+        let releases = [
+            release_of("v0.1.0-dev.60", true, true, THIRD),
+            release_of("v0.1.0-dev.50", false, true, OTHER),
+            release_of("v0.0.9", false, false, THIRD),
+        ];
+        let listed = tags(&[("v0.0.9", THIRD), ("v0.1.0-dev.50", OTHER)]);
+        let decide_with = |tags: &[TagAt], ancestry: Option<&Ancestry>| {
+            run_in(
+                &planned,
+                None,
+                tags,
+                &image(Some('e')),
+                history(&releases, ancestry),
+            )
+        };
+        // The draft of 60 does not count: the base is the commit of 50.
+        let found = decide_with(&listed, None);
+        assert_eq!(found.ok(), Some(compare(OTHER)));
+        let stale = ancestry(THIRD, Relation::Descendant);
+        let found = decide_with(&listed, Some(&stale));
+        assert_eq!(
+            found.ok(),
+            Some(compare(OTHER)),
+            "a relation to another base"
+        );
+        // A relation of another head, such as GITHUB_SHA of a workflow_run, is asked again.
+        let other_head = Ancestry {
+            head: Sha::read("head", THIRD).expect("sha"),
+            ..ancestry(OTHER, Relation::Descendant)
+        };
+        let found = decide_with(&listed, Some(&other_head));
+        assert_eq!(
+            found.ok(),
+            Some(compare(OTHER)),
+            "a relation of another head"
+        );
+        for relation in [Relation::Same, Relation::Ancestor] {
+            let found = decide_with(&listed, Some(&ancestry(OTHER, relation)));
+            assert!(
+                matches!(&found, Err(Error::OldCommit { tag, .. }) if tag == "v0.1.0-dev.50"),
+                "{relation:?}"
+            );
+        }
+        for relation in [Relation::Descendant, Relation::Diverged] {
+            let found = decide_with(&listed, Some(&ancestry(OTHER, relation)));
+            assert_eq!(steps(found).len(), 5, "{relation:?}");
+        }
+        // The newest dev release at the planned commit needs no relation.
+        let same = tag_at("v0.1.0-dev.50", SHA);
+        assert!(matches!(
+            decide_with(&same, None),
+            Err(Error::OldCommit { .. })
+        ));
+        for gone in [
+            tag_at("v0.0.9", THIRD),
+            tags(&[("v0.1.0-dev.50", OTHER), ("v0.1.0-dev.50", THIRD)]),
+        ] {
+            assert!(matches!(
+                decide_with(&gone, None),
+                Err(Error::DevTagGone { .. })
+            ));
+        }
+        // A tag run never asks.
+        let tagged = tags(&[("v0.2.0", SHA), ("v0.1.0-dev.50", OTHER)]);
+        let found = run_in(
+            &stable(),
+            None,
+            &tagged,
+            &image(Some('e')),
+            history(&releases, None),
+        );
+        assert_eq!(steps(found).len(), 5);
+        // The status of a comparison, as GitHub writes it.
+        for (status, relation) in [
+            ("identical", Relation::Same),
+            ("behind", Relation::Ancestor),
+            ("ahead", Relation::Descendant),
+            ("diverged", Relation::Diverged),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<Relation>(json!(status)).ok(),
+                Some(relation)
+            );
+        }
+        for bad in [
+            json!("unknown"),
+            json!("Ahead"),
+            json!({ "ahead": null }),
+            json!({ "diverged": null }),
+            json!(["ahead"]),
+            json!(1),
+            json!(true),
+            Value::Null,
+        ] {
+            let found = serde_json::from_value::<Relation>(bad.clone());
+            assert!(found.is_err(), "{bad}: {found:?}");
+        }
+    }
+
+    #[test]
     fn decisive_items_past_the_100th_count() {
-        // 130 dev releases in no order: the floor is 111.
+        // 130 dev releases and tags in no order: the floor is 111, and the newest is 130.
         let order: Vec<u64> = (1..=130).map(|n| (n * 25) % 131).collect();
         // The newest and the floor come after the 100th item.
         assert_eq!(order.iter().position(|n| *n == 130), Some(109));
@@ -1383,10 +1639,24 @@ mod tests {
             })
             .collect();
         let tags = tags(&list);
-        let found = run_in(&dev(110), None, &tags, &image(None), history(&releases));
+        let found = run_in(
+            &dev(110),
+            None,
+            &tags,
+            &image(None),
+            history(&releases, None),
+        );
         assert!(
             matches!(found, Err(Error::BelowFloor { floor: 111, .. })),
             "{found:?}"
         );
+        let found = run_in(
+            &dev(131),
+            None,
+            &tags,
+            &image(None),
+            history(&releases, None),
+        );
+        assert_eq!(found.ok(), Some(compare(OTHER)));
     }
 }
