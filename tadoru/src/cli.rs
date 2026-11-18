@@ -20,6 +20,7 @@ use clap::Subcommand;
 use config::list_import::{self, Pattern};
 use config::{ConfigManager, Owner, Payload, Roots};
 
+pub use dig::{DigArgs, dig};
 pub use rewrite::{RewriteStore, rewrite};
 pub use secret::{SecretCommand, secret};
 

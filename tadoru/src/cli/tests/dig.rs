@@ -67,7 +67,8 @@ where
     L: FnOnce(String, u16) -> LFut,
     LFut: Future<Output = std::io::Result<Vec<IpAddr>>>,
 {
-    tokio::time::timeout(WAIT, ask(options, default, transports, lookup))
+    let request = prepared(options, default)?;
+    tokio::time::timeout(WAIT, ask(request, transports, lookup))
         .await
         .expect("the query ends by its deadline")
 }
@@ -559,9 +560,8 @@ async fn a_network_part_that_never_ends_is_cut() {
     let started = Instant::now();
     let reply = tokio::time::timeout(
         WAIT,
-        ask_with(
-            options("192.0.2.1", "example.com"),
-            no_default,
+        super::asked(
+            prepared(options("192.0.2.1", "example.com"), no_default).unwrap(),
             no_lookup,
             |_, _| std::future::pending::<resolver::dns_client::ClientReply>(),
         ),
@@ -577,5 +577,402 @@ async fn a_network_part_that_never_ends_is_cut() {
         started.elapsed(),
         DnsClientControl::QUERY_TIME - CONVERSION,
         "the cut is the end of the network part"
+    );
+}
+
+/// The options of `tadoru dig` and the words after it, as the command line reads them.
+fn parsed(words: &[&str]) -> Result<DnsClientQuery, &'static str> {
+    use clap::Parser as _;
+    let args = crate::Args::try_parse_from(["tadoru", "dig"].iter().chain(words))
+        .unwrap_or_else(|error| panic!("{words:?} does not parse: {error}"));
+    match args.command {
+        Some(crate::Command::Dig(dig)) => dig.options(),
+        other => panic!("{words:?} is not dig: {other:?}"),
+    }
+}
+
+/// The fields of the options, to compare two of them.
+type Fields = (
+    [Option<String>; 5],
+    [Option<bool>; 5],
+    Option<u64>,
+    Option<u64>,
+);
+
+/// The fields of `options`: server, transport, name, type and class, then recursion,
+/// checking_disabled, dnssec, edns and tcp_after_truncation, then payload_size and timeout_ms.
+fn fields(options: &DnsClientQuery) -> Fields {
+    (
+        [
+            options.server.clone(),
+            options.transport.clone(),
+            options.name.clone(),
+            options.qtype.clone(),
+            options.class.clone(),
+        ],
+        [
+            options.recursion,
+            options.checking_disabled,
+            options.dnssec,
+            options.edns,
+            options.tcp_after_truncation,
+        ],
+        options.payload_size,
+        options.timeout_ms,
+    )
+}
+
+/// A flag and its words, with the change that it makes to the fields.
+type Flag = (&'static [&'static str], fn(&mut Fields));
+
+/// With no flag, each field is the default of the route. Each flag alone changes its own field and
+/// no other. Break: read `--no-edns` into `tcp_after_truncation`.
+#[test]
+fn each_flag_reaches_its_option() {
+    let some = |text: &str| Some(text.to_owned());
+    let unset = fields(&parsed(&["example.com"]).unwrap());
+    assert_eq!(
+        unset,
+        (
+            [None, None, some("example.com"), None, None],
+            [Some(true), Some(false), Some(false), Some(true), Some(true)],
+            None,
+            None,
+        )
+    );
+    let cases: [Flag; 12] = [
+        (&["--server", "192.0.2.1"], |f| {
+            f.0[0] = Some("192.0.2.1".into())
+        }),
+        (&["--transport", "tcp"], |f| f.0[1] = Some("tcp".into())),
+        (&["MX"], |f| f.0[3] = Some("MX".into())),
+        (&["--class", "CH"], |f| f.0[4] = Some("CH".into())),
+        (&["--no-recursion"], |f| f.1[0] = Some(false)),
+        (&["--checking-disabled"], |f| f.1[1] = Some(true)),
+        (&["--dnssec"], |f| f.1[2] = Some(true)),
+        (&["--no-edns"], |f| f.1[3] = Some(false)),
+        (&["--no-tcp-retry"], |f| f.1[4] = Some(false)),
+        (&["--payload-size", "4096"], |f| f.2 = Some(4096)),
+        (&["--timeout", "250"], |f| f.3 = Some(250)),
+        (&["--json"], |_| {}),
+    ];
+    for (words, json) in [
+        (&["--json", "example.com"][..], true),
+        (&["example.com"], false),
+    ] {
+        use clap::Parser as _;
+        let args = crate::Args::try_parse_from(["tadoru", "dig"].iter().chain(words)).unwrap();
+        let Some(crate::Command::Dig(dig)) = args.command else {
+            panic!("{words:?} is not dig");
+        };
+        assert_eq!(dig.json, json, "{words:?}");
+    }
+    for (flag, change) in cases {
+        let mut words = vec!["example.com"];
+        words.extend_from_slice(flag);
+        let mut expected = unset.clone();
+        change(&mut expected);
+        assert_eq!(fields(&parsed(&words).unwrap()), expected, "{flag:?}");
+    }
+}
+
+/// `@` and a server, in any place among the words, names the server, and the forms of
+/// `manual/cli.md` read: `@h3://` and `@tcp://` with a host name. A server named twice, no name,
+/// and a word past the type are refused. Break: read only the first word as a server.
+#[test]
+fn a_server_after_at_names_the_server() {
+    let after = parsed(&["example.com", "AAAA", "@h3://dns.google/dns-query"]).unwrap();
+    assert_eq!(after.server.as_deref(), Some("h3://dns.google/dns-query"));
+    assert_eq!(after.name.as_deref(), Some("example.com"));
+    assert_eq!(after.qtype.as_deref(), Some("AAAA"));
+    let before = parsed(&["@tcp://dns.home.example", "router.home.arpa"]).unwrap();
+    assert_eq!(before.server.as_deref(), Some("tcp://dns.home.example"));
+    assert_eq!(before.name.as_deref(), Some("router.home.arpa"));
+    assert_eq!(before.qtype, None);
+
+    for words in [
+        &["--server", "192.0.2.1", "@192.0.2.2", "example.com"][..],
+        &["@192.0.2.1", "@192.0.2.2", "example.com"],
+        &["@192.0.2.1"],
+        &["example.com", "A", "IN"],
+    ] {
+        assert!(parsed(words).is_err(), "{words:?} is taken");
+    }
+}
+
+/// Each form of a server in `manual/cli.md` reads through the checks of the route into the
+/// transport that the manual names. Break: drop `--transport` from the options.
+#[test]
+fn each_server_of_the_manual_reads_with_its_transport() {
+    let cases = [
+        (&["@tcp://dns.home.example", "router.home.arpa"][..], "tcp"),
+        (&["@h3://dns.google/dns-query", "example.com"], "h3"),
+        (
+            &[
+                "--server",
+                "h3://dns.google/dns-query (8.8.8.8)",
+                "--transport",
+                "h3",
+                "example.com",
+            ],
+            "h3",
+        ),
+        (
+            &[
+                "--server",
+                "192.168.1.1",
+                "--transport",
+                "tcp",
+                "router.home.arpa",
+            ],
+            "tcp",
+        ),
+        (&["@192.168.1.1", "router.home.arpa"], "udp"),
+        (
+            &[
+                "--server",
+                "tls://dns.quad9.net (9.9.9.9)",
+                "example.com",
+                "MX",
+            ],
+            "tls",
+        ),
+    ];
+    for (words, transport) in cases {
+        let request = prepared(parsed(words).unwrap(), no_default)
+            .unwrap_or_else(|not_asked| panic!("{words:?}: {not_asked:?}"));
+        assert_eq!(request.target.transport().label(), transport, "{words:?}");
+    }
+}
+
+/// A refusal of an option names the flag that the person wrote, not the field of the body. Break:
+/// print the words of the route as they are.
+#[test]
+fn a_refusal_names_its_flag() {
+    let refusal = |words: &[&str]| match prepared(parsed(words).unwrap(), no_default) {
+        Err(NotAsked::Query(refusal)) => refused(&refusal),
+        other => panic!("{words:?} is not refused: {other:?}"),
+    };
+    assert_eq!(
+        refusal(&[
+            "--payload-size",
+            "70000",
+            "--server",
+            "192.0.2.1",
+            "example.com"
+        ]),
+        "--payload-size: 70000 is outside 512 to 4096"
+    );
+    assert_eq!(
+        refusal(&["--timeout", "9", "--server", "192.0.2.1", "example.com"]),
+        "--timeout: 9 is outside 100 to 5000"
+    );
+    assert_eq!(
+        refusal(&[
+            "--dnssec",
+            "--no-edns",
+            "--server",
+            "192.0.2.1",
+            "example.com"
+        ]),
+        "--dnssec: the DO bit lives in the OPT record, which --no-edns leaves out"
+    );
+    assert!(refusal(&["--server", "192.0.2.1", "example.com", "AXFR"]).starts_with("the type: "),);
+}
+
+/// The words of a line of a shell, split at spaces, with a part in single quotes kept whole.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    for character in line.chars() {
+        match character {
+            '\'' => quoted = !quoted,
+            ' ' if !quoted => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            other => word.push(other),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Each example of `tadoru dig` in `manual/cli.md` parses, and passes the checks of the route.
+/// Break: write `--server https://... --transport h3` in the manual, which the checks refuse.
+#[test]
+fn each_example_of_the_manual_is_a_query() {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("manual/cli.md");
+    let text = std::fs::read_to_string(page).unwrap();
+    let examples: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("tadoru dig "))
+        .collect();
+    assert!(examples.len() >= 8, "{examples:?}");
+    for example in examples {
+        let words = shell_words(example);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let options = parsed(&words).unwrap_or_else(|words| panic!("{example}: {words}"));
+        if let Err(not_asked) = prepared(options, || Ok(FALLBACK)) {
+            panic!("{example}: {not_asked:?}");
+        }
+    }
+}
+
+/// The config root of `tadoru dig` and the words after it, as the command line reads them.
+fn config_root_of(words: &[&str]) -> PathBuf {
+    use clap::Parser as _;
+    let args = crate::Args::try_parse_from(["tadoru"].iter().chain(words)).unwrap();
+    super::config_root(&args.roots())
+}
+
+/// A damaged `bootstrap.toml` and a pipe in its place, beside a good `node.toml`, still give the
+/// server of `node.toml`, through `--config-dir` and through `--data-dir`, and nothing waits on
+/// the pipe. Break: read `bootstrap.toml` for the roots, and the pipe holds the thread past its
+/// wait.
+#[test]
+fn a_bootstrap_file_never_stops_the_default_server() {
+    let broken = config_root("listen = [\"192.0.2.7:5353\"]\n");
+    std::fs::write(broken.path().join("bootstrap.toml"), "state_dir = [\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join(config::node::FILE),
+        "listen = [\"[::1]:5354\"]\n",
+    )
+    .unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(config.join("bootstrap.toml"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo made the pipe");
+
+    let broken_dir = broken.path().to_str().unwrap().to_owned();
+    let data_dir = data.path().to_str().unwrap().to_owned();
+    let (send, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let servers = (
+            default_server(&config_root_of(&[
+                "--config-dir",
+                &broken_dir,
+                "dig",
+                "x.test",
+            ])),
+            default_server(&config_root_of(&["--data-dir", &data_dir, "dig", "x.test"])),
+        );
+        let _ = send.send(servers);
+    });
+    let (from_broken, from_pipe) = read
+        .recv_timeout(Duration::from_secs(10))
+        .expect("nothing waits on the pipe");
+    assert_eq!(
+        from_broken.unwrap(),
+        "192.0.2.7:5353".parse::<SocketAddr>().unwrap()
+    );
+    assert_eq!(
+        from_pipe.unwrap(),
+        "[::1]:5354".parse::<SocketAddr>().unwrap()
+    );
+}
+
+/// The trust store is read for an encrypted transport alone, and never for UDP or TCP. Break: read
+/// it for every transport.
+#[test]
+fn the_trust_store_is_read_for_an_encrypted_transport_alone() {
+    use tadoru_core::Transport;
+    let cases = [
+        (Transport::Udp, 0),
+        (Transport::Tcp, 0),
+        (Transport::Tls, 1),
+        (Transport::Https, 1),
+        (Transport::Quic, 1),
+        (Transport::Http3, 1),
+    ];
+    for (transport, reads) in cases {
+        let read = std::cell::Cell::new(0);
+        let _ = transports_for(transport, || {
+            read.set(read.get() + 1);
+            crate::trust_store::TrustStore::Empty {
+                unparsed: 0,
+                errors: Vec::new(),
+            }
+        });
+        assert_eq!(read.get(), reads, "{transport:?}");
+    }
+}
+
+/// A plain query of the whole command ends within its bound while `SSL_CERT_FILE` names a pipe
+/// that nobody writes, which holds any read of the trust store. A child process runs the command,
+/// because the variable is read by the process. Break: read the trust store before the transport
+/// is known, and the child is still waiting at the bound.
+#[cfg(unix)]
+#[test]
+fn a_plain_query_does_not_wait_for_the_trust_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("certificates.pem");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo made the pipe");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli::dig::tests::a_child_that_asks_over_udp",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("SSL_CERT_FILE", &pipe)
+        .env_remove("SSL_CERT_DIR")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bound = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > bound {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the plain query still waits after 60 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = child.wait_with_output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// The child of `a_plain_query_does_not_wait_for_the_trust_store`: the command asks a closed port
+/// over UDP, and ends `unreachable` with the code 1.
+#[test]
+#[ignore = "a_plain_query_does_not_wait_for_the_trust_store runs it in a child process"]
+fn a_child_that_asks_over_udp() {
+    let port = closed_port();
+    let options = DnsClientQuery {
+        timeout_ms: Some(1000),
+        ..options(&format!("127.0.0.1:{port}"), "example.com")
+    };
+    let missing = tempfile::tempdir().unwrap();
+    let finished = run(options, &missing.path().join("no-root"), false);
+    assert_eq!(finished.code, 1, "{finished:?}");
+    assert!(
+        finished.stdout.contains(";; outcome unreachable"),
+        "{finished:?}"
     );
 }

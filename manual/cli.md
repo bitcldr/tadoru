@@ -15,7 +15,7 @@ server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|regex-test|zone|health|backup|restore|rewrite] ...
+        [config|accounts|blocklist|blocking|cache|regex-test|zone|health|dig|backup|restore|rewrite] ...
 ```
 
 ## The flags every command takes
@@ -77,6 +77,7 @@ one command's own.
 | `secret set`        | Refused. While the server runs, an admin uses `PUT /api/node/secrets/{name}` |
 | `secret clear`      | Refused. While the server runs, an admin uses `DELETE /api/node/secrets/{name}` |
 | `health`            | Needs it. It reads the running server over the socket           |
+| `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
@@ -1534,6 +1535,125 @@ back from a fetch rather than from a restart.
 
 It needs no credential, because the health endpoint needs none. It is also what a container
 health check runs, since there is no `curl` in the image.
+
+## `tadoru dig`
+
+Ask one DNS server one question, from this process, over UDP, TCP, DoT, DoH on HTTP/2 or HTTP/3, or
+DoQ. It asks what `POST /api/dns-client` asks ([The DNS client](dns-client.md)), with the same
+checks of each field. Where the route names a field in a refusal, the command names its flag, such
+as `--payload-size`. It needs no running server, no account and no socket.
+
+```bash
+# The server of this machine: the first address of listen in node.toml that names no device.
+tadoru dig www.example.com AAAA
+
+# A server over DoT, with the name its certificate must hold and its address.
+tadoru dig --server 'tls://dns.quad9.net (9.9.9.9)' example.com MX --dnssec
+
+# The same server written after @, as other DNS tools write it.
+tadoru dig @192.168.1.1 router.home.arpa
+
+# Plain DNS over TCP alone, to a server named by its host name.
+tadoru dig @tcp://dns.home.example router.home.arpa
+
+# DoH on HTTP/3, at the address that the resolver of this machine gives for the name.
+tadoru dig @h3://dns.google/dns-query example.com
+
+# The same at an address you name. A transport you name must agree with the scheme.
+tadoru dig --server 'h3://dns.google/dns-query (8.8.8.8)' --transport h3 example.com
+
+# Plain DNS over TCP to an address.
+tadoru dig --server 192.168.1.1 --transport tcp router.home.arpa
+
+# The answer of the route, for a script.
+tadoru dig --json www.example.com
+```
+
+| Option                 | What it does                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| `NAME`                 | The name to ask about, in ASCII. Write an internationalized name as its A-label |
+| `TYPE`                 | The type, by name or number. `A` without it                                   |
+| `--server SERVER`      | The server, as the `server` field of the route. `@SERVER` among the words says the same |
+| `--transport WORD`     | `udp`, `tcp`, `tls`, `https`, `quic` or `h3`. Without it, `udp` or the scheme  |
+| `--class CLASS`        | `IN`, the default, or `CH`                                                    |
+| `--no-recursion`       | Clear the RD bit, which is set without it                                     |
+| `--checking-disabled`  | Set the CD bit                                                                |
+| `--dnssec`             | Set the DO bit. It needs the OPT record                                       |
+| `--no-edns`            | Send no OPT record                                                            |
+| `--payload-size OCTETS`| The payload size of the OPT record, 512 to 4096. 1232 without it              |
+| `--no-tcp-retry`       | Keep a UDP reply that is cut short (TC), and do not ask again over TCP        |
+| `--timeout MS`         | The time of one attempt in milliseconds, 100 to 5000. 3000 without it         |
+| `--json`               | Print the answer as `POST /api/dns-client` gives it                           |
+
+A transport that you name must agree with the server: an address takes `udp` or `tcp`, and a
+server with a scheme takes the transport of its scheme alone.
+
+A server is an address with a port or without one, an address after `tcp://`, an entry in the form
+of `forwarders` after `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a
+scheme. A host name is looked up through the resolver of this machine, as any program here looks a
+name up, and the query goes to the first address that it gives. Every attempt, the retry over TCP
+too, goes to that address. A lookup that gives no address is `unresolved`, and one that does not
+end in the time of one attempt is `timeout`, and neither sends a query. The route answers a name
+under `.local` or `home.arpa` as `unresolved` where no zone of yours holds it, and this command
+finds it where the machine does. A name under `.onion` is refused.
+
+Without a server, it asks the first address of `listen` in `node.toml` of the config root that
+names no device. An entry with `@` and a device is skipped, because that listener answers only what
+comes in on its device. `--config-dir` and `--data-dir` say where the config root is, and
+`bootstrap.toml` is not read. Without a `node.toml` there, it asks `127.0.0.1:53`. A `node.toml`
+that does not read, a `listen` that is empty, and a `listen` whose every entry names a device are
+refused, and the message says to name the server with `--server`.
+
+It reads the trust store of this machine only for `tls`, `https`, `quic` and `h3`, after the
+options pass their checks, so a plain query never waits for it.
+
+It speaks for the person who runs it, as any DNS tool on the machine does. So the limits of the
+route do not apply: it asks any address, loopback and link-local included, and as often as it is
+run. It checks each certificate against the trust store of this machine and the name of the server,
+and nothing turns that off. A certificate for another name is `tls`.
+
+The output names the server, each attempt with its outcome and its time, the outcome of the query,
+the header of the message, its OPT record with each Extended DNS Error and its text, and each
+section with a record on a line:
+
+```
+;; server 9.9.9.9 port 853 over tls, certificate dns.quad9.net
+;; attempt 1 over tls: answered in 41.207 ms, handshake 30.114 ms, 89 octets
+;; outcome answered
+;; id 0, opcode QUERY, rcode NOERROR, flags qr rd ra
+;; counts: question 1, answer 1, authority 0, additional 1
+;; edns version 0, payload size 1232, flags do
+
+;; question
+example.com. IN MX
+
+;; answer
+example.com. 86400 IN MX 0 .
+```
+
+A server can write anything in a text, such as the text of an Extended DNS Error. So each control
+character in the output, such as an escape or a line end, is written as `\x` and two hex digits:
+`\x1b` and `\x0a`. Each format character, which changes how the text around it looks, such as
+U+202E, which turns its direction, is written as `\u{202e}`. These are the Unicode categories Cf,
+Zl and Zp. The text of an error, of a problem and of a content type stands in quotes, with `\\`
+and `\"` for a backslash and a quote in it. Names and data are in their presentation form, as a
+zone file writes them.
+
+`--json` writes the answer as JSON writes it: `\n`, `\t`, `\r`, `\b` and `\f` for those five
+control characters, and a `\u` escape for each other C0 character. It also writes DEL, each C1
+character and each format character as a `\u` escape, which JSON does not need, so the value is
+the same as the answer of the route.
+
+The path of a DoH server is in the output as you wrote it, and it can hold a token, so keep the
+output as you keep the command. While the command runs, its command line, with a token in
+`--server`, shows to the other users of this machine, such as in the list of processes.
+
+The exit code is 0 where the outcome is `answered`, whatever the response code, so an `NXDOMAIN`
+is 0. It is 1 for every other outcome, such as `timeout`, `tls`, `too-large` or `unresolved`, and a
+missing trust store of this machine gives `tls`. Standard error then says the outcome and its
+problem. It is 1 too where the reply could not be converted. It is 2 where the command refused to
+run: a flag that does not parse, an option that the checks refuse, or a default server that does
+not read. Standard error says why.
 
 ## `tadoru backup` and `tadoru restore`
 
