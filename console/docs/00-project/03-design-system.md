@@ -119,6 +119,10 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   numbers (ADR-014, ADR-056). The popup of the icon names each problem. The cards differ by
   content. They do not share one shadow, and they carry no gradient.
 - A form is one column. Each field shows its name, its help text and its error, in that order.
+  A settings form puts the label and the input of each setting side by side from 56rem
+  (ADR-025). The Options of the DNS client put two fields in each row from 56rem of the form,
+  read across (ADR-082). The first row of the DNS client form holds Transport, Name, Type and Ask
+  (decision 740).
 - A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of
   `components/forms/choice-box.tsx`, never a native select (ADR-076). The list follows the theme,
   and the choice in its button is the text of a field, at 400.
@@ -144,7 +148,7 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   another, and the form has the width of any form. When the form is gone, whatever closed it, the
   panel shows again where it was, and the focus goes back to the button that opened the form. The
   maintainer chose this on 2026-11-02.
-- A settings form is the exception (ADR-025, ADR-067). When the form is 56rem wide or more, each
+- A settings form is an exception (ADR-025, ADR-067). When the form is 56rem wide or more, each
   setting is a row of two columns. The name, a short text of one sentence, the limits and the
   error are on the left, at most about 60 characters wide. The input is on the right and fills
   the rest of the row. Beside a tall input, the name stays at the top. A thin line separates two

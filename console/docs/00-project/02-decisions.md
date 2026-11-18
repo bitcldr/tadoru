@@ -457,7 +457,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The order of the sections of `node.toml` changes: "Behind a proxy" moves before "Encrypted
     DNS", so that each tab holds its sections in the order of the page.
 
-## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065, point 2 holds again by ADR-067 with a short text in place of the help)
+## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065, point 2 holds again by ADR-067 with a short text in place of the help, its last consequence has an exception in ADR-082)
 
 - **Context:** The settings forms are one column, at most 48rem wide. On a wide screen, the
   inputs are narrow and most of the page is empty. On 2026-10-18, the maintainer asked for two
@@ -2571,3 +2571,50 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - A part for `Autocomplete` in `components/ui/` written by hand. The shadcn CLI owns that folder.
 - **Consequences:** A later field of free text with suggestions, such as a name, follows this
   pattern. If the shadcn registry adds an `Autocomplete`, a new ADR can move the field to it.
+
+## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025)
+
+- **Context:** ADR-025 says that a form other than the settings forms stays one column, and
+  `03-design-system.md` says that a form is one column. "Options" of the DNS client holds eight
+  fields: "Class", five switches and two number fields. In one column, the open Options is about
+  660 px high at 1440 px, and the right half of the form is empty. On 2026-11-18 the
+  maintainer asked for the options in two columns, "because we don't use the real estate on the
+  page". Decision 779 chose this ADR, and decision 781 set its widths after the review.
+- **Decision:** This decision makes an exception to that consequence of ADR-025 for the Options of
+  the DNS client alone.
+  1. The part of Options is a container. When it is 56rem wide or more (`@4xl`), the width of the
+     two columns of the settings forms, the fields of Options are a grid of two equal columns.
+     The grid is at most 64rem wide (`@4xl:max-w-5xl`), so the two fields of a row stay close on
+     a wide screen. The width that counts is the width of the form, not the width of the screen.
+  2. The grid reads across. It fills each row from left to right, in the order of the source. No
+     class moves a field out of that order, so the eye, the Tab key and a screen reader meet the
+     fields in one order.
+  3. Each cell starts at the top of its row, so the label of a switch is on the line of the label
+     of the field beside it.
+  4. Where the form is under 56rem wide, Options is one column, at most 42rem wide, as before.
+     A phone is under it, also held sideways: at 932 px with the sidebar folded to its rail, the
+     form is about 49rem wide. A tablet held sideways can reach 56rem, such as at 1180 px with
+     the rail, and then Options has two columns.
+  5. Each field keeps its label, its info button, its input, its short help and its error, in
+     that order.
+  6. Every other form stays one column, as ADR-025 says. The first two rows of the DNS client
+     form, with "Transport", "Name", "Type" and "Ask" side by side, stay as decision 740 and
+     `docs/07-parity/04-tools.md` give them.
+- **Options rejected:**
+  - A grid that reads down, column by column. It needs a fixed count of rows. "Send EDNS" hides
+    two fields and changes the count, so fields then jump from one column to the other.
+  - The two columns from a width of the screen, such as `sm:`. With the sidebar open at 1024 px,
+    the form is about 45rem wide, and a column of about 21rem wraps the long label of each switch.
+  - Two columns from 48rem of the form, the first build. The label of the switch of TCP needs
+    about 55rem of form, so it wrapped between 48rem and 55rem.
+  - No cap on the grid. At 1920 px, the second field of a row then starts about 50rem to the
+    right of the first.
+  - Three columns, as in the first row of the form. A column is then too narrow for the label of
+    a switch at 1280 px with the sidebar open.
+- **Consequences:**
+  - At 1920 px, 1440 px and 1280 px with the sidebar open, Options has two columns and is about
+    four rows high. At 1024 px with the sidebar open, it has one column.
+  - "Ask for DNSSEC records" and "Payload size" are the fifth and sixth fields, so they fill one
+    row. "Send EDNS" adds or takes that whole row, and no field changes its column.
+  - A new field of Options goes in the order of the source. Where it hides with another field, the
+    two go in one row, or a field changes its column when they hide.

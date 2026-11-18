@@ -177,7 +177,12 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           </Button>
         </div>
       </div>
-      <div className="flex flex-col gap-4">
+      {/* The options read across: from 56rem of the form, they fill two columns row by row, in the
+          order of the source, which is the order of the keyboard and of a screen reader. The grid
+          stops at 64rem, so the two fields of a row stay close on a wide screen. "Ask for DNSSEC
+          records" and "Payload size" share one row, so a switch of EDNS adds or takes a whole row,
+          and no field moves to the other column. Narrower, they stand in one column (ADR-082). */}
+      <div className="@container flex flex-col gap-4">
         <Button
           type="button"
           variant="ghost"
@@ -192,7 +197,11 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           />
           {changed === 0 ? t("dnsClient.options.title") : t("dnsClient.options.changed", { count: changed })}
         </Button>
-        <div id={optionsId} hidden={!opened} className="flex max-w-2xl flex-col gap-5 border-l pl-4">
+        <div
+          id={optionsId}
+          hidden={!opened}
+          className="grid max-w-2xl items-start gap-5 border-l pl-4 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-8"
+        >
           <Field data-invalid={invalid("class")}>
             <FieldHead id={fieldId(id, "class")} label={t("dnsClient.options.class")} help={t("dnsClient.classHelp")} />
             <ChoiceBox
