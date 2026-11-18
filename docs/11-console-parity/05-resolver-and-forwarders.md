@@ -1856,7 +1856,7 @@ top. The estimate of each is in brackets.
             builds
       - [x] 21c. `core`, `api` and `tadoru`: the forms `tcp://name` and `h3://`, the word `h3` of
             the request, the lease of the HTTP/3 listener, and the lines of feature 03
-- [ ] 27. `core`, `resolver` and `api`, a follow-up of task 21: `ClientEncryption` and
+- [x] 27. `core`, `resolver` and `api`, a follow-up of task 21: `ClientEncryption` and
       `ClientEntry` mirror `Encryption` and `EncryptedForwarder` since task 21, so fold them into
       those two: `ClientTarget::Encrypted(EncryptedForwarder)`, `ClientTransport::Encrypted` and
       `ClientProtocol::Encrypted` of an `Encryption`, with `Encryption::transport`. No change of

@@ -1,7 +1,7 @@
 //! The one entry of the DNS client: the query to any server, over the transport of its target
 //! (`11-console-parity/03-dns-client.md`, "The query", task 10b).
 
-use tadoru_core::ClientEncryption;
+use tadoru_core::Encryption;
 use tokio::time::Instant;
 
 use super::doh::over_doh;
@@ -37,10 +37,10 @@ pub async fn ask(
     };
     let until = (Instant::now() + query.attempt_time.value()).min(deadline);
     ClientReply::single(match protocol {
-        ClientEncryption::Tls => over_dot(query, gate, transports, until).await,
-        ClientEncryption::Https { .. } => over_doh(query, gate, transports, until).await,
-        ClientEncryption::Quic => over_doq(query, gate, transports, lingering, until).await,
-        ClientEncryption::Http3 { .. } => over_h3(query, gate, transports, lingering, until).await,
+        Encryption::Tls => over_dot(query, gate, transports, until).await,
+        Encryption::Https { .. } => over_doh(query, gate, transports, until).await,
+        Encryption::Quic => over_doq(query, gate, transports, lingering, until).await,
+        Encryption::Http3 { .. } => over_h3(query, gate, transports, lingering, until).await,
     })
 }
 

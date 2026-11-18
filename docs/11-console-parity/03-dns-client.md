@@ -162,20 +162,21 @@ pub enum ClientTarget {
     /// A plain address and its port, which `Forwarder::parse` reads, asked over UDP or TCP. The
     /// fields of `PlainTarget` are private too.
     Plain(PlainTarget),
-    /// An encrypted entry that `Forwarder::parse` reads, with its addresses, of a transport that
-    /// the DNS client sends: `ClientEntry::from` is the one way to make one.
-    Encrypted(ClientEntry),
+    /// An encrypted entry that `Forwarder::parse` reads, with its addresses.
+    Encrypted(EncryptedForwarder),
     /// A host name that waits for its lookup: the name, the port, and the transport with the
     /// DoH path. The fields are private, and `parse` is the one way to make one.
     Named(NamedTarget),
 }
 
-pub enum ClientTransport { Plain(PlainTransport), Encrypted(ClientEncryption) }
+pub enum ClientTransport { Plain(PlainTransport), Encrypted(Encryption) }
 ```
 
-From 11.05 task 17 to task 21, `ClientEntry` and `ClientEncryption` held no HTTP/3 (decision 659).
-Since 11.05 task 21 they hold it, the DNS client asks over HTTP/3, and `ClientTarget::parse` takes
-`h3://` in both forms and `tcp://` with a host name, which is asked over TCP alone.
+From 11.05 task 17 to task 21, the types `ClientEntry` and `ClientEncryption` held no HTTP/3
+(decision 659). Since task 21 the DNS client asks over HTTP/3, and since task 27 the two types are
+gone: a target holds `EncryptedForwarder` and `Encryption`, whose `transport` is total.
+`ClientTarget::parse` takes `h3://` in both forms and `tcp://` with a host name, which is asked
+over TCP alone.
 
 Task 4a built this shape in place of `Entry(Forwarder)` and a `Named` with an `Option<UrlPath>`.
 `Forwarder::Plain` does not hold the transport, and a plain address can be asked over UDP or TCP.

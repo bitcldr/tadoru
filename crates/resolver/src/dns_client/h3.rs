@@ -16,7 +16,7 @@ use http::header::{ACCEPT, CONTENT_TYPE};
 use http::{Method, Request};
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{Connection, Endpoint, VarInt};
-use tadoru_core::{ClientEncryption, Transport};
+use tadoru_core::{Encryption, Transport};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -134,7 +134,7 @@ async fn exchange(
 ) -> AttemptOutcome {
     let ClientProtocol::Encrypted {
         name,
-        protocol: ClientEncryption::Http3 { path },
+        protocol: Encryption::Http3 { path },
     } = query.server.protocol()
     else {
         return AttemptOutcome::Local(Local::Unsent(Unsent::NotHttp3));
