@@ -1190,6 +1190,11 @@ curl -s --unix-socket $S -H "$A" \
       "name": "tls_pkcs12_password",
       "readable": true,
       "set": true
+    },
+    {
+      "name": "outbound_proxy_password",
+      "readable": true,
+      "set": false
     }
   ]
 }
@@ -1253,7 +1258,7 @@ made in between.
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, or the kind of the running proxy cannot carry it (more than 255 bytes for SOCKS5, or a control character for HTTP Basic), and the value of before stays |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -6646,7 +6651,7 @@ One of `link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `empty`, `too_large`, 
 
 A secret of the node, by its name. The set is closed.
 
-One of `tls_pkcs12_password`.
+One of `tls_pkcs12_password`, `outbound_proxy_password`.
 
 <a id="schema-secretreload"></a>
 

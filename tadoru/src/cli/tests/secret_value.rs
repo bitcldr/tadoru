@@ -83,6 +83,50 @@ fn a_write_with_the_server_stopped_puts_the_value_in_its_file() {
     assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"second");
 }
 
+/// The password of the proxy with the server stopped: its own file, and no proxy to try, so a
+/// value that no kind of proxy carries is still written, by the store's rule alone. Its clear
+/// leaves the password of the PKCS #12 file alone. The parser of the name takes it, and names both.
+/// Break: write the password of the proxy into the file of the first name.
+#[test]
+fn the_password_of_the_proxy_is_written_with_the_server_stopped() {
+    let (_dir, roots) = stopped();
+    let proxy = NodeSecret::OutboundProxyPassword;
+    let file = roots
+        .state
+        .path
+        .join("secrets/node/outbound_proxy_password");
+    let value = format!("{}\t", "a".repeat(300));
+    let input = input(format!("{value}\n").as_bytes());
+    let prompt = nowhere();
+    let said = set(&roots, proxy, input.as_fd(), prompt.as_fd());
+    assert_eq!(
+        said.result,
+        Ok(String::from(
+            "outbound_proxy_password is written. The server reads it at its next start"
+        ))
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), value.as_bytes());
+    assert_eq!(mode(&file), 0o600);
+    put_secret(&roots.state.path, "pkcs12");
+    assert_eq!(
+        clear(&roots, proxy).result,
+        Ok(String::from(
+            "outbound_proxy_password is cleared. The server finds it not set at its next start"
+        ))
+    );
+    assert!(!file.exists());
+    assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"pkcs12");
+
+    assert_eq!(secret_name("outbound_proxy_password"), Ok(proxy));
+    assert_eq!(
+        secret_name("outbound_proxy"),
+        Err(String::from(
+            "no secret of the node is named so. The names are tls_pkcs12_password, \
+             outbound_proxy_password"
+        ))
+    );
+}
+
 /// The read of a start, `Files::open`, finds the value that the command wrote, and removes a
 /// temporary file of a stopped write beside it without reading it. Break: the command writes to
 /// the temporary name only.

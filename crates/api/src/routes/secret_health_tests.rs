@@ -36,11 +36,17 @@ fn with_problems(
 #[tokio::test]
 async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential() {
     let (_dir, state, _manager, viewer) = crate::testing::served_as(tadoru_core::Role::Viewer);
-    let problem = tadoru_core::SecretProblem {
-        name: tadoru_core::NodeSecret::TlsPkcs12Password,
-        fault: tadoru_core::SecretFault::WrongMode,
-    };
-    let state = with_problems(state, vec![problem]);
+    let problems = vec![
+        tadoru_core::SecretProblem {
+            name: tadoru_core::NodeSecret::TlsPkcs12Password,
+            fault: tadoru_core::SecretFault::WrongMode,
+        },
+        tadoru_core::SecretProblem {
+            name: tadoru_core::NodeSecret::OutboundProxyPassword,
+            fault: tadoru_core::SecretFault::Unsettled,
+        },
+    ];
+    let state = with_problems(state, problems);
     let tcp = crate::testing::router(state.clone(), crate::Door::Api);
     let (status, body) = health_of(&tcp, &[]).await;
     assert_eq!(
@@ -51,6 +57,7 @@ async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential
     let (status, body) = health_of(&tcp, &wrong).await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{body}");
     assert!(!body.contains("tls_pkcs12_password"), "{body}");
+    assert!(!body.contains("outbound_proxy_password"), "{body}");
 
     let bearer = [("authorization", format!("Bearer {viewer}"))];
     let socket = crate::testing::router(state.clone(), crate::Door::Socket);
@@ -60,7 +67,10 @@ async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             health["secrets"],
-            serde_json::json!([{"name": "tls_pkcs12_password", "reason": "wrong_mode"}]),
+            serde_json::json!([
+                {"name": "tls_pkcs12_password", "reason": "wrong_mode"},
+                {"name": "outbound_proxy_password", "reason": "unsettled"},
+            ]),
             "{health}"
         );
     }
@@ -75,13 +85,27 @@ async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential
 /// Break: rename a name of the schema.
 #[test]
 fn each_name_of_the_schema_is_the_name_of_its_secret() {
-    // One name today. Feature 08 adds `outbound_proxy_password`, and the match of the `From` with it.
-    let secret = tadoru_core::NodeSecret::TlsPkcs12Password;
-    assert_eq!(secret.name(), "tls_pkcs12_password");
+    let names = [
+        (
+            tadoru_core::NodeSecret::TlsPkcs12Password,
+            "tls_pkcs12_password",
+        ),
+        (
+            tadoru_core::NodeSecret::OutboundProxyPassword,
+            "outbound_proxy_password",
+        ),
+    ];
     assert_eq!(
-        serde_json::to_value(SecretName::from(secret)).unwrap(),
-        serde_json::json!("tls_pkcs12_password")
+        names.map(|(secret, _)| secret),
+        tadoru_core::NodeSecret::ALL
     );
+    for (secret, name) in names {
+        assert_eq!(secret.name(), name);
+        assert_eq!(
+            serde_json::to_value(SecretName::from(secret)).unwrap(),
+            serde_json::json!(name)
+        );
+    }
 }
 
 /// Each word of the schema, from each fault, written here by hand.

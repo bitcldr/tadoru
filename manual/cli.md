@@ -1404,7 +1404,9 @@ sudo systemctl start tadoru
 | `secret set`   | The name of the secret | None    |
 | `secret clear` | The name of the secret | None    |
 
-The one name today is `tls_pkcs12_password`.
+The names are `tls_pkcs12_password`, the password of a PKCS #12 file, and
+`outbound_proxy_password`, the password of the user of the outbound proxy. With the server stopped,
+nothing is tried, so only the rule of a value below holds, and the next start reads it.
 
 `secret set` reads the value from standard input. From a file or a pipe it reads to the end, as in
 `tadoru secret set tls_pkcs12_password < password.txt`. It removes one final line break, `\n` or

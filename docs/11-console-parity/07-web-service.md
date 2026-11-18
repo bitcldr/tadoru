@@ -739,8 +739,11 @@ the binary over a channel, as the cache routes reach the cache. The task is the 
 **A value that a certificate source reads is tried first.** Take a certificate source of the running
 revision that reads this secret. An example is `tls_pkcs12_file` for `tls_pkcs12_password`. The task
 opens that file with the new value before it writes anything. A clear tries the empty password the
-same way. A secret that only a route reads is not tried, such as the password of the proxy of
-feature 08. The next request takes it, with `reload: next_request` (review A343-001).
+same way. A secret that only a route reads is not tried on the network, such as the password of the
+proxy of feature 08. It is checked against the bounds of the kind of the running proxy alone, and a
+value that the kind cannot carry is 422 `secret-refused`. Where `outbound_proxy_user` is set, a
+request reads it, and the answer is `reload: next_request`: the next request takes it. Otherwise
+the answer is `none` (review A343-001).
 
 - Where the file opens, the write goes on.
 - Where it does not, the route answers 422 with the rule token `secret-refused`, with the reason,
@@ -883,7 +886,8 @@ routes. Each prints the result of the reload.
 - The health gives `secrets`, a list of `{name, reason}` with words of closed sets alone, to a
   caller with a credential. The line of the start gives the file and the word too.
 - No answer of the task holds text: a step and a code of the system, or a word. The test of a write
-  of one name that leaves another name alone waits for the second name, in feature 08 task 13.
+  of one name that leaves another name alone came with the second name, in feature 08 task 13
+  (`tadoru/src/secrets/tests/proxy.rs`).
 
 **As built (task 8, after the plan pass of decision 618).** Four parts, 8a to 8d, land as one stack.
 

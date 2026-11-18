@@ -245,7 +245,8 @@ pub enum SecretReload {
     /// The value is in place, and the reload failed. The old certificate keeps serving, and the
     /// health names the failure.
     Failed,
-    /// A route reads this secret, and its next request takes it.
+    /// A request through the outbound proxy reads this secret, and the next one takes it. Nothing
+    /// tests the value on the network first.
     NextRequest,
     /// No source of this revision reads this secret.
     None,
@@ -290,7 +291,7 @@ impl From<Reload> for SecretChanged {
     path = "/api/node/secrets",
     tag = "configuration",
     responses(
-        (status = 200, body = NodeSecrets, description = "Every secret of the node, set or not", example = json!({"secrets": [{"name": "tls_pkcs12_password", "set": true, "readable": true, "changed_at": 1763100000}]})),
+        (status = 200, body = NodeSecrets, description = "Every secret of the node, set or not", example = json!({"secrets": [{"name": "tls_pkcs12_password", "set": true, "readable": true, "changed_at": 1763100000}, {"name": "outbound_proxy_password", "set": false, "readable": true}]})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing answers the routes of the secrets, or the list did not come within its wait"),
@@ -349,7 +350,7 @@ pub(crate) async fn read_node_secrets(
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
         (status = 413, body = Problem, content_type = "application/problem+json", description = "`secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, or the kind of the running proxy cannot carry it (more than 255 bytes for SOCKS5, or a control character for HTTP Basic), and the value of before stays"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another change of a secret is running. The answer carries `Retry-After: 1`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets"),
     ),

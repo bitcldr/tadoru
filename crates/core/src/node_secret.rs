@@ -6,7 +6,7 @@
 //! one, so each can go into an answer, a log line or the health as it is. The files, the task that
 //! writes them and the routes live in the binary and in `api`.
 
-use crate::Secret;
+use crate::{PasswordMisfit, Secret};
 
 /// A secret of the node, by its name. The set is closed: a name outside it is not a secret.
 ///
@@ -15,11 +15,13 @@ use crate::Secret;
 pub enum NodeSecret {
     /// The password of the PKCS #12 file that `tls_pkcs12_file` names.
     TlsPkcs12Password,
+    /// The password of the user of `outbound_proxy` (`08-outbound-proxy.md`, ADR-346 point 8).
+    OutboundProxyPassword,
 }
 
 impl NodeSecret {
     /// Every name, in the order of [`NodeSecret::index`].
-    pub const ALL: [Self; 1] = [Self::TlsPkcs12Password];
+    pub const ALL: [Self; 2] = [Self::TlsPkcs12Password, Self::OutboundProxyPassword];
 
     /// The longest value, in bytes.
     pub const LARGEST: usize = 1024;
@@ -28,6 +30,7 @@ impl NodeSecret {
     pub const fn name(self) -> &'static str {
         match self {
             Self::TlsPkcs12Password => "tls_pkcs12_password",
+            Self::OutboundProxyPassword => "outbound_proxy_password",
         }
     }
 
@@ -40,6 +43,7 @@ impl NodeSecret {
     pub const fn index(self) -> usize {
         match self {
             Self::TlsPkcs12Password => 0,
+            Self::OutboundProxyPassword => 1,
         }
     }
 
@@ -178,7 +182,7 @@ pub struct SecretProblem {
 }
 
 /// Why a source of the running revision refused a value that was tried on it before the write.
-/// Task 15 of the feature file makes these.
+/// Task 15 of the feature file makes the first two, and the proxy of feature 08 the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     /// The MAC of the file, or a safe or a key under a second password, refused the value.
@@ -189,6 +193,10 @@ pub enum Refusal {
     /// is not known to serve, so it is not written.
     #[error("the running certificate source cannot serve with this value")]
     CannotServe,
+    /// The kind of the running proxy cannot carry the value, by
+    /// [`ProxyKind::carries_password`](crate::ProxyKind::carries_password).
+    #[error("{0}")]
+    Proxy(PasswordMisfit),
 }
 
 /// Why the reload after a commit failed. The value stays committed, and the old certificate
@@ -259,6 +267,18 @@ mod tests {
     #[test]
     fn a_name_reads_back_exactly() {
         assert_eq!(NodeSecret::TlsPkcs12Password.name(), "tls_pkcs12_password");
+        assert_eq!(
+            NodeSecret::OutboundProxyPassword.name(),
+            "outbound_proxy_password"
+        );
+        // The order is the contract of the list of the routes, written here by hand.
+        assert_eq!(
+            NodeSecret::ALL,
+            [
+                NodeSecret::TlsPkcs12Password,
+                NodeSecret::OutboundProxyPassword
+            ]
+        );
         for secret in NodeSecret::ALL {
             assert_eq!(NodeSecret::from_name(secret.name()), Some(secret));
             assert_eq!(NodeSecret::ALL[secret.index()], secret);
@@ -268,6 +288,8 @@ mod tests {
             "",
             "tls_pkcs12_password ",
             "tls_pkcs12",
+            "OUTBOUND_PROXY_PASSWORD",
+            "outbound_proxy",
         ] {
             assert_eq!(NodeSecret::from_name(other), None, "{other:?}");
         }

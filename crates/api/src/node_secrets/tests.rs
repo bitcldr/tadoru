@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Role, SecretFault};
+use tadoru_core::{
+    BadValue, NodeSecret, PasswordMisfit, Refusal, Reload, ReloadFailure, Role, SecretFault,
+};
 use tower::ServiceExt as _;
 
 use super::*;
@@ -415,6 +417,8 @@ async fn a_name_outside_the_set_is_404() {
         "tls_pkcs12",
         MARKER,
         "tls_pkcs12_password%20",
+        "OUTBOUND_PROXY_PASSWORD",
+        "outbound_proxy",
     ] {
         let path = format!("/api/node/secrets/{name}");
         for method in ["PUT", "DELETE"] {
@@ -663,6 +667,20 @@ fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
             "/problems/secret-refused",
         ),
         (
+            Err(ChangeFailed::Refused(Refusal::Proxy(
+                PasswordMisfit::Socks5TooLong,
+            ))),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/secret-refused",
+        ),
+        (
+            Err(ChangeFailed::Refused(Refusal::Proxy(
+                PasswordMisfit::BasicControl,
+            ))),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/secret-refused",
+        ),
+        (
             Err(ChangeFailed::BadValue(BadValue::TooLong)),
             StatusCode::PAYLOAD_TOO_LARGE,
             "/problems/secret-too-long",
@@ -748,6 +766,76 @@ async fn a_value_that_the_source_cannot_serve_with_says_so() {
         problem["detail"],
         "the running certificate source cannot serve with this value, so nothing was written \
          and the value of before stays"
+    );
+}
+
+/// The password of the proxy reaches the task by its own name, for a write and for a clear, and a
+/// refusal of its kind says the sentence of the kind and holds nothing of the value. The list
+/// gives both names in the order of the contract, written here by hand.
+/// Break: send the change of the new name as the first name, or list the names in another order.
+#[tokio::test]
+async fn the_password_of_the_proxy_has_its_own_name() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let path = "/api/node/secrets/outbound_proxy_password";
+    script.then(Step::Answer(Ok(ChangeDone {
+        reload: Reload::NextRequest,
+        durable: true,
+    })));
+    let (status, _, body) =
+        call(&router, request("PUT", path, proof, Some(&body_of("pass")))).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::OK, r#"{"reload":"next_request"}"#)
+    );
+    let (status, _, body) = call(&router, request("DELETE", path, proof, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    script.then(Step::Answer(Err(ChangeFailed::Refused(Refusal::Proxy(
+        PasswordMisfit::BasicControl,
+    )))));
+    let marked = body_of(&format!("{MARKER}\t"));
+    let (status, _, body) = call(&router, request("PUT", path, proof, Some(&marked))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(!body.contains(MARKER), "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        problem["detail"],
+        "the password holds a character that Basic does not carry, so nothing was written and \
+         the value of before stays"
+    );
+    let seen = script.seen();
+    let changes: Vec<_> = seen
+        .iter()
+        .map(|seen| (seen.secret, seen.value.clone()))
+        .collect();
+    assert_eq!(
+        changes,
+        vec![
+            (NodeSecret::OutboundProxyPassword, Some("pass".into())),
+            (NodeSecret::OutboundProxyPassword, None),
+            (
+                NodeSecret::OutboundProxyPassword,
+                Some(format!("{MARKER}\t"))
+            ),
+        ]
+    );
+
+    *script.listing.lock().unwrap() = NodeSecret::ALL
+        .into_iter()
+        .map(|secret| SecretListing {
+            secret,
+            state: SecretState::Unset,
+        })
+        .collect();
+    let (status, _, body) = call(&router, get(proof)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        concat!(
+            r#"{"secrets":[{"name":"tls_pkcs12_password","set":false,"readable":true},"#,
+            r#"{"name":"outbound_proxy_password","set":false,"readable":true}]}"#
+        )
     );
 }
 

@@ -17,7 +17,9 @@ pub(crate) mod routes;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
-use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, Secret, SecretFault, SecretProblem};
+use tadoru_core::{
+    BadValue, NodeSecret, ProxyKind, Refusal, Reload, Secret, SecretFault, SecretProblem,
+};
 use tokio::sync::{mpsc, oneshot};
 
 pub(crate) use files::Files;
@@ -194,8 +196,11 @@ impl Ask {
 /// certificate of `tls_pkcs12_file` reads `tls_pkcs12_password`: its try opens the file of the
 /// running revision with the candidate and keeps what it looked at (`under`), and its reload reads
 /// the file again and publishes under every guard, or answers that the revision moved
-/// (`Listeners::reload_password`). Feature 08 adds the password of the proxy, whose reload is
-/// `next_request`.
+/// (`Listeners::reload_password`). The proxy of `outbound_proxy` reads `outbound_proxy_password`:
+/// its try asks whether the kind carries the value, and tests nothing on the network. Its reload is
+/// `next_request` where a user is set, because each request through the proxy reads the password
+/// of now with its generation (`08-outbound-proxy.md`, "A change of the password"), and `none`
+/// where none is.
 enum Readers {
     /// No source reads the name, or the task has no listeners, as in a test of the files.
     Nothing,
@@ -204,8 +209,21 @@ enum Readers {
         certificate: Certificate,
         under: crate::listeners::Under,
     },
+    /// The proxy of the running revision, which reads `outbound_proxy_password`.
+    Proxy(RunningProxy),
     #[cfg(test)]
     Scripted(Arc<tests::Script>),
+}
+
+/// The proxy of the running revision, as its password meets it: the kind of `outbound_proxy`, and
+/// whether `outbound_proxy_user` is set. With no user, no request reads the password.
+///
+/// Task 14 of `08-outbound-proxy.md` adds the settings, and task 15 reads this from the revision
+/// in force. Until then the server runs with no proxy, and the tests set one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RunningProxy {
+    pub(crate) kind: ProxyKind,
+    pub(crate) user: bool,
 }
 
 /// The listeners and the configuration in force, which the try and the reload of the password of
@@ -229,6 +247,12 @@ impl Readers {
                     .try_password(&certificate.live, candidate)?;
                 Ok(())
             }
+            // A clear is not refused: HTTP then sends the empty password, and each request
+            // through a SOCKS5 proxy with a user fails, as none is set. Neither goes direct.
+            Self::Proxy(proxy) => match candidate {
+                Some(value) => proxy.kind.carries_password(value).map_err(Refusal::Proxy),
+                None => Ok(()),
+            },
             #[cfg(test)]
             Self::Scripted(script) => script.tried(candidate),
         }
@@ -245,6 +269,10 @@ impl Readers {
                     .listeners
                     .reload_password(&certificate.live, *under, generation)
             }
+            Self::Proxy(proxy) => match proxy.user {
+                true => Reload::NextRequest,
+                false => Reload::None,
+            },
             #[cfg(test)]
             Self::Scripted(script) => script.reloaded(secret, generation),
         }
@@ -258,6 +286,8 @@ struct Inner {
     health: Arc<ArcSwap<Vec<SecretProblem>>>,
     /// The certificate that reads `tls_pkcs12_password`, or `None` for a task with no listeners.
     certificate: Option<Certificate>,
+    /// The proxy that reads `outbound_proxy_password`, or `None` where no proxy is set.
+    proxy: Option<RunningProxy>,
     #[cfg(test)]
     script: Option<Arc<tests::Script>>,
     /// What a test runs between a try and the write of the file, and between the commit of the
@@ -278,6 +308,9 @@ impl Inner {
                 certificate: certificate.clone(),
             },
             (NodeSecret::TlsPkcs12Password, None) => Readers::Nothing,
+            (NodeSecret::OutboundProxyPassword, _) => {
+                self.proxy.map_or(Readers::Nothing, Readers::Proxy)
+            }
         }
     }
 
@@ -492,6 +525,18 @@ pub(crate) fn spawn_hooked(
     })
 }
 
+/// [`spawn`], with the proxy of a test in place of the revision in force, until task 15 of
+/// `08-outbound-proxy.md` reads it from there.
+#[cfg(test)]
+pub(crate) fn spawn_proxied(
+    runtime: &tokio::runtime::Handle,
+    files: Files,
+    book: Arc<SecretBook>,
+    proxy: RunningProxy,
+) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
+    spawn_with(runtime, files, book, |inner| inner.proxy = Some(proxy))
+}
+
 fn spawn_with(
     runtime: &tokio::runtime::Handle,
     files: Files,
@@ -504,6 +549,7 @@ fn spawn_with(
         book: Arc::clone(&book),
         health: Arc::clone(&health),
         certificate: None,
+        proxy: None,
         #[cfg(test)]
         script: None,
         #[cfg(test)]

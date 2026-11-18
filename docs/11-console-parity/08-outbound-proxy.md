@@ -477,8 +477,9 @@ A write of `tls_pkcs12_password` does not move the generation of `outbound_proxy
 - A tunnel that is open keeps serving the requests that it carries, until it idles or the proxy
   closes it. The proxy took its credential at the open of the tunnel.
 - The secret route answers a new value of `reload`, `next_request`: "a route reads this secret, and
-  the next request takes it". The manual of feature 07 lists it beside `served`, `failed` and
-  `none`.
+  the next request takes it". It answers it for a write, and for a clear of a value that is set,
+  where `outbound_proxy_user` is set, and `none` otherwise, because no request reads the password
+  then. The manual of feature 07 lists it beside `served`, `failed` and `none`.
 - A clear, for SOCKS5 with a user: the next request through the proxy fails with "the proxy needs a
   password, and none is set". It never goes direct.
 - An unreadable secret, where `outbound_proxy_user` is set: each request through the proxy fails
@@ -1098,7 +1099,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         `resolver::testing::proxy`, and the certificate of its peer holds `dns.proxied.invalid`.
   - [x] 12b. `pipeline`: each `[[forward]]` takes the routes of `Forwarding`, its keep compares
         the upstreams it built, and `Upstream::of` goes.
-- [ ] 13. `config`, `api` and the secret store of feature 07: `outbound_proxy_password` joins the
+- [x] 13. `config`, `api` and the secret store of feature 07: `outbound_proxy_password` joins the
       closed set, with the check of the bounds of its kind before a write. It is the first name to
       answer `reload: next_request`. Feature 07 builds the generation of each name and the value
       `next_request` (its tasks 7 and 8), and this task builds on them. It does nothing while no
@@ -1107,6 +1108,24 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         `secret-refused`
       - a write of `tls_pkcs12_password` does not move the generation of `outbound_proxy_password`
       - the route answers `reload: next_request` [about 250]
+
+      As built (after the Codex plan pass, its review PX-P-001 to PX-P-004, and decision 756). Nothing in
+      `config` changed: no setting of the proxy exists before task 14.
+      - The name is `NodeSecret::OutboundProxyPassword` in `core`, second in `ALL`, and the
+        `SecretName` of `api`. The route, the list, the health and `tadoru secret` take it from there.
+      - The check of the wire is `ProxyKind::carries_password` in `core`, apart from the check of the
+        store, `NodeSecret::check`, which every write keeps. SOCKS5 refuses an empty password
+        (`Socks5Empty`) and one past 255 bytes (`Socks5TooLong`). HTTP takes an empty one, the one
+        it sends after a clear, and refuses a control character (`BasicControl`). The words of each
+        `PasswordMisfit` are those of the `Problem` of `outbound` for the same case, so task 15 maps
+        them one to one. The store answers `Refusal::Proxy(misfit)`, 422 `secret-refused`.
+      - The task reads the proxy through `Readers::Proxy`, from `RunningProxy`, the kind and
+        whether a user is set. The kind is checked with a user and without one. A clear is never
+        refused. The reload is `next_request` with a user and `none` without one. The binary sets no
+        proxy until task 15, so a write of this name answers `none` there, by the store's rule alone.
+      - Planned for task 14, not built: the user rule, beside it in `core`. It is 1 to 255 bytes
+        for both kinds, and no colon and no control character for HTTP. Task 14 tests an empty user,
+        255 and 256 bytes, 128 characters of two bytes, and for HTTP a colon, a tab and U+0085.
 - [ ] 14. `config`: the four settings, their checks, and the bounds of each kind of user. The
       selector on every target of a revision. The refusal of a forwarder of QUIC through a proxy and
       of a split route. The making of the named form in the cross-file check, through a reader in

@@ -346,12 +346,15 @@ pub struct SecretHealth {
 pub enum SecretName {
     /// The password of the PKCS #12 file that `tls_pkcs12_file` names.
     TlsPkcs12Password,
+    /// The password of the user of the outbound proxy.
+    OutboundProxyPassword,
 }
 
 impl From<tadoru_core::NodeSecret> for SecretName {
     fn from(secret: tadoru_core::NodeSecret) -> Self {
         match secret {
             tadoru_core::NodeSecret::TlsPkcs12Password => Self::TlsPkcs12Password,
+            tadoru_core::NodeSecret::OutboundProxyPassword => Self::OutboundProxyPassword,
         }
     }
 }
