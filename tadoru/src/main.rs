@@ -305,6 +305,16 @@ enum Command {
         #[command(subcommand)]
         what: cli::ZoneCommand,
     },
+    /// Ask one DNS server one question, from this process, as any DNS tool on the machine does.
+    ///
+    /// It asks what the DNS client of the API asks, over UDP, TCP, DoT, DoH or DoQ, and needs no
+    /// running server. Without a server, it asks the first address of `listen` in `node.toml` that
+    /// names no device. A host name goes through the resolver of this machine, and each
+    /// certificate is checked. The exit code is 0 where the outcome is `answered`, whatever the response code, 1 for every other
+    /// outcome, and 2 where the command refused to run, such as for a refused option.
+    // The design is `11-console-parity/03-dns-client.md`, "`tadoru dig`". It is not in the doc
+    // comment above, because that comment is what `--help` prints.
+    Dig(cli::DigArgs),
     /// Write one archive holding what a rebuilt server needs.
     Backup {
         #[arg(long, value_name = "PATH")]
@@ -637,6 +647,13 @@ fn main() -> std::process::ExitCode {
         return cli::health(&roots, json);
     }
 
+    // One question to one DNS server, from this process. It reads no `bootstrap.toml`, which never
+    // moves the config root, so the flags and the built-in default name the `node.toml` of a query
+    // with no server.
+    if let Some(Command::Dig(dig)) = args.command.clone() {
+        return cli::dig(dig, &args.roots());
+    }
+
     // The rewrite of the state stores, with the server stopped (ADR-330).
     if let Some(Command::Rewrite { only }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
@@ -704,6 +721,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::RegexTest { .. }
         | Command::Zone { .. }
         | Command::Health { .. }
+        | Command::Dig(_)
         | Command::Rewrite { .. } => None,
         Command::Backup {
             output,

@@ -6,6 +6,7 @@ forwarder answers, or why a name answers what it does at its source. Use it to c
 another server into a zone of yours, too.
 
 The console has it as the page Tools, DNS client. A script calls `POST /api/dns-client`.
+A shell runs [`tadoru dig`](cli.md#tadoru-dig), which asks from its own process with no server.
 
 ## Who can ask
 

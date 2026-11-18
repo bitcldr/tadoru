@@ -1207,10 +1207,13 @@ tadoru dig --json www.example.com
 - The output is the sections of the message as text, with the times, the transport and the server.
   The text of a server can hold anything, such as the extra text of an Extended DNS Error. So the
   output escapes each control character (C0, DEL and C1) in that text and in each `problem`, as
-  `\x1b`. Names and data come in their escaped presentation form (review DC-A-014). `--json`
-  escapes them as JSON does.
-  `--json` prints `DnsClientReply`, the answer of the route.
-- The exit code is 0 for `answered`, whatever the response code, and 1 for every other outcome.
+  `\x1b`, and each format character (the Unicode categories Cf, Zl and Zp, such as U+202E, which
+  turns the direction of the text), as `\u{202e}` (review DG-X-001). Names and data come in their
+  escaped presentation form (review DC-A-014). `--json` prints `DnsClientReply`, the answer of the
+  route, with the same characters as `\u` escapes of JSON.
+- The exit code is 0 for `answered`, whatever the response code, and 1 for every other outcome. It
+  is 2 where the command refused to run: a flag that does not parse, an option that the checks
+  refuse, or a default server that does not read (Zeus decision 730).
 
 **As built in task 17.** The query is `cli::dig::ask`, in `tadoru/src/cli/dig.rs`. Its options are
 the fields of the body of the route, `api::dns_client::DnsClientQuery`, so `DnsClientQuery::check`
@@ -1236,6 +1239,47 @@ of the route and does not hang the command (review DG-A-005). The answer convert
 `Unconverted::convert`, with the functions of the task of the route (`client_query`, `shown_server`,
 `named_server` and `unconverted`). So `--json` is the answer of the route for the same reply. No
 line of a log is written, so no DoH path goes into one.
+
+**As built in task 18.** The command is `cli::dig::dig`, with its flags in `DigArgs`. The words
+after the flags are the name and the type. A word that starts with `@` names the server, as
+`--server` does, in any place among them, so `tadoru dig @h3://dns.google/dns-query example.com`
+reads as other DNS tools read it. A server named twice, no name, or a word past the type is refused.
+A refusal of the route names the field of the body, so the command names the flag in its place,
+such as `--payload-size`. The two refusals about the OPT record name `--no-edns`. The config root
+comes from the flags and the built-in default, as for `config validate`: `bootstrap.toml` never
+moves it, so the command reads no such file, and a damaged file, a link or a pipe there stops no
+query (review DG-X-002).
+
+The output is text by `cli::dig::text`: a line for the server, a line for each attempt, the outcome,
+the header, the OPT record with each Extended DNS Error, and each section with a record on a line.
+Each control character (C0, DEL and C1) of every text is written as `\x` and two hex digits, and each
+format character, of the categories Cf, Zl and Zp of Unicode 16, as `\u{` and its hex digits. The
+design named C0, DEL and C1 alone. A format character such as U+202E or U+2066 turns how a line
+looks, so it is escaped too (review DG-X-001). A text that a server or the network writes freely,
+such as the text of an Extended DNS Error, a problem, a content type or a path, also stands in
+quotes, with its `\` and `"` escaped, so it cannot fake an escape of the output. `--json` writes the
+answer of the route with `serde_json`, and then writes DEL, each C1 character and each format
+character as a `\u` escape too, which JSON leaves as they are. A character past U+FFFF is written as
+its two halves of UTF-16. The value reads back the same.
+
+The exit code follows Zeus decision 730: 0 where the outcome is `answered`, whatever the response
+code, 1 for every other outcome, `too-large` and `unresolved` included, and 2 where the command
+refused to run. A failure of the conversion is 1. For an outcome other than `answered`, standard
+error says the outcome and its problem, escaped. `cli::dig::finished` makes the output, the words of
+standard error and the code of each end as a pure function, so a test reads each of them (reviews
+DG-A-007 and DG-X-004).
+
+The command checks the options before anything else, and `cli::dig::ask` takes the checked
+request. It reads the trust store of the machine only for an encrypted transport, because that read
+has no bound of its own: an `SSL_CERT_FILE` that names a pipe holds it, and the start of the server
+shares the fault. A plain query never waits for it (review DG-Y-001). The bounded read of the trust
+store for every caller is open task 18a.
+
+The test that holds `manual/cli.md` to the flags is `the_manual_names_every_command_and_flag` in
+`tadoru/src/main.rs`, and not `tadoru/tests/manual.rs`, as the task line said. A test also reads
+each example of `tadoru dig` in the page as a query that passes the checks. The command writes no
+line of a log. A lookup of the machine runs on a blocking thread that its timeout cannot stop, so
+the command shuts its runtime down without waiting for that thread.
 
 ### What the limits do not do
 
@@ -1712,7 +1756,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a query against a running server, and one with no server and no config root
       - a certificate for another name: refused
       - a `tcp://` host name and an `h3://` target, each over its transport (11.05 task 21)
-- [ ] 18. `tadoru`: the command `tadoru dig`, with its flags, the text of the sections with each
+- [x] 18. `tadoru`: the command `tadoru dig`, with its flags, the text of the sections with each
       control character escaped, `--json`, and the exit codes, in one commit. `manual/cli.md`, which
       `tadoru/tests/manual.rs` holds to the flags. Tests:
       - each flag reaches its option
