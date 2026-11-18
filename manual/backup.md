@@ -107,7 +107,11 @@ witness that a restore can read, the backup leaves the copy out, and says so on 
 A state root with no `serials.sqlite` gives an archive with no copy.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
-operator sometimes wants and never needs.
+operator sometimes wants and never needs. A backup carries the query log only from the state root:
+where `telemetry.place` names the runtime root, the query log is in memory, and the archive carries
+none, and the backup says so. The files of the query log in the state root are then an old copy,
+which no archive carries as the log. Where `telemetry.place` does not read, the place is not known:
+on the disk the log still runs in the state root, and no backup carries it until the file is reset.
 
 An archive holds the query log as the backup's copy of it ended, which is before the backup writes
 the archive. The copy starts again when the log changes under it, so a copy that a redaction

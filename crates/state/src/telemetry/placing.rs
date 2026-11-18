@@ -69,9 +69,15 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
         PlaceFile::Read(recorded) => {
             // A write before this start may have taken its rename and not the sync of the state
             // root, and this start may write nothing, so the state root is synced here once
-            // (review SR-A-014).
-            if let Err(error) = std::fs::File::open(state_root).and_then(|root| root.sync_all()) {
-                tracing::warn!(%error, "the state root could not be synced after telemetry.place was read");
+            // (review SR-A-014). A sync that fails leaves the file not durable, and a loss of power
+            // could bring back the one before it, so the log is off at this start (task 18b,
+            // review PB-R-001).
+            if let Err(error) = sync_root(state_root) {
+                return Err(Off::PlaceUnrecorded {
+                    problem: format!(
+                        "the state root could not be synced after telemetry.place was read: {error}"
+                    ),
+                });
             }
             (recorded.place.id(), Some(recorded))
         }
@@ -90,9 +96,18 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
                 Ok(recorded) => (id, Some(recorded)),
                 Err(unwritten) => {
                     warn_unwritten(&unwritten);
+                    // On the disk a missing file names the state root, which runs, so the disk
+                    // runs whatever the write left. In memory the id of the directory must be
+                    // durable first: a rename whose sync failed can go with a loss of power, and a
+                    // start after it would make a new id (task 18b, review PB-R-001).
                     match (unwritten.renamed, asked.storage) {
-                        (true, _) => (id, place_file::read(state_root).into_read()),
+                        (true, Storage::Disk) => (id, place_file::read(state_root).into_read()),
                         (false, Storage::Disk) => (id, None),
+                        (true, Storage::Memory) => {
+                            return Err(Off::PlaceUnrecorded {
+                                problem: unwritten.problem,
+                            });
+                        }
                         (false, Storage::Memory) => {
                             return Err(Off::PlaceUnwritten {
                                 problem: unwritten.problem,
@@ -166,17 +181,28 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
 ///   a reboot: there is nothing to delete, and the line says so.
 /// - A change records the old place and its identity as the cleanup, and deletes nothing. A cleanup
 ///   that names the place that runs now is dropped: that place holds the store.
-/// - A write that fails is a warning, and the store runs. The next start reads the old file and
-///   takes the same steps, with the same id, so no row is lost.
-pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Option<Watch> {
+/// - A write that fails where the file as found does not name the store that runs, by its root, and
+///   in memory by its id, the identity of its directory and its boot, keeps the log off at this
+///   start: [`Record::off`]. The next start reads the file again and takes the same steps, with
+///   the same id, so no row is lost, and the commands that read the file never read an old copy as
+///   the store (task 18b, review PB-R-001). A write whose rename took and whose sync failed leaves
+///   the new record in the file, with its pending record, so its look still reports the old copy
+///   while the log is off (review PB-X-102).
+/// - A write that changes no more than the file as found names, such as the pending record alone,
+///   and fails, is a warning, and the store runs: the file still names it.
+pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let root = Root::of(keeping.storage);
     let identity = match placed.file.held() {
         Some(held) => held.identity(),
         None => match identity_of(&keeping.state_root) {
             Ok(identity) => identity,
             Err(unwritten) => {
-                warn_unwritten(&unwritten);
-                return None;
+                return Record {
+                    watch: None,
+                    off: Some(Off::PlaceUnrecorded {
+                        problem: unwritten.problem,
+                    }),
+                };
             }
         },
     };
@@ -216,17 +242,98 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Option<Watch> {
         boot,
         cleanup,
     };
+    let watch = |recorded: Recorded| {
+        cleanup.map(|_| Watch {
+            state_root: keeping.state_root.clone(),
+            runtime_root: keeping.runtime_root.clone(),
+            recorded,
+            running: Some(placed.file.directory().to_path_buf()),
+        })
+    };
     if found != Some(&recorded)
         && let Err(unwritten) = place_file::write(&keeping.state_root, &recorded)
     {
+        if !names_the_store(found, &recorded) {
+            return Record {
+                // The file holds the new record where its rename took, so its pending record is the
+                // old copy that this start reports. Where it did not, the file is as it was found.
+                watch: match unwritten.renamed {
+                    true => watch(recorded),
+                    false => None,
+                },
+                off: Some(Off::PlaceUnrecorded {
+                    problem: unwritten.problem,
+                }),
+            };
+        }
         warn_unwritten(&unwritten);
     }
-    cleanup.map(|_| Watch {
-        state_root: keeping.state_root.clone(),
-        runtime_root: keeping.runtime_root.clone(),
-        recorded,
-        running: Some(placed.file.directory().to_path_buf()),
-    })
+    Record {
+        watch: watch(recorded),
+        off: None,
+    }
+}
+
+/// What a record of the place after the open gives the start: the look of the old copy to run, and
+/// why the log is off, where the file does not durably name the store.
+#[derive(Debug)]
+pub(crate) struct Record {
+    pub(crate) watch: Option<Watch>,
+    pub(crate) off: Option<Off>,
+}
+
+/// Whether the file as the start found it, `found`, durably names the store of `recorded`. On the
+/// disk the root alone counts: a command finds the store by the state root that it is given, and the
+/// identity and the boot of the state root prove nothing (decision 701, review PB-X-101). In memory
+/// the place, the identity of the directory and the boot count, since a command finds the store by
+/// them (ADR-365). A missing file names the state root.
+fn names_the_store(found: Option<&Recorded>, recorded: &Recorded) -> bool {
+    match (found, recorded.place.root()) {
+        (None, root) => root == Root::State,
+        (Some(found), Root::State) => found.place.root() == Root::State,
+        (Some(found), Root::Runtime) => {
+            found.place == recorded.place
+                && found.identity == recorded.identity
+                && found.boot == recorded.boot
+        }
+    }
+}
+
+/// Sync the directory `state_root`, so a rename in it is durable.
+fn sync_root(state_root: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if sync_fails_for_tests::get(state_root) {
+        return Err(std::io::Error::other("a test made the sync fail"));
+    }
+    std::fs::File::open(state_root).and_then(|root| root.sync_all())
+}
+
+/// The state roots whose sync after the read of `telemetry.place` fails, for a test.
+#[cfg(test)]
+pub(crate) mod sync_fails_for_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static FAILING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Make the sync after the read fail under `state_root`, or work again.
+    pub(crate) fn set(state_root: &Path, fails: bool) {
+        let mut failing = FAILING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failing.retain(|root| root != state_root);
+        if fails {
+            failing.push(state_root.to_path_buf());
+        }
+    }
+
+    pub(super) fn get(state_root: &Path) -> bool {
+        FAILING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|root| root == state_root)
+    }
 }
 
 /// The device and the inode of `directory`, links followed, as a root is.

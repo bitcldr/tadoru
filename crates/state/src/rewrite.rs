@@ -59,7 +59,7 @@ mod stores;
 mod tests;
 
 pub(crate) use hold::rewrite_spec;
-pub use stores::{LEFT, Store, look, rewrite, sweep, sweep_all};
+pub use stores::{LEFT, Store, asides, look, rewrite, sweep, sweep_all};
 
 /// What the name of a copy adds to the name of its store.
 pub const COPY_SUFFIX: &str = ".rewrite";

@@ -573,12 +573,14 @@ fn a_link_or_another_directory_at_the_old_name_is_no_old_copy() {
     }
 }
 
-/// A step 5 that fails before its rename: the store runs, the report shows the copy, the file
-/// keeps the old record, and the next start takes the same change. A sync of step 5 that fails:
-/// the same report, and the next start reads the new record. Break: end the record from a write
-/// that failed.
+/// A step 5 that fails before its rename: the log is off at that start, since the file does not
+/// name the store that opened (task 18b, review PB-R-001), the file keeps the old record, and the
+/// next start takes the same change and reports the copy. A sync of step 5 that fails: the log is
+/// off too, the file holds the new record, this start reports the copy already, and the next start
+/// reads it, reports the copy before its open, and runs. Breaks: end the record from a write that
+/// failed; drop the look of a start whose record failed after its rename.
 #[test]
-fn a_step_five_that_fails_still_reports_the_copy() {
+fn a_step_five_that_fails_keeps_the_log_off_and_the_next_start_reports_the_copy() {
     for (step, renamed) in [(Step::BeforeRename, false), (Step::SyncDirectory, true)] {
         let roots = roots();
         let _fake = tmpfs(&roots);
@@ -590,17 +592,27 @@ fn a_step_five_that_fails_still_reports_the_copy() {
         let kept = store_bytes(&roots.state);
         hook::arm(&roots.state, step, hook::Outcome::Fail);
         let telemetry = started(asked(&roots, Storage::Memory));
-        assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{step:?}");
         assert!(
-            matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
-            "{step:?}"
+            matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. })),
+            "{step:?}: {:?}",
+            telemetry.store.off()
         );
         match renamed {
             false => assert_eq!(recorded(&roots), before),
             true => assert_eq!(recorded(&roots).place.root(), Root::Runtime),
         }
+        // Where the rename took, the file holds the pending record of the disk, and this start,
+        // with its log off, still reports the copy there, before any restart (review PB-X-102).
+        // Where it did not, the file is as it was, and records no change to report.
+        assert_eq!(
+            matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
+            renamed,
+            "{step:?}: {:?}",
+            telemetry.store.old_copy()
+        );
         drop(telemetry);
         let telemetry = started(asked(&roots, Storage::Memory));
+        assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{step:?}");
         assert!(
             matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
             "{step:?}"
@@ -729,4 +741,42 @@ fn the_start_sweeps_no_rewrite_leftover_of_an_old_copy() {
     std::fs::write(&copy, b"a copy of a rewrite").unwrap();
     crate::rewrite::sweep_all(&roots.state).unwrap();
     assert!(!copy.exists());
+}
+
+/// A store that moved from the disk to memory keeps the disk copy as its pending record. After a
+/// reboot, the record of the new boot of the store in memory fails before its rename: the log is
+/// off with `PlaceUnrecorded`, the file is as it was, and the report of the disk copy that the look
+/// before the open took stays, as does its watch: a look while the log is off still reports it
+/// (review PB-Y-001). Break: clear the report where a failed record brings no watch.
+#[test]
+fn a_record_that_fails_before_its_rename_keeps_the_report_of_the_copy() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (telemetry, kept) = moved_to_memory(&roots);
+    assert!(matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))));
+    drop(telemetry);
+    let before = recorded(&roots);
+    assert_eq!(before.cleanup.unwrap().place.root(), Root::State);
+    boot_for_tests::set(&roots.state, Some(OTHER_BOOT));
+    hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Fail);
+    let telemetry = started(asked(&roots, Storage::Memory));
+    assert!(
+        matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. })),
+        "{:?}",
+        telemetry.store.off()
+    );
+    assert_eq!(recorded(&roots), before);
+    assert!(
+        matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
+        "{:?}",
+        telemetry.store.old_copy()
+    );
+    assert!(look_now::ask_and_wait(&roots.state, OUTER));
+    assert!(
+        matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
+        "{:?}",
+        telemetry.store.old_copy()
+    );
+    drop(telemetry);
+    assert_eq!(store_bytes(&roots.state), kept);
 }

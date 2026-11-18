@@ -95,6 +95,11 @@ pub enum Off {
     /// `telemetry.place` was missing and could not be written, so a store in memory has no id that
     /// a later start can find.
     PlaceUnwritten { problem: String },
+    /// `telemetry.place` does not durably name the store that opened: its write or its sync
+    /// failed where the place, the identity or the boot changes, or the sync after its read failed.
+    /// The log is off at this start, so every store that took rows is at the place that the file
+    /// names or at its pending record (task 18b).
+    PlaceUnrecorded { problem: String },
     /// The counts of `stats_retention_days` do not fit the room.
     Unfit(Unfit),
     /// A root did not open, or a call that reads it failed.
@@ -148,6 +153,11 @@ impl fmt::Display for Off {
                 f,
                 "telemetry.place could not be written ({problem}), so a later start cannot find \
                  the id of a store in memory"
+            ),
+            Self::PlaceUnrecorded { problem } => write!(
+                f,
+                "telemetry.place could not record where the query log runs ({problem}), so the \
+                 log is off at this start. The next start tries again"
             ),
             Self::Unfit(unfit) => write!(f, "{unfit}"),
             Self::Unreachable { path, problem } => write!(f, "{}: {problem}", path.display()),

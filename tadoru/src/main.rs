@@ -1257,7 +1257,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // revision below.
     telemetry
         .writer
-        .place(telemetry_place::asked(&roots, &held.node, &held.server));
+        .place(telemetry_place::asked(&roots, &held.node, &held.server)?);
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
     // A signal cuts it, since it writes nothing.

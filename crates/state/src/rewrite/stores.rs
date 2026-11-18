@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use super::{Check, Look, Rewritten, Root, Spec, Swept, look_at, rewrite_spec, sweep_copies};
+use super::{
+    Check, Look, Rewritten, Root, Spec, Swept, aside_names, look_at, rewrite_spec, sweep_copies,
+};
 use crate::error::StoreError;
 
 /// A store that `tadoru rewrite` rewrites.
@@ -176,13 +178,8 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
         return Ok(Vec::new());
     };
     let mut deleted = Vec::new();
-    let telemetry_here = match crate::telemetry::place_file::read(state_root) {
-        crate::telemetry::place_file::PlaceFile::Missing => true,
-        crate::telemetry::place_file::PlaceFile::Read(recorded) => {
-            recorded.place.root() == crate::telemetry::Root::State
-        }
-        crate::telemetry::place_file::PlaceFile::Unread(_) => false,
-    };
+    let telemetry_here = crate::telemetry::place_file::query_log_root(state_root)
+        == crate::telemetry::place_file::QueryLogRoot::State;
     for store in Store::ALL {
         if store == Store::Telemetry && !telemetry_here {
             continue;
@@ -194,6 +191,22 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
         deleted.extend(sweep(&root, store)?);
     }
     Ok(deleted)
+}
+
+/// The names of the files that a publication of a rewrite of `store` held aside in `state_root`,
+/// sorted, with no write and no lock. Empty where the state root is not there. The start asks it
+/// where it takes the state root as the place of the query log while `telemetry.place` names the
+/// runtime root or does not read, the case that [`sweep_all`] leaves alone: an aside there was
+/// never sorted out, and ADR-330 point 6 keeps a store with an unresolved publication closed
+/// (task 18b, review PB-Q-007).
+pub fn asides(state_root: &Path, store: Store) -> Result<Vec<String>, StoreError> {
+    let Some(root) = Root::open(state_root)? else {
+        return Ok(Vec::new());
+    };
+    aside_names(&root, store.file()).map_err(|problem| StoreError::Failed {
+        operation: "looking for the files that a rewrite held aside",
+        problem,
+    })
 }
 
 /// Look at `store` before any write: its figures, with no SQLite connection. `None` where it has no
