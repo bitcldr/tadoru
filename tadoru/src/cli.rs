@@ -3391,7 +3391,7 @@ fn restore_reporting(
     };
 
     let passphrase = read_passphrase(passphrase_file)?;
-    let staged = state::backup::stage(archive, version, passphrase.as_ref())
+    let mut staged = state::backup::stage(archive, version, passphrase.as_ref())
         .map_err(|error| error.to_string())?;
 
     println!(
@@ -3422,6 +3422,33 @@ fn restore_reporting(
             run(&staged.directory.path().join("state"));
         }
     });
+    // The query log of the archive goes only into the state root (task 18c, decisions 717, 720 and
+    // 722, ADR-368). The plan reads the state root and writes nothing, before `usable`, so a log
+    // that it leaves out is neither probed nor named (review PB-A-205). A refusal names its way out,
+    // and stops the run with --yes before its mark. A log that the plan leaves out stays in the
+    // archive, and the query log here stays as it is.
+    let storage = restored_storage(&staged)?;
+    let query_log =
+        state::backup::plan_query_log(&mut staged, &pinned, &roots.runtime.path, storage)
+            .map_err(|error| error.to_string());
+    let query_log = match query_log {
+        Ok(plan) => Some(plan),
+        Err(refusal) if yes => return Err(refusal),
+        Err(refusal) => {
+            writeln!(report, "with --yes, {refusal}")
+                .map_err(|error| format!("the preview failed: {error}"))?;
+            staged.hold_back_query_log();
+            None
+        }
+    };
+    // What the plan says, which a dry run prints now, and a run with --yes after its mark, so no
+    // line says that a restore goes on that a later check refuses (review PB-A-202, R-W14-001).
+    let query_log_lines = query_log_lines(query_log.as_ref());
+    if !yes {
+        for line in &query_log_lines {
+            writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
+        }
+    }
     usable(&staged)?;
     if !staged.sealed.is_empty() {
         println!(
@@ -3541,6 +3568,7 @@ fn restore_reporting(
         // witness settled its copy of the ledger, and no frozen journal is past the reach of a
         // thaw (R-W14-001).
         let above = blocked_restore(&blockers).is_some()
+            || query_log.is_none()
             || ledger_here.is_err()
             || !times_blockers.is_empty()
             || !side_blockers.is_empty();
@@ -3631,6 +3659,9 @@ fn restore_reporting(
     // when the revision is recorded. Found by review.
     state::backup::mark_unfinished(&pinned, archive, &staged.manifest, &staged.sealed)
         .map_err(|error| error.to_string())?;
+    for line in &query_log_lines {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
+    }
     restore_step("after the mark")?;
 
     // The times of records first, under the mark and before any file is replaced (ADR-307 point
@@ -3642,6 +3673,14 @@ fn restore_reporting(
     // replaces, so it goes too, under the mark and at each run (task 10d, review PL10-P-003).
     restore_step("before the owed lists")?;
     state::backup::remove_pending_lists(&pinned).map_err(|error| error.to_string())?;
+    // `telemetry.place` for the state root before the files, where the plan moves the place or the
+    // file is missing: a run of the same archive after a crash then reads the state root as the
+    // place that ran, and finds no move and no old copy to refuse (task 18c, review PB-Q-002).
+    if let Some(plan) = &query_log {
+        state::backup::write_query_log_place(plan, &pinned).map_err(|error| {
+            format!("the files are not restored yet, and {error}. Run the same archive again")
+        })?;
+    }
     restore_step("before the files")?;
 
     let written =
@@ -3982,6 +4021,48 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
          hand, then run the same archive again",
         first.display()
     ))
+}
+
+/// The lines that a restore says of its plan of the query log: why it leaves the log of the archive
+/// out, or the store in memory that it leaves as an old copy, where the plan found one there in this
+/// boot (review PB-X-204).
+fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
+    match plan {
+        Some(state::backup::QueryLogPlan::LeftOut(why)) => {
+            vec![format!(
+                "{why}, and the query log of the archive is left out"
+            )]
+        }
+        Some(state::backup::QueryLogPlan::StateRoot {
+            old_copy: Some(directory),
+            ..
+        }) => vec![format!(
+            "the query log in memory at {} stays as an old copy, which the server reports and \
+             never deletes",
+            directory.display()
+        )],
+        Some(
+            state::backup::QueryLogPlan::StateRoot { old_copy: None, .. }
+            | state::backup::QueryLogPlan::NotCarried,
+        )
+        | None => Vec::new(),
+    }
+}
+
+/// Where the restored configuration keeps the query log: `telemetry_storage` of the `node.toml` of
+/// the active generation of the archive, read from the stage. `usable` read that generation before.
+fn restored_storage(staged: &state::backup::Staged) -> Result<state::telemetry::Storage, String> {
+    let generations = config::Generations::new(&staged.directory.path().join("state"));
+    let Some(revision) = generations.current().map_err(|error| error.to_string())? else {
+        return Err(String::from(
+            "this archive names no active configuration, so nothing was replaced",
+        ));
+    };
+    config::Node::read(&generations.directory(revision).join(config::node::FILE))
+        .map(|node| node.telemetry_storage())
+        .map_err(|error| {
+            format!("this archive holds a configuration this server cannot use: {error}")
+        })
 }
 
 /// The refusal of a restore where `blockers` stand at the names of the side files of a database
@@ -4333,7 +4414,10 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // records nothing (`08-state-stores.md`). So this says so and carries on, rather
     // than refusing a restore over a file the server itself tolerates. Said now,
     // because afterwards the only sign is one line in the server's log.
-    if let Some(note) = query_log_warning(&state_root)? {
+    // A query log that the plan leaves out is neither probed nor named (review PB-A-205).
+    if !staged.holds_back_query_log()
+        && let Some(note) = query_log_warning(&state_root)?
+    {
         println!("{note}");
     }
     Ok(())
@@ -10266,6 +10350,8 @@ mod tests {
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod restore_query_log;
+    /// A restore takes the query log only into the state root (11.04 task 18c).
+    mod restore_query_log_place;
     /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
     /// step (task 17e2).
     mod restore_runs;

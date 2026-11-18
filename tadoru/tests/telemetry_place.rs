@@ -600,3 +600,181 @@ fn an_aside_in_the_state_root_that_a_start_takes_again_stops_it() {
     let (server, _) = roots.start();
     drop(server);
 }
+
+/// `tadoru` with `args` on the roots of `roots`, with the variables `variables`, run to its end
+/// under [`LIMIT`]: a child that runs longer is killed and reaped, and the test fails (review
+/// PB-X-205). Only the crash test uses it, which needs debug assertions.
+#[cfg(debug_assertions)]
+fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::process::Output {
+    let mut command = Command::new(BINARY);
+    command
+        .arg("--data-dir")
+        .arg(&roots.dir)
+        .arg("--runtime-dir")
+        .arg(&roots.runtime)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (name, value) in variables {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("the command starts");
+    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().expect("standard output")));
+    let stderr = drain(Box::new(child.stderr.take().expect("standard error")));
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("a status") {
+            break status;
+        }
+        if began.elapsed() > LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("tadoru {args:?} did not end in {LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::process::Output {
+        status,
+        stdout: stdout.join().expect("standard output reads"),
+        stderr: stderr.join().expect("standard error reads"),
+    }
+}
+
+/// Task 18c, review PB-Q-009: a restore of an archive with a query log, over a state root whose
+/// query log runs in memory, ended by `abort` at each new step: before and after the write of
+/// `telemetry.place`, and right after `telemetry.sqlite` is in place. The run of the same archive
+/// after it finishes, `telemetry.place` names the state root with the store in memory as the pending
+/// record, the restored query log holds the row of the archive, and the server starts on it and
+/// reports the store in memory as the old copy. The control is the same restore with no abort.
+/// Only a build with debug assertions has the gates. Break: write `telemetry.place` after the files, and
+/// the run after the abort at `telemetry.sqlite:after` meets the refusal of an old copy.
+// The gates that end the restore are built only with debug assertions and the feature
+// `test-support`, which the tests of this crate turn on (review PB-A-201).
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
+    for step in [
+        None,
+        Some("before the place"),
+        Some("after the place"),
+        Some("telemetry.sqlite:after"),
+    ] {
+        let roots = Roots::new("restore-query-log");
+        let (server, listen) = roots.start();
+        assert_eq!(ask(&listen), 3);
+        roots.wait_for_the_row();
+        drop(server);
+        let archive = roots.dir.join("backup.tar.gz");
+        let backed = command(
+            &roots,
+            &[
+                "backup",
+                "--include-telemetry",
+                "--output",
+                archive.to_str().expect("a path"),
+            ],
+            &[],
+        );
+        assert!(backed.status.success(), "{backed:?}");
+        // The query log runs in memory here now: the store of the state root is removed by hand,
+        // as after the report of an old copy, and the place names a store in memory.
+        for name in [
+            "telemetry.sqlite",
+            "telemetry.sqlite-wal",
+            "telemetry.sqlite-shm",
+        ] {
+            let _ = std::fs::remove_file(roots.state().join(name));
+        }
+        let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
+        let id: state::telemetry::StoreId = id_of(&text).parse().expect("an id");
+        let memory = roots.runtime.join(id.directory_name());
+        std::fs::create_dir(&memory).expect("the directory in memory");
+        std::fs::write(memory.join("telemetry.sqlite"), b"rows of memory").expect("a store");
+        let directory = std::fs::metadata(&memory).expect("the directory");
+        state::telemetry::place_file::write(
+            &roots.state(),
+            &state::telemetry::place_file::Recorded {
+                place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+                identity: (directory.dev(), directory.ino()),
+                boot: state::telemetry::place_file::BootId::current(),
+                cleanup: None,
+            },
+        )
+        .expect("the record of a store in memory");
+
+        let restore = ["restore", "--yes", archive.to_str().expect("a path")];
+        if let Some(step) = step {
+            let ended = command(&roots, &restore, &[("TADORU_TEST_RESTORE_ABORT", step)]);
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(ended.status.signal(), Some(6), "{step}: {ended:?}");
+            assert!(
+                String::from_utf8_lossy(&ended.stderr).contains(&format!("reached {step}")),
+                "{step}: {ended:?}"
+            );
+            assert!(state::backup::unfinished(&roots.state()), "{step}");
+            // What the run left: the place written or not, and the store of the archive in
+            // place or not (review PB-A-209).
+            let root_now = match state::telemetry::place_file::read(&roots.state()) {
+                state::telemetry::place_file::PlaceFile::Read(recorded) => recorded.place.root(),
+                other => panic!("{step}: {other:?}"),
+            };
+            let (root_then, store_then) = match step {
+                "before the place" => (state::telemetry::Root::Runtime, false),
+                "after the place" => (state::telemetry::Root::State, false),
+                _ => (state::telemetry::Root::State, true),
+            };
+            assert_eq!(root_now, root_then, "{step}");
+            assert_eq!(
+                roots.state().join("telemetry.sqlite").exists(),
+                store_then,
+                "{step}"
+            );
+        }
+        let done = command(&roots, &restore, &[]);
+        assert!(done.status.success(), "{step:?}: {done:?}");
+        assert!(!state::backup::unfinished(&roots.state()), "{step:?}");
+        let recorded = match state::telemetry::place_file::read(&roots.state()) {
+            state::telemetry::place_file::PlaceFile::Read(recorded) => recorded,
+            other => panic!("{step:?}: {other:?}"),
+        };
+        assert_eq!(
+            recorded.place,
+            state::telemetry::Place::new(state::telemetry::Root::State, id),
+            "{step:?}"
+        );
+        assert_eq!(
+            recorded.cleanup.map(|cleanup| cleanup.place),
+            Some(state::telemetry::Place::new(
+                state::telemetry::Root::Runtime,
+                id
+            )),
+            "{step:?}"
+        );
+        let restored = rusqlite::Connection::open(roots.state().join("telemetry.sqlite"))
+            .expect("the restored query log opens");
+        let rows: i64 = restored
+            .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
+            .expect("its rows read");
+        assert!(rows >= 1, "{step:?}: {rows}");
+        drop(restored);
+        assert_eq!(
+            std::fs::read(memory.join("telemetry.sqlite")).expect("the store in memory"),
+            b"rows of memory",
+            "{step:?}"
+        );
+        let (server, _) = roots.start();
+        roots.wait("the report of the old copy in memory", || {
+            roots
+                .log()
+                .contains("the old copy of the query log is still at its old place")
+        });
+        drop(server);
+    }
+}
