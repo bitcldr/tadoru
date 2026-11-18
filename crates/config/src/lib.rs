@@ -36,6 +36,7 @@ pub mod server;
 pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
+pub mod trust_store;
 pub mod url;
 mod walk;
 pub mod watcher;

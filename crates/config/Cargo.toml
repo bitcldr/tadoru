@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included. It also holds a reader of PKCS #12 files, which judges no certificate."
+description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included. It also holds a reader of PKCS #12 files and a bounded reader of the trust store files of the machine, which judge no certificate."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
 # writes files and knows nothing about DNS (`docs/00-project/01-architecture.md`).
@@ -76,6 +76,19 @@ aes.workspace = true
 cbc.workspace = true
 des.workspace = true
 rc2.workspace = true
+# The read of the PEM files of the machine's trust store, with a bound (`src/trust_store.rs`,
+# `11-console-parity/03-dns-client.md`, task 18a). `rustls-pki-types` parses PEM as
+# `rustls-native-certs` does. No TLS client and no check of a certificate comes with it.
+rustls-pki-types.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# The paths of the bundle and the directories of the trust store, found as `rustls-native-certs`
+# finds them.
+openssl-probe.workspace = true
+
+[target.'cfg(not(all(unix, not(target_os = "macos"))))'.dependencies]
+# The store of the platform on macOS and Windows, which is no file, read with its trust settings.
+rustls-native-certs.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
@@ -109,6 +122,9 @@ metrics-exporter-prometheus.workspace = true
 # The encoder of the tests of the PKCS #12 reader writes an encrypted safe with a scheme that no
 # exporter writes.
 cms.workspace = true
+# The test that reads a tree of the trust store as `rustls-native-certs` reads it, on every
+# platform.
+rustls-native-certs.workspace = true
 
 [lints]
 workspace = true

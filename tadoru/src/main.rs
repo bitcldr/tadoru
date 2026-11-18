@@ -1000,6 +1000,12 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         Arc::clone(&secret_book),
     );
     let trust = trust_store::TrustStore::load();
+    // One line for each file of the store that was refused or did not read, with or without a
+    // root left. The read bounds their count and adds one line for the rest
+    // (`08-encrypted-transports/04-encrypted-forwarders.md`, "The trust store").
+    for error in trust.errors() {
+        tracing::warn!(reason = %error, "a part of the trust store of this machine is not used");
+    }
     // The connections of the encrypted forwarders, for the whole run, so a revision that keeps an
     // entry keeps its connection. Their idle sweep is a task, so the runtime must be entered.
     let encrypted = {

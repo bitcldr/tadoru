@@ -141,6 +141,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
   "tls12",
 ] }
 rustls-native-certs = "0.8"
+# The PEM reader of the trust store, the one `rustls-native-certs` uses, and the probe of its
+# paths on Linux, at the versions it already brings (`crates/config/src/trust_store.rs`).
+rustls-pki-types = { version = "1", features = ["std"] }
+openssl-probe = "0.2"
 # Wipes the master secret of a stored TLS session when the store drops it (ADR-175). rustls already
 # builds it, so the build gains no crate.
 zeroize = "1.9"

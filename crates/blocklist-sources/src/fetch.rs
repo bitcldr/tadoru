@@ -417,17 +417,17 @@ fn public(address: &std::net::IpAddr) -> bool {
 }
 
 impl Fetcher {
-    /// A fetcher trusting the platform's own certificate store.
+    /// A fetcher trusting the platform's own certificate store, read with the bounds of
+    /// `config::trust_store`, so a FIFO or a huge file there cannot hold the start.
     pub fn new(version: &str) -> Result<Self, Problem> {
         let mut roots = tokio_rustls::rustls::RootCertStore::empty();
-        let found = rustls_native_certs::load_native_certs();
-        for certificate in found.certs {
+        let (certificates, why) = config::trust_store::read().into_parts();
+        for certificate in certificates {
             // A store with one certificate this build cannot parse is still a store. The
             // count below is what says whether anything is trusted at all.
             let _ = roots.add(certificate);
         }
         if roots.is_empty() {
-            let why: Vec<String> = found.errors.iter().map(ToString::to_string).collect();
             return Err(Problem::Unreachable(format!(
                 "this machine's certificate store gave no certificates this build can use, \
                  so no blocklist can be fetched over https: {}",

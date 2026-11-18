@@ -4683,6 +4683,28 @@ destination of the first `[[forward]]`.
 
 The container image carries the bundle, so this happens there only where a mount replaced it.
 
+### A file of the trust store that the server does not read
+
+At start the log can show this warning, one for each file. `tadoru dig` writes the same lines to
+standard error, after `tadoru dig:`, for an encrypted transport:
+
+```
+WARN tadoru: a part of the trust store of this machine is not used reason=the trust store file /etc/ssl/certs/ca.pem is a FIFO, not a regular file, so it is not read
+```
+
+The server reads only regular files of the store. A link to one is fine, as the links in
+`/etc/ssl/certs` are. A FIFO, a socket or a device is refused, and so is a file over 16 MiB. On
+Linux a file of a file system of the kernel, such as `/sys` or `/proc`, is refused too, because its
+read can wait with no end, and so is a file whose file system the server cannot tell. A section
+that does not parse is named by its file and its number, and the line names no byte of the file.
+One read of the whole store stops after 64 MiB or 10,000 paths. The log
+lists at most 16 such lines, then one line that counts the rest, and last the line that says where
+the read stopped, where it did. The other files still count, so
+the server runs on the roots they hold. Where no root is left, the refusal above follows, and it
+ends with the same words. `SSL_CERT_FILE` and `SSL_CERT_DIR` point the read somewhere else, so look
+at them first. A store fed by a pipe, such as `SSL_CERT_FILE=/dev/fd/3`, is refused: write the
+bundle to a file and name that file.
+
 ## SERVFAIL for every name, and the log says no root server answered
 
 The log says `no root server answered the priming query`, and it names the addresses it tried.

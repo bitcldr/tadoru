@@ -892,6 +892,13 @@ that authority is in the store:
 2. Run `sudo update-ca-certificates`.
 3. Restart the server. It reads the store once, at start.
 
+The server reads only regular files of the store, each up to 16 MiB, and a link to one. The two
+variables of OpenSSL point the read somewhere else. `SSL_CERT_FILE` counts whenever it is set, even
+to nothing. `SSL_CERT_DIR` counts only where it names at least one directory: split at `:`, with
+the empty parts dropped, so `SSL_CERT_DIR=""` or `":"` leaves the store of the system. Where either
+counts, the server reads those paths alone, and a missing file then gives no root. A file that the
+server refuses is a warning at start, as [Troubleshooting](troubleshooting.md) says.
+
 That is the Debian and Ubuntu path. Other systems have their own tool, such as
 `update-ca-trust` on Fedora. The container image carries the CA bundle of Debian, so a public
 upstream works there with no step. For a private root in a container, mount a CA bundle that holds

@@ -167,9 +167,9 @@ pub(crate) fn config_root(roots: &RootArgs) -> PathBuf {
 /// Ask with the transports of this machine, in a runtime of its own, and say what the answer is.
 ///
 /// The options are checked first, so a refused one reads no file but `node.toml`. The trust store
-/// of the machine is read only for an encrypted transport: its read has no bound of its own, so a
-/// pipe named by `SSL_CERT_FILE` can hold it, and a plain query does not wait for it (review
-/// DG-Y-001).
+/// of the machine is read only for an encrypted transport, so a plain query reads no file of it
+/// (review DG-Y-001). That read is bounded, `config::trust_store`, so a pipe named by
+/// `SSL_CERT_FILE` is refused at once rather than waited for (task 18a).
 fn run(options: DnsClientQuery, config_root: &Path, json: bool) -> Finished {
     let request = match prepared(options, || default_server(config_root)) {
         Ok(request) => request,
@@ -188,26 +188,39 @@ fn run(options: DnsClientQuery, config_root: &Path, json: bool) -> Finished {
             };
         }
     };
-    let transports = transports_for(request.target.transport(), TrustStore::load);
+    let (transports, store_words) = transports_for(request.target.transport(), TrustStore::load);
     let asked = runtime.block_on(ask(request, &transports, machine_lookup));
     // A lookup of the machine runs on a blocking thread that its timeout does not stop, and the
     // answer is in already.
     runtime.shutdown_background();
-    finished(asked, json)
+    let mut done = finished(asked, json);
+    done.stderr.insert_str(0, &store_words);
+    done
 }
 
 /// The transports of a query whose first attempt goes over `transport`: with the TLS clients of the
 /// trust store that `load` reads for an encrypted transport, and with none for UDP or TCP, which
-/// never call `load`.
-fn transports_for(transport: Transport, load: impl FnOnce() -> TrustStore) -> Transports {
+/// never call `load`. Also the lines for standard error, one for each error of the store, such as
+/// a file it refused, so the reason of a failed handshake is on the screen (review TB-A-001). Each
+/// is escaped, since a path can hold any character but `/` and NUL.
+fn transports_for(transport: Transport, load: impl FnOnce() -> TrustStore) -> (Transports, String) {
     let transports = Transports::new(resolver::SocketBudget::default());
     if !transport.is_encrypted() {
-        return transports;
+        return (transports, String::new());
     }
-    match load().clients() {
+    let store = load();
+    let words = store
+        .errors()
+        .iter()
+        // A path can hold a control or format character, so each line is escaped as the
+        // words of a server are (review TB-Z-001).
+        .map(|error| format!("tadoru dig: {}\n", text::shown(error)))
+        .collect();
+    let transports = match store.clients() {
         Some(clients) => transports.with_tls(clients),
         None => transports,
-    }
+    };
+    (transports, words)
 }
 
 /// What the command writes to standard output and to standard error, and its exit code.

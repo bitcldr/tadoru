@@ -909,10 +909,219 @@ fn the_trust_store_is_read_for_an_encrypted_transport_alone() {
     }
 }
 
+/// The errors of the store go to standard error, one line each, for an encrypted transport alone.
+/// Break: drop the lines, or write them for UDP too.
+#[test]
+fn the_errors_of_the_trust_store_are_lines_of_standard_error() {
+    use tadoru_core::Transport;
+    let store = || crate::trust_store::TrustStore::Empty {
+        unparsed: 0,
+        errors: vec![
+            String::from(
+                "the trust store file /tmp/pipe.pem is a FIFO, not a regular file, so it is not read",
+            ),
+            String::from("1 more problems of the trust store are not listed"),
+        ],
+    };
+    let (_, words) = transports_for(Transport::Tls, store);
+    assert_eq!(
+        words,
+        "tadoru dig: the trust store file /tmp/pipe.pem is a FIFO, not a regular file, so it is \
+         not read\ntadoru dig: 1 more problems of the trust store are not listed\n"
+    );
+    let (_, words) = transports_for(Transport::Udp, store);
+    assert_eq!(words, "");
+}
+
+/// A control or format character in a path of the store is escaped on standard error, so ESC, a
+/// line end or a turn of the direction of the text never reaches the terminal raw, and an ordinary
+/// path stays as it is (review TB-Z-001). Break: write the error raw.
+#[test]
+fn a_path_of_the_trust_store_is_escaped_on_standard_error() {
+    use tadoru_core::Transport;
+    let store = || crate::trust_store::TrustStore::Empty {
+        unparsed: 0,
+        errors: vec![
+            String::from(
+                "the trust store file /tmp/a\u{1b}[2Jb\nc\u{202e}d.pem is a FIFO, not a regular \
+                 file, so it is not read",
+            ),
+            String::from(
+                "the trust store file /etc/ssl/certs/ca.pem is a FIFO, not a regular file, so it \
+                 is not read",
+            ),
+        ],
+    };
+    let (_, words) = transports_for(Transport::Tls, store);
+    assert_eq!(
+        words,
+        "tadoru dig: the trust store file /tmp/a\\x1b[2Jb\\x0ac\\u{202e}d.pem is a FIFO, not a \
+         regular file, so it is not read\ntadoru dig: the trust store file /etc/ssl/certs/ca.pem \
+         is a FIFO, not a regular file, so it is not read\n"
+    );
+    assert!(
+        !words.contains('\u{1b}') && !words.contains('\u{202e}') && words.lines().count() == 2,
+        "{words:?}"
+    );
+}
+
+/// The whole command over TLS, with `SSL_CERT_FILE` naming a pipe that nobody writes, ends within
+/// its bound, and standard error names the pipe (reviews TB-A-001 and TB-A-008). A child process
+/// runs the command, because the variable is read by the process. Break: open the store without
+/// `O_NONBLOCK` and without the look at the name, and the child waits at the bound; or drop the
+/// lines of the store, and the pipe is not named.
+#[cfg(unix)]
+#[test]
+fn an_encrypted_query_names_a_trust_store_pipe_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("certificates.pem");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo made the pipe");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli::dig::tests::a_child_that_asks_over_tls",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("SSL_CERT_FILE", &pipe)
+        .env_remove("SSL_CERT_DIR")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bound = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > bound {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the query over TLS still waits after 60 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = child.wait_with_output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// The child of `an_encrypted_query_names_a_trust_store_pipe_at_once`: the command asks a closed
+/// port over TLS, and its standard error names the pipe of `SSL_CERT_FILE`.
+#[cfg(unix)]
+#[test]
+#[ignore = "an_encrypted_query_names_a_trust_store_pipe_at_once runs it in a child process"]
+fn a_child_that_asks_over_tls() {
+    let pipe = std::env::var_os("SSL_CERT_FILE").expect("the parent names the pipe");
+    let port = closed_port();
+    let options = DnsClientQuery {
+        timeout_ms: Some(1000),
+        ..options(&format!("tls://dns.test:{port} (127.0.0.1)"), "example.com")
+    };
+    let missing = tempfile::tempdir().unwrap();
+    let finished = run(options, &missing.path().join("no-root"), false);
+    assert!(
+        finished.stderr.starts_with(&format!(
+            "tadoru dig: the trust store file {} is a FIFO, not a regular file, so it is not \
+             read\n",
+            std::path::Path::new(&pipe).display()
+        )),
+        "{finished:?}"
+    );
+}
+
+/// The whole command over TLS, with `SSL_CERT_FILE` naming a private key whose begin line holds
+/// its body: standard error names the file and the kind of its fault, and holds neither the key
+/// nor the bytes of its line (review TB-Y-002). A child process runs the command, because the
+/// variable is read by the process. Break: let the error of the PEM parser into the words of the
+/// store.
+#[test]
+fn a_private_key_in_the_trust_store_stays_off_standard_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key.pem");
+    std::fs::write(&key, format!("-----BEGIN PRIVATE KEY-----{SECRET}\n")).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli::dig::tests::a_child_that_asks_over_tls_with_a_key",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("SSL_CERT_FILE", &key)
+        .env_remove("SSL_CERT_DIR")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bound = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > bound {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the query over TLS still runs after 60 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = child.wait_with_output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+/// The body of a private key on its begin line, as a file named by mistake can hold it.
+const SECRET: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+
+/// The child of `a_private_key_in_the_trust_store_stays_off_standard_error`: the command asks a
+/// closed port over TLS, and its standard error names the key file without its bytes.
+#[test]
+#[ignore = "a_private_key_in_the_trust_store_stays_off_standard_error runs it in a child process"]
+fn a_child_that_asks_over_tls_with_a_key() {
+    let key = std::env::var_os("SSL_CERT_FILE").expect("the parent names the key");
+    let port = closed_port();
+    let options = DnsClientQuery {
+        timeout_ms: Some(1000),
+        ..options(&format!("tls://dns.test:{port} (127.0.0.1)"), "example.com")
+    };
+    let missing = tempfile::tempdir().unwrap();
+    let finished = run(options, &missing.path().join("no-root"), false);
+    assert!(
+        finished.stderr.starts_with(&format!(
+            "tadoru dig: the trust store file {}: section 1 does not read: its first line is not \
+             a whole begin line\n",
+            std::path::Path::new(&key).display()
+        )),
+        "{finished:?}"
+    );
+    // The parser shows a line as a list of its bytes: `M` is 77, `I` is 73.
+    let said = format!("{}{}", finished.stdout, finished.stderr);
+    assert!(
+        !said.contains(SECRET) && !said.contains("77, 73, 73, 69"),
+        "{finished:?}"
+    );
+}
+
 /// A plain query of the whole command ends within its bound while `SSL_CERT_FILE` names a pipe
-/// that nobody writes, which holds any read of the trust store. A child process runs the command,
-/// because the variable is read by the process. Break: read the trust store before the transport
-/// is known, and the child is still waiting at the bound.
+/// that nobody writes. A child process runs the command, because the variable is read by the
+/// process. The bounded read of task 18a refuses such a pipe at once, so this test no longer
+/// catches a read of the store for a plain query; the count of reads in
+/// `the_trust_store_is_read_for_an_encrypted_transport_alone` does. This one holds that the
+/// whole command never waits on the pipe.
 #[cfg(unix)]
 #[test]
 fn a_plain_query_does_not_wait_for_the_trust_store() {
