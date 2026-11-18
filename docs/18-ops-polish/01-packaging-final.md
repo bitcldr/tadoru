@@ -222,7 +222,7 @@ contract.
 
 - **C0.** A release with the same tag, commit and bytes exists: check it and complete it. No order rule
   refuses it, so a rerun after a newer tag still finishes and writes no new object. A dev version below the
-  floor of P2 is the exception: C8 refuses it first (ADR-364).
+  floor of P2 is the exception: C8 refuses it first (ADR-366).
 - **C1.** A published release whose assets differ: stop.
 - **C2.** A draft asset of another digest: stop. **C3.** A draft asset whose `state` is not `uploaded`: delete
   it and upload it again.

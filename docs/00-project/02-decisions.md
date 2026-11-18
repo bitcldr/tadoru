@@ -11910,3 +11910,27 @@ the reviews of its code. The landing fixes the number.
   - A query log in memory is in no archive, and no command rewrites it.
   - A state root that cannot take a write or a sync of `telemetry.place` keeps the log off at a start that changes its
     place, or that reads the file.
+
+## ADR-366: A pruned dev version is never completed again (amends point 10 of ADR-358)
+
+Decided 2026-11-17 by the maintainer, with task 15 of `18-ops-polish/01-packaging-final.md`, after the plan pass of
+Codex.
+
+- **Context:**
+  - Point 10 of ADR-358 says that a rerun adds what is missing and keeps what matches. Rule C0 of the feature file
+    completes a release with the same tag, commit and bytes, and no order rule refuses it.
+  - Pruning deletes a dev version in three steps: the image, the release, the tag (P4). A pruning that stops after
+    the image leaves a complete release with no image. C0 would then push the image of a pruned version again.
+- **Decision:**
+  1. A dev version whose run number is below the floor of pruning is refused in every state, before C0. The floor
+     is the lowest N of the 20 published dev releases with the highest N, and a version at the floor completes.
+  2. The floor comes from the releases that exist when publication runs. With fewer than 20 dev releases there is no
+     floor.
+- **What it changes of older rules:** point 10 of ADR-358: a rerun adds what is missing, except for a dev version
+  below the floor, which it refuses.
+- **Consequences:**
+  - A rerun of a pruned run fails, also where its release is still there. The next build of main makes a new version.
+  - A dev release deleted by hand lowers the floor, so a pruned run can publish again. Do not delete dev releases by
+    hand.
+- **Rejected:** a floor kept in a file or a variable of its own. It is a second source of truth that pruning must
+  write, and the releases already hold it.
