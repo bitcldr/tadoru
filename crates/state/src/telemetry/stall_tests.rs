@@ -1245,3 +1245,172 @@ fn the_give_back_of_the_open_has_the_budget_of_a_pass() {
     );
     drop(telemetry);
 }
+
+use super::upkeep::{Part, Removed, SlowTurns, Timing, said};
+
+/// A turn of the writer that takes more than a second past its wait for rows says so, with each
+/// part of 10 ms or more, and WARN where it lost rows. Its wait for rows does not count. Within a
+/// minute a second slow turn says nothing, and the next line after the minute counts both. A turn
+/// of 0.9 s says nothing. Breaks: count the wait, and the turn of 0.9 s says it is slow; no rate,
+/// and the second turn says it too; INFO for a turn that lost rows.
+#[test]
+fn a_slow_turn_names_its_parts_and_says_so_once_a_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let controlled = clock::control(dir.path());
+    controlled.cost_part(Part::Waited, Duration::from_secs(5));
+    controlled.cost_part(Part::Fold, Duration::from_millis(1500));
+    controlled.cost_part(Part::Write, Duration::from_millis(20));
+    controlled.cost_part(Part::Drops, Duration::from_millis(5));
+    let turn = |lost_before: u64, with_fold: bool| {
+        let mut timing = Timing::begin(&path, lost_before);
+        timing.lap(Part::Waited);
+        if with_fold {
+            timing.lap(Part::Fold);
+        }
+        timing.lap(Part::Write);
+        timing.lap(Part::Drops);
+        timing
+    };
+    let mut slow = SlowTurns::default();
+    let (guard, log) = captured();
+
+    let line = slow
+        .end(&turn(10, true), 13, Removed::default(), &path)
+        .expect("a turn of 1.5 s is slow");
+    assert_eq!(line.took, Duration::from_millis(1525));
+    assert_eq!(
+        line.parts,
+        [
+            (Part::Fold, Duration::from_millis(1500)),
+            (Part::Write, Duration::from_millis(20))
+        ]
+    );
+    assert_eq!((line.lost, line.slow_turns), (3, 1));
+    assert_eq!(
+        slow.end(&turn(13, true), 13, Removed::default(), &path),
+        None
+    );
+    controlled.advance(Duration::from_secs(60));
+    let line = slow
+        .end(&turn(13, true), 13, Removed::default(), &path)
+        .expect("a line after the minute");
+    assert_eq!((line.lost, line.slow_turns), (0, 2));
+    controlled.cost_part(Part::Write, Duration::from_millis(900));
+    controlled.advance(Duration::from_secs(60));
+    assert_eq!(
+        slow.end(&turn(13, false), 13, Removed::default(), &path),
+        None,
+        "a turn of 0.9 s past its wait is not slow"
+    );
+    drop(guard);
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("a turn of the query log writer took"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("WARN") && lines[0].contains("took 1525 ms"));
+    assert!(
+        lines[0].contains("fold 1500 ms, write 20 ms"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[1].contains("INFO") && lines[1].contains("slow_turns=2"));
+}
+
+/// The minute between two lines holds back slow turns, and not their losses: three slow turns in a
+/// minute, which a full queue made lose 0, 50 and 0 rows, give one line for the first, INFO with no
+/// loss. The turn after the minute gives a WARN line that counts the three turns since and the 50
+/// rows. Break: count only the turn of the line, and it says INFO with `lost=0`.
+#[test]
+fn the_turns_that_the_minute_holds_back_keep_their_losses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let controlled = clock::control(dir.path());
+    controlled.cost_part(Part::Write, Duration::from_millis(1500));
+    let turn = |lost_before: u64| {
+        let mut timing = Timing::begin(&path, lost_before);
+        timing.lap(Part::Write);
+        timing
+    };
+    let mut slow = SlowTurns::default();
+    let (guard, log) = captured();
+    let first = slow.end(&turn(0), 0, Removed::default(), &path).unwrap();
+    assert_eq!((first.lost, first.slow_turns), (0, 1));
+    assert_eq!(slow.end(&turn(0), 50, Removed::default(), &path), None);
+    assert_eq!(slow.end(&turn(50), 50, Removed::default(), &path), None);
+    controlled.advance(Duration::from_secs(60));
+    let line = slow.end(&turn(50), 50, Removed::default(), &path).unwrap();
+    drop(guard);
+    assert_eq!((line.lost, line.slow_turns), (50, 3));
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("a turn of the query log writer took"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("INFO") && lines[0].contains("lost=0"));
+    assert!(
+        lines[1].contains("WARN")
+            && lines[1].contains("lost=50")
+            && lines[1].contains("slow_turns=3"),
+        "{}",
+        lines[1]
+    );
+}
+
+/// A fold that the queue asks for runs inside the wait for rows, and the line of the slow turn
+/// names it: at a cost of 1.5 s, the line holds the fold. Break: time the fold as part of the
+/// wait, and no line comes.
+#[test]
+fn a_queued_fold_that_takes_long_is_named_in_the_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let controlled = clock::control(dir.path());
+    controlled.cost_part(Part::Fold, Duration::from_millis(1500));
+    let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+    telemetry.store.reload(Retention::default(), true, true);
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let stop = Instant::now() + Duration::from_secs(30);
+    let line = loop {
+        if let Some(line) = said::take(dir.path()).pop() {
+            break line;
+        }
+        assert!(Instant::now() < stop, "no line of a slow turn");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        line.parts
+            .iter()
+            .any(|(part, took)| *part == Part::Fold && *took >= Duration::from_millis(1500)),
+        "{line:?}"
+    );
+}
+
+/// The line after the open counts the rows lost while the log opened: a gate holds the open, 5000
+/// rows come into a queue of 4096, and the line says 904. Break: read the count where the writer
+/// begins, before the rows came, and it says 0.
+#[test]
+fn the_ready_line_counts_the_rows_lost_while_the_log_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = gate::Gate::hold(dir.path(), gate::Point::BeforeReady).unwrap();
+    let telemetry = TelemetryStore::start(dir.path(), Retention::default());
+    assert!(
+        ready.reached(Duration::from_secs(30)),
+        "the open did not end"
+    );
+    for n in 0..5000 {
+        telemetry.log.record(scattered(now_millis(), n));
+    }
+    ready.release();
+    let stop = Instant::now() + Duration::from_secs(30);
+    let dropped = loop {
+        if let Some(dropped) = said::ready_in(dir.path()) {
+            break dropped;
+        }
+        assert!(Instant::now() < stop, "no line of a ready log");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // 5000 rows into a queue of 4096.
+    assert_eq!(dropped, 904);
+}

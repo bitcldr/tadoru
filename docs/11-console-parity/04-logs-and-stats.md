@@ -1561,6 +1561,19 @@ thread-local on the writer thread hands a paused one to the first `Pruning`. A r
 and the share of free pages decides again. `TelemetryStore::open`, for the command line, keeps no
 budget.
 
+Task 23e makes a slow turn of the writer visible (review LS-P-003). `upkeep::Timing` times each part
+of a turn on the clock of the upkeep: the wait inside `recv_timeout` alone, each `Fold` and `Redact`
+of the queue and the flush of a part batch before it, the write, the record of drops, the prune,
+the turn of the fold, the scrub and the rest. The prune is one part: the line does not name the
+operation inside it. A turn that takes more than `SLOW_TURN`, 1 s, past its wait logs
+`a turn of the query log writer took N ms, so rows waited in its queue`, with each part of 10 ms or
+more, the rows that the prune removed by age and by size, the size of the log, and `lost`.
+`upkeep::SlowTurns` says it once a minute at most. Each line counts the slow turns since the last
+one and the rows that a full queue lost in them, from `Dropped::queue_full`, which only goes up, so a
+turn that the minute held back keeps its losses (review LS-A-003). A batch that did not commit is no
+row that waited. The line is a warning where `lost` is more than 0. Where rows were lost while the log
+opened, a warning after `the query log is open` says how many.
+
 The tests drive the clock of the upkeep (`upkeep::clock`): a store that a test controls reads a clock
 that moves only by the cost that the test gives each step, so each test asserts the exact steps of
 each pass. A store that no test controls has no budget in the tests, so the older tests keep their
@@ -2197,7 +2210,7 @@ top. The estimate of each is in brackets.
       where rows of their own times stay at about 500. The page still answers the right rows. Test:
       the work of SQLite of a deep page, in both directions and on each index, is the same in 1,000
       and 100,000 rows of one millisecond
-- [ ] 23. `state`: the writer of the query log does not stall at its size (ADR-364, decisions 731 to
+- [x] 23. `state`: the writer of the query log does not stall at its size (ADR-364, decisions 731 to
       734). The maintainer saw rows lost as `queue_full` while the console was open. Task 23 is
       split into 23a to 23e (decision 623)
 - [x] 23a. Docs: ADR-364, and the note on ADR-325 points 8 and 9 [about 90]
@@ -2215,7 +2228,7 @@ top. The estimate of each is in brackets.
       retry, the two shares of free pages, the pages that left the file, and the open with the same
       budget and no busy wait. Tests: the share, the pages that new rows take, a restart, a held
       log, a failed checkpoint, and the open [about 300]
-- [ ] 23e. `state`: the line of a slow turn of the writer, with its parts, once a minute, with the
+- [x] 23e. `state`: the line of a slow turn of the writer, with its parts, once a minute, with the
       losses of the turns that it held back, and the warning of the rows lost while the log opened.
       Tests: the parts and the rate, the held-back losses, a queued fold, and the open [about 450]
 

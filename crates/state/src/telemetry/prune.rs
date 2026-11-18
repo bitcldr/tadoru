@@ -66,6 +66,7 @@ pub(super) struct Swept {
     pub(super) data: u64,
     /// The budget, the cap or the room ended the prune by age with old rows or gap records left.
     pub(super) age_left: bool,
+    pub(super) removed: upkeep::Removed,
 }
 
 /// The upkeep of one pass, which the prune of the rows and the give-back share (ADR-364): its
@@ -156,6 +157,8 @@ pub(super) struct Passed {
     pub(super) data: u64,
     /// Old rows or gap records are left for the prune by age.
     pub(super) age_left: bool,
+    /// The rows that the prune removed by age and by size.
+    pub(super) removed: upkeep::Removed,
 }
 
 /// Prune with the bounds that the running generation gave, read once.
@@ -270,6 +273,7 @@ pub(super) fn pass(
         max_bytes: retention.max_bytes,
         data: swept.data,
         age_left: swept.age_left,
+        removed: swept.removed,
     })
 }
 
@@ -299,6 +303,8 @@ pub(super) struct Pruning {
     age_left: bool,
     /// The give-back of free pages that goes on across passes.
     give_backs: GiveBacks,
+    /// What the last pass removed, for the line of a slow turn.
+    removed: upkeep::Removed,
 }
 
 impl Pruning {
@@ -314,7 +320,13 @@ impl Pruning {
             catch_up: None,
             age_left: false,
             give_backs: GiveBacks::default(),
+            removed: upkeep::Removed::default(),
         }
+    }
+
+    /// What the last pass removed by age and by size.
+    pub(super) const fn removed(&self) -> upkeep::Removed {
+        self.removed
     }
 
     /// This pruning, with the give-back that the budget of the open paused, if it did.
@@ -425,6 +437,7 @@ impl Pruning {
             };
         }
         self.age_left = passed.is_some_and(|passed| passed.age_left);
+        self.removed = passed.map(|passed| passed.removed).unwrap_or_default();
         let pruned = passed.map(|passed| passed.pruned);
         // On the disk the prune does not count the log (ADR-364), so its size is said here. In
         // memory the room of the mount says it.
