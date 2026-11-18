@@ -574,6 +574,8 @@ mod tests {
         pub(super) starts: Vec<Duration>,
         /// The time that each call takes.
         pub(super) cost: Duration,
+        /// Faults of the writes, to the first write whose words hold the key.
+        pub(super) faults: VecDeque<(&'static str, Fault)>,
         /// The ID of the next release or asset.
         pub(super) next_id: u64,
         /// What a new draft names as its target, where GitHub would not echo the commit.
@@ -584,6 +586,55 @@ mod tests {
         pub(super) runner_error: bool,
         /// The time that each write takes.
         pub(super) write_cost: Duration,
+        /// How many reads of the image after a push still find it missing.
+        pub(super) image_lag: u32,
+        /// How many reads of the list of releases after a new draft still miss it.
+        pub(super) list_lag: u32,
+        /// How many reads of the tags after a publication still miss its new tag.
+        pub(super) tag_lag: u32,
+        /// Lists of releases and of assets that the next reads of lists give in place of the
+        /// state, and how many reads of the releases they last.
+        pub(super) stale: Option<Stale>,
+        /// Tags that replace the tags after this many reads of them.
+        pub(super) tags_after: Option<(u32, Vec<Value>)>,
+        /// An asset name that the lists of assets leave out, after this many reads of them, for
+        /// this many reads: a list that drops an asset it showed before.
+        pub(super) flap: Option<(String, u32, u32)>,
+        /// Whether every read of GitHub fails with a 401 once a write was tried.
+        pub(super) break_reads_after_write: bool,
+        pub(super) hidden_image: u32,
+        pub(super) hidden_release: Option<(u64, u32)>,
+        pub(super) hidden_tag: Option<(String, u32)>,
+        /// A tag that the lists of tags leave out, after this many reads of them, for this many
+        /// reads.
+        pub(super) tag_flap: Option<(String, u32, u32)>,
+        pub(super) broken: bool,
+    }
+
+    /// Lists of releases and of assets with the ID of their release, and how many reads of the
+    /// releases they last.
+    pub(super) type Stale = (u32, Vec<Value>, Vec<(u64, Value)>);
+
+    /// What goes wrong with a write.
+    #[derive(Debug, Clone)]
+    pub(super) enum Fault {
+        /// GitHub never takes it, and answers a 502.
+        Refuse,
+        /// GitHub never takes it, and answers a 422 with these words on stderr.
+        RefuseWith(&'static str),
+        /// GitHub takes it, and the answer is lost at the deadline.
+        Lose,
+        /// An upload that stops in the middle: an asset in the state `starter`, and a 502.
+        LoseStarter,
+        /// GitHub takes it, and the job dies there: no code of the run follows.
+        Die,
+        /// The write lands these other bytes, as the image or as the asset it uploads, and
+        /// answers a failure.
+        Other(&'static [u8]),
+        /// GitHub takes it, and the runner fails after the program ran: a pipe that broke.
+        BrokenPipe,
+        /// GitHub refuses it for a rate limit that asks for this many seconds.
+        Limited(u64),
     }
 
     pub(super) fn ended(code: i32, stdout: &[u8], stderr: &str) -> Attempt {
@@ -651,9 +702,64 @@ mod tests {
                 || (program == Program::Skopeo && args.first().is_some_and(|arg| arg == "copy"));
             if write {
                 clock.set(clock.get() + self.write_cost);
-                return self.write(program, args);
+                self.broken = self.break_reads_after_write;
+                let at = self.faults.iter().position(|(key, _)| words.contains(key));
+                let fault = at
+                    .and_then(|at| self.faults.remove(at))
+                    .map(|(_, fault)| fault);
+                return match fault {
+                    None => self.write(program, args),
+                    Some(Fault::Refuse) => failed("502 Bad Gateway", &[DATE]),
+                    Some(Fault::RefuseWith(words)) => {
+                        let stdout = page("422 Unprocessable Entity", &[DATE], "{}");
+                        ended(1, stdout.as_bytes(), &format!("gh: {words} (HTTP 422)\n"))
+                    }
+                    Some(Fault::Lose) => {
+                        self.write(program, args);
+                        clock.set(clock.get() + deadline);
+                        Attempt::TimedOut { after: deadline }
+                    }
+                    Some(Fault::LoseStarter) => {
+                        self.write(program, args);
+                        if let Some((_, asset)) = self.assets.last_mut() {
+                            asset["state"] = json!("starter");
+                            asset["digest"] = Value::Null;
+                        }
+                        failed("502 Bad Gateway", &[DATE])
+                    }
+                    Some(Fault::Other(bytes)) if program == Program::Gh => {
+                        self.write(program, args);
+                        let digest = format!("sha256:{:x}", Sha256::digest(bytes));
+                        if let Some((_, asset)) = self.assets.last_mut() {
+                            asset["digest"] = json!(digest);
+                        }
+                        failed("502 Bad Gateway", &[DATE])
+                    }
+                    Some(Fault::Other(bytes)) => {
+                        self.image = Some(bytes.to_vec());
+                        ended(
+                            1,
+                            b"",
+                            "time=\"2026-11-18T13:15:52Z\" level=fatal msg=\"writing manifest: unknown\"\n",
+                        )
+                    }
+                    Some(Fault::BrokenPipe) => {
+                        let attempt = self.write(program, args);
+                        self.runner_error = true;
+                        attempt
+                    }
+                    Some(Fault::Limited(seconds)) => {
+                        let header = format!("Retry-After: {seconds}");
+                        failed("403 Forbidden", &[DATE, &header])
+                    }
+                    Some(Fault::Die) => {
+                        self.write(program, args);
+                        panic!("the job dies after {words}");
+                    }
+                };
             }
             match program {
+                Program::Gh if self.broken => failed("401 Unauthorized", &[DATE]),
                 Program::Gh => self.gh(args),
                 Program::Skopeo => self.skopeo(args),
             }
@@ -664,6 +770,7 @@ mod tests {
             if program == Program::Skopeo {
                 let archive = args[3].strip_prefix("oci-archive:").expect("an archive");
                 self.image = Some(std::fs::read(archive).expect("the archive"));
+                self.hidden_image = self.image_lag;
                 return ended(0, b"Writing manifest to image destination\n", "");
             }
             let at = |flag: &str| {
@@ -697,6 +804,7 @@ mod tests {
                         .map_or(body["target_commitish"].clone(), Value::from);
                     self.releases.push(json!({ "id": new_id, "tag_name": body["tag_name"],
                         "draft": true, "prerelease": body["prerelease"], "target_commitish": target }));
+                    self.hidden_release = Some((new_id, self.list_lag));
                     ended(
                         0,
                         page("201 Created", &[DATE], &format!("{{\"id\":{new_id}}}")).as_bytes(),
@@ -747,6 +855,7 @@ mod tests {
                     if !self.tags.iter().any(|tag| tag["name"] == name.as_str()) {
                         self.tags
                             .push(json!({ "name": name, "commit": { "sha": target } }));
+                        self.hidden_tag = Some((name, self.tag_lag));
                     }
                     ended(
                         0,
@@ -781,20 +890,74 @@ mod tests {
             if path == "releases/generate-notes" {
                 return ended(0, &pages(&[json!({ "body": "## What changed\n" })]), "");
             }
+            let stale = self.stale.as_ref().filter(|(reads, _, _)| *reads > 0);
             let values: Vec<Value> = if path == "releases?per_page=100" {
-                self.releases.clone()
+                if let Some((reads, releases, _)) =
+                    self.stale.as_mut().filter(|(reads, _, _)| *reads > 0)
+                {
+                    *reads -= 1;
+                    let releases = releases.clone();
+                    return ended(0, &pages(&releases), "");
+                }
+                let mut releases = self.releases.clone();
+                if let Some((id, reads)) =
+                    self.hidden_release.as_mut().filter(|(_, reads)| *reads > 0)
+                {
+                    *reads -= 1;
+                    let id = *id;
+                    releases.retain(|release| release["id"] != id);
+                }
+                releases
             } else if path == "tags?per_page=100" {
-                self.tags.clone()
+                if let Some((reads, tags)) = self.tags_after.as_mut() {
+                    if *reads == 0 {
+                        self.tags = tags.clone();
+                        self.tags_after = None;
+                    } else {
+                        *reads -= 1;
+                    }
+                }
+                let mut tags = self.tags.clone();
+                if let Some((name, skip, hide)) = self.tag_flap.as_mut() {
+                    if *skip > 0 {
+                        *skip -= 1;
+                    } else if *hide > 0 {
+                        *hide -= 1;
+                        let name = name.clone();
+                        tags.retain(|tag| tag["name"] != name.as_str());
+                    }
+                }
+                if let Some((name, reads)) =
+                    self.hidden_tag.as_mut().filter(|(_, reads)| *reads > 0)
+                {
+                    *reads -= 1;
+                    let name = name.clone();
+                    tags.retain(|tag| tag["name"] != name.as_str());
+                }
+                tags
             } else if let Some(id) = path
                 .strip_prefix("releases/")
                 .and_then(|rest| rest.strip_suffix("/assets?per_page=100"))
             {
                 let id = id_of(id).expect("an id");
-                self.assets
-                    .iter()
+                let assets = match stale {
+                    Some((_, _, assets)) => assets.clone(),
+                    None => self.assets.clone(),
+                };
+                let mut listed: Vec<Value> = assets
+                    .into_iter()
                     .filter(|(release, _)| *release == id)
-                    .map(|(_, asset)| asset.clone())
-                    .collect()
+                    .map(|(_, asset)| asset)
+                    .collect();
+                if let Some((name, skip, hide)) = self.flap.as_mut() {
+                    if *skip > 0 {
+                        *skip -= 1;
+                    } else if *hide > 0 {
+                        *hide -= 1;
+                        listed.retain(|asset| asset["name"] != name.as_str());
+                    }
+                }
+                listed
             } else if let Some(id) = path.strip_prefix("releases/").and_then(id_of) {
                 let found = self.releases.iter().find(|release| release["id"] == id);
                 let Some(release) = found else {
@@ -833,6 +996,10 @@ mod tests {
             let reference = format!("docker://{IMAGE}:{version}");
             assert_eq!(args, ["inspect", "--raw", reference.as_str()]);
             let missing = || ended(1, b"", &missing_line(&reference, &version, IMAGE));
+            if self.hidden_image > 0 {
+                self.hidden_image -= 1;
+                return missing();
+            }
             match &self.image {
                 Some(bytes) => ended(0, bytes, ""),
                 None => missing(),

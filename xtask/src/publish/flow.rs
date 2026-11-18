@@ -474,7 +474,9 @@ mod tests {
 
     use super::*;
     use crate::publication::{Digest, ExpectedAsset};
-    use crate::publish::tests::{BASE, Hub, REPO, SHA, VERSION, plan, release, run_in, tag, words};
+    use crate::publish::tests::{
+        BASE, Fault, Hub, REPO, SHA, VERSION, plan, release, run_in, tag, words,
+    };
 
     /// A payload copy in a new directory: the two archives, the sums, and the image archive, with
     /// bytes of their own, and the bytes that this run expects of them.
@@ -589,7 +591,11 @@ mod tests {
     #[test]
     fn a_publication_runs_from_nothing_to_the_check() {
         let (dir, expected) = payload(VERSION);
-        let (found, hub) = stage(history(), &plan(), &dir, &expected, Stage::Draft, false);
+        let hub = Hub {
+            list_lag: 1,
+            ..history()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
         assert!(
             matches!(found, Some(Ok(Done::Drafted { next: "publish" }))),
             "{found:?}"
@@ -694,6 +700,410 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_after_each_write_resumes_to_the_end() {
+        let keys = [
+            "releases --input",
+            "amd64",
+            "arm64",
+            "SHA256SUMS --jq",
+            "copy",
+            "-X PATCH",
+        ];
+        for key in keys {
+            let (dir, expected) = payload(VERSION);
+            let hub = Hub {
+                faults: [(key, Fault::Die)].into(),
+                ..history()
+            };
+            let (found, hub) = both(hub, &plan(), &dir, &expected);
+            assert!(found.is_none(), "{key}: the job died");
+            let (found, hub) = both(hub, &plan(), &dir, &expected);
+            verified(found);
+            assert_eq!(counts(&hub), [1, 0, 3, 1, 1], "{key}: {:#?}", writes(&hub));
+        }
+    }
+
+    #[test]
+    fn each_write_refused_before_github_takes_it_stops_and_a_rerun_finishes() {
+        let keys = [
+            "releases --input",
+            "amd64",
+            "arm64",
+            "SHA256SUMS --jq",
+            "copy",
+            "-X PATCH",
+        ];
+        for (at, key) in keys.into_iter().enumerate() {
+            let (dir, expected) = payload(VERSION);
+            let hub = Hub {
+                faults: [(key, Fault::Refuse)].into(),
+                ..history()
+            };
+            let (found, hub) = both(hub, &plan(), &dir, &expected);
+            assert!(
+                matches!(&found, Some(Err(Error::WriteFailed { .. }))),
+                "{key}: {found:?}"
+            );
+            assert_eq!(
+                writes(&hub).len(),
+                at + 1,
+                "{key}: no write after the refused one"
+            );
+            let (found, hub) = both(hub, &plan(), &dir, &expected);
+            verified(found);
+            assert_eq!(
+                writes(&hub).len(),
+                at + 1 + 6 - at,
+                "{key}: the rerun writes the rest"
+            );
+        }
+    }
+
+    #[test]
+    fn each_write_whose_answer_is_lost_stops_and_a_rerun_does_not_repeat_it() {
+        let keys = [
+            "releases --input",
+            "amd64",
+            "arm64",
+            "SHA256SUMS --jq",
+            "copy",
+            "-X PATCH",
+        ];
+        for key in keys {
+            let (dir, expected) = payload(VERSION);
+            let hub = Hub {
+                faults: [(key, Fault::Lose)].into(),
+                ..history()
+            };
+            let (found, hub) = both(hub, &plan(), &dir, &expected);
+            assert!(
+                matches!(&found, Some(Err(Error::WriteUnanswered { .. }))),
+                "{key}: {found:?}"
+            );
+            let (found, hub) = both(hub, &plan(), &dir, &expected);
+            verified(found);
+            assert_eq!(counts(&hub), [1, 0, 3, 1, 1], "{key}: {:#?}", writes(&hub));
+        }
+        // An upload that stops in the middle leaves an unfinished asset: the rerun deletes it,
+        // after it reads the draft again by its ID, and uploads it again.
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            faults: [("arm64", Fault::LoseStarter)].into(),
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteFailed { .. }))),
+            "{found:?}"
+        );
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 1, 4, 1, 1], "{:#?}", writes(&hub));
+    }
+
+    #[test]
+    fn an_image_that_reads_missing_after_its_push_is_read_again_and_never_pushed_twice() {
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            image_lag: 3,
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        // Missing past the time to settle: the run stops and pushes nothing more.
+        let hub = Hub {
+            image_lag: 1000,
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteUnseen { .. }))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        // A rerun that still reads it missing pushes the same bytes again, which replace nothing.
+        let hub = Hub {
+            image_lag: 2,
+            ..hub
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 2, 1]);
+    }
+
+    #[test]
+    fn a_stale_list_never_deletes_or_publishes_on_a_published_release() {
+        let (dir, expected) = payload(VERSION);
+        let (found, hub) = both(history(), &plan(), &dir, &expected);
+        verified(found);
+        // The lists still show the draft, with an unfinished upload: the read by ID shows the
+        // release published, so neither the deletion nor a second publication runs.
+        let mut draft = hub.releases.clone();
+        draft[1]["draft"] = Value::Bool(true);
+        let mut assets = hub.assets.clone();
+        assets[0].1["state"] = Value::from("starter");
+        let hidden = Some((format!("v{VERSION}"), 100));
+        let hub = Hub {
+            stale: Some((100, draft.clone(), assets)),
+            hidden_tag: hidden.clone(),
+            ..hub
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleDraft { .. }))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        let hub = Hub {
+            stale: Some((100, draft, hub.assets.clone())),
+            hidden_tag: hidden,
+            ..hub
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleDraft { .. }))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+    }
+
+    #[test]
+    fn a_published_release_with_an_unfinished_asset_is_never_touched_from_a_stale_list() {
+        let (dir, expected) = payload(VERSION);
+        let (found, mut hub) = both(history(), &plan(), &dir, &expected);
+        verified(found);
+        hub.assets[0].1["state"] = Value::from("starter");
+        let mut draft = hub.releases.clone();
+        draft[1]["draft"] = Value::Bool(true);
+        let hub = Hub {
+            stale: Some((100, draft, hub.assets.clone())),
+            hidden_tag: Some((format!("v{VERSION}"), 100)),
+            ..hub
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail == "it is published"),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+    }
+
+    #[test]
+    fn a_list_that_drops_a_written_asset_never_makes_the_run_write_it_again() {
+        let (dir, expected) = payload(VERSION);
+        // The lists show the first archive after its upload, then drop it once.
+        let hub = Hub {
+            flap: Some(("tadoru-0.1.0-dev.42-linux-amd64.tar.gz".to_owned(), 2, 1)),
+            ..history()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::Internal { detail })) if detail.contains("a second time")),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 2, 0, 0]);
+    }
+
+    /// A complete draft, made by the draft stage, and its hub.
+    fn drafted(dir: &tempfile::TempDir, expected: &Expected) -> Hub {
+        let (found, hub) = stage(history(), &plan(), dir, expected, Stage::Draft, false);
+        assert!(matches!(found, Some(Ok(Done::Drafted { next: "publish" }))));
+        hub
+    }
+
+    /// The lists of `hub` as they are, kept for many reads while GitHub changes.
+    fn frozen(hub: &Hub) -> Option<crate::publish::tests::Stale> {
+        Some((100, hub.releases.clone(), hub.assets.clone()))
+    }
+
+    /// A change of GitHub that the lists do not show.
+    type Change = dyn Fn(&mut Hub);
+
+    #[test]
+    fn the_guard_read_refuses_a_draft_renamed_or_retargeted_or_incomplete() {
+        let (dir, expected) = payload(VERSION);
+        fn sums(hub: &Hub) -> usize {
+            let at = hub
+                .assets
+                .iter()
+                .position(|(_, asset)| asset["name"] == "SHA256SUMS");
+            at.expect("the sums")
+        }
+        let cases: [(&str, &Change); 8] = [
+            ("of the tag v9.9.9", &|hub| {
+                hub.releases[1]["tag_name"] = Value::from("v9.9.9")
+            }),
+            ("it targets main", &|hub| {
+                hub.releases[1]["target_commitish"] = Value::from("main");
+            }),
+            ("it lacks the asset SHA256SUMS", &|hub| {
+                hub.assets
+                    .retain(|(_, asset)| asset["name"] != "SHA256SUMS");
+            }),
+            ("its asset SHA256SUMS is not the one", &|hub| {
+                let at = sums(hub);
+                hub.assets[at].1["digest"] = Value::from(format!("sha256:{}", "f".repeat(64)));
+            }),
+            ("its asset SHA256SUMS is not the one", &|hub| {
+                let at = sums(hub);
+                hub.assets[at].1["digest"] = Value::Null;
+            }),
+            ("its asset SHA256SUMS is not the one", &|hub| {
+                let at = sums(hub);
+                hub.assets[at].1["state"] = Value::from("starter");
+            }),
+            ("it holds extra.txt", &|hub| {
+                let mut extra = hub.assets[0].clone();
+                extra.1["id"] = Value::from(77);
+                extra.1["name"] = Value::from("extra.txt");
+                hub.assets.push(extra);
+            }),
+            ("it holds SHA256SUMS twice", &|hub| {
+                let at = sums(hub);
+                let mut again = hub.assets[at].clone();
+                again.1["id"] = Value::from(78);
+                hub.assets.push(again);
+            }),
+        ];
+        for (words, change) in cases {
+            let mut hub = drafted(&dir, &expected);
+            hub.stale = frozen(&hub);
+            change(&mut hub);
+            let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final, false);
+            assert!(
+                matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains(words)),
+                "{words}: {found:?}"
+            );
+            assert_eq!(counts(&hub), [1, 0, 3, 1, 0], "{words}: no publication");
+        }
+    }
+
+    #[test]
+    fn the_guard_read_before_an_upload_or_a_deletion_refuses_a_stale_list() {
+        let (dir, expected) = payload(VERSION);
+        let tag = format!("v{VERSION}");
+        // A published release that the lists show as a draft without one asset.
+        let (found, mut hub) = both(history(), &plan(), &dir, &expected);
+        verified(found);
+        let mut draft = hub.releases.clone();
+        draft[1]["draft"] = Value::Bool(true);
+        let fewer: Vec<_> = hub.assets[1..].to_vec();
+        hub.stale = Some((100, draft, fewer.clone()));
+        hub.hidden_tag = Some((tag.clone(), 100));
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail == "it is published"),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        // A draft whose list misses an asset that the read by its ID shows.
+        let mut hub = drafted(&dir, &expected);
+        hub.stale = Some((100, hub.releases.clone(), hub.assets[1..].to_vec()));
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("already holds")),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        // A draft whose list shows an unfinished asset that the read by its ID shows uploaded.
+        let mut hub = drafted(&dir, &expected);
+        let mut assets = hub.assets.clone();
+        assets[0].1["state"] = Value::from("starter");
+        hub.stale = Some((100, hub.releases.clone(), assets));
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("no longer an unfinished")),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+    }
+
+    #[test]
+    fn a_published_release_that_the_list_misses_stops_the_draft() {
+        let tag_plan = Plan {
+            kind: Kind::Tag,
+            tag: "v0.2.0".to_owned(),
+            version: "0.2.0".to_owned(),
+            cargo_version: "0.2.0".to_owned(),
+            ..plan()
+        };
+        let (dir, expected) = payload("0.2.0");
+        let hub = Hub {
+            releases: vec![release(9, "v0.2.0", false)],
+            tags: vec![tag("v0.2.0", SHA)],
+            stale: Some((100, Vec::new(), Vec::new())),
+            ..Hub::default()
+        };
+        let (found, hub) = stage(hub, &tag_plan, &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StaleList { .. }))),
+            "{found:?}"
+        );
+        assert!(writes(&hub).is_empty());
+    }
+
+    #[test]
+    fn a_write_whose_runner_fails_after_it_ran_is_reconciled() {
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            faults: [("arm64", Fault::BrokenPipe)].into(),
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteUnanswered { answer, .. })) if answer.contains("Broken pipe")),
+            "{found:?}"
+        );
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+    }
+
+    #[test]
+    fn a_write_refused_for_a_rate_limit_delays_the_read_after_it() {
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            faults: [("releases --input", Fault::Limited(30))].into(),
+            ..history()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteFailed { .. }))),
+            "{found:?}"
+        );
+        let all = words(&hub);
+        let create = all
+            .iter()
+            .position(|call| call.contains("releases --input"))
+            .expect("create");
+        let wait = std::time::Duration::from_secs(30);
+        assert!(
+            hub.starts[create + 1] >= hub.starts[create] + wait,
+            "{:?}",
+            hub.starts
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_the_read_after_a_failed_write_finds_is_reported_as_it_is() {
+        let (dir, expected) = payload(VERSION);
+        // A draft of the tag that the first list misses: the new draft makes two.
+        let mut other = release(7, &format!("v{VERSION}"), true);
+        other["target_commitish"] = Value::from(SHA);
+        let mut hub = history();
+        let listed = hub.releases.clone();
+        hub.releases.push(other);
+        hub.stale = Some((1, listed, Vec::new()));
+        hub.faults = [("releases --input", Fault::Lose)].into();
+        let (found, _) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::ReleaseTwice { .. }))),
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn stop_after_upload_stops_attempt_one_at_the_end_of_the_uploads() {
         let (dir, expected) = payload(VERSION);
         // Attempt 1 from nothing: the draft and the uploads, then the stop before the push.
@@ -768,6 +1178,89 @@ mod tests {
     }
 
     #[test]
+    fn c0_and_an_image_only_rerun_reach_the_check_on_fresh_reads() {
+        let (dir, expected) = payload(VERSION);
+        let (found, hub) = both(history(), &plan(), &dir, &expected);
+        verified(found);
+        // C0: no write, and the check reads again after the decision.
+        let reads = hub.calls.len();
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        let fresh: Vec<String> = words(&hub)[reads..].to_vec();
+        // The draft stage reads once; the final stage reads, decides, and reads again to check.
+        assert_eq!(fresh.len(), 14, "{fresh:#?}");
+        // A tag that moves between the decision and the check fails the check.
+        let mut moved = hub.tags.clone();
+        moved[1]["commit"]["sha"] = Value::from(BASE);
+        let hub = Hub {
+            tags_after: Some((1, moved)),
+            ..hub
+        };
+        let (found, _) = stage(hub, &plan(), &dir, &expected, Stage::Final, false);
+        assert!(
+            matches!(&found, Some(Err(Error::TagElsewhere { .. }))),
+            "{found:?}"
+        );
+        // The image deleted by hand: the draft stage pushes it, and the final stage checks.
+        let (dir, expected) = payload(VERSION);
+        let (found, hub) = both(history(), &plan(), &dir, &expected);
+        verified(found);
+        let hub = Hub { image: None, ..hub };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final, false);
+        assert!(
+            matches!(&found, Some(Err(Error::StageIncomplete { .. }))),
+            "{found:?}"
+        );
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 2, 1]);
+    }
+
+    #[test]
+    fn the_check_reads_again_a_release_not_yet_complete_and_never_writes() {
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            tag_lag: 2,
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        // A tag that never shows after the publication: its witness waits for it, and stops.
+        let hub = Hub {
+            tag_lag: 1000,
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteUnseen { .. }))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        // A tag that shows to the witness and then drops out of the lists: the check reads again,
+        // and passes once it is back, or stops where it never comes back. No write follows.
+        for (hide, passes) in [(2, true), (1000, false)] {
+            let (found, hub) = stage(history(), &plan(), &dir, &expected, Stage::Draft, false);
+            assert!(found.is_some_and(|found| found.is_ok()));
+            let hub = Hub {
+                tag_flap: Some((format!("v{VERSION}"), 2, hide)),
+                ..hub
+            };
+            let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final, false);
+            if passes {
+                verified(found);
+            } else {
+                assert!(
+                    matches!(&found, Some(Err(Error::Unsettled { reason, .. })) if reason.contains("no tag")),
+                    "{found:?}"
+                );
+            }
+            assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        }
+    }
+
+    #[test]
     fn the_final_stage_publishes_alone_and_the_draft_stage_never_does() {
         let (dir, expected) = payload(VERSION);
         let (found, hub) = stage(history(), &plan(), &dir, &expected, Stage::Final, false);
@@ -782,6 +1275,51 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(counts(&hub)[4], 0);
+    }
+
+    #[test]
+    fn a_draft_of_a_tag_run_resumes_whatever_target_github_gives() {
+        let tag_plan = Plan {
+            kind: Kind::Tag,
+            tag: "v0.2.0".to_owned(),
+            version: "0.2.0".to_owned(),
+            cargo_version: "0.2.0".to_owned(),
+            ..plan()
+        };
+        for target in [None, Some("main")] {
+            let (dir, expected) = payload("0.2.0");
+            let hub = Hub {
+                tags: vec![tag("v0.2.0", SHA)],
+                create_target: target.map(str::to_owned),
+                faults: [("releases --input", Fault::Die)].into(),
+                ..Hub::default()
+            };
+            let (found, hub) = both(hub, &tag_plan, &dir, &expected);
+            assert!(found.is_none());
+            let (found, hub) = both(hub, &tag_plan, &dir, &expected);
+            assert!(
+                matches!(found, Some(Ok(Done::Verified(_)))),
+                "{target:?}: {found:?}"
+            );
+            assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+            let publish: Value = serde_json::from_slice(
+                &std::fs::read(dir.path().join("requests/publish.json")).expect("publish"),
+            )
+            .expect("json");
+            assert_eq!(publish["make_latest"], "true");
+        }
+        // A build of main whose draft names another target is a conflict, and no upload follows.
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            create_target: Some("main".to_owned()),
+            ..history()
+        };
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteConflict { .. }))),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -804,5 +1342,67 @@ mod tests {
             "{found:?}"
         );
         assert!(writes(&hub).is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_reports_what_github_holds() {
+        let (dir, expected) = payload(VERSION);
+        // A refusal that names the workflows permission carries its hint.
+        let hub = Hub {
+            faults: [(
+                "releases --input",
+                Fault::RefuseWith("refusing to allow a GitHub App to create or update workflow"),
+            )]
+            .into(),
+            ..history()
+        };
+        let (found, _) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteFailed { hint, .. })) if hint.contains("workflows permission")),
+            "{found:?}"
+        );
+        // A push that failed while the tag holds other bytes is a conflict, not a success.
+        let hub = Hub {
+            faults: [("copy", Fault::Refuse)].into(),
+            image: None,
+            ..history()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteFailed { .. }))),
+            "{found:?}"
+        );
+        let hub = Hub {
+            faults: [("copy", Fault::Other(b"other bytes"))].into(),
+            ..hub
+        };
+        let (found, _) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteConflict { .. }))),
+            "{found:?}"
+        );
+        // An upload that failed while GitHub holds other bytes of that name is a conflict too.
+        let hub = Hub {
+            faults: [("arm64", Fault::Other(b"other bytes"))].into(),
+            ..history()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteConflict { found, .. })) if found.contains("arm64")),
+            "{found:?}"
+        );
+        assert_eq!(counts(&hub), [1, 0, 2, 0, 0]);
+        // A read after a failed write that fails itself says that nothing is known.
+        let hub = Hub {
+            faults: [("releases --input", Fault::Refuse)].into(),
+            break_reads_after_write: true,
+            ..history()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteUnknown { .. }))),
+            "{found:?}"
+        );
+        assert_eq!(writes(&hub).len(), 1);
     }
 }
