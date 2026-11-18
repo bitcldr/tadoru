@@ -1522,6 +1522,37 @@ of 30,000 rows is one page over its size, a reader holds the log, and 300 rows a
 delete chunk while the writer takes none off the queue. With the old measure the first pass runs 20
 chunks, and 1904 rows drop. With the new one, it runs one chunk and no row drops.
 
+Task 23c gives the upkeep of a pass a budget, `upkeep::UPKEEP_BUDGET`, 100 ms. `Pruning::run_beside`
+makes an `upkeep::Deadline` for each pass, and `prune_within` reads it between its delete chunks.
+One chunk that began runs to its end, so the budget is cooperative. The first step of a pass that
+has work always runs (`Deadline::may_go`), so a spent budget never stops the prune for good, and each
+later step reads the budget first. The prune by age on the disk deletes in chunks of `PRUNE_CHUNK`,
+1000 rows, where it was one delete of `PRUNE_ROWS`. A pass that the budget ends with old rows left
+sets `Swept::age_left`, and the next pass is due at once (review LS-A-001). The delete of the gap
+records by age runs first, one chunk a pass, outside the budget (`Deadline::outside`), so a backlog
+of old rows never takes its turn (review LS-X-002). The upkeep runs with no busy wait
+(`upkeep::NoWait`), so a lock of another writer fails a delete at once, and the pass tries again at
+its minute.
+
+The budget does not bound the data. A pass that ends over the size keeps its data in
+`Pruning::catch_up`, the smaller of it and the reference that was there. While the data is over the
+size, the prune by size of the next pass runs past the budget and past the cap of `PRUNE_ROWS`
+until the data is back to that, or to the size, so the data never grows from one pass over its size
+to the next (decision 734, review LS-X-001). A delete that fails, no row left, and in memory a
+reader that holds the log (`admit::steps::may_run`) end it first. The reference stays through a pass
+that ends `Failed`, `Lists` or `Counting`, and goes at `Under` or `Spent` (review LS-A-004). Where the deletes are slower than the inserts, rows then wait in the queue,
+and the disk comes first. The data can pass the size by what comes in while the store is under its
+size, in the minute between two passes, and by the batch of the pass that finds it over.
+
+These steps can run past the budget: one delete chunk, a checkpoint of a large log after its reader
+lets go, the prune of the buckets, the measure and the cut of the lists, and the full `VACUUM` of a
+file without incremental vacuum. The give-back of free pages comes into the budget in task 23d.
+
+The tests drive the clock of the upkeep (`upkeep::clock`): a store that a test controls reads a clock
+that moves only by the cost that the test gives each step, so each test asserts the exact steps of
+each pass. A store that no test controls has no budget in the tests, so the older tests keep their
+whole passes on a loaded machine.
+
 ### The routes and settings of this feature
 
 | Method and path               | Role                  | What changes                                         | Console page                          |
@@ -2162,7 +2193,7 @@ top. The estimate of each is in brackets.
       the reproduction of the stall (20 chunks and 1904 rows lost before, one chunk and none after),
       an outside reader, a failed checkpoint, a fold or a recount of the server, the gauge, and the
       allowance of a fold in memory [about 230]
-- [ ] 23c. `state`: the budget of 100 ms of the upkeep of a pass, the catch-up of the data past the
+- [x] 23c. `state`: the budget of 100 ms of the upkeep of a pass, the catch-up of the data past the
       budget and the cap, the chunks by age with their next pass, the gap records outside the budget,
       and no busy wait. Tests on the clock of the test: a spent budget, three chunks a pass, the
       chunks by age, the gap records, a catch-up past the cap and a failed pass, a reader in memory,

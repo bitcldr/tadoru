@@ -19,8 +19,9 @@ use rusqlite::Connection;
 use super::recount::Recount;
 use super::room::{self, Checkpointed};
 use super::share::{self, Lists};
+use super::upkeep::{self, Deadline, NoWait};
 use super::{
-    Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_beside, prune_buckets,
+    Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_buckets, prune_within,
     wal_bytes,
 };
 
@@ -56,11 +57,15 @@ pub(super) enum Pruned {
     Failed,
 }
 
-/// What a prune of the rows did: what it left, and whether it ran a `VACUUM`.
+/// What a prune of the rows did: what it left, whether it ran a `VACUUM`, and the data that it
+/// counted at its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Swept {
     pub(super) pruned: Pruned,
     pub(super) vacuumed: bool,
+    pub(super) data: u64,
+    /// The budget, the cap or the room ended the prune by age with old rows or gap records left.
+    pub(super) age_left: bool,
 }
 
 /// What the prune knows of the lists of the hours.
@@ -84,6 +89,10 @@ pub(super) struct Passed {
     pub(super) lists_failed: bool,
     /// The size bound that the pass read.
     pub(super) max_bytes: u64,
+    /// The data that the prune of the rows counted at its end.
+    pub(super) data: u64,
+    /// Old rows or gap records are left for the prune by age.
+    pub(super) age_left: bool,
 }
 
 /// Prune with the bounds that the running generation gave, read once.
@@ -98,6 +107,9 @@ pub(super) struct Passed {
 /// the maintainer's decision 124). `may_try_lists` is false while a failed measure or cut waits
 /// its minute. Then the rows give way by size without a measure, as after a failure. `recount`
 /// measures the lists where their count is not known. `held` is the log that a fold holds.
+/// `deadline` is the budget of the upkeep of the pass, and `catch_up` the data that the last pass
+/// ended with where it ended over its size (`prune_within`, ADR-364).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     connection: &Connection,
     limits: &Limits,
@@ -106,6 +118,7 @@ pub(super) fn pass(
     may_try_lists: bool,
     recount: &mut Recount,
     held: Option<HeldLog>,
+    (deadline, catch_up): (&Deadline, Option<u64>),
 ) -> Option<Passed> {
     let retention = limits.for_a_pass()?;
     #[cfg(test)]
@@ -157,7 +170,7 @@ pub(super) fn pass(
 
     // By age the rows go as ever. By size they wait for the next measure where they may not go,
     // and go a little sooner where a publication of the fold waits for room (Zeus decision 690).
-    let swept = prune_beside(
+    let swept = prune_within(
         connection,
         if rows_may_go {
             Retention {
@@ -173,6 +186,8 @@ pub(super) fn pass(
         },
         path,
         held,
+        deadline,
+        catch_up,
     );
     if swept.vacuumed {
         // A measure that runs can hold the pages before the `VACUUM`, and the forget after it can
@@ -192,6 +207,8 @@ pub(super) fn pass(
         lists,
         lists_failed,
         max_bytes: retention.max_bytes,
+        data: swept.data,
+        age_left: swept.age_left,
     })
 }
 
@@ -212,6 +229,13 @@ pub(super) struct Pruning {
     recount: Recount,
     /// What the log last said about a write-ahead log that stays large.
     wal: WalSaid,
+    /// The data that the last pass over its size ended with, so the next pass never ends with more
+    /// (ADR-364 point 4). It stays through a pass that fails or waits for the lists, and goes when
+    /// the data is under its size or nothing is left to remove (review LS-A-004).
+    catch_up: Option<u64>,
+    /// The last pass left old rows or gap records for the prune by age, so the next follows at once
+    /// (review LS-A-001).
+    age_left: bool,
 }
 
 impl Pruning {
@@ -224,6 +248,8 @@ impl Pruning {
             lists_retry: None,
             recount: Recount::new(),
             wal: WalSaid::default(),
+            catch_up: None,
+            age_left: false,
         }
     }
 
@@ -278,6 +304,7 @@ impl Pruning {
     pub(super) fn due(&self) -> bool {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
         self.over
+            || self.age_left
             || (self.recount.ended() && may_try_lists)
             || self.last.elapsed() >= PRUNE_EVERY
             || self
@@ -299,6 +326,9 @@ impl Pruning {
         held: Option<HeldLog>,
     ) {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
+        // The upkeep waits for no lock of another writer, and has its budget (ADR-364).
+        let _no_wait = NoWait::on(connection);
+        let deadline = Deadline::after(upkeep::UPKEEP_BUDGET, path);
         let passed = pass(
             connection,
             limits,
@@ -307,7 +337,19 @@ impl Pruning {
             may_try_lists,
             &mut self.recount,
             held,
+            (&deadline, self.catch_up),
         );
+        if let Some(passed) = passed {
+            self.catch_up = match passed.pruned {
+                Pruned::Over => Some(
+                    self.catch_up
+                        .map_or(passed.data, |kept| kept.min(passed.data)),
+                ),
+                Pruned::Under | Pruned::Spent => None,
+                Pruned::Failed | Pruned::Lists | Pruned::Counting => self.catch_up,
+            };
+        }
+        self.age_left = passed.is_some_and(|passed| passed.age_left);
         let pruned = passed.map(|passed| passed.pruned);
         // On the disk the prune does not count the log (ADR-364), so its size is said here. In
         // memory the room of the mount says it.

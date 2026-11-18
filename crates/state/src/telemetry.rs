@@ -157,6 +157,7 @@ mod stall_tests;
 mod start_tests;
 #[cfg(test)]
 mod tallies_tests;
+mod upkeep;
 
 /// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 14)
 /// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
@@ -4241,7 +4242,7 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
     prune_beside(connection, retention, path, None)
 }
 
-/// [`prune`] beside the log that the snapshot of a fold holds.
+/// [`prune`] beside the log that the snapshot of a fold holds, with no budget of time.
 ///
 /// On the disk the size is the pages in use alone, and the write-ahead log does not count
 /// (ADR-364). A delete never makes a log that a reader holds smaller: it writes a frame for each page
@@ -4253,11 +4254,38 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
 /// of a fold, up to its allowance, does not count against the size (ADR-325, decision 141). The
 /// deletes grow that log too, so the growth past the allowance counts only as far as this prune
 /// found it at its start, and never the log of its own deletes (review A-FS-002).
+#[cfg(test)]
 fn prune_beside(
     connection: &Connection,
     retention: Retention,
     path: &Path,
     held: Option<prune::HeldLog>,
+) -> prune::Swept {
+    prune_within(
+        connection,
+        retention,
+        path,
+        held,
+        &upkeep::Deadline::none(path),
+        None,
+    )
+}
+
+/// [`prune_beside`] within the budget of the upkeep of a pass of the writer (ADR-364).
+///
+/// The budget is read between the delete chunks, and the first chunk of the pass runs whatever it
+/// is, so a spent budget never stops the prune for good. `catch_up` is the data that the last
+/// prune pass ended with, where it ended over the size: the prune by size then runs past the budget
+/// until the data is back to that, or to the size, so the data never grows from one pass to the
+/// next while it is over. Where the deletes are slower than the inserts, the pass then takes the
+/// time that this needs, and rows can wait in the queue: the disk comes first (decision 734).
+fn prune_within(
+    connection: &Connection,
+    retention: Retention,
+    path: &Path,
+    held: Option<prune::HeldLog>,
+    deadline: &upkeep::Deadline,
+    catch_up: Option<u64>,
 ) -> prune::Swept {
     let grown = |held: prune::HeldLog| wal_bytes(path).saturating_sub(held.wal_low);
     let excess = held.map_or(0, |held| grown(held).saturating_sub(held.allowance));
@@ -4280,38 +4308,62 @@ fn prune_beside(
     // pass, one minute later. Found by review.
     // In memory each delete takes the rows whose bound fits the reserve (`telemetry::admit`), and
     // runs as a step of its own, admitted with a measure before it, up to `PRUNE_ROWS` a pass
-    // (reviews SR-X-003, SR-A-001 and SR-A-003). On the disk, one delete of `PRUNE_ROWS`.
+    // (reviews SR-X-003, SR-A-001 and SR-A-003). On the disk too each delete takes `PRUNE_CHUNK`
+    // rows at most, so the budget of the upkeep is read between them (ADR-364): one delete of
+    // `PRUNE_ROWS` held the writer for seconds on a slow disk.
     let budget = admit::writer::budget();
+    let chunk = budget.rows.min(PRUNE_CHUNK);
+    // Whether old rows or old gap records are left where the budget or the cap ended the prune by
+    // age, so the next pass follows at once rather than a minute later (review LS-A-001).
+    let mut age_left = false;
+    // The gap records by age first, one chunk a pass, outside the budget: a small table, and a
+    // backlog of old rows by age must not take its turn pass after pass (review LS-X-002).
+    if admit::steps::may_run(connection, path) {
+        match connection.execute(
+            "DELETE FROM drops WHERE rowid IN
+                 (SELECT rowid FROM drops WHERE last_at < ?1 LIMIT ?2)",
+            params![cutoff, chunk],
+        ) {
+            Ok(removed) => {
+                if removed > 0 {
+                    deadline.outside(upkeep::Step::DropsByAge);
+                }
+                age_left |= i64::try_from(removed).unwrap_or(0) >= chunk;
+            }
+            Err(error) => tracing::warn!(%error, "could not prune the dropped rows"),
+        }
+        step_back(connection, path);
+    }
     let mut aged = 0;
-    while aged < PRUNE_ROWS && admit::steps::may_run(connection, path) {
+    let mut full = false;
+    while aged < PRUNE_ROWS && deadline.may_go() && admit::steps::may_run(connection, path) {
         match connection.execute(
             "DELETE FROM queries WHERE id IN
                  (SELECT id FROM queries WHERE at < ?1 LIMIT ?2)",
-            params![cutoff, budget.rows],
+            params![cutoff, chunk],
         ) {
             Ok(removed) => {
-                aged += i64::try_from(removed).unwrap_or(0);
-                if i64::try_from(removed).unwrap_or(0) < budget.rows {
+                let removed = i64::try_from(removed).unwrap_or(0);
+                aged += removed;
+                if removed > 0 {
+                    deadline.stepped(upkeep::Step::AgeChunk);
+                }
+                full = removed >= chunk;
+                if !full {
                     break;
                 }
                 step_back(connection, path);
             }
             Err(error) => {
                 tracing::warn!(%error, "could not prune the query log by age");
+                full = false;
                 break;
             }
         }
     }
-    if admit::steps::may_run(connection, path)
-        && let Err(error) = connection.execute(
-            "DELETE FROM drops WHERE rowid IN
-                 (SELECT rowid FROM drops WHERE last_at < ?1 LIMIT ?2)",
-            params![cutoff, budget.rows],
-        )
-    {
-        tracing::warn!(%error, "could not prune the dropped rows");
-    }
-    step_back(connection, path);
+    // A last chunk that was full and no chunk after it: the budget, the cap or the room stopped
+    // the prune by age with old rows likely left.
+    age_left |= full;
 
     // By size, oldest first, and bounded the same way.
     //
@@ -4325,11 +4377,21 @@ fn prune_beside(
     // error read as zero rows said "spent" of a store full of rows (review A-RET-002).
     let mut spent = false;
     let mut failed = false;
-    let chunk = budget.rows.min(1000);
-    while counted(connection) > retention.max_bytes
-        && removed_total < PRUNE_ROWS
-        && admit::steps::may_run(connection, path)
-    {
+    let catch_up_to = catch_up.map(|data| data.max(retention.max_bytes));
+    loop {
+        let now = counted(connection);
+        // The catch-up passes the budget and the cap of `PRUNE_ROWS`: the data must not end the
+        // pass over what the last pass over its size ended with (ADR-364 point 4, review LS-X-001).
+        // A delete that fails, no row left, and in memory a reader that holds the log end it
+        // first (`may_run`).
+        let catching_up = catch_up_to.is_some_and(|to| now > to);
+        if now <= retention.max_bytes
+            || (removed_total >= PRUNE_ROWS && !catching_up)
+            || !(deadline.may_go() || catching_up)
+            || !admit::steps::may_run(connection, path)
+        {
+            break;
+        }
         let removed = match connection.execute(
             "DELETE FROM queries WHERE id IN
                  (SELECT id FROM queries ORDER BY at LIMIT ?1)",
@@ -4377,6 +4439,7 @@ fn prune_beside(
             }
             checkpoint_without_waiting(connection, path);
         }
+        deadline.stepped(upkeep::Step::SizeChunk);
     }
 
     // Space back to the filesystem, but only when there is a lot of it. A file
@@ -4437,7 +4500,8 @@ fn prune_beside(
     #[allow(clippy::cast_precision_loss)]
     metrics::gauge!(names::WAL_BYTES).set(wal_bytes(path) as f64);
 
-    let pruned = if counted(connection) <= retention.max_bytes {
+    let data = counted(connection);
+    let pruned = if data <= retention.max_bytes {
         prune::Pruned::Under
     } else if spent {
         prune::Pruned::Spent
@@ -4446,7 +4510,12 @@ fn prune_beside(
     } else {
         prune::Pruned::Over
     };
-    prune::Swept { pruned, vacuumed }
+    prune::Swept {
+        pruned,
+        vacuumed,
+        data,
+        age_left,
+    }
 }
 
 /// Fold the write-ahead log back into the database.
@@ -4495,6 +4564,10 @@ fn checkpoint_without_waiting(connection: &Connection, path: &Path) {
 /// The writer is not taking rows off the queue while it prunes, so this is what
 /// bounds that stall. What is left goes on the next pass.
 const PRUNE_ROWS: i64 = 20_000;
+
+/// How many rows one delete of the prune removes at most, by age or by size. The budget of the
+/// upkeep is read between two of them (ADR-364).
+const PRUNE_CHUNK: i64 = 1000;
 
 /// How much disk this database takes, including its write-ahead log.
 ///
