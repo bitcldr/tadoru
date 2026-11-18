@@ -12,9 +12,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Eight compiler jobs exhausted the 8 GB runner during the benchmark build.
-  # This bounds compilation alone. Tests and the fuzz targets keep their own parallelism.
-  CARGO_BUILD_JOBS: 2
+  # Eight compiler jobs exhausted an 8 GB runner during the benchmark build. A push runs on
+  # runner01, which has 8 cores and 16 GB for this runner alone, so it compiles six at a time.
+  # A pull request on a hosted runner compiles two. This bounds compilation alone. Tests and the
+  # fuzz targets keep their own parallelism.
+  CARGO_BUILD_JOBS: ${{ github.event_name == 'push' && '6' || '2' }}
 
 # A push that supersedes an earlier one should not leave the earlier one
 # burning runner minutes. This holds on `main` too: pushes come in batches, and
