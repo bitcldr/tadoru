@@ -10587,6 +10587,7 @@ mod tests {
     mod hedge {
         use super::*;
         use std::sync::atomic::AtomicU64;
+        use tokio::sync::Semaphore;
 
         const SLOW: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 66);
         const FAST: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
@@ -10646,6 +10647,139 @@ mod tests {
             .await
         }
 
+        /// How a server answers a query, where it answers at all.
+        type Replying = fn(&Message<'_>) -> Option<Message<'static>>;
+
+        /// A name server on loopback, over UDP alone, whose replies wait for the test. Each query
+        /// that came gives one permit of `got`, and each permit that the test adds to `gate`
+        /// sends one reply from its table. So the order of the replies is the order in which the
+        /// test opens the gates, and no reply waits for a time of the clock. A server dropped
+        /// closes its gate, and a reply still held then never leaves. It mirrors `Gated` of
+        /// `iterate/tests/members.rs`, over UDP alone.
+        struct Held {
+            socket: SocketAddr,
+            queries: Arc<AtomicUsize>,
+            got: Arc<Semaphore>,
+            gate: Arc<Semaphore>,
+            task: tokio::task::JoinHandle<()>,
+        }
+
+        impl Held {
+            async fn serve(table: Replying) -> Self {
+                let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+                let address = socket.local_addr().unwrap();
+                let queries = Arc::new(AtomicUsize::new(0));
+                let (got, gate) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+                let (counted, came, held) =
+                    (Arc::clone(&queries), Arc::clone(&got), Arc::clone(&gate));
+                let task = tokio::spawn(async move {
+                    let mut buffer = vec![0u8; 4096];
+                    while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                        let Ok(query) = Message::parse(&buffer[..len]) else {
+                            continue;
+                        };
+                        // A reply that reaches this port, sent late to a client port of another
+                        // test that the system then gave to this server, is no query.
+                        if query.flags.kind() == dns_proto::MessageKind::Response {
+                            continue;
+                        }
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        came.add_permits(1);
+                        let Some(reply) = table(&query) else {
+                            continue;
+                        };
+                        let mut wire = Vec::new();
+                        reply.write(&mut wire).unwrap();
+                        let (socket, held) = (Arc::clone(&socket), Arc::clone(&held));
+                        tokio::spawn(async move {
+                            // A gate that the test never opens holds its reply until the server
+                            // drops and closes it, so this wait needs no deadline of its own.
+                            if let Ok(permit) = held.acquire().await {
+                                permit.forget();
+                                let _ = socket.send_to(&wire, from).await;
+                            }
+                        });
+                    }
+                });
+                Self {
+                    socket: address,
+                    queries,
+                    got,
+                    gate,
+                    task,
+                }
+            }
+
+            /// Let one reply go.
+            fn open(&self) {
+                self.gate.add_permits(1);
+            }
+
+            fn queries(&self) -> usize {
+                self.queries.load(Ordering::SeqCst)
+            }
+        }
+
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.task.abort();
+                self.gate.close();
+            }
+        }
+
+        /// How long a test waits for one event of a gated test, a query that came or an end that
+        /// the walk saw, before it fails.
+        const EVENT: Duration = Duration::from_secs(10);
+
+        /// The wait of the client in the tests whose replies wait for gates. Only a test that has
+        /// failed waits this long, because each reply leaves when the test opens its gate. It is
+        /// well past [`EVENT`], so an event that never comes fails the test before a timeout of
+        /// the client can end a member and stand in for that event.
+        const LONG: Duration = Duration::from_secs(15);
+
+        /// The deadline of a walk in those tests: past [`LONG`], so no deadline cuts a wait.
+        const WALK: Duration = Duration::from_secs(25);
+
+        /// One permit of `events`: a query that came, or an end that the walk saw. It waits
+        /// [`EVENT`] at most and panics past that, so a test whose event never comes fails rather
+        /// than hangs.
+        async fn one(events: &Semaphore) {
+            tokio::time::timeout(EVENT, events.acquire())
+                .await
+                .expect("an event that must come within 10 s")
+                .unwrap()
+                .forget();
+        }
+
+        /// `future`, which must end within 40 s, past [`WALK`], or the test fails rather than
+        /// hangs.
+        async fn within<F: std::future::Future>(future: F) -> F::Output {
+            tokio::time::timeout(Duration::from_secs(40), future)
+                .await
+                .expect("the walk ends within 40 s")
+        }
+
+        /// A walk from `top` to `ns1` at `lead` and `ns2` at `second`, measured so that `ns1`
+        /// leads and the hedge asks `ns2` after 30 ms, with a client that waits [`LONG`]. It
+        /// answers a semaphore with one permit for each member of a hedge whose exchange ended,
+        /// as the walk saw it.
+        fn gated(
+            top: &FakeServer,
+            lead: SocketAddr,
+            second: SocketAddr,
+        ) -> (Namespace, Arc<Semaphore>) {
+            let mut namespace = Namespace::new(&[(ip(1), top)], Limits::default());
+            namespace
+                .iteration
+                .routes
+                .extend([(IpAddr::V4(ip(6)), lead), (IpAddr::V4(ip(3)), second)]);
+            namespace.iteration.client = UpstreamClient::new().with_timeout(LONG);
+            let ends = Arc::new(Semaphore::new(0));
+            namespace.iteration.member_ends = Some(Arc::clone(&ends));
+            measured(&namespace);
+            (namespace, ends)
+        }
+
         /// `ns1` is the fastest by 10 milliseconds against 20, so it leads turn zero.
         fn measured(namespace: &Namespace) {
             let now = std::time::Instant::now();
@@ -10667,22 +10801,28 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_slow_first_address_costs_a_second_query() {
             let root = root().await;
-            // Inside the timeout, so without the hedge the slow answer is the one that arrives.
-            let delay = Arc::new(AtomicU64::new(150));
-            let slow = slow(Arc::clone(&delay)).await;
-            let fast = fast().await;
-            let namespace = Namespace::new(
-                &[(ip(1), &root), (ip(6), &slow), (ip(3), &fast)],
-                Limits::default(),
-            );
-            measured(&namespace);
+            // The second answers once it was asked, and the slow one only once the walk saw a
+            // member of the hedge end after that. A hedge whose second half never starts fails at
+            // the deadline of the second's query, before the lead's timeout could end a member.
+            let slow =
+                Held::serve(|query| Some(answer(query, vec![a("www.example.com", SLOW)]))).await;
+            let fast = Held::serve(answering).await;
+            let (namespace, ends) = gated(&root, slow.socket, fast.socket);
 
-            let reply = namespace
-                .resolve("www.example.com", RecordType::A)
-                .await
-                .unwrap();
+            let (reply, ()) = within(async {
+                tokio::join!(
+                    namespace.resolve_within("www.example.com", RecordType::A, WALK),
+                    async {
+                        one(&fast.got).await;
+                        fast.open();
+                        one(&ends).await;
+                        slow.open();
+                    }
+                )
+            })
+            .await;
 
-            assert_eq!(address_in(&reply), Some(FAST));
+            assert_eq!(address_in(&reply.unwrap()), Some(FAST));
             assert_eq!((slow.queries(), fast.queries()), (1, 1));
             let sampled = namespace.iteration.health.latency(IpAddr::V4(ip(6)));
             assert!(
@@ -10692,8 +10832,11 @@ mod tests {
         }
 
         /// The steps of a traced walk of `www.example.com` to the zone `example.com`, as server,
-        /// outcome and queries, in order.
-        async fn hedged_steps(namespace: &Namespace) -> Vec<(SocketAddr, Outcome, u32)> {
+        /// outcome and queries, in order, from a walk with `deadline` to run.
+        async fn hedged_steps(
+            namespace: &Namespace,
+            deadline: Duration,
+        ) -> Vec<(SocketAddr, Outcome, u32)> {
             let request = Request::new(Question {
                 name: name("www.example.com"),
                 qtype: RecordType::A,
@@ -10702,7 +10845,7 @@ mod tests {
             let mut path = Path::new();
             let _ = namespace
                 .iteration
-                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .resolve_traced(&request, Instant::now() + deadline, &mut path)
                 .await;
             path.steps()
                 .iter()
@@ -10722,32 +10865,33 @@ mod tests {
         /// the half that won whatever started first.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn both_halves_of_a_hedge_are_steps_in_the_order_they_started() {
+            // The lead's gate stays shut, so the second half is the one that answers.
             let top = root().await;
-            let late = slow(Arc::new(AtomicU64::new(150))).await;
+            let late = Held::serve(answering).await;
             let quick = fast().await;
-            let namespace = Namespace::new(
-                &[(ip(1), &top), (ip(6), &late), (ip(3), &quick)],
-                Limits::default(),
-            );
-            measured(&namespace);
+            let (namespace, _) = gated(&top, late.socket, quick.socket);
             assert_eq!(
-                hedged_steps(&namespace).await,
+                within(hedged_steps(&namespace, WALK)).await,
                 vec![
                     (late.socket, Outcome::Lost, 1),
                     (quick.socket, Outcome::Answer, 1)
                 ]
             );
 
+            // The lead answers once the silent second half has sent its query.
             let top = root().await;
-            let lead = slow(Arc::new(AtomicU64::new(150))).await;
-            let silent = FakeServer::serve(Box::new(|_| None)).await;
-            let namespace = Namespace::new(
-                &[(ip(1), &top), (ip(6), &lead), (ip(3), &silent)],
-                Limits::default(),
-            );
-            measured(&namespace);
+            let lead = Held::serve(answering).await;
+            let silent = Held::serve(|_| None).await;
+            let (namespace, _) = gated(&top, lead.socket, silent.socket);
+            let (steps, ()) = within(async {
+                tokio::join!(hedged_steps(&namespace, WALK), async {
+                    one(&silent.got).await;
+                    lead.open();
+                })
+            })
+            .await;
             assert_eq!(
-                hedged_steps(&namespace).await,
+                steps,
                 vec![
                     (lead.socket, Outcome::Answer, 1),
                     (silent.socket, Outcome::Lost, 1)
@@ -10755,55 +10899,56 @@ mod tests {
             );
         }
 
-        /// A server that answers each query with `reply` after `delay`.
-        async fn delayed(
-            delay: Duration,
-            reply: fn(&Message<'_>) -> Message<'static>,
-        ) -> FakeServer {
-            let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
-            let address = socket.local_addr().unwrap();
-            let queries = Arc::new(AtomicUsize::new(0));
-            let counted = Arc::clone(&queries);
-            let udp = tokio::spawn(async move {
-                let mut buffer = vec![0u8; 4096];
-                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                    let Ok(query) = Message::parse(&buffer[..len]) else {
-                        continue;
-                    };
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    let mut wire = Vec::new();
-                    reply(&query).write(&mut wire).unwrap();
-                    let socket = Arc::clone(&socket);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(delay).await;
-                        let _ = socket.send_to(&wire, from).await;
-                    });
-                }
-            });
-            FakeServer {
-                socket: address,
-                queries,
-                tasks: [udp, tokio::spawn(async {})],
-            }
-        }
-
-        fn servfail(query: &Message<'_>) -> Message<'static> {
+        fn servfail(query: &Message<'_>) -> Option<Message<'static>> {
             let mut message = reply(query, false);
             message.set_rcode(Rcode::SERVFAIL);
-            message
+            Some(message)
         }
 
-        /// The answer of `example.com` with the question's name in lower case, which a query in a
-        /// random case reads as a reply in another case.
-        fn lowered(query: &Message<'_>) -> Message<'static> {
+        /// The answer of `example.com` with the first letter of the question's name turned to the
+        /// other case. A query in a random case reads it as a reply in another case whatever case
+        /// it went out in. A reply in lower case matched a query that went out in lower case, one
+        /// in 8192, and that query read it as the answer (landing b47).
+        fn flipped(query: &Message<'_>) -> Option<Message<'static>> {
             let mut message = answer(query, vec![a("www.example.com", FAST)]);
-            let lower = message.questions[0].name.to_string().to_lowercase();
-            message.questions[0].name = name(&lower);
-            message
+            message.questions[0].name = turned(&message.questions[0].name);
+            Some(message)
         }
 
-        fn answering(query: &Message<'_>) -> Message<'static> {
-            answer(query, vec![a("www.example.com", FAST)])
+        /// `name` with its first letter turned to the other case, which is never the case of
+        /// `name`, whatever case that is. `mod case` writes its server that rewrites the case
+        /// with it too. It mirrors `Act::Flipped` of `scripted.rs`, which turns the first letter
+        /// of the question in the bytes of a reply.
+        pub(super) fn turned(name: &Name<'_>) -> Name<'static> {
+            let mut text = name.to_string().into_bytes();
+            if let Some(letter) = text.iter_mut().find(|byte| byte.is_ascii_alphabetic()) {
+                *letter ^= 0x20;
+            }
+            super::name(&String::from_utf8(text).unwrap())
+        }
+
+        fn answering(query: &Message<'_>) -> Option<Message<'static>> {
+            Some(answer(query, vec![a("www.example.com", FAST)]))
+        }
+
+        /// The reply of `flipped` is the name of its query in another case, a query in lower case
+        /// included, which a reply in lower case matched (landing b47). Break: lower the name.
+        #[test]
+        fn a_flipped_reply_is_in_another_case_than_its_query() {
+            for text in ["www.example.com", "wWw.ExAmPlE.cOm", "WWW.EXAMPLE.COM"] {
+                let query = Message::query(
+                    7,
+                    Opcode::QUERY,
+                    Question {
+                        name: name(text),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    },
+                );
+                let turned = flipped(&query).unwrap().questions[0].name.clone();
+                assert_eq!(turned, query.questions[0].name, "{text}");
+                assert!(!turned.eq_exact(&query.questions[0].name), "{text}");
+            }
         }
 
         /// A half dropped while it waited counts the queries that left, and not one it took and
@@ -10867,28 +11012,32 @@ mod tests {
 
         /// A lead that finished with a reply the walk did not read, a SERVFAIL before the second
         /// half answered, is `lost`. A lead that finished with a reply in another case is that
-        /// error's word, `unusable`. Breaks: record a finished half by its reply's code, or every
-        /// finished half as `lost`.
+        /// error's word, `unusable`. Each lead replies once the second half has sent its query,
+        /// and the second answers once the walk saw the lead end. Breaks: record a finished half
+        /// by its reply's code, or every finished half as `lost`.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_lead_that_finished_unread_is_lost_and_one_that_failed_is_its_error() {
-            /// How a server answers a query.
-            type Replying = fn(&Message<'_>) -> Message<'static>;
             let cases: [(Replying, Outcome); 2] =
-                [(servfail, Outcome::Lost), (lowered, Outcome::Unusable)];
+                [(servfail, Outcome::Lost), (flipped, Outcome::Unusable)];
             for (lead_reply, outcome) in cases {
                 let top = root().await;
-                let lead = delayed(Duration::from_millis(60), lead_reply).await;
-                let second = delayed(Duration::from_millis(150), answering).await;
-                let mut namespace = Namespace::new(
-                    &[(ip(1), &top), (ip(6), &lead), (ip(3), &second)],
-                    Limits::default(),
-                );
+                let lead = Held::serve(lead_reply).await;
+                let second = Held::serve(answering).await;
+                let (mut namespace, ends) = gated(&top, lead.socket, second.socket);
                 namespace.iteration.client = UpstreamClient::new()
-                    .with_timeout(Duration::from_millis(300))
+                    .with_timeout(LONG)
                     .with_case_randomisation(true);
-                measured(&namespace);
+                let (steps, ()) = within(async {
+                    tokio::join!(hedged_steps(&namespace, WALK), async {
+                        one(&second.got).await;
+                        lead.open();
+                        one(&ends).await;
+                        second.open();
+                    })
+                })
+                .await;
                 assert_eq!(
-                    hedged_steps(&namespace).await,
+                    steps,
                     vec![
                         (lead.socket, outcome, 1),
                         (second.socket, Outcome::Answer, 1)
@@ -10899,31 +11048,36 @@ mod tests {
         }
 
         /// A lead that said nothing useful, where the second half found no socket, ends the walk
-        /// with this server's limit, and the lead is still a step with its code. Break: return
-        /// the limit from the race before the lead is recorded.
+        /// with this server's limit, and the lead is still a step with its code. The lead replies
+        /// once the walk saw the second half end. Break: return the limit from the race before
+        /// the lead is recorded.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_lead_beside_a_half_with_no_socket_is_a_step() {
             let top = root().await;
-            let lead = delayed(Duration::from_millis(60), servfail).await;
+            let lead = Held::serve(servfail).await;
             let second = fast().await;
-            let mut namespace = Namespace::new(
-                &[(ip(1), &top), (ip(6), &lead), (ip(3), &second)],
-                Limits::default(),
-            );
+            let (mut namespace, ends) = gated(&top, lead.socket, second.socket);
             namespace.iteration.client = UpstreamClient::new()
-                .with_timeout(Duration::from_millis(300))
+                .with_timeout(LONG)
                 .with_budget(crate::SocketBudget::new(1));
-            measured(&namespace);
             let request = Request::new(Question {
                 name: name("www.example.com"),
                 qtype: RecordType::A,
                 qclass: Class::IN,
             });
             let mut path = Path::new();
-            let failed = namespace
-                .iteration
-                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
-                .await;
+            let (failed, ()) = within(async {
+                tokio::join!(
+                    namespace
+                        .iteration
+                        .resolve_traced(&request, Instant::now() + WALK, &mut path),
+                    async {
+                        one(&ends).await;
+                        lead.open();
+                    }
+                )
+            })
+            .await;
             assert!(
                 matches!(failed, Err(IterationError::NoSocketsLeft { .. })),
                 "{failed:?}"
@@ -10956,7 +11110,7 @@ mod tests {
             );
             measured(&namespace);
             assert_eq!(
-                hedged_steps(&namespace).await,
+                hedged_steps(&namespace, Duration::from_secs(3)).await,
                 vec![
                     (first.socket, Outcome::Timeout, 1),
                     (second.socket, Outcome::Timeout, 1)
@@ -11119,29 +11273,27 @@ mod tests {
         }
 
         /// A SERVFAIL from the faster address does not win. The walk waits for the slow one, and
-        /// its answer is what the client gets.
+        /// its answer is what the client gets. The slow one answers once the walk saw the SERVFAIL.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_servfail_from_the_faster_address_does_not_win() {
             let root = root().await;
-            let slow = slow(Arc::new(AtomicU64::new(150))).await;
-            let failing = FakeServer::serve(Box::new(|query| {
-                let mut failed = reply(query, false);
-                failed.set_rcode(Rcode::SERVFAIL);
-                Some(failed)
-            }))
+            let slow =
+                Held::serve(|query| Some(answer(query, vec![a("www.example.com", SLOW)]))).await;
+            let failing = FakeServer::serve(Box::new(servfail)).await;
+            let (namespace, ends) = gated(&root, slow.socket, failing.socket);
+
+            let (reply, ()) = within(async {
+                tokio::join!(
+                    namespace.resolve_within("www.example.com", RecordType::A, WALK),
+                    async {
+                        one(&ends).await;
+                        slow.open();
+                    }
+                )
+            })
             .await;
-            let namespace = Namespace::new(
-                &[(ip(1), &root), (ip(6), &slow), (ip(3), &failing)],
-                Limits::default(),
-            );
-            measured(&namespace);
 
-            let reply = namespace
-                .resolve("www.example.com", RecordType::A)
-                .await
-                .unwrap();
-
-            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!(address_in(&reply.unwrap()), Some(SLOW));
             assert_eq!((slow.queries(), failing.queries()), (1, 1));
         }
     }
@@ -11158,15 +11310,17 @@ mod tests {
             Namespace { iteration }
         }
 
-        /// A server that answers from `table` with the question's name lower-cased, which is what
-        /// a server that does not copy the case does.
-        fn lowering(query: &Message<'_>) -> Option<Message<'static>> {
+        /// A server that does not copy the case: it answers with the first letter of the
+        /// question's name turned to the other case. So a query in a random case always reads its
+        /// reply as one in another case, and a query in the caller's case, which is not checked,
+        /// takes it. A server that lowered the name stood here before, and a query drawn all in
+        /// lower case, one in 8192, took its reply as the answer.
+        fn turning(query: &Message<'_>) -> Option<Message<'static>> {
             let mut message = answer(
                 query,
                 vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
             );
-            let lower = message.questions[0].name.to_string().to_lowercase();
-            message.questions[0].name = name(&lower);
+            message.questions[0].name = super::hedge::turned(&message.questions[0].name);
             Some(message)
         }
 
@@ -11190,7 +11344,8 @@ mod tests {
             assert!(reply.answers[0].name.eq_exact(&name("www.example.com")));
         }
 
-        /// A server that lower-cases the question is not believed, and the next server answers.
+        /// A server that rewrites the case of the question is not believed, and the next server
+        /// answers.
         #[tokio::test]
         async fn a_server_that_rewrites_the_case_is_passed_over() {
             let root = FakeServer::serve(Box::new(|query| {
@@ -11204,7 +11359,7 @@ mod tests {
                 ))
             }))
             .await;
-            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let rewriting = FakeServer::serve(Box::new(turning)).await;
             let example = example_com().await;
             let namespace = randomising(Namespace::new(
                 &[(ip(1), &root), (ip(6), &rewriting), (ip(3), &example)],
@@ -11237,7 +11392,7 @@ mod tests {
                 ))
             }))
             .await;
-            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let rewriting = FakeServer::serve(Box::new(turning)).await;
             let namespace = randomising(Namespace::new(
                 &[(ip(1), &root), (ip(6), &rewriting)],
                 Limits::default(),
@@ -11284,7 +11439,7 @@ mod tests {
                 ))
             }))
             .await;
-            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let rewriting = FakeServer::serve(Box::new(turning)).await;
             let example = example_com().await;
             let mut namespace = randomising(Namespace::new(
                 &[(ip(1), &root), (ip(6), &rewriting), (ip(3), &example)],
@@ -11328,7 +11483,7 @@ mod tests {
                 ))
             }))
             .await;
-            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let rewriting = FakeServer::serve(Box::new(turning)).await;
             let dead = FakeServer::serve(Box::new(|_| None)).await;
             let namespace = randomising(Namespace::new(
                 &[(ip(1), &root), (ip(6), &rewriting), (ip(7), &dead)],
@@ -11365,7 +11520,7 @@ mod tests {
                 ))
             }))
             .await;
-            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let rewriting = FakeServer::serve(Box::new(turning)).await;
             let dead = FakeServer::serve(Box::new(|_| None)).await;
             let namespace = randomising(Namespace::new(
                 &[(ip(1), &root), (ip(6), &rewriting), (ip(7), &dead)],
@@ -11427,7 +11582,7 @@ mod tests {
                     reply.set_rcode(Rcode::FORMERR);
                     Some(reply)
                 }
-                false => lowering(query),
+                false => turning(query),
             }))
             .await;
             let namespace = randomising(Namespace::new(
@@ -11459,8 +11614,8 @@ mod tests {
                 ))
             }))
             .await;
-            let first = FakeServer::serve(Box::new(lowering)).await;
-            let second = FakeServer::serve(Box::new(lowering)).await;
+            let first = FakeServer::serve(Box::new(turning)).await;
+            let second = FakeServer::serve(Box::new(turning)).await;
             let limits = Limits {
                 refused: 1,
                 ..Limits::default()
