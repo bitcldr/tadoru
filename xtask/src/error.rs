@@ -763,6 +763,14 @@ pub enum Error {
     #[error("GitHub gave {count} answers to {what}, and one was expected")]
     GhCount { what: String, count: usize },
 
+    #[error(
+        "GitHub gave the upload URL {url:?}, and this run uploads only to {expected}; check the release on GitHub, then re-run the failed jobs"
+    )]
+    UploadUrl { url: String, expected: String },
+
+    #[error("cannot write the request file {path}: {detail}")]
+    Request { path: PathBuf, detail: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

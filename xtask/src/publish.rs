@@ -25,6 +25,8 @@ use crate::publication::{
 use crate::registry;
 use crate::run::{self, Attempt, Limits, Vars};
 
+mod write;
+
 /// A program that publication runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
@@ -144,6 +146,16 @@ impl Observation {
     }
 }
 
+/// A release read by its ID.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ById {
+    #[serde(flatten)]
+    pub release: Release,
+    /// The template of the URL of its uploads, as GitHub gives it.
+    pub upload_url: String,
+    pub assets: Vec<Asset>,
+}
+
 /// The end of the wait of a rate limit.
 #[derive(Debug, Clone, Copy)]
 enum Cooldown {
@@ -170,6 +182,12 @@ pub struct Reader<'r, 'a> {
     cooldown: Option<Cooldown>,
     /// Whether skopeo was found to be the supported one.
     skopeo_checked: bool,
+    /// When the last write ended, or the run started: the next write starts `PACE` after it.
+    #[cfg_attr(
+        test,
+        expect(dead_code, reason = "the loop of the next commit runs the writes")
+    )]
+    last_write: Option<Instant>,
 }
 
 impl<'r, 'a> Reader<'r, 'a> {
@@ -179,6 +197,9 @@ impl<'r, 'a> Reader<'r, 'a> {
         repository: &'r str,
         budget: Budget,
     ) -> Self {
+        // The first write waits `PACE` from the start of the run too, so a write of the stage
+        // before, in another process, keeps its distance.
+        let started = (outside.now)();
         Self {
             outside,
             plan,
@@ -186,6 +207,7 @@ impl<'r, 'a> Reader<'r, 'a> {
             budget,
             cooldown: None,
             skopeo_checked: false,
+            last_write: Some(started),
         }
     }
 
@@ -233,22 +255,39 @@ impl<'r, 'a> Reader<'r, 'a> {
         })
     }
 
-    /// One release, read by its ID, with its assets.
-    pub fn release(&mut self, id: ReleaseId) -> Result<(Release, Vec<Asset>), Error> {
-        #[derive(Deserialize)]
-        struct WithAssets {
-            #[serde(flatten)]
-            release: Release,
-            assets: Vec<Asset>,
-        }
+    /// One release, read by its ID, with its assets and the URL of its uploads.
+    pub fn release(&mut self, id: ReleaseId) -> Result<ById, Error> {
         let what = format!("the release with the id {id}");
         let endpoint = format!("repos/{}/releases/{id}", self.repository);
-        let filter = format!("{RELEASE_FIELDS} + {{assets: [.assets[] | {ASSET_FIELDS}]}}");
+        let filter =
+            format!("{RELEASE_FIELDS} + {{upload_url, assets: [.assets[] | {ASSET_FIELDS}]}}");
         let args = gh_args(false, &endpoint, &filter);
         let length = self.budget.settle;
-        let found: WithAssets =
-            self.until(length, |reader, until| reader.gh_one(until, &what, &args))?;
-        Ok((found.release, found.assets))
+        self.until(length, |reader, until| reader.gh_one(until, &what, &args))
+    }
+
+    /// Whether GitHub holds a published release of `tag`, read by its tag. A draft is not found
+    /// this way: GitHub answers 404 for it as for no release.
+    #[cfg_attr(
+        test,
+        expect(dead_code, reason = "the tests of a later commit run the loop")
+    )]
+    pub fn release_by_tag(&mut self, tag: &str) -> Result<Option<ReleaseId>, Error> {
+        #[derive(Deserialize)]
+        struct Found {
+            id: ReleaseId,
+        }
+        let what = format!("the release of the tag {tag}");
+        let endpoint = format!("repos/{}/releases/tags/{tag}", self.repository);
+        let args = gh_args(false, &endpoint, "{id}");
+        let length = self.budget.settle;
+        match self.until(length, |reader, until| {
+            reader.gh_one::<Found>(until, &what, &args)
+        }) {
+            Ok(found) => Ok(Some(found.id)),
+            Err(Error::GithubNotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Runs `once` until it gives a value, stops, or the phase of `length` ends. A pause follows
@@ -636,6 +675,9 @@ mod tests {
                     return failed("404 Not Found", &[DATE]);
                 };
                 let mut release = release.clone();
+                release["upload_url"] = json!(format!(
+                    "https://uploads.github.com/repos/{REPO}/releases/{id}/assets{{?name,label}}"
+                ));
                 let assets: Vec<Value> = self
                     .assets
                     .iter()
@@ -1260,14 +1302,22 @@ mod tests {
     #[test]
     fn a_release_is_read_again_by_its_id_with_its_assets() {
         let (found, hub, _) = with(drafted(), |reader| reader.release(id(5)));
-        let (release, assets) = found.expect("release");
-        assert!(release.draft);
-        let names: Vec<&str> = assets.iter().map(|asset| asset.name.as_str()).collect();
+        let found = found.expect("release");
+        assert!(found.release.draft);
+        let names: Vec<&str> = found
+            .assets
+            .iter()
+            .map(|asset| asset.name.as_str())
+            .collect();
         assert_eq!(names, ["SHA256SUMS"]);
+        assert_eq!(
+            found.upload_url,
+            "https://uploads.github.com/repos/bitcldr/tadoru/releases/5/assets{?name,label}"
+        );
         assert_eq!(
             words(&hub),
             [
-                "api --include repos/bitcldr/tadoru/releases/5 --jq {id, tag_name, draft, prerelease, target_commitish} + {assets: [.assets[] | {id, name, state, digest}]}"
+                "api --include repos/bitcldr/tadoru/releases/5 --jq {id, tag_name, draft, prerelease, target_commitish} + {upload_url, assets: [.assets[] | {id, name, state, digest}]}"
             ]
         );
         let (found, _, _) = with(drafted(), |reader| reader.release(id(9)));

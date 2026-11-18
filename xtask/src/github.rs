@@ -140,9 +140,20 @@ const NETWORK: [&str; 12] = [
     "timeout awaiting response headers",
 ];
 
-/// What one command of `gh api --include` answered. `wall` is the time of this machine, in
-/// seconds since 1970, which counts only where an answer of a spent rate limit has no date.
+/// What one read of `gh api --include` answered: every page must be 200. `wall` is the time of
+/// this machine, in seconds since 1970, which counts only where an answer of a spent rate limit
+/// has no date.
 pub fn answer(attempt: &Attempt, wall: u64) -> Answer {
+    answer_of(attempt, wall, false)
+}
+
+/// What one write of `gh api --include` answered: one answer of 2xx is done, such as 201 for a
+/// new release or 204 for a deletion.
+pub fn written(attempt: &Attempt, wall: u64) -> Answer {
+    answer_of(attempt, wall, true)
+}
+
+fn answer_of(attempt: &Attempt, wall: u64, write: bool) -> Answer {
     let (code, stdout, stderr) = match attempt {
         Attempt::TimedOut { after } => {
             return Answer::Again(format!("no answer within {} s", after.as_secs_f32()));
@@ -169,7 +180,18 @@ pub fn answer(attempt: &Attempt, wall: u64) -> Answer {
     if code == Some(0) {
         return match included {
             Some(included)
-                if !included.pages.is_empty()
+                if write
+                    && included.pages.len() == 1
+                    && included
+                        .pages
+                        .iter()
+                        .all(|page| (200..300).contains(&page.status)) =>
+            {
+                Answer::Done(included.body)
+            }
+            Some(included)
+                if !write
+                    && !included.pages.is_empty()
                     && included.pages.iter().all(|page| page.status == 200) =>
             {
                 Answer::Done(included.body)
@@ -181,7 +203,7 @@ pub fn answer(attempt: &Attempt, wall: u64) -> Answer {
                     .map(|page| page.status.to_string())
                     .collect();
                 Answer::Unusable(format!(
-                    "the statuses {} where a read needs 200 on each page",
+                    "the statuses {} where a read needs 200 on each page, and a write one 2xx",
                     statuses.join(", ")
                 ))
             }
@@ -647,5 +669,39 @@ mod tests {
         ] {
             assert_eq!(http_date(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_write_is_done_on_one_answer_of_2xx() {
+        for status in ["201 Created", "204 No Content", "200 OK"] {
+            let found = written(&ended(0, &page(status, &[DATE], ""), ""), WALL);
+            assert!(matches!(found, Answer::Done(_)), "{status}: {found:?}");
+            // The control: a read takes 200 alone.
+            let read_found = read(&ended(0, &page(status, &[DATE], ""), ""));
+            assert_eq!(
+                matches!(read_found, Answer::Done(_)),
+                status == "200 OK",
+                "{status}"
+            );
+        }
+        let two = [page("200 OK", &[DATE], ""), page("200 OK", &[DATE], "")].concat();
+        assert!(matches!(
+            written(&ended(0, &two, ""), WALL),
+            Answer::Unusable(_)
+        ));
+        let found = written(&ended(0, &page("302 Found", &[DATE], ""), ""), WALL);
+        assert!(matches!(found, Answer::Unusable(_)), "{found:?}");
+        let found = written(
+            &ended(
+                1,
+                &page("422 Unprocessable Entity", &[DATE], "{}"),
+                "gh: no\n",
+            ),
+            WALL,
+        );
+        assert!(
+            matches!(found, Answer::Refused { status: 422, .. }),
+            "{found:?}"
+        );
     }
 }
