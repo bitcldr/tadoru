@@ -1548,7 +1548,7 @@ brackets.
       certificate from a file source, such as a PKCS #12 file with a wrong password. Until then
       the slot reports the states of ACME, `waiting_for_acme` and `renewal_failing`. Test: the
       state of a waiting files slot, with a problem and with none, over the API.
-- [ ] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,
+- [x] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,
       the order of a commit, the two generations kept, and the checks at a start, with no source
       yet. `manual/troubleshooting.md`. Tests:
       - a crash before the rename of `current`: the start serves the old one and removes the new
@@ -1560,6 +1560,13 @@ brackets.
       - a revision whose preflight made a generation and that a later check refuses: `current`
         does not move, and the next start removes the directory
       - exactly two generations stay [about 350]
+      Its section of `manual/troubleshooting.md` comes with task 18, when a start first calls the
+      store (Zeus decision 749).
+- [ ] 16a. `state`: a backup takes the lock of `pki/self-signed/` shared, from the listing of the
+      store to the end of its copy, and leaves the file `lock` out of the archive (review SS-P-003,
+      Zeus decision 748). It comes before task 18. Test: a backup paused after its listing while a
+      commit and a prune run, then a restore, and the start serves the restored `current`. [about
+      150]
 - [x] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
       problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
       console-only node with a name loads, and its health holds no problem of discovery. [about 150]
