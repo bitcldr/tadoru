@@ -206,6 +206,14 @@ chunk moves its pages and writes the pages that point at them. What is left goes
 prune, a minute later, or at the next start, while the file is still mostly free pages, because the
 trigger is the shape of the file and not the migration. Below that, new rows reuse the free pages.
 
+Since task 23 of `11-console-parity/04-logs-and-stats.md` (ADR-364), the give-back of the open
+has the budget of a pass of the writer, 100 ms, because rows wait in the queue while it runs. A
+give-back that the budget pauses goes on at the first pass of the writer, and at each pass after
+it, within the same budget, while any page is free: the share of free pages starts a give-back,
+and does not end one. After a reader held the log, or a checkpoint failed, it waits a minute of its
+own. A restart loses the give-back that goes on, and the next start begins one again only where
+the file is still mostly free pages.
+
 The prune gives pages back the same way. Where the file is mostly free pages and has incremental
 vacuum, it runs the give-back, in chunks. Before review it ran a full `VACUUM` there, which
 rewrote the file on a disk that the copy had just filled (CA-01). Only a file without incremental

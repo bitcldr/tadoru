@@ -1618,7 +1618,8 @@ about the query log. [The query log](query-log.md) says what they do to the rows
 For a log on the disk, the write-ahead log beside the file does not count: a reader can hold it,
 and no delete makes a held log smaller ([The query log](query-log.md) says more). For a log in
 memory, the write-ahead log counts too, because it takes the room of the mount. Free pages that SQLite reuses do not count, so the file on disk can be larger than the
-setting. When the file is mostly free space, the prune gives the space back. A log that an older
+setting. When the file is mostly free space, the prune gives the space back, about 100 ms at a
+time between batches of rows, until no page is free. A log that an older
 build made without incremental vacuum is rewritten whole with `VACUUM` instead, which needs room
 for a second copy of the file while it runs, and which is not bounded the way a prune pass is. A
 give-back that fails leaves the file as it was, and the next prune tries again. Lowering the

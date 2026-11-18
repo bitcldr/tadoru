@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 pub(super) const UPKEEP_BUDGET: Duration = Duration::from_millis(100);
 
 /// A budget that no pass reaches.
-#[cfg(test)]
 const NO_BOUND: Duration = Duration::from_secs(365 * 24 * 3600);
 
 /// A step of the upkeep that the budget counts.
@@ -34,6 +33,8 @@ pub(super) enum Step {
     DropsByAge,
     /// A delete chunk of the prune by size, with the give-back of its pages.
     SizeChunk,
+    /// A chunk of the give-back of free pages.
+    GiveBackChunk,
 }
 
 /// When the upkeep of this pass ends.
@@ -64,8 +65,8 @@ impl Deadline {
         }
     }
 
-    /// An upkeep with no bound of time, for the tests of a prune on its own.
-    #[cfg(test)]
+    /// An upkeep with no bound of time: the give-back of a store that the command line opens, and
+    /// the tests of a prune on its own.
     pub(super) fn none(path: &Path) -> Self {
         Self {
             at: now(path) + NO_BOUND,
@@ -196,6 +197,13 @@ pub(super) mod clock {
         /// The real clock, with the budget of the writer, for a smoke test.
         pub(crate) fn real(&self) {
             with(&self.directory, |clock| clock.now = None);
+        }
+
+        /// Move the clock by `by`.
+        pub(crate) fn advance(&self, by: Duration) {
+            with(&self.directory, |clock| {
+                clock.now = clock.now.map(|now| now + by);
+            });
         }
 
         /// The steps since the last call, in order.

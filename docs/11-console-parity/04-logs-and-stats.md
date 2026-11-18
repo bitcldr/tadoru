@@ -1546,7 +1546,20 @@ size, in the minute between two passes, and by the batch of the pass that finds 
 
 These steps can run past the budget: one delete chunk, a checkpoint of a large log after its reader
 lets go, the prune of the buckets, the measure and the cut of the lists, and the full `VACUUM` of a
-file without incremental vacuum. The give-back of free pages comes into the budget in task 23d.
+file without incremental vacuum.
+
+Task 23d brings the give-back of free pages into the budget. `room::give_back_within` reads the
+deadline before each chunk but the first, and ends `GaveBack::Paused` where it is spent.
+`prune::GiveBacks` carries a give-back across passes: the pages that it gave back so far, by the
+drop of the page count, so its line counts the whole give-back and no page that new rows took
+(review LS-A-009), and a `retry_at` of a minute after `Held`, `Unfolded` or `Failed`, so a
+pass that the rows make due does not try it again (review LS-P-005). `room::Begin::Start` runs only
+where the file is mostly free, and `Begin::Continue` goes on while any page is free, so a give-back
+does not stop where its own chunks took the file under the share (review LS-P-006). A paused
+give-back makes the next pass due at once. The give-back of the open has the same budget and no busy wait (review LS-A-010), and a
+thread-local on the writer thread hands a paused one to the first `Pruning`. A restart loses it,
+and the share of free pages decides again. `TelemetryStore::open`, for the command line, keeps no
+budget.
 
 The tests drive the clock of the upkeep (`upkeep::clock`): a store that a test controls reads a clock
 that moves only by the cost that the test gives each step, so each test asserts the exact steps of
@@ -2198,7 +2211,7 @@ top. The estimate of each is in brackets.
       and no busy wait. Tests on the clock of the test: a spent budget, three chunks a pass, the
       chunks by age, the gap records, a catch-up past the cap and a failed pass, a reader in memory,
       and a lock of another writer [about 470]
-- [ ] 23d. `state`: the give-back of free pages within the budget, across passes, with its own
+- [x] 23d. `state`: the give-back of free pages within the budget, across passes, with its own
       retry, the two shares of free pages, the pages that left the file, and the open with the same
       budget and no busy wait. Tests: the share, the pages that new rows take, a restart, a held
       log, a failed checkpoint, and the open [about 300]

@@ -2765,7 +2765,10 @@ fn write_rows(
         refused: std::cell::Cell::new(false),
     };
     let mut batch = Vec::with_capacity(BATCH);
-    let mut pruning = prune::Pruning::new().holding(file.clone());
+    // A give-back that the budget of the open paused goes on at the first pass.
+    let mut pruning = prune::Pruning::new()
+        .holding(file.clone())
+        .giving_back(room::take_paused_at_open());
     // Due at once, so a restart catches up whatever the last run left, and a dashboard opened a
     // minute after a start has something to draw. A pass that stops at its bound is followed at
     // once, so a server catching up on a month of rows does not take days to do it.
@@ -3098,11 +3101,23 @@ fn open_in_thread(
         opened = open();
     }
     // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
-    // its time too (`10-web-console/06-query-log.md`, "After the copy").
+    // its time too (`10-web-console/06-query-log.md`, "After the copy"). It has the budget of a
+    // pass, because rows wait in the queue meanwhile, and the passes of the writer go on with the
+    // rest (ADR-364).
     let opened = opened.inspect(|connection| {
-        room::give_back(connection, path, &|| {
-            stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed)
-        });
+        // No busy wait either, as for the upkeep of a pass (review LS-A-010).
+        let _no_wait = upkeep::NoWait::on(connection);
+        let pages = pragma_number(connection, "page_count");
+        let gave = room::give_back_within(
+            connection,
+            path,
+            &|| stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed),
+            &upkeep::Deadline::after(upkeep::UPKEEP_BUDGET, path),
+            room::Begin::Start,
+        );
+        if matches!(gave, room::GaveBack::Paused { .. }) {
+            room::paused_at_open(pages.saturating_sub(pragma_number(connection, "page_count")));
+        }
     });
     // The last check of the directory, before `Ready` and before the line that says so.
     gate::reach(gate::Point::BeforeReady, path);
@@ -4266,15 +4281,19 @@ fn prune_beside(
         retention,
         path,
         held,
-        &upkeep::Deadline::none(path),
-        None,
+        &mut prune::Upkeep {
+            deadline: &upkeep::Deadline::none(path),
+            catch_up: None,
+            give_backs: &mut prune::GiveBacks::default(),
+        },
     )
 }
 
 /// [`prune_beside`] within the budget of the upkeep of a pass of the writer (ADR-364).
 ///
 /// The budget is read between the delete chunks, and the first chunk of the pass runs whatever it
-/// is, so a spent budget never stops the prune for good. `catch_up` is the data that the last
+/// is, so a spent budget never stops the prune for good. The give-back of free pages reads it too,
+/// and goes on at the next pass. `catch_up` is the data that the last
 /// prune pass ended with, where it ended over the size: the prune by size then runs past the budget
 /// until the data is back to that, or to the size, so the data never grows from one pass to the
 /// next while it is over. Where the deletes are slower than the inserts, the pass then takes the
@@ -4284,9 +4303,9 @@ fn prune_within(
     retention: Retention,
     path: &Path,
     held: Option<prune::HeldLog>,
-    deadline: &upkeep::Deadline,
-    catch_up: Option<u64>,
+    upkeep: &mut prune::Upkeep<'_>,
 ) -> prune::Swept {
+    let deadline = upkeep.deadline;
     let grown = |held: prune::HeldLog| wal_bytes(path).saturating_sub(held.wal_low);
     let excess = held.map_or(0, |held| grown(held).saturating_sub(held.allowance));
     let in_memory = admit::steps::in_memory();
@@ -4377,7 +4396,7 @@ fn prune_within(
     // error read as zero rows said "spent" of a store full of rows (review A-RET-002).
     let mut spent = false;
     let mut failed = false;
-    let catch_up_to = catch_up.map(|data| data.max(retention.max_bytes));
+    let catch_up_to = upkeep.catch_up.map(|data| data.max(retention.max_bytes));
     loop {
         let now = counted(connection);
         // The catch-up passes the budget and the cap of `PRUNE_ROWS`: the data must not end the
@@ -4451,11 +4470,28 @@ fn prune_within(
     // there rewrote the file on a disk the copy had just filled (review CA-01).
     // `VACUUM` rewrites the database and needs room for a second copy while it
     // runs, so only a file without incremental vacuum takes it.
+    //
+    // A give-back that began goes on at the next pass within its budget, while a page is free, and
+    // after a reader held the log or a checkpoint failed it waits a minute of its own, not every
+    // pass that the rows make due (reviews LS-P-005 and LS-P-006).
     let mut vacuumed = false;
-    if mostly_free(connection) {
-        if room::incremental(connection) {
-            room::give_back(connection, path, &|| false);
-        } else if room::held_now(connection, path) {
+    let freed = upkeep.give_backs.freed();
+    let may_give_back = upkeep.give_backs.may_try(upkeep::now(path));
+    if room::incremental(connection) {
+        if may_give_back && (freed.is_some() || mostly_free(connection)) {
+            let begin = match freed {
+                Some(freed) => room::Begin::Continue { freed },
+                None => room::Begin::Start,
+            };
+            let pages = pragma_number(connection, "page_count");
+            let gave = room::give_back_within(connection, path, &|| false, deadline, begin);
+            let freed = freed
+                .unwrap_or(0)
+                .saturating_add(pages.saturating_sub(pragma_number(connection, "page_count")));
+            upkeep.give_backs.after(gave, freed, upkeep::now(path));
+        }
+    } else if mostly_free(connection) {
+        if room::held_now(connection, path) {
             // A `VACUUM` writes every page in use to the log, and a reader that holds the log
             // keeps those frames, which the size prune counts and takes rows for. So no rewrite
             // while a reader holds it, and the count stays known (review R-SD2-001).
