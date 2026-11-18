@@ -965,9 +965,8 @@ fn read_only(path: &Path) -> Connection {
 }
 
 /// The writer of a store in memory, driven on the thread of a test: what a pass of `write_rows`
-/// does, in its order, with no thread of its own, no guard of memory and no pass of the fold on a
-/// snapshot. So no scheduler, no deadline and no other test of the process decides what it writes
-/// (lane F135). The minute of the prune still counts, as in the writer: a slow run can only add a
+/// does, with no thread of its own, no guard of memory and no pass of the fold on a snapshot. So no
+/// scheduler, no deadline and no other test of the process decides what it writes (lane F135). The minute of the prune still counts, as in the writer: a slow run can only add a
 /// pass of the prune. The end of each pass checks that the files stay within the room (review
 /// PF-A-005).
 ///
@@ -975,16 +974,18 @@ fn read_only(path: &Path) -> Connection {
 /// `folding_tests.rs` hold its bound on the disk: `on_the_disk_no_row_gives_way_to_the_log_of_a_fold`,
 /// `a_prune_under_a_fold_snapshot_keeps_every_row` and `a_snapshot_past_its_time_is_cancelled`. The
 /// allowance in memory has the tests `in_memory_the_allowance_*` of `stall_tests.rs`.
-/// Task 16f moves the end of a pass into one function that `write_rows` and this helper share.
+/// The end of each pass is `close_pass`, the function that `write_rows` calls too, so this helper
+/// cannot drift from the order of the writer (task 16f); only the turn of the fold is left out.
 struct Turns<'a> {
     sink: Sink<'a>,
-    limits: &'a Limits,
+    limits: &'a Arc<Limits>,
     path: PathBuf,
     room: Room,
     runtime: PathBuf,
     pruning: prune::Pruning,
     folding: folding::Folding,
     scrub: scrub::Scrub,
+    slow: upkeep::SlowTurns,
 }
 
 impl<'a> Turns<'a> {
@@ -1009,6 +1010,7 @@ impl<'a> Turns<'a> {
             pruning: prune::Pruning::new().holding(file.clone()),
             folding: folding::Folding::of(file.clone(), Arc::clone(&store.limits)),
             scrub: scrub::Scrub::owed_at_start(),
+            slow: upkeep::SlowTurns::default(),
         }
     }
 
@@ -1049,31 +1051,29 @@ impl<'a> Turns<'a> {
         folded
     }
 
-    /// The end of a pass of the writer, after its batch: the record of drops, the prune where it is
-    /// due and may give room back, the scrub, and the checkpoint of a stall. Then the files are
-    /// within the room.
+    /// A pass of the writer: the batch, then [`close_pass`] (the record of drops, the prune, the
+    /// scrub, the checkpoint of a stall and the rest). Then the files are within the room.
     fn pass(&mut self, batch: &mut Vec<QueryRow>) {
-        let (sink, path) = (&self.sink, self.path.as_path());
-        sink.write(batch);
-        if let Some(window) = sink.dropped.take() {
-            match sink.admits(admit::batch_bound()) {
-                Ok(()) if record_drops(sink.connection, window).is_ok() => {}
-                _ => sink.dropped.put_back(window),
-            }
-        }
-        self.folding.bound(sink.connection);
-        let aim = admit::writer::data_aim().map_or(self.limits.get().max_bytes, |aim| {
-            aim.min(self.limits.get().max_bytes)
-        });
-        let due = self.pruning.due() || live_bytes(sink.connection, path) > aim;
-        if due && sink.may_give_room_back(path) {
-            self.pruning
-                .run_beside(sink.connection, self.limits, path, self.folding.held_log());
-        }
-        if sink.may_give_room_back(path) {
-            self.scrub.run(sink.connection, path);
-        }
-        after_a_stall(sink, &mut self.folding, path);
+        let path = self.path.as_path();
+        let mut timing = upkeep::Timing::begin(path, self.sink.dropped.lost_to_a_full_queue());
+        let wrote = batch.len();
+        timing.lap(upkeep::Part::Other);
+        self.sink.write(batch);
+        timing.lap(upkeep::Part::Write);
+        close_pass(
+            &self.sink,
+            self.limits,
+            path,
+            &mut PassState {
+                pruning: &mut self.pruning,
+                folding: &mut self.folding,
+                scrub: &mut self.scrub,
+                slow: &mut self.slow,
+            },
+            &mut timing,
+            wrote,
+            FoldTurnIn::LeftOut,
+        );
         let taken = taken_in(&self.runtime);
         assert!(
             taken <= self.room.bytes(),
