@@ -137,20 +137,16 @@ never in `node.toml`, and no route gives it back.
    sudo install -o root -g tadoru -m 0640 server.p12 /etc/tadoru/tls/server.p12
    ```
 
-2. Set the password, with an admin token, before you name the file. A revision whose file the
-   password does not open is refused. The value goes in the body, read from the terminal so that
-   it stays out of the shell history:
+2. Set the password before you name the file. A revision whose file the password does not open
+   is refused. The command asks for the value with the echo off, so it stays out of the shell
+   history, and it goes to the running server over the socket:
 
    ```bash
-   read -rs -p 'Password of the file: ' PASS && echo
-   printf '{"value": "%s"}' "$PASS" | curl -s -X PUT --unix-socket $S \
-     -H "authorization: Bearer $TOK" -H 'content-type: application/json' \
-     --data-binary @- http://localhost/api/node/secrets/tls_pkcs12_password
-   unset PASS
+   sudo -u tadoru tadoru secret set tls_pkcs12_password
    ```
 
-   A password that holds `"` or `\` needs those escaped in the JSON. With the server stopped,
-   `tadoru secret set tls_pkcs12_password` reads the value from the terminal instead.
+   With the server stopped, the same command writes the file itself. An admin can also send
+   `PUT /api/node/secrets/tls_pkcs12_password` with a token, as [Accounts](accounts.md) says.
 
 3. Name the file in `node.toml`:
 

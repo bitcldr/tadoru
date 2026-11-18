@@ -1,23 +1,26 @@
-//! Tests of `tadoru secret list` over the socket (11.07 task 9b): the check of the process that
-//! answers, the words of the list, and no answer of the server in any of them (reviews SK-A-001,
-//! SK-P-007, SK-X-001 and SK-X-006).
+//! Tests of `tadoru secret` over the socket (11.07 task 9): the body of a write, the path that the
+//! lock and the owner choose, the check of the process that answers, the one connection from the
+//! list to the change, the words of each answer, and no value in any of them (reviews SK-P-001 to
+//! SK-P-007, SK-A-001 to SK-A-004, SK-X-001 and SK-X-006).
 //!
 //! A fake server on a real socket answers from a script. It runs in a thread of its own and takes
-//! one connection, so a test reads what reached it and how many connections came. Every step of
-//! the fake has a deadline. The fake runs in the process of the test, which also holds the lock,
-//! and the kernel does not name the holder of a lock to the process that holds it, so a hook names
-//! this process as the holder.
+//! one connection, so a test reads what reached it and how many connections came. Each state comes
+//! from the order of the script, and every step of the fake has a deadline. The fake runs in the
+//! process of the test, which also holds the lock, and the kernel does not name the holder of a
+//! lock to the process that holds it, so a hook names this process as the holder.
 
 use std::io::{Read as _, Write as _};
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::cli::secret::{OWNER, list};
+use crate::cli::secret::{EUID, OWNER, clear, list, set};
 use config::{Decided, Source};
 
+const NAME: NodeSecret = NodeSecret::TlsPkcs12Password;
 const MARKER: &str = "MARKER-0n1i";
 /// The list of a server that knows both secrets.
 const LISTED: &str = r#"{"secrets":[{"name":"tls_pkcs12_password","set":false,"readable":true},{"name":"outbound_proxy_password","set":false,"readable":true}]}"#;
@@ -53,11 +56,23 @@ fn lock_held_by(pid: Option<i32>) {
     LOCK_PID.with(|held| held.set(Some(pid)));
 }
 
-/// One step of the fake server: read a request, and answer it with this status and body.
-struct Step(u16, String);
+/// One step of the fake server.
+enum Step {
+    /// Read a request, and answer it with this status and body.
+    Answer(u16, String),
+    /// Read a request, answer it, and close the connection.
+    AnswerAndClose(u16, String),
+    /// Read a request, answer it with no word of a close, close the connection, and only then put
+    /// the value into the pipe of standard input, so the command asks for it after the close.
+    AnswerThenDrop(u16, String, OwnedFd),
+    /// Read a request whole, and close the connection with no answer.
+    TakeAndClose,
+    /// Put another listener at the name of the socket, and go on with the next step.
+    Replace,
+}
 
 fn answer(status: u16, body: &str) -> Step {
-    Step(status, body.to_owned())
+    Step::Answer(status, body.to_owned())
 }
 
 fn problem(status: u16, kind: &str, detail: &str) -> Step {
@@ -68,17 +83,28 @@ fn problem(status: u16, kind: &str, detail: &str) -> Step {
     )
 }
 
-/// What reached the fake: a request with its method and path.
+/// What reached the fake: a request with its method, path, headers in lower case, and body.
 #[derive(Debug, Clone)]
 struct Request {
     method: String,
     path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// A fake server on the socket of `roots`, which runs `steps` on the first connection.
 struct Fake {
     seen: Arc<Mutex<Vec<Request>>>,
-    thread: std::thread::JoinHandle<UnixListener>,
+    thread: std::thread::JoinHandle<(UnixListener, Vec<UnixListener>)>,
 }
 
 impl Fake {
@@ -94,39 +120,72 @@ impl Fake {
     /// The fake, with `bound` for its accept, each read and each write, and the rest of the
     /// connection after its steps.
     fn within(roots: &Roots, steps: Vec<Step>, bound: Duration) -> Self {
-        let listener = UnixListener::bind(socket_of(roots)).unwrap();
+        let path = socket_of(roots);
+        let listener = UnixListener::bind(&path).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let saw = Arc::clone(&seen);
         let thread = std::thread::spawn(move || {
-            let Some(mut stream) = accepted(&listener, bound) else {
-                return listener;
+            let Some(stream) = accepted(&listener, bound) else {
+                return (listener, Vec::new());
             };
-            for Step(status, body) in steps {
+            let mut stream = Some(stream);
+            let mut replaced = Vec::new();
+            for step in steps {
+                let Some(open) = stream.as_mut() else {
+                    break;
+                };
+                if let Step::Replace = step {
+                    let new = path.with_extension("new");
+                    replaced.push(UnixListener::bind(&new).unwrap());
+                    std::fs::rename(&new, &path).unwrap();
+                    continue;
+                }
                 // Each step has a deadline of its own, and each read and write the time left.
                 let deadline = Instant::now() + bound;
-                let Some(request) = read_request(&mut stream, deadline) else {
+                let Some(request) = read_request(open, deadline) else {
                     break;
                 };
                 saw.lock().unwrap().push(request);
-                write_answer(&mut stream, status, &body, deadline);
+                match step {
+                    Step::Answer(status, body) => {
+                        write_answer(open, status, &body, false, deadline);
+                    }
+                    Step::AnswerAndClose(status, body) => {
+                        write_answer(open, status, &body, true, deadline);
+                        break;
+                    }
+                    Step::AnswerThenDrop(status, body, input) => {
+                        write_answer(open, status, &body, false, deadline);
+                        drop(stream.take());
+                        rustix::io::write(&input, b"v").unwrap();
+                        drop(input);
+                    }
+                    Step::TakeAndClose => break,
+                    Step::Replace => {}
+                }
             }
             // The rest, until the command ends its connection, or the bound ends it.
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-            let deadline = Instant::now() + bound;
-            let mut rest = [0u8; 256];
-            while matches!(read_within(&mut stream, &mut rest, deadline), Some(1..)) {}
-            listener
+            if let Some(mut open) = stream {
+                let _ = open.shutdown(std::net::Shutdown::Write);
+                let deadline = Instant::now() + bound;
+                let mut rest = [0u8; 256];
+                while matches!(read_within(&mut open, &mut rest, deadline), Some(1..)) {}
+            }
+            (listener, replaced)
         });
         Self { seen, thread }
     }
 
-    /// The requests that reached the fake, and the connections that came after the first.
+    /// The requests that reached the fake, and the connections that came after the first, to it
+    /// and to each listener that replaced it.
     fn finish(self) -> (Vec<Request>, usize) {
-        let listener = self.thread.join().unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let (listener, replaced) = self.thread.join().unwrap();
         let mut more = 0;
-        while listener.accept().is_ok() {
-            more += 1;
+        for listener in std::iter::once(&listener).chain(&replaced) {
+            listener.set_nonblocking(true).unwrap();
+            while listener.accept().is_ok() {
+                more += 1;
+            }
         }
         let seen = self.seen.lock().unwrap().clone();
         (seen, more)
@@ -169,7 +228,6 @@ fn read_within(stream: &mut UnixStream, buffer: &mut [u8], deadline: Instant) ->
 }
 
 /// One request, read before `deadline`, or `None`.
-/// One request, read before `deadline`, or `None`.
 fn read_request(stream: &mut UnixStream, deadline: Instant) -> Option<Request> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
@@ -180,15 +238,41 @@ fn read_request(stream: &mut UnixStream, deadline: Instant) -> Option<Request> {
         }
     }
     let head = String::from_utf8(head).ok()?;
-    let mut first = head.split("\r\n").next()?.split(' ');
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
     let method = first.next()?.to_owned();
     let path = first.next()?.to_owned();
-    Some(Request { method, path })
+    let headers: Vec<(String, String)> = lines
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            Some((key.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        })
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(key, _)| key == "content-length")
+        .map_or(Some(0), |(_, value)| value.parse().ok())?;
+    let mut body = vec![0u8; length];
+    let mut filled = 0;
+    while filled < length {
+        match read_within(stream, &mut body[filled..], deadline) {
+            Some(read @ 1..) => filled += read,
+            _ => return None,
+        }
+    }
+    Some(Request {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
-fn write_answer(stream: &mut UnixStream, status: u16, body: &str, deadline: Instant) {
+fn write_answer(stream: &mut UnixStream, status: u16, body: &str, close: bool, deadline: Instant) {
+    let connection = if close { "connection: close\r\n" } else { "" };
     let text = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{connection}\r\n{body}",
         body.len()
     );
     if let Some(left) = left(deadline) {
@@ -197,9 +281,33 @@ fn write_answer(stream: &mut UnixStream, status: u16, body: &str, deadline: Inst
     }
 }
 
-fn refused(said: &Said) -> &str {
+/// A pipe that holds `value` and its end, as standard input, and the end that a test reads back.
+fn input(value: &str) -> (OwnedFd, OwnedFd) {
+    let (read, write) = rustix::pipe::pipe().unwrap();
+    rustix::io::write(&write, value.as_bytes()).unwrap();
+    let probe = rustix::io::fcntl_dupfd_cloexec(&read, 0).unwrap();
+    drop(write);
+    (read, probe)
+}
+
+/// `set` of [`NAME`] with `value` on standard input.
+fn set_with(roots: &Roots, value: &str) -> Said {
+    let (read, _probe) = input(value);
+    set(roots, NAME, read.as_fd(), std::io::stderr().as_fd())
+}
+
+/// Everything that a command printed.
+fn printed(said: &Said) -> String {
+    let result = match &said.result {
+        Ok(line) => line.clone(),
+        Err(stop) => stop.text.clone(),
+    };
+    format!("{result} {}", said.after.unwrap_or_default())
+}
+
+fn refused(said: &Said) -> (&str, u8) {
     match &said.result {
-        Err(stop) => &stop.text,
+        Err(stop) => (&stop.text, stop.code),
         Ok(line) => panic!("it went on: {line}"),
     }
 }
@@ -242,85 +350,401 @@ fn the_fake_server_ends_at_its_bound() {
     client.join().unwrap();
 }
 
-/// The list goes as `GET` over one connection. A server that refuses it with 401 gets words that
-/// say what the server takes, with the command that was run, and claim no other user (review
-/// SK-P-007). No `detail` of a problem is printed (review SK-X-001). Break: print the `detail`.
+/// Each value that the rule of a secret takes goes out in a body that the reader of the route
+/// reads back as the same value, in a buffer that never grew. The values are each byte that a
+/// value can hold alone and between two letters, the quote and the backslash, characters of two
+/// to four bytes, a value of the longest length, and values of a generator. Break: send a control
+/// byte as it is, or leave out the escape of the quote.
 #[test]
-fn a_refused_list_names_the_command_and_prints_no_detail() {
+fn the_body_of_a_write_reads_back_as_its_value() {
+    let mut values: Vec<String> = Vec::new();
+    for byte in 1u8..0x80 {
+        if byte == b'\n' || byte == b'\r' {
+            continue;
+        }
+        let one = char::from(byte).to_string();
+        values.push(format!("a{one}b"));
+        values.push(one);
+    }
+    for text in [
+        "é",
+        "日本",
+        "😀",
+        "\"\\\"",
+        "\\u0041",
+        "\t\u{1b}[0m",
+        "a\u{7f}b",
+    ] {
+        values.push(text.to_owned());
+    }
+    values.push("\"".repeat(NodeSecret::LARGEST));
+    values.push("é".repeat(NodeSecret::LARGEST / 2));
+    let pool: Vec<char> = "ab\"\\\t\u{1}\u{1f} é日😀/{}:,".chars().collect();
+    let mut state: u64 = 0x5eed;
+    for _ in 0..2000 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let length = 1 + (state >> 33) as usize % 40;
+        let mut text = String::new();
+        for _ in 0..length {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            text.push(pool[(state >> 33) as usize % pool.len()]);
+        }
+        values.push(text);
+    }
+    for text in values {
+        let value = Secret::new(text.clone());
+        if NAME.check(&value).is_err() {
+            continue;
+        }
+        let body = body_of(&value);
+        assert!(body.len() <= 12 + 6 * text.len(), "{text:?}");
+        assert_eq!(body.capacity(), 12 + 6 * text.len(), "{text:?}");
+        let read = api::node_secrets::body::read(&body).expect("the route reads the body");
+        assert_eq!(read.expose(), text);
+    }
+}
+
+/// With the lock held, the server that holds it gets the list and then the write, on one
+/// connection: `PUT` of the route of the secret, as JSON, with no credential, and the body of the
+/// value. The line says what the reload did, and holds no value. Break: send a credential, or
+/// connect anew for the write.
+#[test]
+fn a_held_lock_with_the_server_on_the_socket_writes_over_one_connection() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
-    assert!(list(&roots).result.is_ok());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let fake = Fake::on(
+        &roots,
+        vec![answer(200, LISTED), answer(200, r#"{"reload":"served"}"#)],
+    );
+    let said = set_with(&roots, &format!("{MARKER}\"\\\t"));
+    assert_eq!(
+        said.result.as_deref().map_err(|stop| &stop.text),
+        Ok(
+            "tls_pkcs12_password is written. The certificate opened with it, and serves the next \
+            handshake"
+        )
+    );
     let (seen, more) = fake.finish();
+    assert_eq!(more, 0, "one connection");
+    assert_eq!(seen.len(), 2);
     assert_eq!(
         (seen[0].method.as_str(), seen[0].path.as_str()),
         ("GET", "/api/node/secrets")
     );
-    assert_eq!(more, 0);
-    for (step, words) in [
+    let write = &seen[1];
+    assert_eq!(
+        (write.method.as_str(), write.path.as_str()),
+        ("PUT", "/api/node/secrets/tls_pkcs12_password")
+    );
+    assert_eq!(write.header("content-type"), Some("application/json"));
+    assert_eq!(write.header("authorization"), None);
+    assert_eq!(write.header("cookie"), None);
+    let value = api::node_secrets::body::read(&write.body).unwrap();
+    assert_eq!(value.expose(), format!("{MARKER}\"\\\t"));
+    assert!(!printed(&said).contains(MARKER));
+    assert!(
+        !roots.state.path.join("secrets").exists(),
+        "the files are not touched"
+    );
+}
+
+/// A clear over the socket sends `DELETE` with no body.
+#[test]
+fn a_clear_over_the_socket_sends_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let fake = Fake::on(
+        &roots,
+        vec![answer(200, LISTED), answer(200, r#"{"reload":"none"}"#)],
+    );
+    let said = clear(&roots, NAME);
+    assert_eq!(
+        said.result.as_deref().map_err(|stop| &stop.text),
+        Ok("tls_pkcs12_password is not set now. No source of the running configuration reads it")
+    );
+    let (seen, _) = fake.finish();
+    assert_eq!(seen[1].method, "DELETE");
+    assert!(seen[1].body.is_empty());
+}
+
+/// Each answer of a write, in its words and with its exit code. No word holds the marker: not
+/// where the answer holds it as plain text, as JSON that does not read, or as JSON with no
+/// `detail`, and not where a valid problem holds it in its `detail`, for 422, 503 and 500. A result
+/// that is not known says what a list can and cannot show (reviews SK-P-001, SK-P-005 and
+/// SK-X-001). Break: print the `detail` of a problem, or say "nothing changed" for
+/// `secret-uncertain`.
+#[test]
+fn each_answer_of_a_write_has_its_words_and_no_value() {
+    let unknown = "it is not known whether tls_pkcs12_password changed";
+    let list =
+        "It cannot show which value is in place, and a change that still runs can end after it";
+    let cases: Vec<(Step, Result<&str, &str>)> = vec![
+        (
+            answer(200, r#"{"reload":"next_request"}"#),
+            Ok("The next request through the outbound proxy"),
+        ),
+        (
+            answer(200, r#"{"reload":"none"}"#),
+            Ok("No source of the running configuration reads it"),
+        ),
+        (
+            answer(200, r#"{"reload":"failed","reason":"does_not_open"}"#),
+            Err(
+                "is written, and that stays, but the reload after it failed: the file of the certificate does not open with it",
+            ),
+        ),
+        (
+            answer(200, &format!("{MARKER} plain")),
+            Err("the server answered 200 with an answer that does not read"),
+        ),
+        (
+            answer(200, r#"{"reload":"MARKER-0n1i"}"#),
+            Err("the server answered 200 with an answer that does not read"),
+        ),
+        (
+            answer(200, r#"{"reload":"MARKER-0n1\u0069"}"#),
+            Err("the server answered 200 with an answer that does not read"),
+        ),
+        (
+            answer(
+                422,
+                r#"{"type":"/problems/secret-refuse\u0064","detail":"MARKER-0n1i"}"#,
+            ),
+            Err("the server answered 422 with an answer that does not read"),
+        ),
         (
             problem(401, "unauthorized", MARKER),
-            "the server proved nobody for this",
+            Err("nothing changed: the server proved nobody for this"),
+        ),
+        (
+            problem(404, "not-found", MARKER),
+            Err("the running server knows no secret tls_pkcs12_password"),
+        ),
+        (
+            problem(422, "secret-refused", MARKER),
+            Err("nothing changed: the server refused the value: a running certificate source"),
+        ),
+        (
+            problem(422, "invalid-secret", MARKER),
+            Err("nothing changed: the server refused the value: a secret is 1 to 1024 bytes"),
+        ),
+        (
+            problem(403, "forbidden", MARKER),
+            Err("nothing changed: the server refused this with status 403"),
+        ),
+        (
+            problem(429, "busy", MARKER),
+            Err("nothing changed: another change of a secret is running"),
+        ),
+        (
+            problem(503, "secret-unwritten", MARKER),
+            Err("nothing changed: the server did not make the change"),
         ),
         (
             problem(503, "unavailable", MARKER),
-            "nothing on the server answers",
+            Err("nothing changed: nothing on the server answers the secrets of the node"),
         ),
-        (problem(500, "internal", MARKER), "the server answered 500"),
+        (problem(503, "secret-uncertain", MARKER), Err(list)),
         (
-            answer(503, MARKER),
-            "the server answered 503 with an answer that does not read",
+            problem(500, "internal", MARKER),
+            Err("it is not known whether tls_pkcs12_password changed: the server answered 500."),
         ),
-    ] {
-        std::fs::remove_file(socket_of(&roots)).unwrap();
-        let fake = Fake::on(&roots, vec![step]);
-        let said = list(&roots);
-        let text = refused(&said);
-        assert!(text.starts_with(words), "{text}");
+        (
+            answer(503, &format!("{MARKER} as text")),
+            Err("the server answered 503 with an answer that does not read"),
+        ),
+        (
+            answer(503, &format!("{{\"type\": \"{MARKER}")),
+            Err("an answer that does not read"),
+        ),
+        (
+            answer(422, &format!("{{\"title\": \"{MARKER}\"}}")),
+            Err("the server answered 422 with an answer that does not read"),
+        ),
+    ];
+    for (step, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        let _server = state::Owner::take(&roots.state.path).unwrap();
+        let fake = Fake::on(&roots, vec![answer(200, LISTED), step]);
+        let said = set_with(&roots, MARKER);
+        let text = printed(&said);
+        match expected {
+            Ok(words) => assert!(
+                said.result.as_ref().is_ok_and(|line| line.contains(words)),
+                "{text}"
+            ),
+            Err(words) => {
+                let (refusal, code) = refused(&said);
+                assert!(refusal.contains(words), "{refusal}");
+                assert_eq!(code, 1);
+            }
+        }
         assert!(!text.contains(MARKER), "{text}");
-        assert!(!text.contains("this is user"), "{text}");
+        if text.starts_with(unknown) {
+            assert!(text.contains(list), "{text}");
+            assert!(
+                text.contains("writes the value that you give again"),
+                "{text}"
+            );
+            assert!(!text.contains("nothing changed"), "{text}");
+        }
         drop(fake.finish());
     }
-    std::fs::remove_file(socket_of(&roots)).unwrap();
-    let fake = Fake::on(&roots, vec![problem(401, "unauthorized", "no")]);
-    let said = list(&roots);
-    assert!(
-        refused(&said).contains("`sudo -u tadoru tadoru secret list`"),
-        "{said:?}"
-    );
-    drop(fake.finish());
 }
 
-/// A process of another user on the socket gets no request: here a state root of user 12345, and
-/// a peer of this user (review SK-P-002). Break: compare the uid of the peer with nothing.
+/// A list that the server refuses stops `set` before the value is read: the value is still in the
+/// pipe, no second request came, and the words say that nothing changed (review SK-A-003). An older
+/// server refuses root and its own user with 401, and the words say what the server takes, with the
+/// command that was run, and claim no other user (review SK-P-007). Break: read the value before
+/// the list, or leave "nothing changed" out of a refused list of a change.
+#[test]
+fn a_refused_list_stops_before_the_value_and_names_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let fake = Fake::on(&roots, vec![problem(401, "unauthorized", "no")]);
+    let (read, probe) = input("kept");
+    let said = set(&roots, NAME, read.as_fd(), std::io::stderr().as_fd());
+    let (text, _) = refused(&said);
+    assert!(
+        text.starts_with("nothing changed: the server proved nobody for this"),
+        "{text}"
+    );
+    assert!(
+        text.contains("from the release that brought `tadoru secret` over the socket"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`sudo -u tadoru tadoru secret set tls_pkcs12_password`"),
+        "{text}"
+    );
+    assert!(text.ends_with("or update the server"), "{text}");
+    let mut left = [0u8; 8];
+    assert_eq!(
+        rustix::io::read(&probe, &mut left).unwrap(),
+        4,
+        "the value was not read"
+    );
+    let (seen, _) = fake.finish();
+    assert_eq!(seen.len(), 1);
+
+    for (command, said, nothing) in [
+        (
+            "tadoru secret clear tls_pkcs12_password",
+            (|roots: &Roots| clear(roots, NAME)) as fn(&Roots) -> Said,
+            true,
+        ),
+        ("tadoru secret list", list, false),
+    ] {
+        std::fs::remove_file(socket_of(&roots)).unwrap();
+        let fake = Fake::on(&roots, vec![problem(401, "unauthorized", "no")]);
+        let said = said(&roots);
+        let (text, _) = refused(&said);
+        assert!(
+            text.contains(&format!("`sudo -u tadoru {command}`")),
+            "{text}"
+        );
+        assert_eq!(text.starts_with("nothing changed: "), nothing, "{text}");
+        assert!(!text.contains("this is user"), "{text}");
+        assert_eq!(fake.finish().0.len(), 1);
+    }
+    // A list of a change that does not read, or that does not come, changed nothing either.
+    for step in [answer(200, MARKER), Step::TakeAndClose] {
+        std::fs::remove_file(socket_of(&roots)).unwrap();
+        let fake = Fake::on(&roots, vec![step]);
+        let said = clear(&roots, NAME);
+        let (text, _) = refused(&said);
+        assert!(text.starts_with("nothing changed: "), "{text}");
+        assert!(!text.contains(MARKER), "{text}");
+        drop(fake.finish());
+    }
+}
+
+/// A server whose list does not name the secret is older than the command: refused, and nothing
+/// is sent after the list. A word of a newer server elsewhere in the list stops nothing. Break: send
+/// the write whatever the list holds.
+#[test]
+fn a_server_that_knows_no_such_secret_gets_no_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let only = r#"{"secrets":[{"name":"tls_pkcs12_password","set":true,"readable":false,"reason":"a_newer_word"}]}"#;
+    let fake = Fake::on(&roots, vec![answer(200, only)]);
+    let (read, _probe) = input("v");
+    let said = set(
+        &roots,
+        NodeSecret::OutboundProxyPassword,
+        read.as_fd(),
+        std::io::stderr().as_fd(),
+    );
+    assert_eq!(
+        refused(&said).0,
+        "the running server knows no secret outbound_proxy_password: it is older than this \
+         command. Nothing changed"
+    );
+    assert_eq!(fake.finish().0.len(), 1);
+}
+
+/// A process of another user on the socket gets no request, with the lock held and with a user
+/// who does not own the state root, and the files are not touched (review SK-P-002). The kernel
+/// names the user of the test's own listener, so a hook names another. Break: compare the uid of
+/// the peer with nothing.
 #[test]
 fn a_process_of_another_user_on_the_socket_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     let uid = rustix::process::geteuid().as_raw();
+    // The lock held, and a peer that the kernel names as user 12345.
+    let server = state::Owner::take(&roots.state.path).unwrap();
+    let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
+    crate::socket::held::PEER_UID.with(|peer| peer.set(Some(12345)));
+    let said = set_with(&roots, MARKER);
+    crate::socket::held::PEER_UID.with(|peer| peer.set(None));
+    assert!(
+        refused(&said)
+            .0
+            .starts_with("a process of user 12345 answers on "),
+        "{said:?}"
+    );
+    assert!(refused(&said).0.ends_with(&format!(
+        "and the state root belongs to user {uid}, so it is not the server of this state root. \
+         Nothing was sent to it"
+    )));
+    assert!(fake.finish().0.is_empty());
+    drop(server);
+    // A user who does not own the state root takes no lock, and asks the socket: here a state
+    // root of user 12345, and a peer of this user.
+    std::fs::remove_file(socket_of(&roots)).unwrap();
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     OWNER.with(|owner| owner.set(Some(12345)));
-    let said = list(&roots);
+    let said = clear(&roots, NAME);
     OWNER.with(|owner| owner.set(None));
-    assert_eq!(
-        refused(&said),
-        format!(
-            "a process of user {uid} answers on {}, and the state root belongs to user 12345, so \
-             it is not the server of this state root. Nothing was sent to it",
-            socket_of(&roots).display()
-        )
+    assert!(
+        refused(&said)
+            .0
+            .starts_with(&format!("a process of user {uid} answers on ")),
+        "{said:?}"
     );
     assert!(fake.finish().0.is_empty());
+    assert!(!roots.state.path.join("secrets").exists());
 }
 
 /// A process of the owner on the socket that does not hold the lock of this state root, such as a
-/// server of another state root on the same runtime directory, gets no request, and a free lock is
-/// no server. The hooks name another holder, and another peer (review SK-A-001). Break: compare no
-/// pid, or go on with the lock free.
+/// server of another state root on the same runtime directory, gets no request: as the owner with
+/// the lock held, as root, and for the list. The hooks name another holder, and a peer that the
+/// kernel names no pid for (review SK-A-001). Break: compare no pid.
 #[test]
 fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
+    let server = state::Owner::take(&roots.state.path).unwrap();
     let words = |holder: &str, peer: &str| {
         format!(
             "the server on {} does not hold the state root {}, so nothing was sent to it: the lock \
@@ -331,10 +755,26 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     };
     lock_held_by(Some(1));
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
-    let said = list(&roots);
+    let said = set_with(&roots, MARKER);
     assert_eq!(
-        refused(&said),
+        refused(&said).0,
         words("process 1", &format!("process {}", me()))
+    );
+    assert!(fake.finish().0.is_empty());
+    drop(server);
+
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    lock_held_by(Some(-1));
+    let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
+    EUID.with(|uid| uid.set(Some(0)));
+    let said = clear(&roots, NAME);
+    EUID.with(|uid| uid.set(None));
+    assert_eq!(
+        refused(&said).0,
+        words(
+            "a process that the kernel does not name",
+            &format!("process {}", me())
+        )
     );
     assert!(fake.finish().0.is_empty());
 
@@ -345,20 +785,162 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     let said = list(&roots);
     crate::socket::held::PEER_PID.with(|pid| pid.set(None));
     assert_eq!(
-        refused(&said),
+        refused(&said).0,
         words(&format!("process {}", me()), "process 1")
     );
     assert!(fake.finish().0.is_empty());
+    assert!(!roots.state.path.join("secrets").exists());
+}
 
-    std::fs::remove_file(socket_of(&roots)).unwrap();
-    lock_held_by(None);
-    let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
-    let said = list(&roots);
+/// A user who does not own the state root, such as root, takes no lock and goes to the server that
+/// holds it, which writes. With nobody on the socket, or with the lock free, the refusal of the
+/// owner stands, so root never sends a value beside a stopped server (review SK-A-002). The state
+/// root here has no lock file, so the path of the files would refuse at once. Break: judge the
+/// owner before the socket, take the lock first, or go on with the lock free.
+#[test]
+fn a_user_who_does_not_own_the_state_root_goes_to_its_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    std::fs::remove_file(roots.state.path.join(state::owner::FILE)).unwrap();
+    EUID.with(|uid| uid.set(Some(12345)));
+    let said = set_with(&roots, "v");
     assert!(
-        refused(&said).starts_with("no server of this state root answers on "),
+        refused(&said)
+            .0
+            .contains("and the server of that user reads only its own files"),
         "{said:?}"
     );
+    lock_held_by(None);
+    let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
+    let said = set_with(&roots, MARKER);
+    assert!(
+        refused(&said)
+            .0
+            .contains("and the server of that user reads only its own files"),
+        "{said:?}"
+    );
+    assert!(fake.finish().0.is_empty(), "a free lock gets no request");
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    lock_held_by(Some(me()));
+    let fake = Fake::on(
+        &roots,
+        vec![answer(200, LISTED), answer(200, r#"{"reload":"none"}"#)],
+    );
+    let said = set_with(&roots, "v");
+    EUID.with(|uid| uid.set(None));
+    assert!(said.result.is_ok(), "{said:?}");
+    assert_eq!(fake.finish().0.len(), 2);
+    assert_eq!(names_in(&roots.state.path), Vec::<String>::new());
+}
+
+fn names_in(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// With the lock held and nobody on the socket, as while a server starts before it binds, the
+/// words say what was seen, and nothing is written (review SK-P-004). With the lock come free
+/// before the socket was asked, nothing is sent. Break: the old words, which claimed another
+/// command, or a request to a server that holds no lock.
+#[test]
+fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let said = clear(&roots, NAME);
+    assert_eq!(
+        refused(&said).0,
+        format!(
+            "the state root is locked, and no server answers on {}. Another command may hold the \
+             lock, or a server is starting or stopping, or runs with another runtime directory. \
+             Nothing was written. Run this again once it ends",
+            socket_of(&roots).display()
+        )
+    );
+    lock_held_by(None);
+    let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
+    let said = clear(&roots, NAME);
+    assert_eq!(
+        refused(&said).0,
+        "the lock of the state root came free while this ran, so no server holds it now. Nothing \
+         was sent. Run this again"
+    );
     assert!(fake.finish().0.is_empty());
+}
+
+/// A listener that takes the name of the socket after the list gets nothing: the write goes over
+/// the connection that was checked (review SK-P-002). Break: connect anew for the write.
+#[test]
+fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let fake = Fake::on(
+        &roots,
+        vec![
+            answer(200, LISTED),
+            Step::Replace,
+            answer(200, r#"{"reload":"none"}"#),
+        ],
+    );
+    let said = set_with(&roots, MARKER);
+    assert!(said.result.is_ok(), "{said:?}");
+    let (seen, more) = fake.finish();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].method, "PUT");
+    assert_eq!(more, 0, "the listener that took the name got no connection");
+}
+
+/// A server that ends the connection after the list, with a word of a close or with none while the
+/// value is asked: the write never left, so nothing changed, and the command does not go to the
+/// files (review SK-A-004). A server that takes the write and ends the connection with no answer:
+/// the result is not known. Break: read a failed send, or a request that `hyper` gave back, as not
+/// known, or go to the files after the socket.
+#[test]
+fn a_connection_that_ends_says_whether_the_write_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let fake = Fake::on(&roots, vec![Step::AnswerAndClose(200, LISTED.to_owned())]);
+    let said = set_with(&roots, MARKER);
+    let (text, code) = refused(&said);
+    assert!(
+        text.starts_with("nothing changed: the request did not reach the server: "),
+        "{text}"
+    );
+    assert_eq!(code, 1);
+    assert_eq!(fake.finish().0.len(), 1);
+
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    let (read, write) = rustix::pipe::pipe().unwrap();
+    let fake = Fake::on(
+        &roots,
+        vec![Step::AnswerThenDrop(200, LISTED.to_owned(), write)],
+    );
+    let said = set(&roots, NAME, read.as_fd(), std::io::stderr().as_fd());
+    let (text, _) = refused(&said);
+    assert!(
+        text.starts_with("nothing changed: the request did not reach the server: "),
+        "{text}"
+    );
+    assert_eq!(fake.finish().0.len(), 1);
+    assert!(!roots.state.path.join("secrets").exists());
+
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    let fake = Fake::on(&roots, vec![answer(200, LISTED), Step::TakeAndClose]);
+    let said = set_with(&roots, MARKER);
+    let (text, _) = refused(&said);
+    assert!(
+        text.starts_with("it is not known whether tls_pkcs12_password changed: "),
+        "{text}"
+    );
+    assert!(!text.contains(MARKER), "{text}");
+    assert_eq!(fake.finish().0.len(), 2);
+    assert!(!roots.state.path.join("secrets").exists());
 }
 
 /// The list over the socket, one line for each secret, and its refusal with nobody on the socket.
@@ -369,7 +951,7 @@ fn the_list_over_the_socket_and_with_nobody_there() {
     let roots = roots_in(dir.path());
     let said = list(&roots);
     assert_eq!(
-        refused(&said),
+        refused(&said).0,
         format!(
             "no server of this state root answers on {}. The list comes from a running server. \
              With the server stopped, its next start reads each secret and says which does not \
@@ -397,7 +979,7 @@ fn the_list_over_the_socket_and_with_nobody_there() {
         std::fs::remove_file(socket_of(&roots)).unwrap();
         let fake = Fake::on(&roots, vec![answer(200, &body)]);
         let said = list(&roots);
-        let text = refused(&said);
+        let (text, _) = refused(&said);
         assert!(
             text.starts_with("the server answered the list with an answer that does not read"),
             "{text}"

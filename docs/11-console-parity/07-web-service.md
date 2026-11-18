@@ -372,7 +372,9 @@ that asks while one runs waits for it, with at most one waiting.
   refusal of the MAC or of a safe under a second password, end with the way to set the password:
   "Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the server stopped,
   with tadoru secret set tls_pkcs12_password". A start that the password stops has no API, so it
-  needs the command of task 10.
+  needs the command of task 10. Task 9 names the command alone: "Set the password with tadoru
+  secret set tls_pkcs12_password, which asks the server while it runs and writes the file with it
+  stopped" (review SK-A-005).
 
 **The reader (decision 329).** A reader of our own, in `config/src/pkcs12.rs`, over the parts of
 RustCrypto (ADR-001). As built, it parses the file in place with the reader of `der`. It takes the
@@ -848,9 +850,14 @@ of the socket.
 **The command.** `tadoru secret set tls_pkcs12_password` reads the value from standard input. On a
 terminal it turns off the echo. It removes one final line break, `\n` or `\r\n`, and refuses a value
 with another line break or a NUL. `tadoru secret clear <name>` and `tadoru secret list` match the
-routes. Each prints the result of the reload.
+routes. `set` and `clear` print the result of the reload, and `list` prints one line for each
+secret.
 
-- With the server running, each goes over the socket.
+- With the server running, each goes over the socket. The lock of the state root and its owner
+  choose the path, and before the command sends anything it checks that the process that answers
+  runs as the owner of the state root and holds its lock. So a process on the socket beside a free
+  lock, or a server of another state root, never gets a value, for root too (task 9). With the
+  server stopped, `list` refuses.
 - With the server stopped, `tadoru secret set` and `tadoru secret clear` write the file themselves,
   under the lock of the state root, in the order of a write above. That is the way out of a start
   that a password stops. `tadoru acme rotate-account-key` is the precedent. With the server stopped
@@ -944,12 +951,36 @@ commits, 9a to 9c.
   SK-A-001). So a server of another state root on the same runtime directory gets nothing. Every
   request after goes over that connection, so a listener that takes the name later gets nothing.
   The answer goes into one wiped buffer of its largest size, and `cli/secret/reply.rs` reads it in
-  place, for closed words alone: the names and the words of the list, and the `type` of a problem.
-  An answer with a backslash is refused whole, so `serde_json` copies no escaped string into its
-  scratch. The parser sees only `&RawValue` fields, each closed word is matched by hand, and the
-  error of the parser is dropped unread, so no error repeats a byte of the answer (review
-  SK-Y-001). The `detail` of a problem is never read, and an answer that does not read is never
-  printed (reviews SK-P-001, SK-X-001 and SK-X-002). With the server stopped, `list` refuses.
+  place, for closed words alone: the reload, the names and the words of the list, and the `type`
+  of a problem. An answer with a backslash is refused whole, so `serde_json` copies no escaped
+  string into its scratch. The parser sees only `&RawValue` fields, each closed word is matched by
+  hand, and the error of the parser is dropped unread, so no error repeats a byte of the answer
+  (review SK-Y-001). The `detail` of a problem is never read, and an answer that does not read is
+  never printed (reviews SK-P-001, SK-X-001 and SK-X-002). With the server stopped, `list`
+  refuses.
+- 9c, `tadoru secret set` and `clear` over the socket. The lock and the owner choose the path
+  (review SS-P-007). The user who owns the state root takes the lock, and asks the socket only
+  where it is held. Another user, such as root, takes no lock and asks the socket; nobody there,
+  or a free lock, is the refusal of the owner, so root never sends a value beside a stopped
+  server either (review SK-A-002). A held lock with nobody on the socket says what was seen:
+  another command, a server that starts or stops, or another runtime directory (review SK-P-004).
+  This replaces the refusal of a running server of task 10. Once the command asked the socket, it
+  never goes to the files.
+- 9c, the value. `set` reads the list first, so a refusal, or a server that knows no such name,
+  comes before the value is asked. The body is written by hand into one wiped buffer of its
+  largest size, with the JSON escapes of `"`, `\` and each control byte, and goes to `hyper` as a
+  `Buf` that is wiped at its drop. On an error or at the end of the time, the task of the
+  connection is ended and awaited, so no copy of the body that the command owns outlives the
+  answer. The copies inside `hyper` stay unwiped (decision 608).
+- 9c, the words. A request that `hyper` gave back, or that never found room, says `nothing
+  changed`. So does a connection that the other end closed while the value was asked: a poll of a
+  second descriptor of the socket sees `POLLHUP` before the request goes, as `hyper` may not have
+  read the close yet (review SK-A-004). A
+  request that may have left with no whole answer, or an answer that does not read, says that the
+  result is not known, and that the list cannot say which value is in place (review SK-P-005). A
+  refusal of the list ahead of a change says `nothing changed` too (review SK-A-003). A 401 names
+  the users that the socket takes and an older server, with the command that ran (review
+  SK-P-007). A reload that failed ends with 1.
 
 **As built (task 10, after the plan pass of decision 695).** `tadoru/src/cli/secret.rs`.
 
@@ -1445,7 +1476,7 @@ brackets.
       and its log line with the actor, and the wiring of the start. `manual/troubleshooting.md`.
       Tests: each answer of the real task, a held write past the wait of its route, a client that
       goes away, and the stop with a held write. [about 300]
-- [ ] 9. `api` and `tadoru`: the grant of the socket for the three routes, and `tadoru secret set`,
+- [x] 9. `api` and `tadoru`: the grant of the socket for the three routes, and `tadoru secret set`,
       `clear` and `list` over the socket, in front of the stopped path of task 10, which keeps its
       reader of the value. `manual/cli.md`. Tests:
       - the socket writes and reads, and a bearer token or a cookie on the socket decides instead of
@@ -1456,7 +1487,7 @@ brackets.
       tested apart. `manual/api.md`, regenerated, and `manual/accounts.md`. [about 100]
 - [x] 9b. `tadoru`: `socket::held`, one connection to the process that holds the lock of the state
       root, and `tadoru secret list` over it. `manual/cli.md`. [about 350]
-- [ ] 9c. `tadoru`: `tadoru secret set` and `clear` over the socket, in front of the stopped path of
+- [x] 9c. `tadoru`: `tadoru secret set` and `clear` over the socket, in front of the stopped path of
       task 10. `manual/cli.md`, `manual/troubleshooting.md` and `manual/encrypted-dns.md`.
       [about 450]
 - [x] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the

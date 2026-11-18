@@ -1,4 +1,4 @@
-//! `tadoru secret list` against a running server, over the socket
+//! `tadoru secret set`, `clear` and `list` against a running server, over the socket
 //! (`11-console-parity/07-web-service.md`, "The command", task 9, ADR-343 points 10 and 11).
 //!
 //! The command sends no credential: the kernel's word on the socket proves it. Before anything goes
@@ -8,18 +8,21 @@
 //! over that one connection, so a process that takes the name of the socket later gets none.
 //!
 //! No text here holds a byte of an answer. An answer is read for closed words alone, by `reply`:
-//! the names and the words of the list, or the kind of a problem, never its sentence. So a process
-//! that sends back what it got cannot put the value on the screen (reviews SK-P-001, SK-X-001 and
-//! SK-Y-001).
+//! the reload, the names and the words of the list, or the kind of a problem, never its sentence.
+//! So a process that sends back what it got cannot put the value on the screen (reviews SK-P-001,
+//! SK-X-001 and SK-Y-001).
 
 use std::os::fd::BorrowedFd;
 
 use config::Roots;
 use hyper::Method;
 use rustix::fs::{Mode, OFlags};
+use tadoru_core::{NodeSecret, Secret};
+use zeroize::Zeroizing;
 
-use super::reply::{self, Entry, Kind};
-use super::{Said, Stop};
+use super::reply::{self, Entry, Failure, Kind, Reload};
+use super::value::read_value;
+use super::{Change, Said, Stop, terminal};
 use crate::socket::held::{Answered, Held, Unanswered};
 
 /// The route of the list.
@@ -153,28 +156,58 @@ fn process(pid: Option<i32>) -> String {
     }
 }
 
+/// What a refusal is about: the list asked for itself, the list ahead of a change, or a change.
+#[derive(Clone, Copy)]
+enum About {
+    List,
+    Ahead,
+    Change(NodeSecret, Change),
+}
+
+impl About {
+    /// What goes in front of a refusal: a change, or the list ahead of one, changed nothing.
+    fn nothing(self) -> &'static str {
+        match self {
+            Self::List => "",
+            Self::Ahead | Self::Change(..) => "nothing changed: ",
+        }
+    }
+}
+
 impl Online {
+    fn ask(
+        &mut self,
+        method: Method,
+        route: &str,
+        body: Option<Zeroizing<Vec<u8>>>,
+    ) -> Result<Answered, Unanswered> {
+        let Self { held, runtime } = self;
+        runtime.block_on(held.ask(method, route, body))
+    }
+
     /// End the connection, with every copy of a body that it holds.
     fn close(mut self) {
         let Self { held, runtime } = &mut self;
         runtime.block_on(held.close());
     }
 
-    /// The answer of the list, or the refusal of the command.
-    fn listed(&mut self) -> Result<Answered, Stop> {
-        let Self { held, runtime } = self;
-        match runtime.block_on(held.ask(Method::GET, LIST, None)) {
+    /// The answer of the list, or the refusal that stops the command before anything else.
+    fn listed(&mut self, about: About, command: &str) -> Result<Answered, Stop> {
+        match self.ask(Method::GET, LIST, None) {
             Ok(answered) if answered.status == 200 => Ok(answered),
-            Ok(answered) => Err(Stop::failed(refused(&answered))),
-            Err(Unanswered::NotSent(why) | Unanswered::MayHaveLeft(why)) => Err(Stop::failed(
-                format!("the list of the secrets did not come: {why}"),
-            )),
+            Ok(answered) => Err(Stop::failed(refused(&answered, about, command))),
+            Err(Unanswered::NotSent(why) | Unanswered::MayHaveLeft(why)) => {
+                Err(Stop::failed(format!(
+                    "{}the list of the secrets did not come: {why}",
+                    about.nothing()
+                )))
+            }
         }
     }
 
     /// `tadoru secret list` over the socket: one line for each secret.
     pub(super) fn list(mut self) -> Said {
-        let listed = self.listed();
+        let listed = self.listed(About::List, "tadoru secret list");
         self.close();
         Said::of(listed.and_then(|answered| {
             reply::entries(&answered.body)
@@ -186,6 +219,66 @@ impl Online {
                     )
                 })
         }))
+    }
+
+    /// `tadoru secret set` over the socket. The list comes first, so a server that refuses this
+    /// user, or knows no such secret, refuses before the value is asked.
+    pub(super) fn set(
+        mut self,
+        secret: NodeSecret,
+        input: BorrowedFd<'_>,
+        prompt: BorrowedFd<'_>,
+    ) -> Said {
+        if let Err(stop) = self.known(secret, &Change::Set.command(secret)) {
+            self.close();
+            return Said::of(Err(stop));
+        }
+        let read = read_value(input, prompt, secret);
+        let after = read.echo_kept_off.then_some(terminal::ECHO_KEPT_OFF);
+        let value = match read.value {
+            Ok(value) => value,
+            Err(unread) => {
+                self.close();
+                return Said {
+                    result: Err(unread.stop()),
+                    after,
+                };
+            }
+        };
+        let body = body_of(&value);
+        drop(value);
+        let answered = self.ask(Method::PUT, &route_of(secret), Some(body));
+        self.close();
+        Said {
+            result: changed(secret, Change::Set, answered),
+            after,
+        }
+    }
+
+    /// `tadoru secret clear` over the socket.
+    pub(super) fn clear(mut self, secret: NodeSecret) -> Said {
+        if let Err(stop) = self.known(secret, &Change::Clear.command(secret)) {
+            self.close();
+            return Said::of(Err(stop));
+        }
+        let answered = self.ask(Method::DELETE, &route_of(secret), None);
+        self.close();
+        Said::of(changed(secret, Change::Clear, answered))
+    }
+
+    /// Refuse a server that refuses the list, or that knows no secret of this name. Only the names
+    /// are read, so a word of a newer server elsewhere in the list stops nothing.
+    fn known(&mut self, secret: NodeSecret, command: &str) -> Result<(), Stop> {
+        let answered = self.listed(About::Ahead, command)?;
+        let names = reply::names(&answered.body).ok_or_else(|| {
+            Stop::failed(
+                "nothing changed: the server answered the list with an answer that does not read",
+            )
+        })?;
+        match names.contains(&secret.name()) {
+            true => Ok(()),
+            false => Err(Stop::failed(older(secret))),
+        }
     }
 }
 
@@ -209,35 +302,196 @@ fn line(entry: &Entry) -> String {
     line
 }
 
+/// The route of one secret.
+fn route_of(secret: NodeSecret) -> String {
+    format!("/api/node/secrets/{secret}")
+}
+
+/// The body of a write of `value`, `{"value":"..."}`, in one buffer that is wiped at its drop. It
+/// is made at its largest size first, so no growth leaves a copy behind. `"`, `\` and each control
+/// byte are escaped, as JSON asks; every other byte goes as it is, so UTF-8 stays UTF-8.
+pub(crate) fn body_of(value: &Secret) -> Zeroizing<Vec<u8>> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let text = value.expose().as_bytes();
+    let mut body = Zeroizing::new(Vec::with_capacity(12 + 6 * text.len()));
+    body.extend_from_slice(b"{\"value\":\"");
+    for &byte in text {
+        match byte {
+            b'"' => body.extend_from_slice(b"\\\""),
+            b'\\' => body.extend_from_slice(b"\\\\"),
+            0x00..=0x1f => {
+                body.extend_from_slice(b"\\u00");
+                body.push(HEX[usize::from(byte >> 4)]);
+                body.push(HEX[usize::from(byte & 0x0f)]);
+            }
+            other => body.push(other),
+        }
+    }
+    body.extend_from_slice(b"\"}");
+    body
+}
+
 fn kind_of(answered: &Answered) -> Option<Kind> {
     reply::kind(&answered.body)
 }
 
-/// The words of an answer of the list that is not 200, from its status and the kind of its problem
-/// alone.
-fn refused(answered: &Answered) -> String {
+/// The words of a server that knows no secret of this name.
+fn older(secret: NodeSecret) -> String {
+    format!(
+        "the running server knows no secret {secret}: it is older than this command. Nothing \
+         changed"
+    )
+}
+
+/// What a change did, from its answer.
+fn changed(
+    secret: NodeSecret,
+    change: Change,
+    answered: Result<Answered, Unanswered>,
+) -> Result<String, Stop> {
+    let answered = match answered {
+        Ok(answered) => answered,
+        Err(Unanswered::NotSent(why)) => {
+            return Err(Stop::failed(format!(
+                "nothing changed: the request did not reach the server: {why}. Run this again"
+            )));
+        }
+        Err(Unanswered::MayHaveLeft(why)) => {
+            return Err(Stop::failed(not_known(secret, change, &why)));
+        }
+    };
+    if answered.status != 200 {
+        return Err(Stop::failed(refused(
+            &answered,
+            About::Change(secret, change),
+            &change.command(secret),
+        )));
+    }
+    let Some(reload) = reply::changed(&answered.body) else {
+        return Err(Stop::failed(not_known(
+            secret,
+            change,
+            "the server answered 200 with an answer that does not read",
+        )));
+    };
+    let done = match change {
+        Change::Set => format!("{secret} is written"),
+        Change::Clear => format!("{secret} is not set now"),
+    };
+    match (reload, change) {
+        (Reload::Served, Change::Set) => Ok(format!(
+            "{done}. The certificate opened with it, and serves the next handshake"
+        )),
+        (Reload::Served, Change::Clear) => Ok(format!(
+            "{done}. The certificate opened with no password, and serves the next handshake"
+        )),
+        (Reload::NextRequest, _) => Ok(format!(
+            "{done}. The next request through the outbound proxy takes the change"
+        )),
+        (Reload::None, _) => Ok(format!(
+            "{done}. No source of the running configuration reads it"
+        )),
+        (Reload::Failed(reason), _) => Err(Stop::failed(format!(
+            "{done}, and that stays, but the reload after it failed: {}. The old certificate keeps \
+             serving, and `tadoru health` names the failure",
+            reason_words(reason)
+        ))),
+    }
+}
+
+/// The words of the reason of a reload that failed.
+fn reason_words(reason: Option<Failure>) -> &'static str {
+    match reason {
+        Some(Failure::DoesNotOpen) => "the file of the certificate does not open with it",
+        Some(Failure::Refused) => "the certificate cannot serve with it",
+        Some(Failure::Moved) => {
+            "the configuration or the file moved first, and the next reload takes it"
+        }
+        None => "the answer gives no reason",
+    }
+}
+
+/// The words of a change whose result is not known, and what a list can and cannot say about it
+/// (review SK-P-005).
+fn not_known(secret: NodeSecret, change: Change, why: &str) -> String {
+    let again = match change {
+        Change::Set => {
+            "Running this again writes the value that you give again, also over a change that \
+             another admin made in between"
+        }
+        Change::Clear => {
+            "Running this again clears it again, also over a value that another admin wrote in \
+             between"
+        }
+    };
+    format!(
+        "it is not known whether {secret} changed: {why}. `tadoru secret list` shows whether it \
+         is set and readable. It cannot show which value is in place, and a change that still \
+         runs can end after it. {again}"
+    )
+}
+
+/// The words of an answer that is not 200, from its status and the kind of its problem alone.
+/// `command` is the command, for the example.
+fn refused(answered: &Answered, about: About, command: &str) -> String {
+    let nothing = about.nothing();
     let status = answered.status;
-    match (status, kind_of(answered)) {
+    let kind = kind_of(answered);
+    match (status, kind, about) {
         // The socket's word, or a server that does not take it for these routes yet (review
         // SK-P-007). The process that answers was checked already.
-        (401, _) => String::from(
-            "the server proved nobody for this. For the secrets of the node, it takes the word of \
-             root and of its own user on the socket, from the release that brought `tadoru \
-             secret` over the socket. Run this as one of them, as in `sudo -u tadoru tadoru \
-             secret list`, or update the server",
+        (401, _, _) => format!(
+            "{nothing}the server proved nobody for this. For the secrets of the node, it takes the \
+             word of root and of its own user on the socket, from the release that brought \
+             `tadoru secret` over the socket. Run this as one of them, as in `sudo -u tadoru \
+             {command}`, or update the server"
         ),
-        (404, Some(Kind::NotFound)) => String::from(
-            "the running server has no list of the secrets of the node: it is older than this \
-             command",
+        (404, Some(Kind::NotFound), About::Change(secret, _)) => older(secret),
+        (404, Some(Kind::NotFound), _) => format!(
+            "{nothing}the running server has no list of the secrets of the node: it is older than \
+             this command"
         ),
-        (429, _) | (_, Some(Kind::Busy)) => {
-            String::from("the writer of the secrets on the server was busy. Run this again")
+        (429, _, _) | (_, Some(Kind::Busy), _) => format!(
+            "{nothing}another change of a secret is running on the server. Run this again once it \
+             ends"
+        ),
+        (_, Some(Kind::Refused), About::Change(_, Change::Clear)) => String::from(
+            "nothing changed: the server refused the clear: a running certificate source does not \
+             open its file with no password, or cannot serve with none. The value stays",
+        ),
+        (_, Some(Kind::Refused), _) => format!(
+            "{nothing}the server refused the value: a running certificate source does not open \
+             its file with it or cannot serve with it, or the running outbound proxy cannot carry \
+             it. The value of before stays"
+        ),
+        (_, Some(Kind::Invalid | Kind::TooLong), _) => format!(
+            "{nothing}the server refused the value: a secret is 1 to 1024 bytes of UTF-8, with no \
+             NUL and no line break"
+        ),
+        (_, Some(Kind::Unwritten), _) => format!(
+            "{nothing}the server did not make the change: a step before it failed, or the server \
+             is stopping, or its writer was busy. The log of the server says which"
+        ),
+        (_, Some(Kind::Unavailable), _) => format!(
+            "{nothing}nothing on the server answers the secrets of the node, as while it stops"
+        ),
+        (_, Some(Kind::Uncertain), About::Change(secret, change)) => not_known(
+            secret,
+            change,
+            "the server does not know whether the change took, or whether it lasts a crash",
+        ),
+        (400..=499, Some(_), _) => format!("{nothing}the server refused this with status {status}"),
+        (_, kind, about) => {
+            let why = match kind {
+                Some(_) => format!("the server answered {status}"),
+                None => format!("the server answered {status} with an answer that does not read"),
+            };
+            match about {
+                About::Change(secret, change) => not_known(secret, change, &why),
+                About::List => why,
+                About::Ahead => format!("nothing changed: {why}"),
+            }
         }
-        (_, Some(Kind::Unavailable)) => {
-            String::from("nothing on the server answers the secrets of the node, as while it stops")
-        }
-        (_, Some(_)) => format!("the server answered {status}"),
-        (_, None) => format!("the server answered {status} with an answer that does not read"),
     }
 }
 
