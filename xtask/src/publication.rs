@@ -189,6 +189,16 @@ impl Expected {
         }
         Ok(Self { assets, image })
     }
+
+    /// The assets, in the order of their upload.
+    pub fn assets(&self) -> &[ExpectedAsset] {
+        &self.assets
+    }
+
+    /// The digest of the image index.
+    pub fn image(&self) -> &Digest {
+        &self.image
+    }
 }
 
 /// The release of the planned tag and its assets.

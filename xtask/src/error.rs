@@ -721,6 +721,15 @@ pub enum Error {
     )]
     PublishedIncomplete { tag: String, steps: String },
 
+    #[error("{name} of the payload is larger than {limit} bytes")]
+    PayloadTooLarge { name: String, limit: u64 },
+
+    #[error("cannot make the private copy {path} of the payload: {source}")]
+    StagingDir {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

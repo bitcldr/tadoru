@@ -16,9 +16,13 @@ use crate::build::{self, Arch};
 use crate::error::Error;
 use crate::image;
 use crate::plan::{self, PAYLOAD_COPY};
+use crate::publication::{Digest as Digest256, Expected, ExpectedAsset};
 
 /// The name of the file of the sums.
 const SUMS: &str = "SHA256SUMS";
+
+/// The most bytes of one file of the payload, far above the image archive of a release.
+const MAX_FILE: u64 = 4 << 30;
 
 /// Checks the payload in `dir` of the plan whose bytes `plan_bytes` are at `plan_path`, with the
 /// SHA-256 of `SHA256SUMS` where the build job handed it on, and gives the files of each archive.
@@ -110,14 +114,39 @@ pub fn check_image(
 
 /// The bytes of the plain file `name` of the payload in `dir`.
 fn read_file(dir: &Path, name: &str) -> Result<Vec<u8>, Error> {
+    use rustix::fs::{Mode, OFlags};
     let path = dir.join(name);
-    let meta = std::fs::symlink_metadata(&path).map_err(|error| file_error(&path, error))?;
+    let not_file = || Error::PayloadNotFile {
+        name: name.to_owned(),
+    };
+    // One open, which follows no link and never waits for a writer of a pipe. The checks below
+    // are of the file that is open, so nothing can take its place between them and the read.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = match rustix::fs::open(&path, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::MLINK) => return Err(not_file()),
+        Err(errno) => return Err(file_error(&path, errno.into())),
+    };
+    let file = std::fs::File::from(fd);
+    let meta = file.metadata().map_err(|error| file_error(&path, error))?;
+    let too_large = || Error::PayloadTooLarge {
+        name: name.to_owned(),
+        limit: MAX_FILE,
+    };
     if !meta.is_file() {
-        return Err(Error::PayloadNotFile {
-            name: name.to_owned(),
-        });
+        return Err(not_file());
     }
-    std::fs::read(&path).map_err(|error| file_error(&path, error))
+    if meta.len() > MAX_FILE {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| file_error(&path, error))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE) {
+        return Err(too_large());
+    }
+    Ok(bytes)
 }
 
 /// Each file of the archives but the binary is the file that `source` gives for its path in the
@@ -211,6 +240,94 @@ fn check_archive(archive: &str, bytes: &[u8]) -> Result<Vec<Entry>, Error> {
         });
     }
     Ok(entries)
+}
+
+/// Copies the payload in `src` into `dir`, a new directory that only this user may read or
+/// change, so the checks of the publish job and its uploads and push read the same bytes. A
+/// downloaded payload can change after its check, and a copy that nothing else writes cannot.
+/// Each entry of `src` must be a plain file. The names are not checked here: `check` refuses a
+/// missing or extra file of the copy.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "release publish of a later commit of task 18 calls it"
+    )
+)]
+pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .map_err(|source| Error::StagingDir {
+            path: dir.to_owned(),
+            source,
+        })?;
+    let entries = std::fs::read_dir(src).map_err(|error| file_error(src, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| file_error(src, error))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let bytes = read_file(src, &name)?;
+        let path = dir.join(&name);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
+            .map_err(|error| file_error(&path, error))?;
+    }
+    Ok(())
+}
+
+/// The assets of a release from the payload in `dir` after its full check: each archive with
+/// the sum that `SHA256SUMS` gives it, and `SHA256SUMS` with `sums_sha256`, the SHA-256 that the
+/// build job handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes
+/// from the build and none from a file read after the check.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "release publish of a later commit of task 18 calls it"
+    )
+)]
+pub fn expected(
+    dir: &Path,
+    version: &str,
+    sums_sha256: &str,
+    image: Digest256,
+) -> Result<Expected, Error> {
+    let sums = read_file(dir, SUMS)?;
+    let found = format!("{:x}", Sha256::digest(&sums));
+    if found != sums_sha256 {
+        return Err(Error::PayloadSumsDigest {
+            found,
+            expected: sums_sha256.to_owned(),
+        });
+    }
+    let text = String::from_utf8_lossy(&sums);
+    let digest = |hex: &str| Digest256::try_from(format!("sha256:{hex}"));
+    let mut assets = Vec::new();
+    for name in Arch::ALL.map(|arch| arch.archive(version)) {
+        let mut lines = text
+            .lines()
+            .filter_map(|line| line.split_once("  "))
+            .filter(|(_, listed)| *listed == name);
+        let (Some((hex, _)), None) = (lines.next(), lines.next()) else {
+            return Err(Error::ExpectedAssets {
+                detail: format!("{SUMS} does not list {name} once"),
+            });
+        };
+        assets.push(ExpectedAsset {
+            name,
+            digest: digest(hex)?,
+        });
+    }
+    assets.push(ExpectedAsset {
+        name: SUMS.to_owned(),
+        digest: digest(sums_sha256)?,
+    });
+    Expected::new(assets, image)
 }
 
 fn file_error(path: &Path, source: std::io::Error) -> Error {
@@ -519,5 +636,136 @@ mod tests {
             };
             assert!(expected, "{uid} {mtime}: {refused:?}");
         }
+    }
+
+    #[test]
+    fn the_payload_is_staged_privately_and_a_later_change_of_the_source_does_not_reach_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, out, plan) = payload(written());
+        let staged = dir.path().join("staged");
+        stage(&out, &staged).expect("staged");
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&staged), 0o700);
+        let name = Arch::Amd64.archive(VERSION);
+        assert_eq!(mode(&staged.join(&name)), 0o600);
+        let before = std::fs::read(staged.join(&name)).expect("copy");
+        assert_eq!(before, std::fs::read(out.join(&name)).expect("source"));
+        std::fs::write(out.join(&name), b"changed").expect("change");
+        assert_eq!(std::fs::read(staged.join(&name)).expect("copy"), before);
+        assert!(check(&staged, VERSION, PLAN, &plan, None).is_ok());
+        // A directory that exists is never staged into.
+        let again = stage(&out, &staged);
+        assert!(matches!(again, Err(Error::StagingDir { .. })), "{again:?}");
+        // A link in the source is refused, and an extra file reaches the copy, whose check
+        // refuses it.
+        let (dir, out, plan) = payload(written());
+        std::os::unix::fs::symlink(out.join(SUMS), out.join("link")).expect("link");
+        let linked = stage(&out, &dir.path().join("linked"));
+        assert!(
+            matches!(linked, Err(Error::PayloadNotFile { .. })),
+            "{linked:?}"
+        );
+        std::fs::remove_file(out.join("link")).expect("unlink");
+        std::fs::write(out.join("extra"), b"x").expect("extra");
+        let staged = dir.path().join("extra-staged");
+        stage(&out, &staged).expect("staged");
+        let found = check(&staged, VERSION, PLAN, &plan, None).map(drop);
+        assert!(
+            matches!(found, Err(Error::PayloadFiles { .. })),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_expected_assets_come_from_the_checked_sums() {
+        let archives = written();
+        let (_dir, out, _plan) = payload(archives.clone());
+        let sums = std::fs::read(out.join(SUMS)).expect("sums");
+        let sums_hex = format!("{:x}", Sha256::digest(&sums));
+        let image = Digest256::try_from(format!("sha256:{}", "e".repeat(64))).expect("digest");
+        let listed = |found: &Expected| -> Vec<(String, String)> {
+            found
+                .assets()
+                .iter()
+                .map(|asset| (asset.name.clone(), asset.digest.to_string()))
+                .collect()
+        };
+        let wanted: Vec<(String, String)> = Arch::ALL
+            .iter()
+            .zip(&archives)
+            .map(|(arch, bytes)| {
+                let digest = format!("sha256:{:x}", Sha256::digest(bytes));
+                (arch.archive(VERSION), digest)
+            })
+            .chain([(SUMS.to_owned(), format!("sha256:{sums_hex}"))])
+            .collect();
+        let found = expected(&out, VERSION, &sums_hex, image.clone()).expect("expected");
+        assert_eq!(listed(&found), wanted);
+        assert_eq!(found.image(), &image);
+        // An archive changed after the check: the digests stay those of the checked sums.
+        std::fs::write(out.join(Arch::Arm64.archive(VERSION)), b"changed").expect("change");
+        let found = expected(&out, VERSION, &sums_hex, image.clone()).expect("expected");
+        assert_eq!(listed(&found), wanted);
+        // Sums of other bytes than the build handed on are refused.
+        let other = expected(&out, VERSION, &"0".repeat(64), image.clone());
+        assert!(
+            matches!(other, Err(Error::PayloadSumsDigest { .. })),
+            "{other:?}"
+        );
+        // Sums that do not list an archive, with their own digest, are refused.
+        let text = String::from_utf8(sums).expect("text");
+        let cut: String = text
+            .lines()
+            .skip(1)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(out.join(SUMS), &cut).expect("cut");
+        let cut_hex = format!("{:x}", Sha256::digest(cut.as_bytes()));
+        let found = expected(&out, VERSION, &cut_hex, image);
+        assert!(
+            matches!(found, Err(Error::ExpectedAssets { .. })),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_pipe_or_a_link_to_a_device_in_the_source_is_refused_without_waiting() {
+        let (dir, out, _) = payload(written());
+        // A pipe with no writer in place of the sums, as a swap after a listing would leave it.
+        std::fs::remove_file(out.join(SUMS)).expect("remove");
+        let made = std::process::Command::new("mkfifo")
+            .arg(out.join(SUMS))
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        let staged = dir.path().join("staged");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(stage(&out, &staged).map_err(|error| error.to_string()));
+        });
+        let found = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the copy returns, it does not wait on the pipe");
+        assert!(
+            matches!(&found, Err(message) if message.contains("SHA256SUMS")),
+            "{found:?}"
+        );
+        // A link to a device is a link, and is not read.
+        let (dir, out, _) = payload(written());
+        std::fs::remove_file(out.join(SUMS)).expect("remove");
+        std::os::unix::fs::symlink("/dev/zero", out.join(SUMS)).expect("link");
+        let found = stage(&out, &dir.path().join("staged"));
+        assert!(
+            matches!(found, Err(Error::PayloadNotFile { .. })),
+            "{found:?}"
+        );
+        // The control: a plain file is read whole.
+        assert_eq!(read_file(dir.path(), "plan.json").expect("plan"), PLAN);
     }
 }
