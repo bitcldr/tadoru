@@ -2,13 +2,6 @@
 //! the output of its `--jq` filter. The publish job reads every answer of GitHub this way, so a
 //! refusal keeps its status, and a rate limit keeps the wait that GitHub asks for. This module is
 //! pure: `publish.rs` runs the command.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "release publish of task 19 reads GitHub through it"
-    )
-)]
 
 use std::time::Duration;
 

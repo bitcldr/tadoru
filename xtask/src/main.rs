@@ -123,6 +123,33 @@ enum Release {
         #[arg(long)]
         image_digest: Option<String>,
     },
+    /// Publish the release of the plan, one stage at a time. It copies the payload into a new
+    /// private directory under RUNNER_TEMP, and runs check-plan and the full check-payload, with
+    /// --sums and --image-digest, on that copy before any read of GitHub. Then it reads GitHub
+    /// and the registry, decides, and writes one step at a time: the draft stage makes the draft,
+    /// its assets and the image, and the final stage publishes and checks the release. It reads
+    /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF, and
+    /// GITHUB_RUN_ATTEMPT where --stop-after-upload is set. gh reads GH_TOKEN, and skopeo the
+    /// login in its auth file. The final stage prints `verified=<tag>` after the check.
+    Publish {
+        #[arg(long, value_enum)]
+        stage: publish::flow::Stage,
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+        /// The downloaded payload.
+        #[arg(long)]
+        payload: PathBuf,
+        /// The SHA-256 of SHA256SUMS that the build job gave as a job output.
+        #[arg(long)]
+        sums: String,
+        /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
+        #[arg(long)]
+        image_digest: String,
+        /// W4: on attempt 1 of a run by hand, stop the draft stage on purpose after the uploads.
+        #[arg(long)]
+        stop_after_upload: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -147,6 +174,21 @@ fn main() -> ExitCode {
             checkout.as_deref(),
             sums.as_deref(),
             image_digest.as_deref(),
+        ),
+        Command::Release(Release::Publish {
+            stage,
+            plan,
+            payload,
+            sums,
+            image_digest,
+            stop_after_upload,
+        }) => release_publish(
+            stage,
+            &plan,
+            &payload,
+            &sums,
+            &image_digest,
+            stop_after_upload,
         ),
     };
     match done {
@@ -292,6 +334,80 @@ fn check_payload(
     }
     println!("payload={}", dir.display());
     println!("image_digest={image_digest}");
+    Ok(())
+}
+
+/// `release publish`: W4 first, then the private copy of the payload and its full check, and
+/// only then the reads and writes of the stage.
+fn release_publish(
+    stage: publish::flow::Stage,
+    path: &Path,
+    payload_dir: &Path,
+    sums: &str,
+    image_digest: &str,
+    stop_flag: bool,
+) -> Result<(), Error> {
+    use publish::flow::{self, Done, Job};
+    let attempt = std::env::var("GITHUB_RUN_ATTEMPT").ok();
+    let event = variable("GITHUB_EVENT_NAME")?;
+    let stop = flow::stop_after_upload(stop_flag, stage, &event, attempt.as_deref())?;
+    let repository = variable("GITHUB_REPOSITORY")?;
+    let temp = std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, PathBuf::from);
+    let name = match stage {
+        flow::Stage::Draft => "draft",
+        flow::Stage::Final => "final",
+    };
+    let copy = temp.join(format!("release-publish-{name}-{}", std::process::id()));
+    payload::stage(payload_dir, &copy)?;
+    let requests = temp.join(format!(
+        "release-publish-{name}-{}-requests",
+        std::process::id()
+    ));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&requests)
+        .map_err(|source| Error::StagingDir {
+            path: requests.clone(),
+            source,
+        })?;
+    let (planned, bytes) = check_plan(path, None, Some(&copy))?;
+    let version = &planned.version;
+    let archives = payload::check(&copy, version, &bytes, path, Some(sums))?;
+    let found = payload::check_image(&copy, version, &archives, Some(image_digest))?;
+    let image = publication::Digest::try_from(found)?;
+    let expected = payload::expected(&copy, version, sums, image)?;
+    let programs = publish::Programs {
+        gh: PathBuf::from("gh"),
+        skopeo: PathBuf::from("skopeo"),
+    };
+    let mut run =
+        |program, args: &[String], deadline, limits| programs.run(program, args, deadline, limits);
+    let now = std::time::Instant::now;
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    let sleep = std::thread::sleep;
+    let mut outside = publish::Outside {
+        run: &mut run,
+        now: &now,
+        wall: &wall,
+        sleep: &sleep,
+    };
+    let mut reader = publish::Reader::new(&mut outside, &planned, &repository, publish::BUDGET);
+    let job = Job {
+        plan: &planned,
+        expected: &expected,
+        repository: &repository,
+        payload: &copy,
+        requests: &requests,
+        stage,
+        stop_after_upload: stop,
+    };
+    match flow::publish(&mut reader, &job)? {
+        Done::Drafted { next } => println!("next={next}"),
+        Done::Verified(proof) => println!("verified={}", proof.tag()),
+    }
     Ok(())
 }
 
