@@ -138,6 +138,10 @@ Dependency rules that prevent cycles (from external review):
 - `config` holds the reader of a PKCS #12 file (`config/src/pkcs12.rs`), over the parts of
   RustCrypto. It opens the container, and hands the chain and the key to the judge of the binary in
   `tadoru/src/certificates.rs`. So it judges no certificate (ADR-343, ADR-061).
+- `config` also holds the bounded read of the PEM files of the machine's trust store
+  (`config/src/trust_store.rs`). The binary and `blocklist-sources` both read the store through
+  it, so neither opens a file there with no bound. It reads certificates and judges none: the TLS
+  clients and their checks stay with the callers (`11-console-parity/03-dns-client.md`, task 18a).
 - `outbound` holds the connector of the requests that the server makes for itself: direct, or
   through an HTTP or SOCKS5 proxy (ADR-346, `11-console-parity/08-outbound-proxy.md`). Of the
   workspace, it depends on `tadoru-core` alone, where the pure types of a route live.

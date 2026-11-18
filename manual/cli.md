@@ -1605,7 +1605,9 @@ that does not read, a `listen` that is empty, and a `listen` whose every entry n
 refused, and the message says to name the server with `--server`.
 
 It reads the trust store of this machine only for `tls`, `https`, `quic` and `h3`, after the
-options pass their checks, so a plain query never waits for it.
+options pass their checks, so a plain query never reads it. The read takes only regular files, up
+to a cap, and standard error names each file it refuses, one line each before the rest, as
+[Troubleshooting](troubleshooting.md) says.
 
 It speaks for the person who runs it, as any DNS tool on the machine does. So the limits of the
 route do not apply: it asks any address, loopback and link-local included, and as often as it is

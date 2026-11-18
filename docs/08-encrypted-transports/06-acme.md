@@ -566,8 +566,8 @@ Time limits, all of them in the task rather than the machine:
   seconds. A `Retry-After` past 60 seconds counts as 60 inside one order.
 - One whole order: 10 minutes. Past that, the order fails and the next attempt starts over.
 
-The authority's TLS is checked against the platform trust store from `rustls-native-certs`, as
-`blocklist-sources` does. Unlike the blocklist fetch, the client does not refuse a private address,
+The authority's TLS is checked against the trust store of the machine that the binary reads with
+`config::trust_store`, as `blocklist-sources` does (`04-encrypted-forwarders.md`, "The trust store"). Unlike the blocklist fetch, the client does not refuse a private address,
 because a homelab can run its own authority, such as step-ca.
 
 The chain is the default one the authority returns. Alternate chains in `Link` header fields are

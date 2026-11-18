@@ -74,9 +74,6 @@ quinn.workspace = true
 # (`11-console-parity/09-update-check.md`, "The path of a request").
 tokio-rustls.workspace = true
 outbound.workspace = true
-# The trust store of the machine, which the clients of the encrypted forwarders trust
-# (`08-encrypted-transports/04-encrypted-forwarders.md`).
-rustls-native-certs.workspace = true
 ring.workspace = true
 # The id of a thread in the system, which a panic message names as std does (ADR-327). The mode of
 # a terminal, whose echo `tadoru secret set` turns off while it reads a value, and the poll of that

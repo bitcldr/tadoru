@@ -299,11 +299,55 @@ on it.
 
 ### The trust store
 
-The binary reads the trust store of the machine once at start, with `rustls-native-certs`. This is
-the call that `crates/blocklist-sources/src/fetch.rs` makes for a blocklist over HTTPS. The binary
+The binary reads the trust store of the machine once at start, with `config::trust_store`. This is
+the read that `crates/blocklist-sources/src/fetch.rs` makes for a blocklist over HTTPS. The binary
 builds one `rustls::ClientConfig` per ALPN and hands them to the resolver as one value,
 `resolver::TlsClients`. The resolver reads no file. Feature 01 made the same split for the server
 certificate.
+
+The read picks its paths as `rustls-native-certs` 0.8.5 picks them. `SSL_CERT_FILE` counts where it
+is set, even to nothing. `SSL_CERT_DIR` counts where it names a directory after a split by the
+separator of the platform. Where neither counts, it reads the bundle and the directories that
+`openssl-probe` finds, and on macOS and Windows the store of the platform. The crate itself opened
+`SSL_CERT_FILE` by its path and read it with no bound, so a FIFO there held the start of the server
+and `tadoru dig` (review DG-Y-001, `11-console-parity/03-dns-client.md`, task 18a). Now each file is
+opened without waiting on a FIFO, following a link, and its kind is read again from the descriptor,
+so a file that changes after the look is judged as it is. Only regular files are read. A plain
+subdirectory and a dangling link in a directory are skipped without a word, as the crate skipped
+them. A FIFO, a socket or a device is refused by name. On Linux the file system of the descriptor
+is read too, with `fstatfs`, and a regular file of a file system of the kernel (procfs, sysfs,
+debugfs, tracefs, securityfs, the two cgroup systems, configfs, pstore, efivarfs, bpffs, fusectl,
+binfmt_misc, selinuxfs, smackfs, rpc_pipefs, nfsd and mqueue) is refused by name. A read of such a
+file can wait with no end whatever `O_NONBLOCK` says, as `/sys/power/wakeup_count` does (review
+TB-X-001). A file whose file system cannot be told, where `fstatfs` fails, is refused too (review
+TB-Y-001). A link of `/proc/self/fd` to an ordinary file still reads, since the descriptor is of
+that file. A file is read once, by its device and inode, however many links name it.
+
+| Bound                      | Value  | Past it                                    |
+| -------------------------- | ------ | ------------------------------------------ |
+| Bytes of one file          | 16 MiB | The file is refused by name                |
+| Bytes of one read          | 64 MiB | The read stops, with one line, at its file |
+| Paths one read looks at    | 10,000 | The read stops, with one line, at its path |
+| Problems listed one by one | 16     | One line counts the rest                   |
+
+A PEM section that does not parse is one problem: the path, the number of the section and a fixed
+kind, such as `its body is not base64`. The error of the parser is never in the words, because it
+can hold the bytes of the line, and the problems go to the log and to standard error. A private key
+named by mistake must not show there (review TB-Y-002).
+
+The problems of a read come in that order: at most 16 listed, then one line that counts the rest,
+and last the line that says where the read stopped, where it did. The errors of the store of the
+platform go through the same cap. The bytes of a refused read count too. The bundle of Amazon Linux 2 is 334 kB, and a directory such
+as `/etc/ssl/certs` holds a few hundred entries, so a working store is far from each bound. A store that
+a pipe or a device feeds, such as `SSL_CERT_FILE=/dev/fd/3`, gives no root now. The store of the
+platform on macOS and Windows opens no PEM file, keeps its trust settings, and is outside these
+bounds but the cap of its problems. So is a file system that a process serves, such as FUSE, and a
+network mount that does not answer.
+
+A refused file is never fatal by itself. Its line goes in the errors of the store, and the server
+start logs each one as a warning, `a part of the trust store of this machine is not used`, with or
+without a root left. `tadoru dig` writes them to standard error for an encrypted transport. A store with no usable root still refuses a revision with an encrypted
+forwarder, as below, and that includes the revision that runs at start.
 
 The three client configurations:
 

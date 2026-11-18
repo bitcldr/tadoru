@@ -24,7 +24,6 @@ outbound.workspace = true
 # reaches rustls through `tokio_rustls::rustls`, so the stream crate is the one named here and
 # the features come with it.
 tokio-rustls.workspace = true
-rustls-native-certs.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true

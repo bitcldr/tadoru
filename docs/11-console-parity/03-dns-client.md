@@ -1280,10 +1280,11 @@ standard error and the code of each end as a pure function, so a test reads each
 DG-A-007 and DG-X-004).
 
 The command checks the options before anything else, and `cli::dig::ask` takes the checked
-request. It reads the trust store of the machine only for an encrypted transport, because that read
-has no bound of its own: an `SSL_CERT_FILE` that names a pipe holds it, and the start of the server
-shares the fault. A plain query never waits for it (review DG-Y-001). The bounded read of the trust
-store for every caller is open task 18a.
+request. It reads the trust store of the machine only for an encrypted transport, so a plain query
+reads no file of it (review DG-Y-001). Task 18a bounds that read for every caller, the start of the
+server included: `config::trust_store` takes only regular files, opened without waiting on a FIFO,
+up to 16 MiB each and 64 MiB and 10,000 paths a read, and names each file it refuses
+(`08-encrypted-transports/04-encrypted-forwarders.md`, "The trust store").
 
 The test that holds `manual/cli.md` to the flags is `the_manual_names_every_command_and_flag` in
 `tadoru/src/main.rs`, and not `tadoru/tests/manual.rs`, as the task line said. A test also reads
@@ -1781,7 +1782,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - the exit code of each outcome
       - `--transport h3`, and `tadoru dig @h3://...` and `@tcp://name`, in `manual/cli.md` (11.05
         task 21, decision 679)
-- [ ] 18a. `config` and `tadoru`: the read of the trust store has a bound (review DG-Y-001, Zeus
+- [x] 18a. `config` and `tadoru`: the read of the trust store has a bound (review DG-Y-001, Zeus
       decision 737). Today `TrustStore::load` reads `SSL_CERT_FILE` and `SSL_CERT_DIR` with no size
       limit and no check of the file kind. A FIFO there stops the start of the server and
       `tadoru dig` over TLS. Each read takes only regular files, up to a cap. The error names a
