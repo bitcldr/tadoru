@@ -3691,7 +3691,8 @@ with `reason="queue_full"`. A redaction asked in that time clears nothing, so as
 once the log is open.
 
 The server log says `the query log is open` once it is, and `took_ms` says how long the open took.
-Try again in a moment. Where the open failed, the routes answer 503 `unavailable` instead, and the
+Where rows were lost meanwhile, the warning `the query log lost N rows while it opened, because its
+queue was full` follows it. Try again in a moment. Where the open failed, the routes answer 503 `unavailable` instead, and the
 error line `the query log could not be opened` says why. Every query then counts as a lost row,
 with `reason="log_off"`.
 
@@ -3705,6 +3706,34 @@ of the old copy back to the disk, about 100 ms of it before it is open, and the 
 about 100 ms between batches of rows once it is open. A stop in that part leaves the upgrade done.
 The next start gives back the rest where the file is still mostly free space. Below that, the free
 space stays in the file, and new rows take it.
+
+## The query log loses rows as queue_full
+
+`dns_querylog_dropped_total{reason="queue_full"}` counts the rows that came while the queue of the
+query log was full. The query log page says how many rows of its range were lost. The writer takes
+rows off the queue between its batches, and a turn of the writer that takes more than a second,
+past its wait for rows, says so at most once a minute:
+`a turn of the query log writer took N ms, so rows waited in its queue`. `lost` counts the rows
+that a full queue lost in the slow turns since the last line, and it is a warning where that count
+is above 0. `parts` names each part of the turn that took 10 ms or more:
+
+| Part        | What took the time                                                                 |
+| ----------- | ---------------------------------------------------------------------------------- |
+| `write`     | The write of a batch of rows. A slow disk                                           |
+| `prune`     | The prune and the give-back of free space. See `rows_by_age` and `rows_by_size`    |
+| `fold`      | A fold that a route asked for                                                       |
+| `redact`    | A clear of a column, which can take minutes                                         |
+| `fold turn` | The publication of the hourly counts, every five minutes                            |
+| `scrub`     | The scrub of the file after a clear or a start                                      |
+| `flush`     | Batches written before a fold or a clear                                            |
+| `drops`     | The record of the lost rows                                                         |
+| `other`     | The rest of the turn                                                                |
+
+`slow_turns` counts the slow turns since the last line, and `wal_bytes` is the size of the
+write-ahead log. No such line does not rule out a writer that fell behind: a turn under a second
+can still fill the queue in a burst, and the line of the slow turns of a minute comes only at the
+next slow turn after it. A burst of queries faster than the writer often comes from one device, and
+the busiest devices of the query log page show it.
 
 ## The query log is off after an upgrade
 

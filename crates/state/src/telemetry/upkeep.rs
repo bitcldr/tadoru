@@ -137,7 +137,7 @@ pub(super) mod clock {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use super::Step;
+    use super::{Part, Step};
 
     #[derive(Debug)]
     struct Clock {
@@ -147,6 +147,7 @@ pub(super) mod clock {
         /// `None` is the budget of the writer.
         budget: Option<Duration>,
         costs: Vec<(Step, Duration)>,
+        part_costs: Vec<(Part, Duration)>,
         steps: Vec<Step>,
     }
 
@@ -176,6 +177,7 @@ pub(super) mod clock {
             now: Some(Instant::now()),
             budget: None,
             costs: Vec::new(),
+            part_costs: Vec::new(),
             steps: Vec::new(),
         });
         Controlled {
@@ -187,6 +189,11 @@ pub(super) mod clock {
         /// Each `step` moves the clock by `cost`.
         pub(crate) fn cost(&self, step: Step, cost: Duration) {
             with(&self.directory, |clock| clock.costs.push((step, cost)));
+        }
+
+        /// Each lap of `part` of a turn of the writer moves the clock by `cost` first.
+        pub(crate) fn cost_part(&self, part: Part, cost: Duration) {
+            with(&self.directory, |clock| clock.part_costs.push((part, cost)));
         }
 
         /// The budget of each pass, in place of the one of the writer.
@@ -225,6 +232,18 @@ pub(super) mod clock {
     /// `None` where no test controls the store, and `Some` of the budget that the test gave.
     pub(super) fn budget(path: &Path) -> Option<Option<Duration>> {
         with(super::directory(path), |clock| clock.budget)
+    }
+
+    pub(super) fn lapped(directory: &Path, part: Part) {
+        with(directory, |clock| {
+            let cost = clock
+                .part_costs
+                .iter()
+                .filter(|(of, _)| *of == part)
+                .map(|(_, cost)| *cost)
+                .sum::<Duration>();
+            clock.now = clock.now.map(|now| now + cost);
+        });
     }
 
     pub(super) fn stepped(directory: &Path, step: Step) {
@@ -269,5 +288,286 @@ impl Drop for NoWait<'_> {
         if let Some(wait) = self.wait {
             let _ = self.connection.busy_timeout(Duration::from_millis(wait));
         }
+    }
+}
+
+/// How long a turn of the writer can take, past its wait for rows, before the log says so.
+pub(super) const SLOW_TURN: Duration = Duration::from_secs(1);
+
+/// How often at most the log says that turns of the writer are slow.
+const SLOW_LINE_EVERY: Duration = Duration::from_secs(60);
+
+/// A part of a turn of the writer, which [`Timing`] times (task 23, review LS-P-003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    /// The wait for rows inside `recv_timeout`. The only part that does not count.
+    Waited,
+    /// The write of a part of a batch before a command of the queue.
+    Flush,
+    /// A fold that the queue asked for (`fold_now`).
+    Fold,
+    /// A redaction that the queue asked for.
+    Redact,
+    /// The write of the batch.
+    Write,
+    /// The record of the rows that were lost.
+    Drops,
+    /// The prune and the give-back of free pages.
+    Prune,
+    /// The turn of the fold, with its publication.
+    FoldTurn,
+    /// The scrub after a redaction or a start.
+    Scrub,
+    /// The rest: the bound of the fold, the stall of a store in memory, the look at an old copy.
+    Other,
+}
+
+impl Part {
+    const ALL: [Self; 10] = [
+        Self::Waited,
+        Self::Flush,
+        Self::Fold,
+        Self::Redact,
+        Self::Write,
+        Self::Drops,
+        Self::Prune,
+        Self::FoldTurn,
+        Self::Scrub,
+        Self::Other,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Waited => "wait",
+            Self::Flush => "flush",
+            Self::Fold => "fold",
+            Self::Redact => "redact",
+            Self::Write => "write",
+            Self::Drops => "drops",
+            Self::Prune => "prune",
+            Self::FoldTurn => "fold turn",
+            Self::Scrub => "scrub",
+            Self::Other => "other",
+        }
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The time of each part of one turn of the writer, on the clock of the upkeep.
+#[derive(Debug)]
+pub(super) struct Timing {
+    began: Instant,
+    mark: Instant,
+    parts: [Duration; Part::ALL.len()],
+    /// The rows that a full queue lost since the start, at the start of the turn.
+    lost_before: u64,
+    #[cfg(test)]
+    directory: PathBuf,
+}
+
+impl Timing {
+    /// A turn of the writer of the store at `path` begins, with `lost` rows that a full queue lost
+    /// since the start.
+    pub(super) fn begin(path: &Path, lost: u64) -> Self {
+        let now = now(path);
+        Self {
+            began: now,
+            mark: now,
+            parts: [Duration::ZERO; Part::ALL.len()],
+            lost_before: lost,
+            #[cfg(test)]
+            directory: directory(path).to_path_buf(),
+        }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = clock::now_in(&self.directory) {
+            return now;
+        }
+        Instant::now()
+    }
+
+    /// The time since the last lap goes to `part`.
+    pub(super) fn lap(&mut self, part: Part) {
+        #[cfg(test)]
+        clock::lapped(&self.directory, part);
+        let now = self.now();
+        let index = part.index();
+        self.parts[index] =
+            self.parts[index].saturating_add(now.saturating_duration_since(self.mark));
+        self.mark = now;
+    }
+
+    /// The time of the turn so far, less its wait for rows.
+    fn busy(&self) -> Duration {
+        self.mark
+            .saturating_duration_since(self.began)
+            .saturating_sub(self.parts[Part::Waited.index()])
+    }
+}
+
+/// What the prune of a turn removed, for the line of a slow turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Removed {
+    pub(super) by_age: i64,
+    pub(super) by_size: i64,
+}
+
+/// What the line of slow turns says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SlowTurn {
+    pub(super) took: Duration,
+    /// Each part of 10 ms or more, but the wait, in the order of [`Part::ALL`].
+    pub(super) parts: Vec<(Part, Duration)>,
+    /// The rows that a full queue lost in the slow turns since the last line.
+    pub(super) lost: u64,
+    /// The slow turns since the last line, this one with them.
+    pub(super) slow_turns: u32,
+    pub(super) removed: Removed,
+    pub(super) wal_bytes: u64,
+}
+
+impl SlowTurn {
+    /// The parts as text: `fold 1500 ms, write 20 ms`.
+    fn parts_text(&self) -> String {
+        self.parts
+            .iter()
+            .map(|(part, took)| format!("{} {} ms", part.label(), took.as_millis()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The slow turns of the writer since the last line: their count, the rows that a full queue lost
+/// in them, and when that line was.
+#[derive(Debug, Default)]
+pub(super) struct SlowTurns {
+    slow: u32,
+    lost: u64,
+    said_at: Option<Instant>,
+}
+
+impl SlowTurns {
+    /// At the end of a turn: where it took more than [`SLOW_TURN`] past its wait, count it and the
+    /// rows that a full queue lost in it, and say them unless a line went within the minute. A line
+    /// counts every slow turn since the last one and their losses, so a turn held back by the
+    /// minute loses none of them (review LS-A-003). `lost` is the rows that a full queue lost since
+    /// the start, now.
+    pub(super) fn end(
+        &mut self,
+        timing: &Timing,
+        lost: u64,
+        removed: Removed,
+        path: &Path,
+    ) -> Option<SlowTurn> {
+        let took = timing.busy();
+        if took <= SLOW_TURN {
+            return None;
+        }
+        self.slow = self.slow.saturating_add(1);
+        self.lost = self
+            .lost
+            .saturating_add(lost.saturating_sub(timing.lost_before));
+        let now = timing.mark;
+        if self
+            .said_at
+            .is_some_and(|said| now.saturating_duration_since(said) < SLOW_LINE_EVERY)
+        {
+            return None;
+        }
+        let line = SlowTurn {
+            took,
+            parts: Part::ALL
+                .iter()
+                .filter(|part| **part != Part::Waited)
+                .map(|part| (*part, timing.parts[part.index()]))
+                .filter(|(_, took)| *took >= Duration::from_millis(10))
+                .collect(),
+            lost: self.lost,
+            slow_turns: self.slow,
+            removed,
+            wal_bytes: super::wal_bytes(path),
+        };
+        let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        let parts = line.parts_text();
+        if line.lost > 0 {
+            tracing::warn!(
+                took_ms,
+                parts,
+                lost = line.lost,
+                slow_turns = line.slow_turns,
+                rows_by_age = line.removed.by_age,
+                rows_by_size = line.removed.by_size,
+                wal_bytes = line.wal_bytes,
+                "a turn of the query log writer took {took_ms} ms, so rows waited in its queue"
+            );
+        } else {
+            tracing::info!(
+                took_ms,
+                parts,
+                lost = line.lost,
+                slow_turns = line.slow_turns,
+                rows_by_age = line.removed.by_age,
+                rows_by_size = line.removed.by_size,
+                wal_bytes = line.wal_bytes,
+                "a turn of the query log writer took {took_ms} ms, so rows waited in its queue"
+            );
+        }
+        #[cfg(test)]
+        said::record(&timing.directory, line.clone());
+        self.slow = 0;
+        self.lost = 0;
+        self.said_at = Some(now);
+        Some(line)
+    }
+}
+
+/// The lines of slow turns that the writers said, by the directory of their store, for the tests,
+/// which cannot read the log of the writer thread.
+#[cfg(test)]
+pub(super) mod said {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    use super::SlowTurn;
+
+    static SAID: Mutex<Vec<(PathBuf, SlowTurn)>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(directory: &Path, line: SlowTurn) {
+        SAID.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((directory.to_path_buf(), line));
+    }
+
+    static READY: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+    /// The writer of the store at `path` said that it is ready, with `dropped` rows lost.
+    pub(in crate::telemetry) fn ready(path: &Path, dropped: u64) {
+        READY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((super::directory(path).to_path_buf(), dropped));
+    }
+
+    /// The rows lost while the store in `directory` opened, once it said that it is ready.
+    pub(crate) fn ready_in(directory: &Path) -> Option<u64> {
+        READY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(of, _)| of == directory)
+            .map(|(_, dropped)| *dropped)
+    }
+
+    /// The lines of the store in `directory` since the last call.
+    pub(crate) fn take(directory: &Path) -> Vec<SlowTurn> {
+        let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+        let (taken, kept) = said.drain(..).partition(|(of, _)| of == directory);
+        *said = kept;
+        taken.into_iter().map(|(_, line)| line).collect()
     }
 }

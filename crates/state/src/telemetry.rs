@@ -1981,6 +1981,9 @@ impl QueryLog {
         // The row's own moment, so the gap is recorded against the interval
         // it fell in rather than the moment the writer noticed.
         self.dropped.record(at);
+        if lost == Loss::QueueFull {
+            self.dropped.queue_was_full();
+        }
         lost.count(1);
     }
 
@@ -1992,7 +1995,7 @@ impl QueryLog {
     /// Every row dropped since the start, written down or not.
     #[cfg(test)]
     pub(crate) fn dropped_ever(&self) -> u64 {
-        self.dropped.ever.load(Ordering::Relaxed)
+        self.dropped.ever()
     }
 
     /// Fold the rows into buckets, and say what the pass did.
@@ -2122,6 +2125,10 @@ struct Dropped {
     /// already wrote down.
     #[cfg(test)]
     ever: AtomicU64,
+    /// Every row that a full queue lost since the start, which only goes up: the line of a slow
+    /// turn and of the open say how many rows waited past the queue. A batch that did not commit is
+    /// not one of them (review LS-A-003).
+    queue_full: AtomicU64,
 }
 
 /// How many rows were lost, and the interval they were about.
@@ -2177,6 +2184,22 @@ impl Dropped {
 
     fn total(&self) -> u64 {
         self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Every row lost since the start.
+    #[cfg(test)]
+    fn ever(&self) -> u64 {
+        self.ever.load(Ordering::Relaxed)
+    }
+
+    /// A row that a full queue lost, which [`Self::record`] counts too.
+    fn queue_was_full(&self) {
+        self.queue_full.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Every row that a full queue lost since the start.
+    fn lost_to_a_full_queue(&self) -> u64 {
+        self.queue_full.load(Ordering::Relaxed)
     }
 }
 
@@ -2378,11 +2401,15 @@ impl TelemetryStore {
                 .name("query-log".into())
                 .spawn(move || {
                     let _guard = OpeningGuard(Arc::clone(&stage));
+                    let began = Instant::now();
                     let (connection, at) = match opened {
                         Opened::Now(connection, at) => (*connection, at),
                         Opened::InThread(places) => {
                             match place_in_thread(&places, &stage, &stopping, &limits, &file) {
-                                Some(opened) => opened,
+                                Some(opened) => {
+                                    said_ready(began, &dropped, opened.1.path());
+                                    opened
+                                }
                                 None => {
                                     count_while_off(&waiting, &dropped, &stopping, &stage);
                                     return;
@@ -2776,10 +2803,13 @@ fn write_rows(
     // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
     // while a reader held the log, is scrubbed now (ADR-324).
     let mut scrub = scrub::Scrub::owed_at_start();
+    // A turn that takes more than a second past its wait for rows says what took the time (task 23).
+    let mut slow = upkeep::SlowTurns::default();
 
     loop {
         let deadline = Instant::now() + BATCH_WAIT;
         let mut open = true;
+        let mut timing = upkeep::Timing::begin(path, dropped.lost_to_a_full_queue());
         // The guard of the memory of the writer's statements counts from here, in memory.
         guard::writer::rebase();
 
@@ -2790,13 +2820,22 @@ fn write_rows(
             if left.is_zero() {
                 break;
             }
-            match waiting.recv_timeout(left) {
+            timing.lap(upkeep::Part::Other);
+            let received = waiting.recv_timeout(left);
+            timing.lap(upkeep::Part::Waited);
+            match received {
                 Ok(Work::Row(row)) => batch.push(row),
                 // The batch first, so a redaction never runs before rows that were
                 // recorded ahead of it and would then keep the value.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
+                    timing.lap(upkeep::Part::Flush);
+                    let part = match work {
+                        Work::Redact { .. } => upkeep::Part::Redact,
+                        _ => upkeep::Part::Fold,
+                    };
                     do_work_within(&sink, work, &mut scrub, &mut folding, path);
+                    timing.lap(part);
                     pruning.lists_changed();
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
@@ -2809,7 +2848,9 @@ fn write_rows(
 
         #[cfg(test)]
         let wrote = batch.len();
+        timing.lap(upkeep::Part::Other);
         sink.write(&mut batch);
+        timing.lap(upkeep::Part::Write);
 
         // Whatever the query path dropped since the last pass, written down once
         // rather than per row: the row that was dropped is gone, and what a reader
@@ -2828,6 +2869,8 @@ fn write_rows(
                 }
             }
         }
+
+        timing.lap(upkeep::Part::Drops);
 
         // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
         // prune counts none of its log (review A-FS-002).
@@ -2852,9 +2895,11 @@ fn write_rows(
                         aim.min(retention.get().max_bytes)
                     }));
         let pruned = due && sink.may_give_room_back(path);
+        timing.lap(upkeep::Part::Other);
         if pruned {
             pruning.run_beside(&connection, retention, path, folding.held_log());
         }
+        timing.lap(upkeep::Part::Prune);
         // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
         // no room for it leaves the ask to the next (review SR-K-004).
         #[cfg(test)]
@@ -2875,15 +2920,28 @@ fn write_rows(
         ) {
             pruning.lists_changed();
         }
+        timing.lap(upkeep::Part::FoldTurn);
 
         // After the answer of a redaction, never before it: the answer says that the values are
         // cleared, and the scrub of the file follows (ADR-324, plan pass SD-P-001).
         if sink.may_give_room_back(path) {
             scrub.run(&connection, path);
         }
+        timing.lap(upkeep::Part::Scrub);
         after_a_stall(&sink, &mut folding, path);
         // An old copy that a change left, once a minute while it is there (task 17).
         stage.look_again_at_old_copy();
+        timing.lap(upkeep::Part::Other);
+        slow.end(
+            &timing,
+            dropped.lost_to_a_full_queue(),
+            if pruned {
+                pruning.removed()
+            } else {
+                upkeep::Removed::default()
+            },
+            path,
+        );
 
         if stopping.load(Ordering::Relaxed) {
             // Told to stop. Whatever is already on the queue is written first, in
@@ -2907,6 +2965,25 @@ fn write_rows(
             return;
         }
     }
+}
+
+/// Once the query log is open, say how many rows were lost while it opened, because its queue
+/// filled before the writer took any, and how long that took since the writer began (task 23). The
+/// line `the query log is open` says the rest.
+fn said_ready(began: Instant, dropped: &Dropped, path: &Path) {
+    let took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let dropped = dropped.lost_to_a_full_queue();
+    if dropped > 0 {
+        tracing::warn!(
+            took_ms,
+            dropped,
+            "the query log lost {dropped} rows while it opened, because its queue was full"
+        );
+    }
+    #[cfg(test)]
+    upkeep::said::ready(path, dropped);
+    #[cfg(not(test))]
+    let _ = path;
 }
 
 /// Wait for the place of the store, settle it, and open the store there, on the writer thread.
@@ -4551,6 +4628,10 @@ fn prune_within(
         vacuumed,
         data,
         age_left,
+        removed: upkeep::Removed {
+            by_age: aged,
+            by_size: removed_total,
+        },
     }
 }
 
