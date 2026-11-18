@@ -990,22 +990,36 @@ makes the first certificate at once, before the commit. So the listeners have it
 **The store: one generation at a time.** As ACME stores its certificates (`pki/acme/`):
 
 - `pki/self-signed/<serial>/key.pem` and `chain.pem`, each mode 0600, in a directory of mode 0700.
-- `pki/self-signed/current`, which names the directory that serves.
+- `pki/self-signed/current`, which names the directory that serves on its first line, and the one
+  before it on a second line, so a start knows which two to keep (review SS-P-009).
 - A new generation writes its directory, syncs both files and the directory, then writes `current`
   to a temporary name, renames it into place, and syncs `pki/self-signed/`. The rename of `current`
   is the commit.
 - A preflight writes only the directory of its generation. The commit of its revision renames
-  `current`. A revision that a later check refuses leaves a directory that the next start removes,
-  so its fingerprint never serves (review A343-012).
+  `current`. A revision that a later check refuses drops its generation, and the drop removes the
+  directory. After a crash the next start removes it. So its fingerprint never serves (review
+  A343-012 and SS-P-001).
 - `current` is written under the lock of the certificate slots of the listeners, with the guard of
   the revision and the source generation, as the `current` of ACME is. So a stale renewal cannot
   rename `current` after a newer one.
+- The certificate that serves is always the one that the durable `current` names. The server never
+  serves a generation from memory alone. A rename of `current` that fails, or a sync after it that
+  fails, puts the old pointer back, and the commit of the revision fails. The commit of the same
+  generation can run again later, under the same checks of its stamp and of the source
+  generation. Where the old pointer cannot be put back either, the store is unresolved, and the
+  commit answers `Unresolved`: the old pair keeps serving, and the revision is refused. Each later
+  call of the store puts the old pointer back first, and does nothing else until that works. Until
+  a sync of `current` works, the store removes no generation that a pointer which a crash could
+  leave names (reviews SS-P-002, SS-P-004 and SS-X-004).
 - The store keeps exactly two generations: the one that `current` names and the one before it. A
   start removes every other directory, such as one that a crash left before its commit.
 - A start reads `current`, and checks that its key matches its certificate. A pair that does not
   read, or does not match, stops the start, as a bad key file does
   (`08-encrypted-transports/01-dot.md`). A start with no `current` finds no generation that serves.
   It removes the other directories, and makes a new certificate (review A343-015).
+- A stopped process can leave a rename of `current` that no sync made durable. So a start syncs
+  the store before it trusts `current` and before it removes anything, and a sync that fails stops
+  the start with every directory kept (review SS-X-003).
 - `<serial>` is the serial number of the certificate, in hexadecimal.
   `manual/troubleshooting.md` gives the way out: remove `pki/self-signed/`, and start again. The
   server then makes a new certificate, with a new fingerprint.
@@ -1562,7 +1576,13 @@ brackets.
       - a revision with new names: a new certificate in its preflight
       - a restart serves the same certificate
       - a renewal 30 days before the end keeps the public key
-      - the fingerprints of the health match the leaf and its key [about 400]
+      - the fingerprints of the health match the leaf and its key
+      - a commit of a generation under the slots of the listeners, and a stale one that the source
+        generation refuses (review SS-P-007)
+      - a dry run leaves `pki/self-signed/` as it was, because only the bind half of the preflight
+        writes a generation
+      - a rename or a sync of `current` that fails keeps the old certificate serving, and the
+        commit of the revision fails, `Unresolved` included [about 400]
 - [ ] 19. `api`: the adapter of HTTP/3 to the router, with a body that streams and a reset that
       drops the request, and no listener yet. The peer goes into each request before the router, so
       the remote layer of today reads it, with the header of a trusted proxy. Tests with a client of

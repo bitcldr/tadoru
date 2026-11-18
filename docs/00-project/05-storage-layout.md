@@ -172,7 +172,9 @@ unencrypted.
 | `pki/acme/current`               | Which certificate directory serves                                 | No                                          | The listeners keep serving what they loaded. A restart serves nothing and orders at once, which spends one of the limits of the authority | No, but 0600 |
 | `pki/self-signed/<serial>/key.pem` | The key of the certificate that the node makes, ECDSA P-256 (ADR-344). Each renewal keeps it | No | The pair no longer reads, and the next start stops, as for a key that does not match its certificate. Removing `pki/self-signed/` whole lets the next start make a new key and certificate, with new fingerprints, and each pin of a client then fails | Yes |
 | `pki/self-signed/<serial>/chain.pem` | The certificate that the node makes, which signs itself | No | As for its key | No, but 0600 |
-| `pki/self-signed/current`         | Which generation of the certificate that the node makes serves. The store keeps it and the one before | No | The next start finds no generation that serves. It removes the other directories, and makes a new key and certificate, with new fingerprints, and each pin of a client then fails | No, but 0600 |
+| `pki/self-signed/current`         | Which generation of the certificate that the node makes serves, on its first line, and the one before it, on a second line where one is kept | No | The next start finds no generation that serves. It removes the other directories, and makes a new key and certificate, with new fingerprints, and each pin of a client then fails | No, but 0600 |
+| `pki/self-signed/.current.tmp`    | The next `current`, before its rename | No | Nothing: a start removes it | No, but 0600 |
+| `pki/self-signed/lock`            | An empty file whose `flock` the server holds across each change of the tree. From task 16a of `11-console-parity/07-web-service.md`, a backup holds it while it copies the tree | No | Nothing: the next change makes it again | No |
 | `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
 
 `<directory-id>` is the host name of the directory URL, a hyphen, and the first 8 hex digits of the
@@ -181,9 +183,13 @@ serial number of the leaf and 16 octets of the SHA-256 of the chain, in hexadeci
 never share a directory. Every directory under `pki/acme/` is 0700 and every file 0600, as
 `08-encrypted-transports/06-acme.md` says. The task keeps the certificate that served last beside
 the current one, and deletes older ones. Every directory under `pki/self-signed/` is 0700 and every
-file 0600 too. `<serial>` under `pki/self-signed/` is the serial number of the certificate, in
-hexadecimal. A start keeps only the generation that `current` names and the one before it
-(ADR-344).
+file 0600 too. `<serial>` under `pki/self-signed/` is the serial number of the certificate: the
+octets of its DER integer, 1 to 20, in lowercase hexadecimal. A generation writes and syncs its
+whole directory before anything names it, and the rename of `current` is its commit. A start checks
+`current` and the generations that it names before it touches anything, and syncs the store before
+it trusts `current`. Then it removes
+`.current.tmp` and every directory of a generation that `current` does not name (ADR-344). An entry
+that the store does not make stays as it is, with a warning.
 
 Rules:
 
@@ -371,7 +377,7 @@ One writer per file, with one exception at the end of this section:
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
 | `trust-anchors.toml` | the binary: the start, then the anchor task                             |
 | `pki/acme/`        | the ACME renewal task of the binary, one order at a time. `current` is written under the lock of the certificate slots of the listeners. `tadoru acme rotate-account-key` writes the account key with the server stopped, under the state root's lock |
-| `pki/self-signed/` | the binary. A preflight writes the directory of a new generation. The commit of its revision renames `current` under the lock of the certificate slots of the listeners, as for ACME. The hourly check of the end and the first trusted clock make a new generation the same way. A start checks the end, removes the other directories, and makes a certificate where none serves (ADR-344) |
+| `pki/self-signed/` | the binary. A preflight writes the directory of a new generation. The commit of its revision renames `current` under the lock of the certificate slots of the listeners, as for ACME. The hourly check of the end and the first trusted clock make a new generation the same way. A start checks the end, removes the other directories, and makes a certificate where none serves (ADR-344). Each change of the tree holds the `flock` of `pki/self-signed/lock` |
 | `secrets/node/`    | the secret task of the binary, which the routes of a secret reach over a channel. `tadoru secret set` and `clear` write it with the server stopped, under the lock of the state root (ADR-343) |
 | `auth.sqlite`      | the auth manager. `tadoru rewrite` replaces it whole with the server stopped, under the lock of the state root and with `auth.gate` and `auth.lock` exclusive (ADR-330) |
 | `serials.sqlite`   | `config`, through the command applier and the generation path, as the one writer of the zones (ADR-194). `tadoru zone witness` and `tadoru restore` write it with the server stopped, under the lock of the state root. `tadoru rewrite` replaces it whole the same way, with every row (ADR-330) |

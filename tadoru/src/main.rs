@@ -29,6 +29,7 @@ mod release_check;
 mod renewal;
 mod search_route;
 mod secrets;
+mod self_signed;
 mod snapshots;
 mod socket;
 mod telemetry_place;
