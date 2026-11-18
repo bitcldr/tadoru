@@ -393,9 +393,7 @@ starts at once, so the counts can wait longer than five minutes while these repe
 While a fold reads, the file can be over `retention_mib` by a sixteenth of it (16 MiB at least): the
 write-ahead log grows with the new rows, and no row is removed to make room for it. A fold that
 grows the write-ahead log past that much, or that reads for 10 minutes, stops, and the next one
-waits five minutes. The one exception is the moment when the log passes that much: rows can then
-give way for the part past it, once, and the file comes back under its size when the fold has
-stopped. At the default `retention_mib`, a high rate of queries for a long time stops the folds of a
+waits five minutes. The file comes back under its size when the fold has stopped. At the default `retention_mib`, a high rate of queries for a long time stops the folds of a
 busy hour late in the hour, and the counts of that hour wait until the rate falls. On the machine
 where it was measured, an estimate that counts the log of the new rows alone gives about 1,800
 queries a second. At such a rate the file fills within the hour, and old rows give way to new ones,
@@ -680,6 +678,24 @@ run out. The bound covers the hourly counts and their lists too. The counts are 
 settings. A row of an answer that came from upstream carries its path, so it is larger than the
 others. On a server that forwards or walks most of its queries, the size bound can end the log
 before `retention_days` does.
+
+The size bound counts the data of the log: its pages in use. For a log on the disk, the
+write-ahead log beside the file (`telemetry.sqlite-wal`) does not count. For a log in memory it
+counts, because it takes the room of the mount, and the prune waits while a read holds it. A read of the console or of the API holds that log while it
+reads, and a checkpoint cannot cut it then, so every write makes it grow until the read ends. No row
+is removed for it, because a delete makes a held log larger, not smaller. The server's own reads
+end, so the log comes back to its size soon after. A program of your own that holds a read open on
+the file, such as a `sqlite3` shell with an open transaction, makes the log grow for as long as it
+stays, with no bound. Past an eighth of `retention_mib`, or past the room that a fold may hold if
+that is more (a sixteenth of `retention_mib`, 16 MiB at least), the log says once
+`another connection holds the query log's write-ahead log, so its space stays until it lets go`,
+with the size. It says it again each time the size doubles. It says nothing while a fold of the
+server, or its measure of the lists, holds the log. Close that program to give the space back.
+`could not fold the query log's write-ahead log into its file, so its space stays` means that the
+checkpoint failed instead, for example on a full disk. A change from one cause to the other gives a
+new line. When the log is back under that size, the line
+`the query log's write-ahead log is back to a size that needs no warning` says so. The metric
+`dns_querylog_wal_bytes` gives the size of the log at each prune.
 
 Nothing is pruned until the server has read its configuration, so a start never prunes to
 limits that you did not set. Where the counts and the lists of the hours take all the room and

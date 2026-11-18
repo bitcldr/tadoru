@@ -1490,6 +1490,38 @@ a remote server sent, the message of a parser, the payload of a panic, and an ev
 - **The bodies of setup, of a login and of a new password** have a `Debug` of their own, which
   writes `<redacted>` for the token, the name and the passwords.
 
+### The writer of the query log at its size (task 23, ADR-364)
+
+A server at `retention_mib` lost rows as `queue_full` while the console was open. On the disk the
+prune by size counted the pages in use and the whole `-wal` file. A read of the console holds the
+write-ahead log, so a checkpoint cannot cut it, and a delete chunk of 1000 rows writes a frame for
+each page that it touches: up to about 2000 pages of the indexes of the client and the name. So each
+chunk raised the measure, the loop ran its 20 chunks, the pass ended `Over`, and the next pass ran
+the loop again. The writer takes no row while it prunes, so the queue of 4096 rows filled, and each
+pass removed 20,000 rows that never needed to go.
+
+Task 23b changes the measure. On the disk the prune by size compares `data_bytes`, the pages in use
+of the writer's view, with `retention_mib`. In memory it keeps `live_bytes`, the pages in use and
+the log, because the log takes room in the mount there, and the prune there already waits while a
+reader holds the log (`Sink::may_give_room_back`). The discount of the log of a fold, ADR-325 point
+9, works in memory alone. On the disk the cancel of a fold past its allowance stays, because it ends
+the hold of the log.
+
+A connection that holds the log for hours grows it with every write. No row goes for it (decision
+733). At the end of each prune pass on the disk, `prune::WalSaid` looks at the log, unless a fold of
+the server holds it, which has its allowance and its cancel (review LS-A-006), or a recount of the
+lists reads on its own thread (`Recount::holds_the_log`, review LS-Y-001). Past the larger of an
+eighth of `retention_mib` and the allowance of a fold, it runs a checkpoint with no wait, and warns
+with the words of what it found: `Held` is another connection, and `Failed` is a checkpoint that
+failed. It warns again when the log has doubled since its last warning or the cause changed, and
+says when the log is back under. The gauge `dns_querylog_wal_bytes` is set at each pass. In memory
+the tests `in_memory_the_allowance_*` hold the discount of ADR-325 point 9, which stays there.
+
+The test `stall_tests::a_reader_that_holds_the_log_at_its_size_drops_no_row` holds the cause. A store
+of 30,000 rows is one page over its size, a reader holds the log, and 300 rows arrive after each
+delete chunk while the writer takes none off the queue. With the old measure the first pass runs 20
+chunks, and 1904 rows drop. With the new one, it runs one chunk and no row drops.
+
 ### The routes and settings of this feature
 
 | Method and path               | Role                  | What changes                                         | Console page                          |
@@ -2125,7 +2157,7 @@ top. The estimate of each is in brackets.
       734). The maintainer saw rows lost as `queue_full` while the console was open. Task 23 is
       split into 23a to 23e (decision 623)
 - [x] 23a. Docs: ADR-364, and the note on ADR-325 points 8 and 9 [about 90]
-- [ ] 23b. `state`: the prune by size counts the pages in use on the disk, and the warning of a
+- [x] 23b. `state`: the prune by size counts the pages in use on the disk, and the warning of a
       write-ahead log that another connection holds, with the gauge `dns_querylog_wal_bytes`. Tests:
       the reproduction of the stall (20 chunks and 1904 rows lost before, one chunk and none after),
       an outside reader, a failed checkpoint, a fold or a recount of the server, the gauge, and the

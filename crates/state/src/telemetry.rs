@@ -152,6 +152,8 @@ mod scrub;
 pub(crate) mod scrub_tests;
 mod share;
 #[cfg(test)]
+mod stall_tests;
+#[cfg(test)]
 mod start_tests;
 #[cfg(test)]
 mod tallies_tests;
@@ -284,8 +286,9 @@ struct Watching {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
     pub max_age: Duration,
-    /// The room of the data of the file and its write-ahead log: the rows, the gap records, the
-    /// hourly counts and their lists. Free pages that SQLite reuses do not count.
+    /// The room of the data of the file: the rows, the gap records, the hourly counts and their
+    /// lists. Free pages that SQLite reuses do not count. On the disk the write-ahead log does not
+    /// count either, and in memory it does (ADR-364).
     pub max_bytes: u64,
     /// How long the hourly counts and their lists are kept. Their own age, because a bucket
     /// outlives the rows it came from, which is what makes a question about last year
@@ -1985,6 +1988,12 @@ impl QueryLog {
         self.dropped.total()
     }
 
+    /// Every row dropped since the start, written down or not.
+    #[cfg(test)]
+    pub(crate) fn dropped_ever(&self) -> u64 {
+        self.dropped.ever.load(Ordering::Relaxed)
+    }
+
     /// Fold the rows into buckets, and say what the pass did.
     ///
     /// Through the writer's queue, so the writer thread stays the only writer. It
@@ -2108,6 +2117,10 @@ struct Dropped {
     /// widens it.
     first_at: AtomicI64,
     last_at: AtomicI64,
+    /// Every row lost since the start, which only goes up, so a test sees a loss that the writer
+    /// already wrote down.
+    #[cfg(test)]
+    ever: AtomicU64,
 }
 
 /// How many rows were lost, and the interval they were about.
@@ -2129,6 +2142,8 @@ impl Dropped {
         // The count first, so a reader never sees an interval with no count. The
         // other way round would report an interval that lost nothing.
         self.lost.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.ever.fetch_add(1, Ordering::Relaxed);
         smallest(&self.first_at, at);
         largest(&self.last_at, at);
     }
@@ -4226,11 +4241,18 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
     prune_beside(connection, retention, path, None)
 }
 
-/// [`prune`] beside the log that the snapshot of a fold holds: the growth of the log in the pass,
-/// up to its allowance, does not count against the size (ADR-325, decision 141). The deletes grow
-/// that log too, so a prune that counted it removed rows for its own deletes, up to
-/// [`PRUNE_ROWS`] a pass. So the growth past the allowance counts only as far as this prune found
-/// it at its start, and never the log of its own deletes (review A-FS-002).
+/// [`prune`] beside the log that the snapshot of a fold holds.
+///
+/// On the disk the size is the pages in use alone, and the write-ahead log does not count
+/// (ADR-364). A delete never makes a log that a reader holds smaller: it writes a frame for each page
+/// that it touches. So a prune that counted the log removed rows for a size that removing rows could
+/// not fix, ran its whole loop pass after pass while the console read, and held every row in the
+/// queue meanwhile (task 23).
+///
+/// In memory the log takes room in the mount, so it counts there. The growth of the log in the pass
+/// of a fold, up to its allowance, does not count against the size (ADR-325, decision 141). The
+/// deletes grow that log too, so the growth past the allowance counts only as far as this prune
+/// found it at its start, and never the log of its own deletes (review A-FS-002).
 fn prune_beside(
     connection: &Connection,
     retention: Retention,
@@ -4239,7 +4261,11 @@ fn prune_beside(
 ) -> prune::Swept {
     let grown = |held: prune::HeldLog| wal_bytes(path).saturating_sub(held.wal_low);
     let excess = held.map_or(0, |held| grown(held).saturating_sub(held.allowance));
+    let in_memory = admit::steps::in_memory();
     let counted = |connection: &Connection| -> u64 {
+        if !in_memory {
+            return data_bytes(connection);
+        }
         let live = live_bytes(connection, path);
         held.map_or(live, |held| {
             live.saturating_sub(grown(held).saturating_sub(excess))
@@ -4329,6 +4355,8 @@ fn prune_beside(
             }
         };
         removed_total += i64::try_from(removed).unwrap_or(0);
+        #[cfg(test)]
+        stall_tests::in_a_chunk::run(path);
 
         // The log holds every deletion until it is folded back in, so a big prune
         // without this trades table space for log space. A reader holding a
@@ -4406,6 +4434,8 @@ fn prune_beside(
 
     #[allow(clippy::cast_precision_loss)]
     metrics::gauge!(names::BYTES).set(file_bytes(path) as f64);
+    #[allow(clippy::cast_precision_loss)]
+    metrics::gauge!(names::WAL_BYTES).set(wal_bytes(path) as f64);
 
     let pruned = if counted(connection) <= retention.max_bytes {
         prune::Pruned::Under
@@ -4495,6 +4525,16 @@ fn live_bytes(connection: &Connection, path: &Path) -> u64 {
         .saturating_sub(pragma_number(connection, "freelist_count"));
     used.saturating_mul(page_size)
         .saturating_add(wal_bytes(path))
+}
+
+/// The data of the file: the pages in use, in the writer's own view, which holds the pages whose
+/// newest copy is only in the write-ahead log. The log itself does not count, nor the free pages
+/// that SQLite reuses. The prune by size on the disk measures this (ADR-364).
+fn data_bytes(connection: &Connection) -> u64 {
+    let page_size = pragma_number(connection, "page_size").max(1);
+    pragma_number(connection, "page_count")
+        .saturating_sub(pragma_number(connection, "freelist_count"))
+        .saturating_mul(page_size)
 }
 
 /// What the write-ahead log takes right now.
@@ -4802,6 +4842,9 @@ pub mod names {
     pub const STORE_UNMEASURED: &str = "store_unmeasured";
     /// How much disk the query log takes.
     pub const BYTES: &str = "dns_querylog_bytes";
+    /// The size of the write-ahead log of the query log, at the last prune pass. The prune by size
+    /// does not count it on the disk (ADR-364).
+    pub const WAL_BYTES: &str = "dns_querylog_wal_bytes";
     /// 1 while the query log owes a scrub of its files after a redaction or a start, and 0 once it
     /// ended (ADR-324).
     pub const SCRUB_PENDING: &str = "dns_querylog_scrub_pending";
@@ -6238,6 +6281,7 @@ mod tests {
             names::ROWS,
             names::DROPPED,
             names::BYTES,
+            names::WAL_BYTES,
             names::SCRUB_PENDING,
             names::SCRUBS,
             names::WITNESS_FAILURES,
@@ -6253,6 +6297,7 @@ mod tests {
         assert!(names::ROWS.ends_with("_total"), "a counter says so");
         assert!(names::DROPPED.ends_with("_total"), "a counter says so");
         assert!(!names::BYTES.ends_with("_total"), "a gauge does not");
+        assert!(!names::WAL_BYTES.ends_with("_total"), "a gauge does not");
         assert!(
             !names::SCRUB_PENDING.ends_with("_total"),
             "a gauge does not"

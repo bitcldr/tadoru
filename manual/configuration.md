@@ -1614,8 +1614,10 @@ The arrays of tables of `blocking.toml` and `clients.toml` go in the whole file 
 `store_names`, `store_clients`, `retention_days`, `retention_mib` and `stats_retention_days` are
 about the query log. [The query log](query-log.md) says what they do to the rows you already have.
 
-`retention_mib` counts the data of the log and its write-ahead log, which is what the prune
-measures. Free pages that SQLite reuses do not count, so the file on disk can be larger than the
+`retention_mib` counts the data of the log, its pages in use, which is what the prune measures.
+For a log on the disk, the write-ahead log beside the file does not count: a reader can hold it,
+and no delete makes a held log smaller ([The query log](query-log.md) says more). For a log in
+memory, the write-ahead log counts too, because it takes the room of the mount. Free pages that SQLite reuses do not count, so the file on disk can be larger than the
 setting. When the file is mostly free space, the prune gives the space back. A log that an older
 build made without incremental vacuum is rewritten whole with `VACUUM` instead, which needs room
 for a second copy of the file while it runs, and which is not bounded the way a prune pass is. A

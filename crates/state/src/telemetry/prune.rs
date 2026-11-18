@@ -17,9 +17,11 @@ use std::time::Instant;
 use rusqlite::Connection;
 
 use super::recount::Recount;
+use super::room::{self, Checkpointed};
 use super::share::{self, Lists};
 use super::{
     Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_beside, prune_buckets,
+    wal_bytes,
 };
 
 /// The write-ahead log that the snapshot of a fold holds (ADR-325, decision 141): its smallest
@@ -80,6 +82,8 @@ pub(super) struct Passed {
     pub(super) lists: Known,
     /// The measure or the cut of the lists failed, so the next try waits its minute.
     pub(super) lists_failed: bool,
+    /// The size bound that the pass read.
+    pub(super) max_bytes: u64,
 }
 
 /// Prune with the bounds that the running generation gave, read once.
@@ -187,6 +191,7 @@ pub(super) fn pass(
         pruned,
         lists,
         lists_failed,
+        max_bytes: retention.max_bytes,
     })
 }
 
@@ -205,6 +210,8 @@ pub(super) struct Pruning {
     lists_retry: Option<Instant>,
     /// The measure of the lists where their count is not known.
     recount: Recount,
+    /// What the log last said about a write-ahead log that stays large.
+    wal: WalSaid,
 }
 
 impl Pruning {
@@ -216,6 +223,7 @@ impl Pruning {
             lists: Known::Unmeasured,
             lists_retry: None,
             recount: Recount::new(),
+            wal: WalSaid::default(),
         }
     }
 
@@ -301,6 +309,15 @@ impl Pruning {
             held,
         );
         let pruned = passed.map(|passed| passed.pruned);
+        // On the disk the prune does not count the log (ADR-364), so its size is said here. In
+        // memory the room of the mount says it.
+        if let Some(passed) = passed
+            && !super::admit::steps::in_memory()
+        {
+            let server_holds = held.is_some() || self.recount.holds_the_log();
+            self.wal
+                .look(connection, path, passed.max_bytes, server_holds);
+        }
         if let Some(passed) = passed {
             self.lists = passed.lists;
             if passed.lists_failed {
@@ -325,6 +342,86 @@ impl Pruning {
             _ => {}
         }
         self.last = Instant::now();
+    }
+}
+
+/// What the log said about a write-ahead log that stays large: the size and the cause of its last
+/// warning.
+///
+/// A connection can hold the log for hours, and while it does the log grows with every write, with
+/// no bound (decision 733). No row goes for it. The log says so once the log passes the larger of
+/// an eighth of the size bound and the allowance of a fold, and again each time it doubles or its
+/// cause changes. The cause is what a checkpoint finds: another connection holds it, or the
+/// checkpoint failed (ADR-364). Nothing is said while a fold or a recount of the lists of the
+/// server holds the log: a fold has its allowance and its cancel (ADR-325), a recount ends with its
+/// read, and neither is another program (reviews LS-A-006 and LS-Y-001).
+#[derive(Debug, Default)]
+pub(super) struct WalSaid {
+    warned: Option<(u64, WalCause)>,
+}
+
+/// Why a write-ahead log stays large.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WalCause {
+    /// A checkpoint found another connection that holds the log.
+    Held,
+    /// The checkpoint failed.
+    Unfolded,
+}
+
+impl WalSaid {
+    /// Look at the log at the end of a prune pass whose size bound is `max_bytes`. `server_holds`
+    /// says that a fold or a recount of the server holds the log now.
+    pub(super) fn look(
+        &mut self,
+        connection: &Connection,
+        path: &Path,
+        max_bytes: u64,
+        server_holds: bool,
+    ) {
+        if server_holds {
+            return;
+        }
+        let large = (max_bytes / 8).max(super::folding::GROWTH_FLOOR.max(max_bytes / 16));
+        if wal_bytes(path) <= large {
+            self.back_under(wal_bytes(path));
+            return;
+        }
+        let (wal_bytes, cause) = match room::checkpoint_now(connection, path) {
+            Checkpointed::Truncated => {
+                self.back_under(0);
+                return;
+            }
+            Checkpointed::Held { wal_bytes } => (wal_bytes, WalCause::Held),
+            Checkpointed::Failed { wal_bytes } => (wal_bytes, WalCause::Unfolded),
+        };
+        if self
+            .warned
+            .is_some_and(|(warned, said)| said == cause && wal_bytes < warned.saturating_mul(2))
+        {
+            return;
+        }
+        match cause {
+            WalCause::Held => tracing::warn!(
+                wal_bytes,
+                "another connection holds the query log's write-ahead log, so its space stays \
+                 until it lets go"
+            ),
+            WalCause::Unfolded => tracing::warn!(
+                wal_bytes,
+                "could not fold the query log's write-ahead log into its file, so its space stays"
+            ),
+        }
+        self.warned = Some((wal_bytes, cause));
+    }
+
+    fn back_under(&mut self, wal_bytes: u64) {
+        if self.warned.take().is_some() {
+            tracing::info!(
+                wal_bytes,
+                "the query log's write-ahead log is back to a size that needs no warning"
+            );
+        }
     }
 }
 
