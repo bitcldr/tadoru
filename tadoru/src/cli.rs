@@ -3481,6 +3481,20 @@ fn restore_reporting(
         }
         reported(report, &format!("with --yes, {refusal}"))?;
     }
+    // The side files of each database that the restore puts in place: one that is no file, such as
+    // a directory, cannot be removed before the database goes in, so it refuses the restore before
+    // the mark, and the preview names it (task 18a, review PB-A-004).
+    let side_blockers = state::backup::database_side_blockers(&staged, &pinned)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    if let Some(refusal) = side_refusal(&side_blockers) {
+        if yes {
+            return Err(refusal);
+        }
+        for line in times_blocker_lines(&side_blockers) {
+            reported(report, &line)?;
+        }
+        reported(report, &format!("with --yes, {refusal}"))?;
+    }
     // The same for the record of the lists that a pass of the watcher owes (task 10d).
     let pending_blockers = state::backup::pending_lists_blockers(&pinned)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
@@ -3522,7 +3536,8 @@ fn restore_reporting(
         // thaw (R-W14-001).
         let above = blocked_restore(&blockers).is_some()
             || ledger_here.is_err()
-            || !times_blockers.is_empty();
+            || !times_blockers.is_empty()
+            || !side_blockers.is_empty();
         let judged = match &preview.ledger {
             _ if above || !preview.refused.is_empty() => Judged::StoppedAbove,
             restore_witness::DryLedger::Settled(ledger) => Judged::Over(ledger),
@@ -3959,6 +3974,18 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
         "the restore cannot delete {}, because it is no file. A restore deletes the times of \
          records and their side files, and removes no directory at their names. Remove it by \
          hand, then run the same archive again",
+        first.display()
+    ))
+}
+
+/// The refusal of a restore where `blockers` stand at the names of the side files of a database
+/// that it puts in place, naming the first, or `None` where nothing does (task 18a).
+fn side_refusal(blockers: &[PathBuf]) -> Option<String> {
+    let first = blockers.first()?;
+    Some(format!(
+        "the restore cannot delete {}, because it is no file. A restore deletes the -wal, the -shm \
+         and the -journal of each database that it puts in place, and removes no directory at their \
+         names. Remove it by hand, then run the same archive again",
         first.display()
     ))
 }
@@ -10234,6 +10261,8 @@ mod tests {
     /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
     /// step (task 17e2).
     mod restore_runs;
+    /// The side files of a database that an archive must not hold (11.04 task 18a).
+    mod restore_side_files;
     mod restore_stub;
     /// The times of records that a restore deletes and a backup leaves out (ADR-307 point 8).
     mod restore_times;
