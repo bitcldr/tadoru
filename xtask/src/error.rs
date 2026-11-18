@@ -691,11 +691,40 @@ pub enum Error {
         expected: String,
     },
 
+    #[error(
+        "cannot read the image {reference} from the registry, skopeo ended with {answer}; this is not a missing image, so publication stops. Check the login of skopeo to ghcr.io and the access of this repository to the package, then re-run the failed jobs"
+    )]
+    RegistryRead { reference: String, answer: String },
+
+    #[error(
+        "skopeo read the image {reference} and gave no manifest; re-run the failed jobs, and if this stays, check the package on GitHub"
+    )]
+    RegistryEmpty { reference: String },
+
+    #[error(
+        "skopeo --version did not answer, it ended with {answer}; check that skopeo runs on this runner, then re-run the failed jobs"
+    )]
+    SkopeoFailed { answer: String },
+
+    #[error(
+        "skopeo --version gave {found:?}, and the publish job supports {expected:?} alone, whose errors were tested; install that version"
+    )]
+    SkopeoVersion { found: String, expected: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,
         source: serde_json::Error,
     },
+
+    #[error("cannot wait for {program}: {source}")]
+    Wait {
+        program: String,
+        source: std::io::Error,
+    },
+
+    #[error("{program} ran, and {detail}")]
+    Output { program: String, detail: String },
 
     #[error("cannot start {program}: {source}")]
     Start {

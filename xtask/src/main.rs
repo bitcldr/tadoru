@@ -13,6 +13,7 @@ mod layer;
 mod payload;
 mod plan;
 mod publication;
+mod registry;
 mod run;
 mod tools;
 
