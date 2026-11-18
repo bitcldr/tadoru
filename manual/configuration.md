@@ -603,9 +603,11 @@ it asked, and can move to them. Two settings name what the answer says.
 
 `tls_server_name` is a host name of two labels or more, such as `dns.example.net`, with no final
 dot. An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. A name here
-needs an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`, and a revision
-with a name and none of those is refused. Without a name, or with `advertise_encrypted = false`, the
-answer names no listener, and every client stays on the transport it chose.
+needs an address in `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or
+`api_listen`, and a revision with a name and none of those is refused. So a node that serves the
+console alone can hold a name. Without a name, with `advertise_encrypted = false`, or with no
+address in the first four lists, the answer names no listener, and every client stays on the
+transport it chose. Such a node reports no problem of discovery in its health, whatever its name.
 
 ### Which address a query goes out from
 

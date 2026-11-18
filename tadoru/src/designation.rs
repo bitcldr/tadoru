@@ -11,7 +11,7 @@ use pipeline::designation::{self, Designation, Listening};
 use tadoru_core::DiscoveryReport;
 
 /// The designation of the node of `snapshot`, or `None` where it names no host, turned advertising
-/// off, or has no local answer of one address with a set.
+/// off, has no encrypted DNS listener, or has no local answer of one address with a set.
 pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
     built(snapshot).0
 }
@@ -34,9 +34,12 @@ pub(crate) fn built_of(
     node: &config::Node,
     zones: &zone::Zones,
 ) -> (Option<Designation>, DiscoveryReport) {
+    // A name with no encrypted DNS listener is there for the doors of the console and of the API
+    // and for the help page of DoH (`11-console-parity/07-web-service.md`, decision 324). It has
+    // nothing to advertise, so its report holds no problem either.
     let Some(target) = node
         .tls_server_name()
-        .filter(|_| node.advertise_encrypted())
+        .filter(|_| node.advertise_encrypted() && encrypted_dns(node))
     else {
         return (None, DiscoveryReport::default());
     };
@@ -142,6 +145,20 @@ pub(crate) fn built_of(
         certificate: None,
     };
     (kept, report)
+}
+
+/// Whether `node` has a DNS listener that discovery can name: an address in `tls_listen`,
+/// `https_listen`, `quic_listen` or `http3_listen`. The plain HTTP of a reverse proxy and the
+/// doors of the console and of the API are not.
+fn encrypted_dns(node: &config::Node) -> bool {
+    [
+        node.tls_listen(),
+        node.https_listen(),
+        node.quic_listen(),
+        node.http3_listen(),
+    ]
+    .iter()
+    .any(|list| !list.is_empty())
 }
 
 /// What each plain address has: the ports of every encrypted listener on that same address.
@@ -444,5 +461,49 @@ pub(crate) mod tests {
     fn no_name_gives_an_empty_report() {
         let (_, report) = built(&snapshot("listen = [\"192.168.1.2:53\"]", ""));
         assert_eq!(report, DiscoveryReport::default());
+    }
+
+    /// Each of the four encrypted DNS lists alone is enough for a designation, on the address of
+    /// the plain listener that the local zones give the name. Break: one arm of `encrypted_dns`
+    /// dropped, which gives no designation and the default report for that list.
+    #[test]
+    fn each_encrypted_dns_list_alone_gives_a_designation() {
+        for list in ["tls_listen", "https_listen", "quic_listen", "http3_listen"] {
+            let (designation, report) = built(&snapshot(
+                &format!(
+                    "listen = [\"192.168.1.2:53\"]\n{list} = [\"192.168.1.2:8853\"]\n\
+                     tls_server_name = \"dns.home.arpa\""
+                ),
+                "dns IN A 192.168.1.2\n",
+            ));
+            assert!(designation.is_some(), "{list}: {:?}", report.problems);
+            assert_eq!(report.name.as_deref(), Some("dns.home.arpa"), "{list}");
+        }
+    }
+
+    /// A console-only node with a name loads, advertises nothing and reports no problem of
+    /// discovery, with no local record of the name and with one: its health has no discovery
+    /// object. The plain HTTP of a reverse proxy beside the console is no DNS listener of
+    /// discovery either. Break: the check of the four encrypted DNS lists left out, which reports
+    /// "with no address" with no record, and "no encrypted listener is on" with one.
+    #[test]
+    fn a_console_only_node_reports_no_discovery() {
+        for doors in [
+            "console_listen = [\"192.168.1.2:8443\"]",
+            "api_listen = [\"192.168.1.2:9443\"]",
+            "console_listen = [\"192.168.1.2:8443\"]\nhttp_listen = [\"127.0.0.1:8080\"]",
+        ] {
+            for lines in ["", "dns IN A 192.168.1.2\n"] {
+                let (designation, report) = built(&snapshot(
+                    &format!(
+                        "listen = [\"192.168.1.2:53\"]\n{doors}\n\
+                         tls_server_name = \"dns.home.arpa\""
+                    ),
+                    lines,
+                ));
+                assert!(designation.is_none(), "{doors}, {lines:?}");
+                assert_eq!(report, DiscoveryReport::default(), "{doors}, {lines:?}");
+            }
+        }
     }
 }

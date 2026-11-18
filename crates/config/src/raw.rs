@@ -185,7 +185,9 @@ pub struct Node {
     /// `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
     /// An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by
     /// default, which answers that question with no endpoint. A name here needs an address in
-    /// `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
+    /// `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or
+    /// `api_listen`. A node with none in the first four answers with no endpoint, whatever the
+    /// name.
     pub tls_server_name: Option<String>,
     /// Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where
     /// `tls_server_name` names it. `true` by default.

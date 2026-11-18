@@ -10,8 +10,8 @@ use std::net::IpAddr;
 /// The discovery part of the health report, for one revision.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiscoveryReport {
-    /// `tls_server_name`, where the node names one and advertises its endpoints. `None` leaves
-    /// the object out of the report.
+    /// `tls_server_name`, where the node names one, has an encrypted DNS listener and advertises
+    /// its endpoints. `None` leaves the object out of the report.
     pub name: Option<String>,
     /// The addresses that the local zones of the node answer for the name.
     pub local_answer: Vec<IpAddr>,

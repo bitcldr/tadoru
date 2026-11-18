@@ -300,7 +300,8 @@ pub struct Health {
     /// The encrypted endpoints this node names to a client that asks plain DNS for
     /// `_dns.resolver.arpa`, and why it names none where it does not
     /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where
-    /// `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off.
+    /// `node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no
+    /// address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovery: Option<DiscoveryHealth>,
     /// Each zone that takes no dynamic update as its journal says, with the reason, and each zone
@@ -1046,7 +1047,7 @@ async fn health(
     .into_response()
 }
 
-/// The `discovery` object, or `None` where the node names no host.
+/// The `discovery` object, or `None` where the report names no host.
 fn discovery_health(report: &tadoru_core::DiscoveryReport) -> Option<DiscoveryHealth> {
     let strings = |addresses: &[std::net::IpAddr]| {
         addresses

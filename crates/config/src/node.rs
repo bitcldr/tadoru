@@ -1169,19 +1169,24 @@ impl Node {
         }
 
         // A host name with no encrypted listener names nothing a client can reach, so the entry
-        // would do nothing.
+        // would do nothing. The doors of the console and of the API count, because decision 324
+        // makes the name the name of the certificate that the server makes for those doors (task
+        // 18 of `11-console-parity/07-web-service.md`). Discovery reads the four DNS lists alone,
+        // so a node with only those doors advertises nothing.
         if tls_server_name.is_some()
             && tls_listen.is_empty()
             && https_listen.is_empty()
             && quic_listen.is_empty()
             && http3_listen.is_empty()
+            && console_listen.is_empty()
+            && api_listen.is_empty()
         {
             return Err(ConfigError::invalid(
                 file,
                 "tls_server_name",
                 "names a host, and this node has no encrypted listener for a client to reach by \
-                 it. Add an address to tls_listen, https_listen, quic_listen or http3_listen, or \
-                 delete the entry",
+                 it. Add an address to tls_listen, https_listen, quic_listen, http3_listen, \
+                 console_listen or api_listen, or delete the entry",
             ));
         }
 
@@ -2856,8 +2861,9 @@ mod tests {
         }
     }
 
-    /// A host name needs an encrypted listener, and any of the four is one. `http_listen` is not:
-    /// it is plain HTTP.
+    /// A host name needs an encrypted listener, and each of the four encrypted DNS lists is one
+    /// alone. `http_listen` alone is not: it is plain HTTP. The doors of the console and of the
+    /// API count too, in the test below.
     #[test]
     fn the_server_name_needs_an_encrypted_listener() {
         let refused =
@@ -2879,6 +2885,38 @@ mod tests {
             assert!(parse(&format!("{listener}\n{files}")).is_ok(), "{listener}");
         }
         assert!(parse(&format!("http_listen = [\"127.0.0.1:8080\"]\n{files}")).is_err());
+    }
+
+    /// A name loads beside the door of the console or of the API alone, with no encrypted DNS
+    /// listener, because decision 324 makes it the name of the certificate that the server makes
+    /// for those doors (task 18). The refusal of a name with none of the six names the two doors.
+    /// Break: `console_listen` and `api_listen` left out of the check, or the refusal that does
+    /// not name them.
+    #[test]
+    fn a_console_only_node_with_a_name_loads() {
+        let files = "tls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
+                     tls_private_key_file = \"/etc/tadoru/key.pem\"\n\
+                     tls_server_name = \"dns.example.net\"\n";
+        for doors in [
+            "console_listen = [\"127.0.0.1:8443\"]",
+            "api_listen = [\"127.0.0.1:9443\"]",
+            "console_listen = [\"127.0.0.1:8443\"]\napi_listen = [\"127.0.0.1:9443\"]",
+        ] {
+            let node = parse(&format!("listen = [\"127.0.0.1:53\"]\n{doors}\n{files}"))
+                .unwrap_or_else(|refused| panic!("{doors}: {refused}"));
+            assert_eq!(
+                node.tls_server_name(),
+                Some(&dns_proto::Name::from_text("dns.example.net").unwrap()),
+                "{doors}"
+            );
+        }
+        let refused = parse(&format!("listen = [\"127.0.0.1:53\"]\n{files}"))
+            .expect_err("a plain listener is no encrypted listener");
+        assert_eq!(refused.setting.as_deref(), Some("tls_server_name"));
+        assert!(
+            refused.to_string().contains("console_listen or api_listen"),
+            "{refused}"
+        );
     }
 
     /// Each listener that reads `encrypted_allow_recursion` counts as an encrypted listener, the
