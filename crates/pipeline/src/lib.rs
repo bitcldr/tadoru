@@ -26317,7 +26317,7 @@ mod tests {
         let ds = ("example.".to_string(), RecordType::DS);
 
         let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, forged)));
-        let (first, first_asked, came, release) = held_upstream(held, ds.clone()).await;
+        let (first, first_asked, came, release) = held_upstream(held, ds.clone(), 1).await;
         let (second, sent) = noted_after(
             chain_table(&root, &example, good(3)),
             Duration::from_millis(100),
@@ -26364,7 +26364,7 @@ mod tests {
         assert_eq!(races(&tally, "later"), 1);
 
         let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, good(300))));
-        let (first, _, came, release) = held_upstream(held, ds).await;
+        let (first, _, came, release) = held_upstream(held, ds, 1).await;
         let first_at = socket_at(&first.addresses()[0]);
         let (second, sent) = noted_after(
             chain_table(&root, &example, good(300)),
@@ -26621,7 +26621,7 @@ mod tests {
         };
 
         let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, www())));
-        let (unjudged, ..) = held_upstream(held, ("example.".to_string(), RecordType::DS)).await;
+        let (unjudged, ..) = held_upstream(held, ("example.".to_string(), RecordType::DS), 1).await;
         let (failing, _) = scripted_after(
             chain_table(&root, &example, www()),
             Duration::from_millis(50),
@@ -27670,11 +27670,13 @@ mod tests {
     /// The table of a scripted upstream, which a test can change while it serves.
     type Table = Arc<Mutex<std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>>>;
 
-    /// A scripted upstream over `table`, whose first reply to `held` waits until `release` is
-    /// notified, after it notified `came`. That reply is the one of the table when the query came.
+    /// A scripted upstream over `table`, whose first `times` replies to `held` each wait until
+    /// `release` is notified once, after each notified `came`. Each reply is the one of the table
+    /// when its query came.
     async fn held_upstream(
         table: Table,
         held: (String, RecordType),
+        times: usize,
     ) -> (
         Upstream,
         Arc<Mutex<Vec<(String, RecordType)>>>,
@@ -27689,7 +27691,7 @@ mod tests {
         let (log, arrived, freed) = (Arc::clone(&asked), Arc::clone(&came), Arc::clone(&release));
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
-            let mut holding = true;
+            let mut holding = times;
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
                 if crate::not_a_query(&buffer[..len]) {
                     continue;
@@ -27703,8 +27705,8 @@ mod tests {
                 let Some(out) = scripted_reply(&served, &[], &log, &buffer[..len]) else {
                     continue;
                 };
-                if holding && key == held {
-                    holding = false;
+                if holding > 0 && key == held {
+                    holding -= 1;
                     arrived.notify_one();
                     let (socket, freed) = (Arc::clone(&socket), Arc::clone(&freed));
                     tokio::spawn(async move {
@@ -27721,9 +27723,11 @@ mod tests {
 
     /// A signed root, a signed `example` whose DS set the root signs for other keys than its
     /// own, the A set of `www.example` and the SOA set of `example`, behind an upstream whose
-    /// first reply to `example. DS` waits. The service forwards there and validates. Answers the
-    /// root, the zone, the table and the upstream, with what `held_upstream` gives.
-    async fn flushed_forwarding() -> (
+    /// first `times` replies to `example. DS` wait. The service forwards there and validates.
+    /// Answers the root, the zone, the table and the upstream, with what `held_upstream` gives.
+    async fn flushed_forwarding(
+        times: usize,
+    ) -> (
         DnsService,
         resolver::testing::Signed,
         resolver::testing::Signed,
@@ -27754,8 +27758,12 @@ mod tests {
             example.sign(vec![probe_soa()]),
         );
         let table: Table = Arc::new(Mutex::new(table));
-        let (upstream, asked, came, release) =
-            held_upstream(Arc::clone(&table), ("example.".to_string(), RecordType::DS)).await;
+        let (upstream, asked, came, release) = held_upstream(
+            Arc::clone(&table),
+            ("example.".to_string(), RecordType::DS),
+            times,
+        )
+        .await;
         let service = DnsService::new().built_with(Settings {
             forwarding: Forwarding::to(vec![upstream]),
             dnssec: Some(validating(root.anchor())),
@@ -27910,7 +27918,7 @@ mod tests {
     /// B use any reply (`ChainReply::for_chase` always gives the message), and B reads Bogus.
     #[tokio::test]
     async fn a_chase_after_a_flush_does_not_use_a_reply_of_before_it() {
-        let (service, root, example, table, asked, came, release) = flushed_forwarding().await;
+        let (service, root, example, table, asked, came, release) = flushed_forwarding(1).await;
         let request = Request::new(Question {
             name: Name::from_text("www.example").unwrap(),
             qtype: RecordType::A,
@@ -27980,9 +27988,14 @@ mod tests {
     /// flush moved the epoch of the store after A began to ask. The store holds the link the probe
     /// proved. Break: let `Chain::flush` leave the epoch, and A stores its Bogus link, which the
     /// probe then reads: Broken.
+    ///
+    /// The reply to the probe's own `example. DS` waits until A ended. A stores the root keys,
+    /// which it asked after the flush, so without that wait the probe can skip the root question,
+    /// lead `example. DNSKEY` and store the link of `example` before A judges `example`. A then
+    /// reads that link from the store, and reads Secure.
     #[tokio::test]
     async fn a_probe_fences_the_chain_replies_of_before_its_flush() {
-        let (service, root, example, table, _, came, release) = flushed_forwarding().await;
+        let (service, root, example, table, asked, came, release) = flushed_forwarding(2).await;
         let request = Request::new(Question {
             name: Name::from_text("www.example").unwrap(),
             qtype: RecordType::A,
@@ -27996,13 +28009,20 @@ mod tests {
             qclass: Class::IN,
         };
         let joined = on_wait(ds);
-        let first = forwarder.forward(
-            &request,
-            &policy,
-            Some((service.flushes.seen(), &service.flushes)),
-            None,
-            true,
-        );
+        let ended = tokio::sync::Notify::new();
+        let first = async {
+            let first = forwarder
+                .forward(
+                    &request,
+                    &policy,
+                    Some((service.flushes.seen(), &service.flushes)),
+                    None,
+                    true,
+                )
+                .await;
+            ended.notify_one();
+            first
+        };
         let probing = async {
             came.notified().await;
             table.lock().unwrap().insert(
@@ -28011,11 +28031,21 @@ mod tests {
             );
             let suffix = Name::from_text("example").unwrap();
             let probe = service.probe(&suffix);
+            // A's reply goes once the probe waits on A's flight, and the reply to the probe's own
+            // question once A ended. A probe that used A's reply asks `example. DS` no more, so this
+            // never ends, and the probe's outcome ends the select.
             let free = async {
                 joined.notified().await;
                 release.notify_one();
+                came.notified().await;
+                ended.notified().await;
+                release.notify_one();
+                std::future::pending::<Probed>().await
             };
-            tokio::join!(probe, free).0
+            tokio::select! {
+                probed = probe => probed,
+                probed = free => probed,
+            }
         };
         let (first, probed) = tokio::join!(first, probing);
         assert!(
@@ -28024,6 +28054,15 @@ mod tests {
             first.validation()
         );
         assert_eq!(probed, Probed::Fixed);
+        let ds_asked = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, qtype)| name == "example." && *qtype == RecordType::DS)
+            .count();
+        // A's question and the probe's own. A retransmit of the held one, past the timeout of the
+        // upstream, can add a third.
+        assert!(ds_asked >= 2, "the probe asked alone: {ds_asked}");
         assert!(
             matches!(example_link(&service), Some(resolver::Link::Secure { .. })),
             "{:?}",
@@ -28037,7 +28076,7 @@ mod tests {
     /// around the probe's flush again, as decision 387 did, and the hold ends at the probe.
     #[tokio::test]
     async fn a_probe_leaves_the_chase_holds() {
-        let (service, _, _, _, _, _, _) = flushed_forwarding().await;
+        let (service, _, _, _, _, _, _) = flushed_forwarding(1).await;
         let now = Instant::now();
         let before = service.flushes.seen();
         let generation = Generation::new(1);
@@ -28127,7 +28166,7 @@ mod tests {
             let table: Table = Arc::new(Mutex::new(table));
             // A held reply is never let go here: the tests that hold one end without it.
             let (upstream, asked, came, _) =
-                held_upstream(Arc::clone(&table), (held.0.to_string(), held.1)).await;
+                held_upstream(Arc::clone(&table), (held.0.to_string(), held.1), 1).await;
             let kept = Arc::new(resolver::KeptBytes::new(resolver::Chain::KEPT_BYTES));
             let validator = Self::validator(&root, &kept);
             let mut settings = Settings {
@@ -35590,7 +35629,7 @@ mod tests {
             key.clone(),
             vec![address_of("tracker.example.com", [192, 168, 1, 1])],
         )])));
-        let (upstream, _, came, release) = held_upstream(table, key).await;
+        let (upstream, _, came, release) = held_upstream(table, key, 1).await;
         let service = housed(tadoru_core::Rebinding::default(), upstream);
         service.reload(
             2,
