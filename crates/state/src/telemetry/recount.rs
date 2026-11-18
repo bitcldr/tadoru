@@ -104,6 +104,12 @@ impl Recount {
         self.running.is_some()
     }
 
+    /// Whether a recount reads on its own thread now, so its snapshot holds the write-ahead log:
+    /// it runs and has not ended (review LS-Y-001).
+    pub(super) fn holds_the_log(&self) -> bool {
+        self.running.is_some() && !self.ended()
+    }
+
     /// Hold the next thread at the points of [`held::Held`].
     #[cfg(test)]
     pub(super) fn hold(&mut self) -> held::Held {

@@ -194,6 +194,7 @@ pub(crate) fn register() {
         pipeline::LEDGER_PRUNE_START_HOLD => "Ledger prune start hold at the last batch: 1 during the hold, and 0 after it. Failed batches also update this value.",
         pipeline::ACME_NEXT_ATTEMPT => "Next planned ACME order or renewal information request, as Unix time in seconds.",
         querylog::BYTES => "Disk space used by the query log, in bytes.",
+        querylog::WAL_BYTES => "Size of the write-ahead log of the query log at the last prune, in bytes. On the disk it does not count against retention_mib.",
         auth::LOG_CUT_PENDING => "1 while the write-ahead log of auth.sqlite holds frames that the last cut of the server could not take, and 0 after a cut.",
         querylog::SCRUB_PENDING => "1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",

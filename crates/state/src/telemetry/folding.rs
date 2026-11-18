@@ -50,9 +50,9 @@ const CHECK_EVERY: i32 = 10_000;
 /// The least growth of the write-ahead log that a pass may hold: [`Folding::allowance`]. The
 /// tests take 64 KiB, so a test of the writer loop can pass it.
 #[cfg(not(test))]
-const GROWTH_FLOOR: u64 = 16 * 1024 * 1024;
+pub(super) const GROWTH_FLOOR: u64 = 16 * 1024 * 1024;
 #[cfg(test)]
-const GROWTH_FLOOR: u64 = 64 * 1024;
+pub(super) const GROWTH_FLOOR: u64 = 64 * 1024;
 
 /// How long a pass may hold its snapshot.
 const TIME_CAP: Duration = Duration::from_secs(10 * 60);

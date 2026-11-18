@@ -1221,8 +1221,9 @@ fn free_space_that_cannot_be_read_does_not_stop_the_copy() {
 
 /// A prune by size that removes the row with the largest identifier, because its time is the
 /// oldest, as after the clock stepped back, does not let the next row take it again. Rows 1 to
-/// 3000 have times that grow, and row 3001 has the oldest. A limit of one byte under the live
-/// size removes the oldest rows, 3001 first, and leaves the newest. Break: `INTEGER PRIMARY KEY`
+/// 3000 have times that grow, and row 3001 has the oldest. A limit of one byte under the data,
+/// the pages in use that the prune by size counts (ADR-364), removes the oldest rows, 3001 first,
+/// and leaves the newest. Break: `INTEGER PRIMARY KEY`
 /// without `AUTOINCREMENT`, and with it the writes to `sqlite_sequence` that need it, and the next
 /// row gets 3001 again.
 #[test]
@@ -1241,7 +1242,7 @@ fn a_prune_by_size_gives_no_identifier_again() {
 
     let retention = Retention {
         max_age: Duration::from_secs(365 * 24 * 60 * 60),
-        max_bytes: live_bytes(&connection, &path) - 1,
+        max_bytes: data_bytes(&connection) - 1,
         ..Retention::default()
     };
     prune(&connection, retention, &path);

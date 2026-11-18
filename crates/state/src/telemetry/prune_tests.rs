@@ -308,17 +308,19 @@ fn the_fold_of_the_log_after_a_prune_of_buckets_does_not_wait_for_a_reader() {
     reader.execute_batch("COMMIT").unwrap();
 }
 
-/// The same reader, with a size that the log it pins pushes the store past: the rows give way by
-/// size, a thousand at a time, and the fold after each thousand does not wait either. The pass
-/// returns at once and the busy wait is what it was. Break: the checkpoint that waits back in the
-/// loop of the rows, and each thousand rows costs five seconds.
+/// The same reader, with a store one page over its size by its data. It has no old buckets, because
+/// their prune frees more than a page and brings the store under on its own. The rows give way by
+/// size, a thousand at a time, and the fold of the log after each thousand does not wait for the
+/// reader. The log that the reader pins does not count (ADR-364), so one chunk brings the store
+/// under its size, and the pass returns at once with the busy wait as it was. Breaks: the
+/// checkpoint that waits back in the loop of the rows, and the chunk costs five seconds; count the
+/// log, and the rows that it pins give way past the one chunk.
 #[test]
-fn the_rows_that_give_way_to_a_pinned_log_do_not_wait_for_its_reader() {
+fn a_pinned_log_takes_no_row_and_the_pass_does_not_wait() {
     let (_dir, connection, path) = log();
-    buckets_from(&connection, hour_back(2000 * 24) - 1_000 * HOUR_MS, 1_000);
     rows_at(&connection, now_millis(), 3_000);
     checkpoint(&connection);
-    let data = live_bytes(&connection, &path);
+    let data = data_bytes(&connection);
     let reader = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let _: i64 = reader
@@ -332,17 +334,14 @@ fn the_rows_that_give_way_to_a_pinned_log_do_not_wait_for_its_reader() {
     let before = wait(&connection);
     let limits = Limits::new(Retention::default());
     limits.set(Retention {
-        max_bytes: data,
+        max_bytes: data - 4096,
         ..days(30)
     });
 
     let began = std::time::Instant::now();
-    pruned(&connection, &limits, &path);
+    assert_eq!(pruned(&connection, &limits, &path), Some(Pruned::Under));
     let took = began.elapsed();
-    assert!(
-        rows(&connection) < 3_000,
-        "no row gave way, so the loop of the rows never ran"
-    );
+    assert_eq!(rows(&connection), 2_000, "not one chunk of rows gave way");
     assert!(
         took < Duration::from_secs(2),
         "the pass waited {took:?} for the reader"

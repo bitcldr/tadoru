@@ -972,8 +972,9 @@ fn read_only(path: &Path) -> Connection {
 /// PF-A-005).
 ///
 /// The pass of the fold on a snapshot of its own thread is out of scope here. The tests of
-/// `folding_tests.rs` hold its bound: `the_allowance_bounds_what_the_prune_does_not_count`,
-/// `a_prune_under_a_fold_snapshot_keeps_every_row` and `a_snapshot_past_its_time_is_cancelled`.
+/// `folding_tests.rs` hold its bound on the disk: `on_the_disk_no_row_gives_way_to_the_log_of_a_fold`,
+/// `a_prune_under_a_fold_snapshot_keeps_every_row` and `a_snapshot_past_its_time_is_cancelled`. The
+/// allowance in memory has the tests `in_memory_the_allowance_*` of `stall_tests.rs`.
 /// Task 16f moves the end of a pass into one function that `write_rows` and this helper share.
 struct Turns<'a> {
     sink: Sink<'a>,
