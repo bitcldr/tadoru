@@ -14,7 +14,7 @@ use tadoru_core::{Refusal, Reload, ReloadFailure, Secret};
 
 use super::super::files::Step;
 use super::super::files::tests::When;
-use super::super::tests::{Running, on_disk, started};
+use super::super::tests::{Running, on_disk, started, started_proxied};
 use super::*;
 
 const MARKER: &str = "MARKER-r0u7";
@@ -118,6 +118,11 @@ struct Rig {
 async fn rig(wait: Duration) -> Rig {
     let root = tempfile::tempdir().unwrap();
     let running = started(root.path());
+    rig_over(root, running, wait).await
+}
+
+/// The rig over the task of `running`, whose directory is `root`.
+async fn rig_over(root: tempfile::TempDir, running: Running, wait: Duration) -> Rig {
     let (control, asks) = SecretControl::channel();
     let forwarder = spawn(
         &tokio::runtime::Handle::current(),
@@ -832,4 +837,66 @@ fn no_answer_and_no_line_holds_a_value() {
             assert!(!body.contains(MARKER), "{status}: {body}");
         }
     }
+}
+
+/// The password of the proxy through the routes, with the real reader of the task and no script:
+/// 422 `secret-refused` with the sentence of SOCKS5 and nothing written, then `next_request`, and
+/// the list of both names in the order of the contract, written here by hand.
+/// Break: answer the refusal of the kind with another token, or list the names in another order.
+#[tokio::test]
+async fn the_password_of_the_proxy_answers_through_the_routes() {
+    let root = tempfile::tempdir().unwrap();
+    let proxy = crate::secrets::RunningProxy {
+        kind: tadoru_core::ProxyKind::Socks5,
+        user: true,
+    };
+    let running = started_proxied(root.path(), proxy);
+    let rig = rig_over(root, running, DEADLINE).await;
+    let path = "/api/node/secrets/outbound_proxy_password";
+    let file = rig.root.path().join("secrets/node/outbound_proxy_password");
+
+    let long = serde_json::json!({ "value": format!("{MARKER}{}", "a".repeat(255)) });
+    let (status, body) = rig.send("PUT", path, Some(long.to_string())).await;
+    assert_eq!(
+        (status, kind(&body)),
+        (422, String::from("/problems/secret-refused"))
+    );
+    let detail = serde_json::from_str::<serde_json::Value>(&body).unwrap()["detail"].clone();
+    assert_eq!(
+        detail,
+        "the password is longer than SOCKS5 carries, which is 255 bytes, so nothing was written \
+         and the value of before stays"
+    );
+    assert!(!body.contains(MARKER), "{body}");
+    assert!(!file.exists());
+
+    let good = serde_json::json!({ "value": "pass" }).to_string();
+    assert_eq!(
+        rig.send("PUT", path, Some(good)).await,
+        (200, String::from(r#"{"reload":"next_request"}"#))
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"pass");
+
+    let (status, body) = rig.send("GET", "/api/node/secrets", None).await;
+    assert_eq!(status, 200, "{body}");
+    let listed = serde_json::from_str::<serde_json::Value>(&body).unwrap()["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["name"].clone(), entry["set"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        vec![
+            ("tls_pkcs12_password".into(), false.into()),
+            ("outbound_proxy_password".into(), true.into()),
+        ]
+    );
+
+    assert_eq!(
+        rig.send("DELETE", path, None).await,
+        (200, String::from(r#"{"reload":"next_request"}"#))
+    );
+    assert!(!file.exists());
+    rig.stop().await;
 }

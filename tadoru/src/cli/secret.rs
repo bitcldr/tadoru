@@ -34,13 +34,13 @@ pub enum SecretCommand {
     ///
     /// On a terminal the value is asked for and not shown. One final line break is removed.
     Set {
-        /// The name of the secret: tls_pkcs12_password.
+        /// The name of the secret: tls_pkcs12_password or outbound_proxy_password.
         #[arg(value_parser = secret_name)]
         name: NodeSecret,
     },
     /// Clear a secret of this node, with the server stopped.
     Clear {
-        /// The name of the secret: tls_pkcs12_password.
+        /// The name of the secret: tls_pkcs12_password or outbound_proxy_password.
         #[arg(value_parser = secret_name)]
         name: NodeSecret,
     },

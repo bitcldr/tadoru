@@ -718,3 +718,57 @@ fn a_tcp_entry_is_its_address() {
         [Destination::Address("192.0.2.1:5353".parse().unwrap())]
     );
 }
+
+/// The check of the wire of each kind, the empty password of each included, with the words of
+/// each misfit. The store's own rule is `NodeSecret::check`, which this does not repeat.
+/// Break: count characters in place of bytes, refuse an empty password for HTTP, or test only the
+/// controls of ASCII.
+#[test]
+fn each_kind_carries_its_own_passwords() {
+    let carries = |kind: ProxyKind, text: &str| kind.carries_password(&Secret::new(text));
+    assert_eq!(
+        carries(ProxyKind::Socks5, ""),
+        Err(PasswordMisfit::Socks5Empty)
+    );
+    assert_eq!(carries(ProxyKind::Http, ""), Ok(()));
+    assert_eq!(carries(ProxyKind::Socks5, "a"), Ok(()));
+    assert_eq!(carries(ProxyKind::Socks5, &"a".repeat(255)), Ok(()));
+    assert_eq!(
+        carries(ProxyKind::Socks5, &"a".repeat(256)),
+        Err(PasswordMisfit::Socks5TooLong)
+    );
+    // 128 characters of two bytes: 256 bytes, though only 128 characters.
+    assert_eq!(
+        carries(ProxyKind::Socks5, &"é".repeat(128)),
+        Err(PasswordMisfit::Socks5TooLong)
+    );
+    // SOCKS5 carries bytes, so a control character is no misfit there.
+    assert_eq!(carries(ProxyKind::Socks5, "pass\tword"), Ok(()));
+    assert_eq!(carries(ProxyKind::Http, &"a".repeat(1024)), Ok(()));
+    assert_eq!(carries(ProxyKind::Http, &"é".repeat(512)), Ok(()));
+    for control in ["pass\tword", "pass\u{7f}word", "pass\u{85}word", "\u{1b}"] {
+        assert_eq!(
+            carries(ProxyKind::Http, control),
+            Err(PasswordMisfit::BasicControl),
+            "{control:?}"
+        );
+    }
+    let words = [
+        (
+            PasswordMisfit::Socks5Empty,
+            "the password is empty, and SOCKS5 carries 1 to 255 bytes",
+        ),
+        (
+            PasswordMisfit::Socks5TooLong,
+            "the password is longer than SOCKS5 carries, which is 255 bytes",
+        ),
+        (
+            PasswordMisfit::BasicControl,
+            "the password holds a character that Basic does not carry",
+        ),
+    ];
+    for (misfit, text) in words {
+        assert_eq!(misfit.to_string(), text);
+        assert_eq!(crate::Refusal::Proxy(misfit).to_string(), text);
+    }
+}

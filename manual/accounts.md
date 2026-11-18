@@ -31,6 +31,17 @@ The secrets of the node, such as the password of a PKCS #12 file, have three rou
 a token or a session, on the socket too, and no route returns a value. The log names the account
 of each change, never the value.
 
+There are two secrets: `tls_pkcs12_password`, the password of a PKCS #12 file, and
+`outbound_proxy_password`, the password of the user of the outbound proxy. A write of the password
+of the proxy is not tried on the network. The route checks only that the kind of the running proxy
+can carry it: SOCKS5 carries 1 to 255 bytes, and HTTP Basic carries no control character. A value
+that the kind cannot carry is refused with `secret-refused`, and the value of before stays. Where
+a user of the proxy is set, a write, and a clear of a value that is set, answer
+`reload: next_request`: the next request through the proxy takes the new password. Where no user
+is set, they answer `reload: none`. The settings of the outbound proxy are not in this release
+yet, so the server runs with no proxy: the route checks only the rule of every secret, and a write
+of `outbound_proxy_password` answers `reload: none`.
+
 The DNS client, `POST /api/dns-client`, needs an operator or an admin, with a token or a session on
 the socket too. It makes this server send a question to a server that the caller names, so a
 viewer cannot ask, and the limits of [The DNS client](dns-client.md) hold for every caller.

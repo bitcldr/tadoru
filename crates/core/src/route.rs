@@ -11,6 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::IpNet;
 
+use crate::Secret;
 use crate::forwarder::{Addresses, Forwarder, HostName, PeerName, is_wildcard};
 
 /// The kind of proxy that `outbound_proxy` names.
@@ -31,6 +32,41 @@ impl ProxyKind {
             Self::Socks5 => "socks5",
         }
     }
+
+    /// Whether this kind can carry `password` to the proxy (`08-outbound-proxy.md`, "The proxy and
+    /// its user"). This is the check of the wire, not of the store: the store keeps
+    /// [`NodeSecret::check`](crate::NodeSecret::check) on every write. SOCKS5 carries 1 to 255
+    /// bytes (RFC 1929), counted in bytes. Basic carries an empty password, which it sends where
+    /// none is stored, and no control character (RFC 7617 section 2).
+    pub fn carries_password(self, password: &Secret) -> Result<(), PasswordMisfit> {
+        let text = password.expose();
+        match self {
+            Self::Socks5 if text.is_empty() => Err(PasswordMisfit::Socks5Empty),
+            Self::Socks5 if text.len() > SOCKS5_LARGEST => Err(PasswordMisfit::Socks5TooLong),
+            Self::Http if text.chars().any(char::is_control) => Err(PasswordMisfit::BasicControl),
+            Self::Socks5 | Self::Http => Ok(()),
+        }
+    }
+}
+
+/// The longest password that SOCKS5 carries, in bytes (RFC 1929).
+const SOCKS5_LARGEST: usize = 255;
+
+/// Why a kind of proxy cannot carry a password. No variant holds a byte or a length of it.
+///
+/// The words are those of the refusals of `outbound` for the same cases, so a refusal of the
+/// route of a secret and the failure of a request say the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordMisfit {
+    /// The method of RFC 1929 has no empty password.
+    #[error("the password is empty, and SOCKS5 carries 1 to 255 bytes")]
+    Socks5Empty,
+    /// More than 255 bytes, which the one length byte of RFC 1929 cannot count.
+    #[error("the password is longer than SOCKS5 carries, which is 255 bytes")]
+    Socks5TooLong,
+    /// A control character, which Basic does not carry.
+    #[error("the password holds a character that Basic does not carry")]
+    BasicControl,
 }
 
 /// A proxy: its kind, and the IP address and port to reach it on.

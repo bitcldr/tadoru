@@ -277,3 +277,18 @@ fn an_interim_head_that_fills_the_bound_is_too_large() {
     head.extend(b"HTTP/1.1 200 OK\r\n\r\n");
     assert_eq!(read(&head), Err(Problem::HeadTooLarge));
 }
+
+/// The refusal of the route of a secret and the failure of a request say the same, word for word,
+/// for each password that a kind cannot carry: the misfits of `core` against the problems here.
+/// Break: change the words of one side.
+#[test]
+fn each_misfit_of_core_says_what_its_problem_says() {
+    use tadoru_core::PasswordMisfit;
+    for (misfit, problem) in [
+        (PasswordMisfit::Socks5Empty, Problem::PasswordEmpty),
+        (PasswordMisfit::Socks5TooLong, Problem::PasswordTooLong),
+        (PasswordMisfit::BasicControl, Problem::BasicPassword),
+    ] {
+        assert_eq!(misfit.to_string(), problem.to_string(), "{misfit:?}");
+    }
+}

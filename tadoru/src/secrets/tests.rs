@@ -10,6 +10,8 @@ use super::files::tests::When;
 use super::files::{Cause, Step};
 use super::*;
 
+mod proxy;
+
 /// The hook of a test: what a try and a reload answer, and each call, in order.
 #[derive(Default)]
 pub(crate) struct Script {
@@ -100,6 +102,27 @@ pub(super) fn started(root: &Path) -> Running {
         health,
         files,
         script,
+    }
+}
+
+/// [`started`] with `proxy` as the proxy of the running revision and no script, so the real reader
+/// of `outbound_proxy_password` answers. The script of the result is never asked.
+pub(super) fn started_proxied(root: &Path, proxy: RunningProxy) -> Running {
+    let files = Files::new(root.to_owned());
+    let book = open(&files);
+    files.faults.clear();
+    let (secrets, stopper, health) = spawn_proxied(
+        &tokio::runtime::Handle::current(),
+        files.clone(),
+        Arc::new(SecretBook::new(book)),
+        proxy,
+    );
+    Running {
+        secrets,
+        stopper,
+        health,
+        files,
+        script: Arc::default(),
     }
 }
 
