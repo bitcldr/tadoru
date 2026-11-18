@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { HelpTip } from "@/components/forms/help-tip"
 import { Button } from "@/components/ui/button"
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -13,11 +14,15 @@ import {
   type AskErrors,
   type AskField,
   type AskFields,
+  changedOptions,
+  firstError,
   NEW_FIELDS,
   opensOptions,
+  PAYLOAD_SIZE_DEFAULT,
   type QueryClass,
   queryOf,
   TRANSPORT_CHOICES,
+  TIMEOUT_DEFAULT_MS,
   type TransportChoice,
 } from "@/features/dns-client/ask"
 import { transportWord } from "@/features/dns-client/reply"
@@ -40,7 +45,8 @@ export function fieldId(id: string, field: AskField): string {
 // The form of the DNS client (docs/07-parity/04-tools.md, "The form of the DNS client"). It keeps
 // its values in its own state, and nothing else does, so a move away loses them. "Ask" is never
 // disabled while a query runs, so it keeps the focus: it only waits. A refusal of a field of
-// Options opens Options.
+// Options opens Options. Each field shows a short help, and its whole help opens from the info
+// button beside its label.
 export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
   const { t } = useTranslation()
   const [fields, setFields] = useState<AskFields>(NEW_FIELDS)
@@ -63,8 +69,8 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
     if (!check.ok) {
       setChecked(check.errors)
       if (opensOptions(check.errors)) setOpened(true)
-      const first = Object.keys(check.errors)[0] as AskField | undefined
-      if (first !== undefined) {
+      const first = firstError(check.errors)
+      if (first !== null) {
         // The field may sit in Options, which opens in this render, so the focus waits for it.
         window.setTimeout(() => document.getElementById(fieldId(id, first))?.focus(), 0)
       }
@@ -90,30 +96,20 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
       <FieldError id={`${fieldId(id, field)}-error`}>{textOf(errors[field], t)}</FieldError>
     )
   const optionsId = `${id}-options`
+  const changed = changedOptions(fields)
   return (
     <form onSubmit={onSubmit} noValidate className="flex flex-col gap-5">
-      <Field data-invalid={invalid("server")}>
-        <FieldLabel htmlFor={fieldId(id, "server")}>{t("dnsClient.server")}</FieldLabel>
-        <Input
-          id={fieldId(id, "server")}
-          value={fields.server}
-          onChange={(event) => set("server", event.target.value)}
-          placeholder={t("dnsClient.serverPlaceholder")}
-          // The text can hold a token in the path of a DoH server, so the browser keeps no list of it.
-          autoComplete="off"
-          spellCheck={false}
-          className="font-mono placeholder:font-sans"
-          aria-invalid={invalid("server")}
-          aria-describedby={describedBy("server", true)}
-        />
-        <FieldDescription id={`${fieldId(id, "server")}-help`} className="max-w-prose">
-          {t("dnsClient.serverHelp")}
-        </FieldDescription>
-        {error("server")}
-      </Field>
-      <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.7fr)] sm:items-start">
+      {/* The first row holds what the user tests, then Ask, and the second row holds Server. The
+          source keeps the order Transport, Name, Type, Server, Ask, so the keyboard reaches the
+          fields first. From 40rem, the grid puts Ask at the end of the first row, and Options opens
+          under both rows, so Ask never moves. */}
+      <div className="grid gap-5 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto] sm:items-start sm:gap-x-4">
         <Field data-invalid={invalid("transport")}>
-          <FieldLabel htmlFor={fieldId(id, "transport")}>{t("dnsClient.transport")}</FieldLabel>
+          <FieldHead
+            id={fieldId(id, "transport")}
+            label={t("dnsClient.transport")}
+            help={t("dnsClient.transportHelp")}
+          />
           <ChoiceBox
             id={fieldId(id, "transport")}
             value={fields.transport}
@@ -123,11 +119,11 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             aria-invalid={invalid("transport")}
             aria-describedby={describedBy("transport", true)}
           />
-          <FieldDescription id={`${fieldId(id, "transport")}-help`}>{t("dnsClient.transportHelp")}</FieldDescription>
+          <FieldDescription id={`${fieldId(id, "transport")}-help`}>{t("dnsClient.transportShort")}</FieldDescription>
           {error("transport")}
         </Field>
         <Field data-invalid={invalid("name")}>
-          <FieldLabel htmlFor={fieldId(id, "name")}>{t("dnsClient.name")}</FieldLabel>
+          <FieldHead id={fieldId(id, "name")} label={t("dnsClient.name")} help={t("dnsClient.nameHelp")} />
           <Input
             id={fieldId(id, "name")}
             value={fields.name}
@@ -138,11 +134,11 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             aria-invalid={invalid("name")}
             aria-describedby={describedBy("name", true)}
           />
-          <FieldDescription id={`${fieldId(id, "name")}-help`}>{t("dnsClient.nameHelp")}</FieldDescription>
+          <FieldDescription id={`${fieldId(id, "name")}-help`}>{t("dnsClient.nameShort")}</FieldDescription>
           {error("name")}
         </Field>
         <Field data-invalid={invalid("type")}>
-          <FieldLabel htmlFor={fieldId(id, "type")}>{t("dnsClient.type")}</FieldLabel>
+          <FieldHead id={fieldId(id, "type")} label={t("dnsClient.type")} help={t("dnsClient.typeHelp")} />
           <Input
             id={fieldId(id, "type")}
             value={fields.type}
@@ -154,9 +150,33 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             aria-invalid={invalid("type")}
             aria-describedby={describedBy("type", true)}
           />
-          <FieldDescription id={`${fieldId(id, "type")}-help`}>{t("dnsClient.typeHelp")}</FieldDescription>
+          <FieldDescription id={`${fieldId(id, "type")}-help`}>{t("dnsClient.typeShort")}</FieldDescription>
           {error("type")}
         </Field>
+        <Field data-invalid={invalid("server")} className="sm:col-span-4 sm:row-start-2">
+          <FieldHead id={fieldId(id, "server")} label={t("dnsClient.server")} help={t("dnsClient.serverHelp")} />
+          <Input
+            id={fieldId(id, "server")}
+            value={fields.server}
+            onChange={(event) => set("server", event.target.value)}
+            placeholder={t("dnsClient.serverPlaceholder")}
+            // The text can hold a token in the path of a DoH server, so the browser keeps no list of it.
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono placeholder:font-sans"
+            aria-invalid={invalid("server")}
+            aria-describedby={describedBy("server", true)}
+          />
+          <FieldDescription id={`${fieldId(id, "server")}-help`}>{t("dnsClient.serverShort")}</FieldDescription>
+          {error("server")}
+        </Field>
+        {/* Ask sits on the line of the inputs: the empty line above it is as high as a label. */}
+        <div className="flex flex-col gap-2 sm:col-start-4 sm:row-start-1">
+          <span aria-hidden="true" className="hidden min-h-6 sm:block" />
+          <Button type="submit" aria-disabled={busy || undefined} className="w-full aria-disabled:opacity-50 sm:w-auto">
+            {t(busy ? "dnsClient.asking" : "dnsClient.submit")}
+          </Button>
+        </div>
       </div>
       <div className="flex flex-col gap-4">
         <Button
@@ -171,11 +191,11 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             aria-hidden="true"
             className={`transition-transform motion-reduce:transition-none ${opened ? "rotate-90" : ""}`}
           />
-          {t("dnsClient.options.title")}
+          {changed === 0 ? t("dnsClient.options.title") : t("dnsClient.options.changed", { count: changed })}
         </Button>
         <div id={optionsId} hidden={!opened} className="flex max-w-2xl flex-col gap-5 border-l pl-4">
           <Field data-invalid={invalid("class")}>
-            <FieldLabel htmlFor={fieldId(id, "class")}>{t("dnsClient.options.class")}</FieldLabel>
+            <FieldHead id={fieldId(id, "class")} label={t("dnsClient.options.class")} help={t("dnsClient.classHelp")} />
             <ChoiceBox
               id={fieldId(id, "class")}
               value={fields.class}
@@ -185,12 +205,13 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
               aria-invalid={invalid("class")}
               aria-describedby={describedBy("class", true)}
             />
-            <FieldDescription id={`${fieldId(id, "class")}-help`}>{t("dnsClient.classHelp")}</FieldDescription>
+            <FieldDescription id={`${fieldId(id, "class")}-help`}>{t("dnsClient.classShort")}</FieldDescription>
             {error("class")}
           </Field>
           <Toggle
             id={fieldId(id, "recursion")}
             label={t("dnsClient.options.recursion")}
+            short={t("dnsClient.recursionShort")}
             help={t("dnsClient.recursionHelp")}
             checked={fields.recursion}
             onChange={(on) => set("recursion", on)}
@@ -198,6 +219,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           <Toggle
             id={fieldId(id, "checkingDisabled")}
             label={t("dnsClient.options.checkingDisabled")}
+            short={t("dnsClient.checkingDisabledShort")}
             help={t("dnsClient.checkingDisabledHelp")}
             checked={fields.checkingDisabled}
             onChange={(on) => set("checkingDisabled", on)}
@@ -205,6 +227,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           <Toggle
             id={fieldId(id, "edns")}
             label={t("dnsClient.options.edns")}
+            short={t("dnsClient.ednsShort")}
             help={t("dnsClient.ednsHelp")}
             checked={fields.edns}
             onChange={(on) => set("edns", on)}
@@ -215,6 +238,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
               <Toggle
                 id={fieldId(id, "dnssec")}
                 label={t("dnsClient.options.dnssec")}
+                short={t("dnsClient.dnssecShort")}
                 help={t("dnsClient.dnssecHelp")}
                 checked={fields.dnssec}
                 onChange={(on) => set("dnssec", on)}
@@ -223,9 +247,10 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
               <NumberField
                 id={fieldId(id, "payloadSize")}
                 label={t("dnsClient.options.payloadSize")}
+                short={t("dnsClient.payloadSizeShort")}
                 help={t("dnsClient.payloadSizeHelp")}
                 value={fields.payloadSize}
-                placeholder="1232"
+                placeholder={String(PAYLOAD_SIZE_DEFAULT)}
                 onChange={(text) => set("payloadSize", text)}
                 error={error("payloadSize")}
               />
@@ -234,6 +259,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           <Toggle
             id={fieldId(id, "tcpAfterTruncation")}
             label={t("dnsClient.options.tcpAfterTruncation")}
+            short={t("dnsClient.tcpAfterTruncationShort")}
             help={t("dnsClient.tcpAfterTruncationHelp")}
             checked={fields.tcpAfterTruncation}
             onChange={(on) => set("tcpAfterTruncation", on)}
@@ -241,36 +267,58 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           <NumberField
             id={fieldId(id, "timeout")}
             label={t("dnsClient.options.timeout")}
+            short={t("dnsClient.timeoutShort")}
             help={t("dnsClient.timeoutHelp")}
             value={fields.timeout}
-            placeholder="3000"
+            placeholder={String(TIMEOUT_DEFAULT_MS)}
             onChange={(text) => set("timeout", text)}
             error={error("timeout")}
           />
         </div>
       </div>
-      <Button
-        type="submit"
-        aria-disabled={busy || undefined}
-        className="w-full aria-disabled:opacity-50 sm:w-auto sm:self-start"
-      >
-        {t(busy ? "dnsClient.asking" : "dnsClient.submit")}
-      </Button>
     </form>
+  )
+}
+
+type FieldHeadProps = {
+  // The id of the input that the label names.
+  id: string
+  label: string
+  // The whole help, which the info button opens.
+  help: string
+}
+
+// The label of a field and the info button beside it (03-design-system.md, "Layout"). The button
+// stays out of the label, so a click on the label still focuses the input. The line is as high as
+// the button, so the inputs of one row start on one line. The label and the button are inline, so
+// a long label that wraps on a phone keeps the button after its last word, not at the edge.
+function FieldHead({ id, label, help }: FieldHeadProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="min-h-6 leading-6">
+      <FieldLabel htmlFor={id} className="inline align-middle">
+        {label}
+      </FieldLabel>{" "}
+      <span className="inline-flex align-middle">
+        <HelpTip label={label} help={help} about={t("dnsClient.about", { label })} />
+      </span>
+    </div>
   )
 }
 
 type ToggleProps = {
   id: string
   label: string
+  // The short help under the label, and the whole help of the info button.
+  short: string
   help: string
   checked: boolean
   onChange: (on: boolean) => void
   error?: React.ReactNode
 }
 
-// A switch with its label and its help beside it.
-function Toggle({ id, label, help, checked, onChange, error = null }: ToggleProps) {
+// A switch with its label, its info button and its short help beside it.
+function Toggle({ id, label, short, help, checked, onChange, error = null }: ToggleProps) {
   return (
     <Field orientation="horizontal" data-invalid={error === null ? undefined : true}>
       <Switch
@@ -280,8 +328,8 @@ function Toggle({ id, label, help, checked, onChange, error = null }: ToggleProp
         aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
       />
       <FieldContent>
-        <FieldLabel htmlFor={id}>{label}</FieldLabel>
-        <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+        <FieldHead id={id} label={label} help={help} />
+        <FieldDescription id={`${id}-help`}>{short}</FieldDescription>
         {error}
       </FieldContent>
     </Field>
@@ -291,6 +339,7 @@ function Toggle({ id, label, help, checked, onChange, error = null }: ToggleProp
 type NumberFieldProps = {
   id: string
   label: string
+  short: string
   help: string
   value: string
   placeholder: string
@@ -300,10 +349,10 @@ type NumberFieldProps = {
 
 // A field of a whole number. Its placeholder is the default of the server, which an empty field
 // takes.
-function NumberField({ id, label, help, value, placeholder, onChange, error }: NumberFieldProps) {
+function NumberField({ id, label, short, help, value, placeholder, onChange, error }: NumberFieldProps) {
   return (
     <Field data-invalid={error === null ? undefined : true}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldHead id={id} label={label} help={help} />
       <Input
         id={id}
         value={value}
@@ -315,7 +364,7 @@ function NumberField({ id, label, help, value, placeholder, onChange, error }: N
         aria-invalid={error === null ? undefined : true}
         aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
       />
-      <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+      <FieldDescription id={`${id}-help`}>{short}</FieldDescription>
       {error}
     </Field>
   )

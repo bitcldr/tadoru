@@ -16,7 +16,17 @@ password.
 
 ## Ask a server
 
-1. In "Server", type the server. The forms are the forms of the forwarders on the DNS page:
+The first row holds what you test: "Transport", "Name" and "Type", then the button "Ask". The
+second row holds "Server", the server that you test it against. On a phone, the fields stack one under the
+other, and "Ask" comes under "Server". Each field has a short help under
+it. To read the whole help of a field, click the info button beside its label.
+
+1. Optional: in "Transport", pick a transport. "From the server" takes the transport of the
+   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP.
+2. In "Name", type the name, for example `example.com`.
+3. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
+   means `A`.
+4. In "Server", type the server. The forms are the forms of the forwarders on the DNS page:
    - `192.0.2.53` or `192.0.2.53:5353` asks over UDP.
    - `tcp://192.0.2.53` asks over TCP.
    - `tls://dns.quad9.net (9.9.9.9)` asks over DNS over TLS. The server must hold a certificate
@@ -25,11 +35,6 @@ password.
      HTTPS on HTTP/3, and `quic://` over DNS over QUIC.
    - A host name with no address, such as `dns.google` or `tls://dns.quad9.net`. The server of
      this console looks the name up first.
-2. Optional: in "Transport", pick a transport. "From the server" takes the transport of the
-   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP.
-3. In "Name", type the name, for example `example.com`.
-4. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
-   means `A`.
 5. Click "Ask", or press Enter.
 
 A name with letters outside ASCII, such as `bücher.example`, goes in the form that DNS uses, such
@@ -40,8 +45,9 @@ within 15 seconds.".
 
 ### Options
 
-Click "Options" to open the other fields. Each one starts at the value that the server takes when
-you leave it alone.
+Click "Options" to open the other fields under the two rows. Each one starts at the value that
+the server takes when you leave it alone. The button says how many options differ from their
+start value, such as "Options (2 changed)".
 
 | Field                                            | What it does                                                 | Start |
 | ------------------------------------------------ | ------------------------------------------------------------ | ----- |
@@ -54,7 +60,9 @@ you leave it alone.
 | Ask again over TCP when a UDP reply is cut short | A reply that is too large for UDP is asked again over TCP    | On    |
 | Time of one attempt                              | How long one attempt waits, from 100 to 5000 milliseconds    | 3000  |
 
-While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide.
+While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide. They then do not count in
+the button. A payload size or a time counts only where it is a whole number other than its start
+value. An empty field, the start value and text that is not a whole number do not count.
 
 ## The answer
 

@@ -3,11 +3,16 @@ import { test } from "node:test"
 
 import {
   type AskFields,
+  changedOptions,
   fieldOf,
+  FORM_ORDER,
+  firstError,
   NEW_FIELDS,
   opensOptions,
+  PAYLOAD_SIZE_DEFAULT,
   queryOf,
   SETTING_FIELDS,
+  TIMEOUT_DEFAULT_MS,
   TRANSPORT_CHOICES,
 } from "../../../features/dns-client/ask.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
@@ -180,4 +185,70 @@ test("an error of a field under Options opens Options, and an error of another f
   }
   assert.equal(opensOptions({}), false)
   assert.equal(opensOptions({ server: "words", timeout: { key: "dnsClient.wholeNumber", values: {} } }), true)
+})
+
+// docs/07-parity/04-tools.md, "The form of the DNS client": the button "Options" gives the count
+// of the options that the query sends with a value other than the default.
+test("no option differs from the defaults as the page opens", () => {
+  assert.equal(changedOptions(NEW_FIELDS), 0)
+  assert.equal(changedOptions(fields()), 0)
+})
+
+test("each switch away from its default and a class of CH count once each", () => {
+  assert.equal(changedOptions(fields({ recursion: false })), 1)
+  assert.equal(changedOptions(fields({ checkingDisabled: true })), 1)
+  assert.equal(changedOptions(fields({ dnssec: true })), 1)
+  assert.equal(changedOptions(fields({ tcpAfterTruncation: false })), 1)
+  assert.equal(changedOptions(fields({ class: "CH" })), 1)
+  assert.equal(
+    changedOptions(
+      fields({ recursion: false, checkingDisabled: true, dnssec: true, tcpAfterTruncation: false, class: "CH" }),
+    ),
+    5,
+  )
+})
+
+test("a payload size or a time counts where it is a whole number other than the default", () => {
+  assert.equal(changedOptions(fields({ payloadSize: "4096" })), 1)
+  assert.equal(changedOptions(fields({ timeout: "500" })), 1)
+  assert.equal(changedOptions(fields({ payloadSize: " 512 ", timeout: "5000" })), 2)
+})
+
+test("an empty field, the default typed, and text that is no whole number do not count", () => {
+  assert.equal(changedOptions(fields({ payloadSize: "1232" })), 0)
+  assert.equal(changedOptions(fields({ payloadSize: String(PAYLOAD_SIZE_DEFAULT) })), 0)
+  assert.equal(changedOptions(fields({ timeout: "3000" })), 0)
+  assert.equal(changedOptions(fields({ timeout: String(TIMEOUT_DEFAULT_MS) })), 0)
+  assert.equal(changedOptions(fields({ payloadSize: "abc", timeout: "12.5" })), 0)
+  assert.equal(changedOptions(fields({ payloadSize: "  ", timeout: "" })), 0)
+})
+
+test("with EDNS off, EDNS counts and the hidden DO bit and payload size do not", () => {
+  assert.equal(changedOptions(fields({ edns: false })), 1)
+  assert.equal(changedOptions(fields({ edns: false, dnssec: true, payloadSize: "4096" })), 1)
+  assert.equal(changedOptions(fields({ edns: false, dnssec: true, payloadSize: "4096", timeout: "500" })), 2)
+})
+
+test("a change of the server, the transport, the name or the type is not an option", () => {
+  assert.equal(
+    changedOptions(
+      fields({ server: "tls://dns.quad9.net (9.9.9.9)", transport: "tls", name: "a.example", type: "MX" }),
+    ),
+    0,
+  )
+})
+
+// The focus of a refusal of the form goes to the first field on the screen: the first row, then
+// Server, then Options.
+test("the first error is the first field of the form on the screen", () => {
+  assert.equal(firstError({}), null)
+  assert.equal(firstError({ server: "s", name: "n" }), "name")
+  assert.equal(firstError({ timeout: "t", server: "s" }), "server")
+  assert.equal(firstError({ timeout: "t", payloadSize: "p" }), "payloadSize")
+  const check = queryOf(fields({ server: "", name: "" }))
+  assert.equal(check.ok ? null : firstError(check.errors), "name")
+})
+
+test("the order of the form holds each field once", () => {
+  assert.deepEqual([...FORM_ORDER].sort(), Object.keys(NEW_FIELDS).sort())
 })

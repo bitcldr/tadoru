@@ -3590,11 +3590,11 @@
       "other": "{{transport}}"
     },
     "name": "Name",
-    "nameHelp": "The name to ask about, such as example.com.",
+    "nameHelp": "The name to ask about, such as example.com. A name with letters outside ASCII, such as bücher.example, goes as its A-label, xn--bcher-kva.example. The server keeps the case that you typed.",
     "nameMissing": "Type a name.",
     "nameInvalid": "This is not a DNS name. Type a name such as example.com.",
     "type": "Type",
-    "typeHelp": "A record type, such as A, AAAA or MX, or its number. Empty means A.",
+    "typeHelp": "A record type by its name, such as A, AAAA, MX or TXT, or by its number, such as 65. Empty means A. AXFR, IXFR and the other types that are not one question are refused.",
     "options": {
       "title": "Options",
       "class": "Class",
@@ -3604,7 +3604,9 @@
       "edns": "Send EDNS (an OPT record)",
       "payloadSize": "Payload size",
       "tcpAfterTruncation": "Ask again over TCP when a UDP reply is cut short",
-      "timeout": "Time of one attempt"
+      "timeout": "Time of one attempt",
+      "changed_one": "Options (1 changed)",
+      "changed": "Options ({{count}} changed)"
     },
     "classes": {
       "IN": "IN, the usual class",
@@ -3613,7 +3615,7 @@
     "wholeNumber": "Type a whole number.",
     "submit": "Ask",
     "asking": "Asking",
-    "before": "Type a server and a name, then click Ask.",
+    "before": "Type a name and a server, then click Ask.",
     "loading": "Asking the server. A query ends within 15 seconds.",
     "result": "The answer of the server",
     "outcome": {
@@ -3793,7 +3795,20 @@
       "STATUS": "STATUS: a question about the state of the server.",
       "NOTIFY": "NOTIFY: a primary server says that a zone changed.",
       "UPDATE": "UPDATE: a dynamic update, which changes the records of a zone."
-    }
+    },
+    "about": "About {{label}}",
+    "serverShort": "An address, or a form with a scheme such as tls://.",
+    "transportShort": "How the query reaches the server.",
+    "nameShort": "The name to ask, such as example.com.",
+    "typeShort": "A type such as AAAA, or empty for A.",
+    "classShort": "IN for every usual question.",
+    "recursionShort": "Turn it off to ask a server for its own records only.",
+    "dnssecShort": "The server sends the signatures of the answer.",
+    "checkingDisabledShort": "The server sends the answer even where its signatures fail.",
+    "ednsShort": "DNSSEC records and the payload size need it.",
+    "payloadSizeShort": "The largest UDP reply, from 512 to 4096 bytes.",
+    "tcpAfterTruncationShort": "A UDP reply that comes back cut short is asked again over TCP.",
+    "timeoutShort": "How long one attempt waits, in milliseconds."
   },
   "searchBox": {
     "button": "Search",
