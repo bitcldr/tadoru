@@ -1486,7 +1486,7 @@ AB-A-021).
         data directory, and a change of the API that recovery finishes. The test near the bound of
         256 MiB runs in the suite `bounds` of the extended checks. `manual/configuration.md`,
         `manual/cli.md` and `manual/troubleshooting.md`
-- [ ] 10e. `config` and `tadoru`: the file limit of the config root agrees with what holds (decision
+- [x] 10e. `config` and `tadoru`: the file limit of the config root agrees with what holds (decision
       645). The staged record of 1 MiB binds near 4,700 files before `MAX_FILES` (10,000), and an
       adoption past it is refused with "what was staged is ... bytes, over the 1048576 allowed". The
       plan of the task picks between raising the staged cap and lowering `MAX_FILES` and its text,
