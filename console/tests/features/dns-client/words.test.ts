@@ -17,6 +17,7 @@ import {
   stopsOf,
   transportWord,
 } from "../../../features/dns-client/reply.ts"
+import { DEFAULT_PORTS, localServers, PUBLIC_SERVERS, serverGroups } from "../../../features/dns-client/servers.ts"
 import { pickErrors, reasonOf } from "../../../features/dns-client/zone-pick.ts"
 import type { DnsClientAttempt, DnsClientReply } from "../../../lib/api/dns-client.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
@@ -38,6 +39,33 @@ test("each key of the table has the text of the table", () => {
   const table = rows()
   assert.ok(table.length >= 140, `the table gave only ${table.length} rows`)
   for (const [key, text] of table) assert.equal(english(key), text, key)
+})
+
+// server-box.tsx builds the keys of a provider, a transport and what a service does in template
+// literals, which the scan of t("dnsClient...") does not find. Each such key has its text and its
+// row (C77-A-209).
+test("each key that the list of Server builds has its text and its row", () => {
+  const table = new Map(rows())
+  const local = localServers({
+    listen: ["127.0.0.1:5300"],
+    tls_listen: ["127.0.0.1"],
+    https_listen: ["127.0.0.1"],
+    http3_listen: ["127.0.0.1"],
+    quic_listen: ["127.0.0.1"],
+    tls_server_name: "dns.example",
+  })
+  const groups = serverGroups(local)
+  assert.equal(groups.length, PUBLIC_SERVERS.length + 1, "the node gave no group This server")
+  const keys = new Set<string>()
+  for (const group of groups) {
+    keys.add(`dnsClient.servers.${group.provider}`)
+    for (const server of group.items) keys.add(`dnsClient.servers.does.${server.does}`)
+  }
+  for (const transport of Object.keys(DEFAULT_PORTS)) keys.add(`dnsClient.servers.transport.${transport}`)
+  for (const key of keys) {
+    assert.equal(typeof english(key), "string", `${key} has no text`)
+    assert.equal(table.get(key), english(key), `${key} has no row`)
+  }
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
@@ -292,18 +320,73 @@ test("the route of the DNS client reads no query string", () => {
   assert.ok(!/\bvalidateSearch\b/.test(routeOptions()), "the route has a validateSearch")
 })
 
-// The input of "Server" in form.tsx, from its opening tag to its end.
+// The input of "Server" in server-box.tsx, from its opening tag to its end. The form gives the
+// field its id, and the box gives it to the input.
+const SERVER_BOX = () => withoutComments(readFileSync(join(ROOT, "features", "dns-client", "server-box.tsx"), "utf8"))
+
 function serverInput(): string {
   const form = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "form.tsx"), "utf8"))
-  const at = form.indexOf('id={fieldId(id, "server")}')
-  assert.ok(at >= 0, "form.tsx has no input of Server")
-  return form.slice(form.lastIndexOf("<Input", at), form.indexOf("/>", at))
+  assert.match(form, /<ServerBox\s+id=\{fieldId\(id, "server"\)\}/, "form.tsx gives Server no ServerBox")
+  const box = SERVER_BOX()
+  const at = box.indexOf("<Autocomplete.Input")
+  assert.ok(at >= 0, "server-box.tsx has no input of Server")
+  return box.slice(at, box.indexOf("/>", box.indexOf("aria-describedby", at)))
 }
 
 test("the browser keeps no list of what the user types in Server, and does not check its spelling", () => {
   const input = serverInput()
+  assert.ok(input.includes("id={id}"), "the input of Server has not the id of the field")
   assert.ok(input.includes('autoComplete="off"'), "Server has no autoComplete off")
   assert.ok(input.includes("spellCheck={false}"), "Server has no spellCheck off")
+})
+
+// ADR-079 and ADR-081: no hidden input of the form holds the text of Server, and the list never
+// takes it in. A name on the root of the Autocomplete gives the form a hidden input.
+// The opening tag of a JSX element, from its < to the > that ends it. A > inside braces, such as
+// the arrow of a callback, or inside a string, does not end the tag (C77-A-207).
+function openingTag(source: string, name: string): string {
+  const start = source.indexOf(`<${name}`)
+  assert.ok(start >= 0, `the source has no ${name}`)
+  let depth = 0
+  let quote: string | null = null
+  for (let at = start + 1; at < source.length; at += 1) {
+    const char = source[at]
+    if (quote !== null) {
+      if (char === quote) quote = null
+    } else if (char === '"' || char === "'" || char === "`") quote = char
+    else if (char === "{") depth += 1
+    else if (char === "}") depth -= 1
+    else if (char === ">" && depth === 0) return source.slice(start, at + 1)
+  }
+  assert.fail(`the tag ${name} does not end`)
+}
+
+test("the reader of a tag reads past the arrow of a callback, to the end of the tag", () => {
+  const source = `<Root
+      value={value}
+      onValueChange={(text, details) => {
+        if (details.reason === "a>b") return
+      }}
+      name="server"
+    >
+      <Input />`
+  const tag = openingTag(source, "Root")
+  assert.ok(tag.endsWith('name="server"\n    >'), tag)
+  assert.match(tag, /\bname=/)
+  assert.doesNotMatch(openingTag("<Root value={a} onChange={() => b}>x</Root>", "Root"), /\bname=/)
+})
+
+test("the list of Server has no name for the form, and is made of the static list and the node", () => {
+  const box = SERVER_BOX()
+  const root = openingTag(box, "Autocomplete.Root")
+  assert.match(root, /\bonValueChange=/, "the tag of Autocomplete.Root ends too soon")
+  assert.doesNotMatch(root, /\bname=/)
+  assert.doesNotMatch(box, /\binputRef\b|\bsubmitOnItemClick\b/)
+  // C77-A-201: a change that textChangeOf keeps returns before the text of the form changes.
+  const change = box.slice(box.indexOf("onValueChange="), box.indexOf("onChange(text)"))
+  assert.match(change, /const change = textChangeOf\(details\.reason\)\s+if \(change === "keep"\) return\s/)
+  assert.match(box, /const groups = useMemo\(\(\) => serverGroups\(local\), \[local\]\)/)
+  assert.match(box, /useQuery\(settingsQuery\("node"\)\)/)
 })
 
 // The rows of the table for the message of a reply: the header, EDNS and the sections.

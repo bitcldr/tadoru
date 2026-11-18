@@ -26,6 +26,7 @@ import {
   type TransportChoice,
 } from "@/features/dns-client/ask"
 import { transportWord } from "@/features/dns-client/reply"
+import { ServerBox } from "@/features/dns-client/server-box"
 
 type AskFormProps = {
   // The prefix of the ids of the fields. The page moves the focus to the field of a refusal by it.
@@ -155,17 +156,15 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
         </Field>
         <Field data-invalid={invalid("server")} className="sm:col-span-4 sm:row-start-2">
           <FieldHead id={fieldId(id, "server")} label={t("dnsClient.server")} help={t("dnsClient.serverHelp")} />
-          <Input
+          <ServerBox
             id={fieldId(id, "server")}
             value={fields.server}
-            onChange={(event) => set("server", event.target.value)}
+            onChange={(text) => set("server", text)}
+            // The text of a known server names its transport, so the transport follows it.
+            onPick={() => set("transport", "auto")}
             placeholder={t("dnsClient.serverPlaceholder")}
-            // The text can hold a token in the path of a DoH server, so the browser keeps no list of it.
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono placeholder:font-sans"
-            aria-invalid={invalid("server")}
-            aria-describedby={describedBy("server", true)}
+            invalid={invalid("server")}
+            describedBy={describedBy("server", true)}
           />
           <FieldDescription id={`${fieldId(id, "server")}-help`}>{t("dnsClient.serverShort")}</FieldDescription>
           {error("server")}

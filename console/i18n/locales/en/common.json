@@ -3779,7 +3779,7 @@
     "busy": "Another query of the DNS client is running on the server. Try again in a moment.",
     "rateNote": "The limit counts the queries of every account of this server.",
     "unavailable": "The server cannot ask now.",
-    "serverHelp": "The server to ask, as in the forwarders of the DNS page. 192.0.2.53 asks over UDP, and tcp://192.0.2.53 over TCP. tls://dns.quad9.net (9.9.9.9) asks over DNS over TLS, and https://, h3:// and quic:// work the same way. A host name alone, such as dns.google, is looked up first.",
+    "serverHelp": "The server to ask, as in the forwarders of the DNS page. Pick one from the list, or type your own. 192.0.2.53 asks over UDP, and tcp://192.0.2.53 over TCP. tls://dns.quad9.net (9.9.9.9) asks over DNS over TLS, and https://, h3:// and quic:// work the same way. A host name alone, such as dns.google, is looked up first.",
     "transportHelp": "A server with a scheme, such as tls://, asks over that transport. A plain address asks over UDP. Pick TCP to ask it over TCP.",
     "classHelp": "IN for every usual question. CH asks a server about itself, such as the name id.server with the type TXT.",
     "recursionHelp": "Turn this off to ask an authoritative server for its own records only, with the TTLs of the source.",
@@ -3797,7 +3797,7 @@
       "UPDATE": "UPDATE: a dynamic update, which changes the records of a zone."
     },
     "about": "About {{label}}",
-    "serverShort": "An address, or a form with a scheme such as tls://.",
+    "serverShort": "Pick a known server, or type an address or a form with a scheme.",
     "transportShort": "How the query reaches the server.",
     "nameShort": "The name to ask, such as example.com.",
     "typeShort": "A type such as AAAA, or empty for A.",
@@ -3808,7 +3808,36 @@
     "ednsShort": "DNSSEC records and the payload size need it.",
     "payloadSizeShort": "The largest UDP reply, from 512 to 4096 bytes.",
     "tcpAfterTruncationShort": "A UDP reply that comes back cut short is asked again over TCP.",
-    "timeoutShort": "How long one attempt waits, in milliseconds."
+    "timeoutShort": "How long one attempt waits, in milliseconds.",
+    "servers": {
+      "open": "Show the known servers",
+      "cloudflare": "Cloudflare",
+      "quad9": "Quad9",
+      "google": "Google",
+      "local": "This server",
+      "via": "{{transport}} on port {{port}}.",
+      "transport": {
+        "udp": "UDP",
+        "tcp": "TCP",
+        "tls": "DoT",
+        "https": "DoH",
+        "h3": "DoH3",
+        "quic": "DoQ"
+      },
+      "does": {
+        "open": "No filter, checks DNSSEC.",
+        "malware": "Blocks malware.",
+        "family": "Blocks malware and adult content.",
+        "secure": "Blocks malware, checks DNSSEC.",
+        "secureSubnet": "Blocks malware, checks DNSSEC, passes on the client subnet.",
+        "noBlocking": "No blocking.",
+        "openSubnet": "No filter, checks DNSSEC, passes on the client subnet.",
+        "local": "A listener of this server."
+      },
+      "none": "No known server matches. Ask sends the server that you typed.",
+      "noName": "Set \"Server name\" on the page This node to list the encrypted listeners here.",
+      "unread": "The listeners of this server did not load."
+    }
   },
   "searchBox": {
     "button": "Search",

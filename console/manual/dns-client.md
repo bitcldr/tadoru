@@ -26,7 +26,8 @@ it. To read the whole help of a field, click the info button beside its label.
 2. In "Name", type the name, for example `example.com`.
 3. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
    means `A`.
-4. In "Server", type the server. The forms are the forms of the forwarders on the DNS page:
+4. In "Server", pick a known server from the list, or type the server. The forms are the forms
+   of the forwarders on the DNS page:
    - `192.0.2.53` or `192.0.2.53:5353` asks over UDP.
    - `tcp://192.0.2.53` asks over TCP.
    - `tls://dns.quad9.net (9.9.9.9)` asks over DNS over TLS. The server must hold a certificate
@@ -42,6 +43,36 @@ as `xn--bcher-kva.example`. Any other name goes as you typed it, with its capita
 
 While the query runs, the button says "Asking", and the page says "Asking the server. A query ends
 within 15 seconds.".
+
+### Known servers
+
+The list under "Server" holds known servers, by provider: Cloudflare, Quad9, Google and This
+server. Click the arrow at the end of the field to open the whole list, or type to see the
+entries that match, such as `quad9`, `DoT` or `blocks`. Each entry gives the text that it puts in
+"Server", its transport, its port and what the service does, such as "Blocks malware, checks
+DNSSEC.". Pick an entry with a click, or with the arrow keys and Enter. Enter on an entry picks
+it, and does not ask. A pick sets "Transport" to "From the server", because the text of the entry
+names its transport. You can change the text after the pick, or type any other server.
+
+| Provider   | Services                                                                                                 | Transports                               |
+| ---------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Cloudflare | 1.1.1.1, no filter. 1.1.1.2, blocks malware. 1.1.1.3, blocks malware and adult content                   | UDP, TCP, DoT, DoH, and DoH3 for 1.1.1.1 |
+| Quad9      | 9.9.9.9, blocks malware. 9.9.9.10, no blocking. 9.9.9.11, blocks malware and passes on the client subnet | UDP, TCP, DoT, DoH                       |
+| Google     | 8.8.8.8 and 8.8.4.4, no filter, passes on the client subnet                                              | UDP, TCP, DoT, DoH                       |
+
+Each service is in the list by its first IPv4 address and its first IPv6 address, Google by both
+of each. An entry names one address, so the query goes to that address alone.
+
+"This server" lists the DNS listeners of the node that the console talks to, from the settings on
+the page This node. Each address of "DNS addresses" gives a UDP entry and a TCP entry. Each
+encrypted listener gives one entry, with the name of "Server name", or else the first ACME name in
+"Certificate names" that is not a wildcard, and the path of DoH. An address on a network device,
+such as `192.168.1.2:53@eth0`, and a link-local address are not in the list, because the DNS client
+cannot ask them from this host. Without a name for the certificate, the list says so, and the
+encrypted listeners are not in it. If the settings of the node do not load, the list says "The
+listeners of this server did not load.", and the other groups still work.
+
+The list is the same for every user. It never holds a server that you typed.
 
 ### Options
 
