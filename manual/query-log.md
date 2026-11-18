@@ -273,8 +273,7 @@ name. `name_contains` combines with `name`, `subtree` and every other filter, an
 `subtree` work as before. A server of an earlier version does not know `name_contains`, and
 answers as if it was not sent. In a URL, `+` is a space, so `name_contains=a+b` is refused.
 `name_contains` uses no index, so each answer can count up to 65 536 rows that it reads and does
-not give. A page deep in a walk, among many rows of the same millisecond, can read more: it passes
-over the rows of that millisecond before its place and does not count them. So can each other
+not give. So can each other
 filter but `name` alone and `client` alone, a page sorted by duration with no `after`, a page with
 `before`, and a read with `after` that sends a filter, a `from` above 0 or a `to` below
 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` waits for
