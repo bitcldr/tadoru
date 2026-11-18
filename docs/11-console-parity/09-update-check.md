@@ -94,14 +94,15 @@ of a test authority. No setting can do that.
 2. The task builds the target: the name `api.github.com`, port 443, and its identity, the same name.
 3. It calls `Routes::select(updates, &target)` of feature 08, for each page, as feature 08 does for
    each request.
-4. Through a proxy, it calls `outbound::connect` with the name. The proxy resolves it, and this
+4. Through a proxy, it calls `outbound::connect_gated` with the name and the gate of its epoch
+   (task 11). The proxy resolves it, and this
    machine looks up nothing. It hands the credential for the tunnel alone. Where
    `outbound_proxy_user` is set, it follows feature 08 (review UC-C-003). With no password stored,
    an HTTP proxy gets Basic with an empty password, and a SOCKS5 proxy fails the check with
    `proxy`. A password that does not read fails the check with `proxy` on both kinds. The check
    never goes direct.
-5. On `Direct`, it looks the name up on this machine, and calls `outbound::connect` once for each
-   address, in turn, until one connects. Each address has 10 seconds of the time of the page.
+5. On `Direct`, it looks the name up on this machine, and calls `outbound::connect_gated` once for
+   each address, in turn, until one connects. Each address has 10 seconds of the time of the page.
    That is the one lookup of the check, and it goes to the resolver of this machine. A lookup that
    fails, or a name with no address, fails the check with `connect`.
 6. Over the stream, it speaks TLS with `tokio-rustls` and the roots that ACME uses. The certificate
@@ -236,8 +237,8 @@ inside the same task, in one `select!` with the request, and never spawned.
   has no choice (decision 666). It spawns or aborts through the handle, moves the epoch and writes
   the report, and returns. It does no IO, no asynchronous wait and no join of a task, and it never
   fails. It can wait for the mutex of the report while a holder ends its step. A holder of the
-  mutex does a compare, then a store or the first poll of one step, which makes only calls that do
-  not block (review UC-C-001).
+  mutex does a compare, then a store or one poll of one step, which makes only calls that do not
+  block (review UC-C-001).
   The commit is code that must not fail, under `Live::hold()`.
 - **Where it runs.** Inside `Reload::commit`, under the publishing lock of `Live`, before the
   pointer of the snapshot moves. So it runs in the order of the revisions, the start included. It
@@ -259,11 +260,15 @@ can reach its publish after `apply(None)`.
   poll of a connect makes its non-blocking `connect` call. The hand-off of the request is a call of
   `send_request` under the lock, which only puts the request in the queue of the connection. A
   request whose bytes hyper is already writing can finish, and the epoch refuses its result.
-- Through a proxy, the gate covers the open of the socket to the proxy, and not the tunnel request
-  that `outbound` writes on it once it is open. So where that socket was already open, a tunnel
-  request can still go after `apply(None)` returns, and the epoch refuses its result (review
-  RC-A-001). Task 11 gates that write too.
-- Under the mutex, the task does a compare, then a store or the first poll of one step. That poll
+- Through a proxy, `outbound::connect_gated` takes the gate as a hook. The open of the socket to the
+  proxy runs its first poll under the lock. Each write of the tunnel request runs each of its polls
+  under the lock: the `CONNECT` of HTTP, and the greeting, the login and the `CONNECT` of SOCKS5.
+  A write can wait for the socket between two polls, and the lock is let go at the end of each
+  poll. So once `apply(None)` returns, no new write of a tunnel request reaches the socket. Bytes
+  that an earlier poll gave to the system can still reach the proxy (review RC-A-001, task 11).
+- The direct path takes the same hook for the open of each address. No `Gate::start` wraps a
+  connect, because the inner gated open would lock the mutex again on the same thread.
+- Under the mutex, the task does a compare, then a store or one poll of one step. That poll
   makes only calls that do not block, and never waits for IO. It can take the internal locks of
   tokio, of its timer, its reactor and its blocking pool, and TLS can work on messages of the peer
   that already came, so a hold has no fixed bound of time (reviews RC-X-003 and RC-A-002). The task
@@ -651,13 +656,18 @@ brackets.
       - a forced interleaving: the commit that turns the check off clears the slot, and a read
         that loads the old snapshot before its pointer moves shows `waiting` (review RC-P-003)
         [about 400]
-- [ ] 11. `outbound` and `tadoru`: the tunnel request of a proxy starts under the gate of the
-      check too, so that through a proxy no tunnel request starts once `apply(None)` returns (review
-      RC-A-001, decision 669). `outbound::connect` takes the gate as a hook that runs the first poll
-      of the tunnel write, the `CONNECT` of HTTP and the greeting of SOCKS5, under the lock of the
-      slot. Test: a pause after the socket to the proxy opens and before the tunnel request, for each
-      kind. A thread outside the runtime runs `apply(None)` to its end, and the proxy then reads no
-      tunnel request. Break: take the hook off, and the proxy reads one. [about 100]
+- [x] 11. `outbound` and `tadoru`: the tunnel request of a proxy starts under the gate of the
+      check too, so that through a proxy no new write of a tunnel request reaches the socket once
+      `apply(None)` returns (review RC-A-001, decision 669). A new `outbound::connect_gated` takes
+      a hook. `connect` keeps its signature, and calls `connect_gated` with a hook that always runs
+      the step. The open of the socket runs its first poll inside the hook. Each poll of each tunnel
+      write runs inside it: the `CONNECT` of HTTP, and the greeting, the login and the `CONNECT` of
+      SOCKS5 (review TG-P-001). The check passes the gate of its epoch as the hook, on the direct
+      path too, and no `Gate::start` wraps a connect. Tests: a stop before the first tunnel write,
+      for each kind, leaves the proxy with no byte of the tunnel. Each point where the gate closes
+      in a handshake, and a write driven by hand through a first poll that writes nothing or a
+      part. Task 11 comes before task 7, because it uses nothing of task 7 (decision 735). [about
+      250]
 - [x] 8. Docs: the template of `docs/00-project/04-doc-style.md` names `bitcldr/tadoru` (ADR-357),
       and so do the issue and milestone links of the feature files. The template named it already,
       and the commit of ADR-357 moved the links. The "Tracking on GitHub" part of `AGENTS.md` is for
@@ -683,8 +693,8 @@ Notes for Zeus:
 - 12 tasks: 2 of docs, 1 of an ADR, 9 of code and tests. Task 10, the fuzz target, is of medium
   risk, and so is task 10a (CI and one test only, about 60 changed lines). Of high risk: 2 (an ADR), 4 (a reader of
   network input moved), 5, 6, 7 and 11 (a request to a third party from a setting, its route, its
-  cancellation, and what each role reads). Task 11 comes after task 7, and needs a hook in
-  `outbound`, a crate of feature 08. Of medium risk: 1 and 3. Of low risk: 8, a change of
+  cancellation, and what each role reads). Task 11 comes before task 7, because it uses nothing of
+  task 7 (decision 735), and it adds a hook to `outbound`, a crate of feature 08. Of medium risk: 1 and 3. Of low risk: 8, a change of
   links.
 - The maintainer named the public repository for task 2: `bitcldr/tadoru` (ADR-357, which
   supersedes the name of decision 351). The

@@ -629,6 +629,59 @@ async fn no_request_goes_to_hyper_once_the_check_is_off() {
     assert!(fake.asked().is_empty(), "{:?}", fake.pages());
 }
 
+/// A stop before the first tunnel write leaves a proxy of either kind with no byte of the tunnel
+/// (review RC-A-001). The task stops in a pause after the socket to the proxy opens, and before
+/// the tunnel request. A thread outside the runtime turns the check off, and then releases the
+/// pause. The proxy reads no byte, and the control shows that the socket did open. The bytes of
+/// each kind are gathered before the assert, so a failure names each kind that leaked. Break: take
+/// the gate off the writes of the tunnel, and the proxy reads the greeting of SOCKS5 and the
+/// `CONNECT` of HTTP.
+#[tokio::test]
+async fn a_stop_before_the_first_tunnel_write_leaves_the_proxy_with_no_tunnel_byte() {
+    let authority = Authority::new();
+    let fake = FakeFeed::start(&authority, NAME, |_: &Asked| Reply::Bytes(ok("[]"))).await;
+    let mut leaked = Vec::new();
+    for kind in [ProxyKind::Socks5, ProxyKind::Http] {
+        let map = [(NAME, fake.address())];
+        let proxy = match kind {
+            ProxyKind::Socks5 => Proxy::socks5(&map, Act::Tunnel).await,
+            ProxyKind::Http => Proxy::http(&map, Act::Tunnel).await,
+        };
+        let pause = Pause::at(Point::Opened);
+        let lookups = Lookups::paused(Arc::clone(&pause));
+        let rig = Rig::new(
+            Source::Feed(feed_of(&authority, &fake, &lookups)),
+            Way::new(through(kind, proxy.address(), None), None),
+            None,
+            RUNNING,
+        );
+        let other = {
+            let (check, pause) = (Arc::clone(&rig.check), Arc::clone(&pause));
+            thread::spawn(move || {
+                pause.reached();
+                check.apply(None);
+                pause.release();
+            })
+        };
+        rig.check.apply(Some(Prereleases::Skip));
+        rig.probe.wait(1).await;
+        tokio::time::pause();
+        tokio::time::advance(MINUTE + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        joined(other).await;
+        assert_stopped(&rig).await;
+        proxy.ended().await;
+        let sent = proxy.sent();
+        assert_eq!(sent.accepted, 1, "{kind:?}");
+        assert_eq!(lookups.opened(), [proxy.address()], "{kind:?}");
+        if !sent.raw.is_empty() {
+            leaked.push(format!("{kind:?}: {:02X?}", sent.raw));
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:?}");
+    assert_eq!(fake.accepted(), 0);
+}
+
 /// A `Retry-After` date of a 429 reads against the wall clock of the task, and then lives on the
 /// monotonic clock: a jump of the wall clock after it moves no deadline (review RC-P-007). Break:
 /// give the feed the clock of the system, and the date is in the past, so the wait is the back-off

@@ -222,6 +222,13 @@ pub enum Problem {
         /// The offset of the first byte after which no valid head can follow.
         at: usize,
     },
+    /// The hook of the caller of `connect_gated` refused a poll of `stage`. The bytes of the polls
+    /// before it can have gone, and no more went.
+    #[error("the caller stopped the connection during {stage}")]
+    Stopped {
+        /// The step whose poll the hook refused.
+        stage: Stage,
+    },
     /// The reader of a reply asked for no byte, or for a byte past the longest reply. The codec
     /// never does, so this names a defect of the code, not of the proxy.
     #[error("the reader of the reply asked for a count of bytes that it never asks for")]

@@ -7,11 +7,11 @@
 //! the request, and nothing is spawned, so a dropped check drops its socket, its tunnel, its TLS
 //! and its body at once (`09-update-check.md`, "The path of a request").
 //!
-//! Each step that sends something starts under the [`Gate`] of the task: the lookup, each
-//! connect, the TLS handshake, and the hand-off of the request to hyper. So once the check is
-//! turned off, none of them starts (decision 666). Through a proxy, the tunnel request on a socket
-//! to the proxy that was already open can still go, and the epoch refuses its result (review
-//! RC-A-001, task 11 of the feature).
+//! Each step that sends something starts under the [`Gate`] of the task: the lookup, the open of
+//! each socket, each write of a tunnel request to a proxy, the TLS handshake, and the hand-off of
+//! the request to hyper. So once the check is turned off, none of them starts (decision 666).
+//! Each poll of a tunnel write runs under the gate, so no new write of it reaches the socket
+//! once the check is off (review RC-A-001).
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -97,9 +97,9 @@ impl Net {
 /// A step starts under the lock, and only while the epoch is the epoch of now. So once
 /// `UpdateSlot::stop` returns, no new lookup, connection, handshake or request of the check
 /// starts. A request whose bytes hyper is already writing can finish, and the epoch refuses its
-/// result (decision 666). Through a proxy, the gate covers the open of the socket to the proxy and
-/// not the tunnel request after it: where that socket was already open, the tunnel request can
-/// still go, and the epoch refuses its result (review RC-A-001, task 11 of the feature).
+/// result (decision 666). Through a proxy, `outbound` polls each write of the tunnel request
+/// under the gate too, so no new byte of it reaches the socket after the stop. Bytes that the
+/// system already took can still reach the proxy (review RC-A-001).
 #[derive(Clone, Copy)]
 pub(crate) enum Gate<'a> {
     /// Every step starts: a check that no task runs, in a test of the feed.
@@ -120,12 +120,25 @@ impl Gate<'_> {
         }
     }
 
+    /// The gate as the hook of `outbound::connect_gated`: it runs one poll of a step of the
+    /// connection under the gate, or does not run it. `outbound` polls the open of a socket inside
+    /// it on its first poll, and each write to a proxy on each poll.
+    fn hook(self) -> impl Fn(&mut dyn FnMut()) + Sync {
+        move |step: &mut dyn FnMut()| {
+            let _ = self.holding(step);
+        }
+    }
+
     /// `step`, whose first poll runs under the gate, and the later polls with no lock. The first
-    /// poll of a lookup puts it on the blocking pool, that of a connect makes its non-blocking
-    /// `connect` call, and that of TLS writes its first message and works on any message of the peer
-    /// that already came. A poll can take the internal locks of tokio, of its timer, its reactor
-    /// and its blocking pool, so it has no fixed bound of time. It never waits for IO, and takes no
-    /// lock of this server (reviews RC-X-003 and RC-A-002).
+    /// poll of a lookup puts it on the blocking pool, and that of TLS writes its first message and
+    /// works on any message of the peer that already came. A connect takes the gate through
+    /// [`Gate::hook`] instead. A poll can take the internal locks of tokio, of its timer, its
+    /// reactor and its blocking pool, so it has no fixed bound of time. It never waits for IO, and
+    /// takes no lock of this server (reviews RC-X-003 and RC-A-002).
+    ///
+    /// It never wraps a step that takes the gate itself, such as `outbound::connect_gated`: the
+    /// mutex of the slot is not re-entrant, so the inner step would lock it again on the same
+    /// thread.
     async fn start<F: Future>(&self, step: F) -> Result<F::Output, Failure> {
         let mut step = pin!(step);
         let mut first = true;
@@ -354,14 +367,15 @@ impl Feed {
         };
         let open = |at| self.net.open(at);
         deadline
-            .within(gate.start(outbound::connect(
+            .within(outbound::connect_gated(
                 &destination,
                 &route,
                 credential.as_deref(),
                 open,
                 deadline.at,
-            )))
-            .await??
+                &gate.hook(),
+            ))
+            .await?
             .map_err(|refusal| proxied(&refusal, deadline))
     }
 
@@ -392,17 +406,19 @@ impl Feed {
                 .map_or(deadline.at, |end| end.min(deadline.at));
             let open = |at| self.net.open(at);
             let connected = deadline
-                .within(gate.start(outbound::connect(
+                .within(outbound::connect_gated(
                     &Destination::Address(at),
                     &Route::Direct,
                     None,
                     open,
                     share,
-                )))
-                .await??;
+                    &gate.hook(),
+                ))
+                .await?;
             match connected {
                 Ok(stream) => return Ok(stream),
                 Err(refusal) => match refusal.problem() {
+                    outbound::Problem::Stopped { .. } => return Err(stopped()),
                     // The end of the page ends the check at once. The end of the share of one
                     // address moves to the next.
                     outbound::Problem::Deadline { .. } => {
@@ -496,11 +512,13 @@ where
     }
 }
 
-/// The failure of a connection through a proxy: its deadline as `timeout`, and any other refusal
-/// as `proxy`, with the proxy, the destination and the problem, and nothing of the credential.
+/// The failure of a connection through a proxy: its deadline as `timeout`, a refusal of the gate
+/// as `stopped`, and any other refusal as `proxy`, with the proxy, the destination and the
+/// problem, and nothing of the credential.
 fn proxied(refusal: &Refusal, deadline: Deadline) -> Failure {
     match refusal.problem() {
         outbound::Problem::Deadline { .. } => deadline.failure(),
+        outbound::Problem::Stopped { .. } => stopped(),
         _ => Failure::new(Reason::Proxy, refusal.to_string()),
     }
 }

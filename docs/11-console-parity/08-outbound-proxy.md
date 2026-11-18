@@ -212,6 +212,15 @@ where
   module, with property tests and a fuzz target, `proxy_reply`. The connector reads each reply of
   SOCKS5 to its exact length, which the codec gives from its first bytes. So it never reads a byte
   of the tunnel.
+- **A hook of the caller (`09-update-check.md` task 11).** `connect_gated` takes the same arguments
+  and a hook, `Fn(&mut dyn FnMut())`, that runs a step under a lock of the caller, or does not run
+  it. The open of the socket polls inside the hook on its first poll, in which `open` makes its
+  `connect` call, and its later polls run outside it. Each write to the proxy polls inside the
+  hook on each of its polls. A step that the hook does not run is refused as `Problem::Stopped`,
+  and the bytes of earlier polls can have gone. What the caller writes on the returned `Stream`
+  is not gated. `connect` calls `connect_gated`
+  with a hook that always runs the step, so `resolver`, `acme` and `blocklist-sources` behave as
+  before. The update check passes the gate of its epoch.
 - **`Stream`** is the stream that the caller speaks its TLS, HTTP or DNS over: one struct over the
   `TcpStream` of a direct connection or of a tunnel. Through HTTP it holds the bytes of the tunnel
   that came with the head, and gives them first. It implements the traits of IO of `tokio`.

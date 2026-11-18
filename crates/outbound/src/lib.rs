@@ -12,6 +12,6 @@ mod problem;
 pub mod socks;
 mod stream;
 
-pub use connect::{Credential, connect};
+pub use connect::{Credential, connect, connect_gated};
 pub use problem::{IoFact, Problem, Refusal, Stage};
 pub use stream::Stream;

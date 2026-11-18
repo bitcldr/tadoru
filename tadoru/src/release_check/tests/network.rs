@@ -818,3 +818,58 @@ async fn a_route_that_the_selector_refuses_is_proxy() {
     assert!(failure.message().contains("onion"), "{failure}");
     assert!(lookups.asked().is_empty() && lookups.opened().is_empty());
 }
+
+/// A gate whose epoch moved refuses the open of the socket to a proxy of each kind, and the check
+/// fails as stopped, which shows nowhere. Break: drop the arm of `Stopped` in `proxied`, and the
+/// reason is `proxy`.
+#[tokio::test]
+async fn a_stopped_gate_opens_no_socket_to_a_proxy() {
+    let slot = api::info::UpdateSlot::new();
+    let epoch = slot.start(tadoru_core::Prereleases::Skip);
+    slot.stop();
+    let gate = Gate::Task { slot: &slot, epoch };
+    let authority = Authority::new();
+    let fake = one_release(&authority).await;
+    for kind in [ProxyKind::Socks5, ProxyKind::Http] {
+        let map = [(NAME, fake.address())];
+        let proxy = match kind {
+            ProxyKind::Socks5 => Proxy::socks5(&map, Act::Tunnel).await,
+            ProxyKind::Http => Proxy::http(&map, Act::Tunnel).await,
+        };
+        let lookups = Lookups::new(&[]);
+        let way = Way::new(through(kind, proxy.address(), None), None);
+        let failure = feed_of(&authority, &fake, &lookups)
+            .check(&way, wall, gate)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.reason(), Reason::Stopped, "{kind:?}: {failure:?}");
+        assert!(lookups.opened().is_empty(), "{kind:?}");
+        assert_eq!(proxy.sent().accepted, 0, "{kind:?}");
+    }
+    assert_eq!(fake.accepted(), 0);
+}
+
+/// A stop while the first address of a direct page hangs: once its share of time runs out, the
+/// gate refuses the open of the second address, and the check fails as stopped. Break: drop the arm
+/// of `Stopped` in `Feed::direct`, and the reason is `connect`.
+#[tokio::test(start_paused = true)]
+async fn a_stop_between_two_addresses_opens_no_second_socket() {
+    let slot = api::info::UpdateSlot::new();
+    let epoch = slot.start(tadoru_core::Prereleases::Skip);
+    let gate = Gate::Task { slot: &slot, epoch };
+    let authority = Authority::new();
+    let fake = one_release(&authority).await;
+    let hanging = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let lookups = Lookups::hanging(&[(NAME, hanging), (NAME, loopback())], &[hanging]);
+    let feed = feed_of(&authority, &fake, &lookups);
+    let way = Way::new(Routes::direct(), None);
+    let stop = async {
+        lookups.sockets(1, Duration::from_secs(1)).await;
+        slot.stop();
+    };
+    let (checked, ()) = tokio::join!(feed.check(&way, wall, gate), stop);
+    let failure = checked.unwrap_err();
+    assert_eq!(failure.reason(), Reason::Stopped, "{failure:?}");
+    assert_eq!(lookups.opened(), [SocketAddr::new(hanging, fake.port())]);
+    assert_eq!(fake.accepted(), 0);
+}
