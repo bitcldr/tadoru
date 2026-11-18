@@ -12,7 +12,7 @@ use bytes::Bytes;
 use h2::client::{Builder, Connection, SendRequest};
 use http::header::{ACCEPT, AGE, CONTENT_TYPE};
 use http::{HeaderMap, Method, Request, StatusCode};
-use tadoru_core::{ClientEncryption, PeerName, Transport};
+use tadoru_core::{Encryption, PeerName, Transport};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
@@ -121,7 +121,7 @@ async fn exchange(
     KEPT.with(|kept| kept.set(0));
     let ClientProtocol::Encrypted {
         name,
-        protocol: ClientEncryption::Https { path },
+        protocol: Encryption::Https { path },
     } = query.server.protocol()
     else {
         return AttemptOutcome::Local(Local::Unsent(Unsent::NotHttps));

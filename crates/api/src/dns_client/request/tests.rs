@@ -670,11 +670,11 @@ fn an_unknown_field_or_a_wrong_type_is_an_unreadable_body() {
 }
 
 /// The rule of decision 659 Q1: no type of a target of the DNS client has `Deserialize`, so a value
-/// comes from `ClientTarget::parse` or `ClientEntry::from` alone, so its transport always agrees
-/// with its entry. By the orphan rule only `core` could give one, and `core` has no serde. The probe
-/// answers at compile time: the inherent constant where the type is `DeserializeOwned`, and the
-/// constant of the trait where it is not. Break: derive `Deserialize` on `ClientEntry`, and the
-/// test does not build.
+/// comes from `ClientTarget::parse`, or from code that wraps an `EncryptedForwarder` that it built,
+/// and its transport always agrees with its entry. By the orphan rule only `core` could give one,
+/// and `core` has no serde. The probe answers at compile time: the inherent constant where the type
+/// is `DeserializeOwned`, and the constant of the trait where it is not. Break: derive
+/// `Deserialize` on `ClientTarget`, and the test does not build.
 #[test]
 fn no_type_of_a_target_reads_from_serde() {
     struct Probe<T>(std::marker::PhantomData<T>);
@@ -686,9 +686,12 @@ fn no_type_of_a_target_reads_from_serde() {
         #[allow(dead_code)]
         const READS: bool = true;
     }
-    // Checked as the test builds: a `Deserialize` on any of the three stops the build here.
-    const { assert!(!Probe::<tadoru_core::ClientEntry>::READS) };
-    const { assert!(!Probe::<tadoru_core::ClientEncryption>::READS) };
+    // Checked as the test builds: a `Deserialize` on any of the six stops the build here.
+    const { assert!(!Probe::<tadoru_core::EncryptedForwarder>::READS) };
+    const { assert!(!Probe::<tadoru_core::Encryption>::READS) };
+    const { assert!(!Probe::<tadoru_core::NamedTarget>::READS) };
+    const { assert!(!Probe::<tadoru_core::PlainTarget>::READS) };
+    const { assert!(!Probe::<tadoru_core::ClientTransport>::READS) };
     const { assert!(!Probe::<tadoru_core::ClientTarget>::READS) };
     // The control: a type that reads from serde answers true.
     const { assert!(Probe::<String>::READS) };

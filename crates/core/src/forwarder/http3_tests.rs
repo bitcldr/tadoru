@@ -4,7 +4,7 @@
 //! further check on top.
 
 use super::*;
-use crate::{ClientEncryption, ClientEntry, ClientTarget, ClientTargetError, Transport};
+use crate::{ClientTarget, ClientTargetError, Transport};
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
@@ -743,11 +743,10 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
     );
 }
 
-/// A target that code builds by hand takes every transport with its name, port, path and addresses,
-/// HTTP/3 as `Transport::Http3`, since 11.05 task 21: `ClientEntry::from` and `ClientEncryption::from`
-/// are total, and so is every map to a `Transport` (review H3-K-001). A bounded property over every
-/// transport, a few names, ports and lists. Break: let `ClientEncryption::from` read `Http3` as
-/// `Https`.
+/// A target that code builds by hand takes every transport with its name, port, path and
+/// addresses, HTTP/3 as `Transport::Http3`, since 11.05 task 21: `Encryption::transport` is total,
+/// and so is every map to a `Transport` (review H3-K-001). A bounded property over every transport,
+/// a few names, ports and lists. Break: let `Encryption::transport` read `Http3` as `Https`.
 #[test]
 fn a_target_built_by_hand_keeps_its_transport() {
     let names = ["dns.example", "192.0.2.53", "2001:db8::53"];
@@ -778,28 +777,22 @@ fn a_target_built_by_hand_keeps_its_transport() {
                         continue;
                     };
                     built += 1;
-                    let converted = ClientEncryption::from(entry.protocol());
-                    assert_eq!(&converted.encryption(), protocol);
-                    assert_eq!(converted.scheme(), protocol.scheme());
-                    assert_eq!(converted.default_port(), protocol.default_port());
-                    assert_eq!(converted.path(), protocol.path());
-                    let target = ClientEntry::from(entry.clone());
-                    assert_eq!(target.entry(), &entry);
-                    assert_eq!(target.protocol(), &converted);
-                    assert_eq!(
-                        (target.name(), target.port(), target.addresses()),
-                        (entry.name(), entry.port(), entry.addresses())
-                    );
-                    let target = ClientTarget::Encrypted(target);
+                    assert_eq!(entry.protocol(), protocol);
+                    let target = ClientTarget::Encrypted(entry.clone());
                     let own = match protocol {
                         Encryption::Tls => Transport::Tls,
                         Encryption::Https { .. } => Transport::Https,
                         Encryption::Quic => Transport::Quic,
                         Encryption::Http3 { .. } => Transport::Http3,
                     };
-                    assert_eq!(converted.transport(), own);
+                    assert_eq!(protocol.transport(), own);
                     assert_eq!(target.transport(), own);
                     assert_eq!(target.port(), entry.port());
+                    assert_eq!(target.path(), protocol.path());
+                    assert_eq!(
+                        target.addresses().collect::<Vec<_>>(),
+                        entry.addresses().listed()
+                    );
                 }
             }
         }

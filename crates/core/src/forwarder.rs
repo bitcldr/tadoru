@@ -10,6 +10,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use crate::Transport;
+
 /// The port of plain DNS, which RFC 7858 section 3.1 and RFC 9250 section 4.1.1 keep away from
 /// DNS over TLS and DNS over QUIC.
 pub(crate) const PLAIN_PORT: u16 = 53;
@@ -93,6 +95,18 @@ impl Encryption {
         match self {
             Self::Tls | Self::Quic => 853,
             Self::Https { .. } | Self::Http3 { .. } => 443,
+        }
+    }
+
+    /// The transport of an attempt: TLS, HTTPS, QUIC or HTTP/3. The map is total, so a new
+    /// encryption says its transport (review H3-K-001).
+    #[must_use]
+    pub const fn transport(&self) -> Transport {
+        match self {
+            Self::Tls => Transport::Tls,
+            Self::Https { .. } => Transport::Https,
+            Self::Quic => Transport::Quic,
+            Self::Http3 { .. } => Transport::Http3,
         }
     }
 

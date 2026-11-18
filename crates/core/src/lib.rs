@@ -55,8 +55,7 @@ pub use client::{
 };
 pub use client_query::{AttemptTime, ClientQuestion, PayloadSize, QuestionRefusal};
 pub use client_target::{
-    ClientEncryption, ClientEntry, ClientTarget, ClientTargetError, ClientTransport, NamedTarget,
-    PlainTarget, PlainTransport,
+    ClientTarget, ClientTargetError, ClientTransport, NamedTarget, PlainTarget, PlainTransport,
 };
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{Again, ChangeOrigin, CommandId, CommandState};

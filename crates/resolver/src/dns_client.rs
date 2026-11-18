@@ -16,7 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::{Edns, MAX_MESSAGE_LEN, Message, Opcode, Padded, Padding, ProtoError, Question};
 use tadoru_core::{
-    ClientEncryption, ClientQuestion, ClientTarget, ClientTransport, PayloadSize, PeerName,
+    ClientQuestion, ClientTarget, ClientTransport, Encryption, PayloadSize, PeerName,
     PlainTransport, Transport,
 };
 
@@ -81,7 +81,7 @@ pub enum ClientProtocol {
         /// The name of the certificate: a host name, or an address that the certificate lists.
         name: PeerName,
         /// The transport, with the path of DoH.
-        protocol: ClientEncryption,
+        protocol: Encryption,
     },
 }
 

@@ -32,150 +32,15 @@ impl PlainTransport {
     }
 }
 
-/// The encrypted transports that the DNS client sends: DNS over TLS, DNS over HTTPS on HTTP/2 or on
-/// HTTP/3 at its path, and DNS over QUIC. Every map from this to a [`Transport`] is total (review
-/// H3-K-001). Since task 21 of `11-console-parity/05-resolver-and-forwarders.md` it holds HTTP/3,
-/// so it mirrors [`Encryption`]; task 27 of that file folds the two together.
-///
-/// `ClientEncryption::from` is the one way from an [`Encryption`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientEncryption {
-    /// DNS over TLS.
-    Tls,
-    /// DNS over HTTPS on HTTP/2, at this path.
-    Https {
-        /// The path of the URL.
-        path: UrlPath,
-    },
-    /// DNS over QUIC.
-    Quic,
-    /// DNS over HTTPS on HTTP/3, at this path.
-    Http3 {
-        /// The path of the URL.
-        path: UrlPath,
-    },
-}
-
-impl From<&Encryption> for ClientEncryption {
-    /// The transport of `protocol` that the DNS client sends.
-    fn from(protocol: &Encryption) -> Self {
-        match protocol {
-            Encryption::Tls => Self::Tls,
-            Encryption::Https { path } => Self::Https { path: path.clone() },
-            Encryption::Quic => Self::Quic,
-            Encryption::Http3 { path } => Self::Http3 { path: path.clone() },
-        }
-    }
-}
-
-impl ClientEncryption {
-    /// The same transport as an [`Encryption`].
-    #[must_use]
-    pub fn encryption(&self) -> Encryption {
-        match self {
-            Self::Tls => Encryption::Tls,
-            Self::Https { path } => Encryption::Https { path: path.clone() },
-            Self::Quic => Encryption::Quic,
-            Self::Http3 { path } => Encryption::Http3 { path: path.clone() },
-        }
-    }
-
-    /// The transport of an attempt.
-    #[must_use]
-    pub const fn transport(&self) -> Transport {
-        match self {
-            Self::Tls => Transport::Tls,
-            Self::Https { .. } => Transport::Https,
-            Self::Quic => Transport::Quic,
-            Self::Http3 { .. } => Transport::Http3,
-        }
-    }
-
-    /// The scheme of the transport: `tls`, `https`, `quic` or `h3`.
-    #[must_use]
-    pub fn scheme(&self) -> &'static str {
-        self.encryption().scheme()
-    }
-
-    /// The port that a target of this transport takes where it names none.
-    #[must_use]
-    pub fn default_port(&self) -> u16 {
-        self.encryption().default_port()
-    }
-
-    /// The path of DoH, on either version of HTTP.
-    #[must_use]
-    pub fn path(&self) -> Option<&UrlPath> {
-        match self {
-            Self::Https { path } | Self::Http3 { path } => Some(path),
-            Self::Tls | Self::Quic => None,
-        }
-    }
-}
-
-/// An encrypted entry with its addresses, as a target of the DNS client: an [`EncryptedForwarder`]
-/// whose transport the DNS client sends.
-///
-/// The fields are private, and `ClientEntry::from` is the one way to make one, so the transport
-/// always agrees with the entry. The rule of decision 659 Q1: no `Deserialize` for this type,
-/// [`ClientEncryption`] or [`ClientTarget`]. A value comes from [`ClientTarget::parse`] or the
-/// conversion alone, and a test of `api` holds that the three have none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientEntry {
-    entry: EncryptedForwarder,
-    protocol: ClientEncryption,
-}
-
-impl From<EncryptedForwarder> for ClientEntry {
-    /// The entry as a target.
-    fn from(entry: EncryptedForwarder) -> Self {
-        Self {
-            protocol: ClientEncryption::from(entry.protocol()),
-            entry,
-        }
-    }
-}
-
-impl ClientEntry {
-    /// The entry, as `forwarders` holds it.
-    #[must_use]
-    pub fn entry(&self) -> &EncryptedForwarder {
-        &self.entry
-    }
-
-    /// The transport, with the path of DoH.
-    #[must_use]
-    pub fn protocol(&self) -> &ClientEncryption {
-        &self.protocol
-    }
-
-    /// The name the certificate must hold.
-    #[must_use]
-    pub fn name(&self) -> &PeerName {
-        self.entry.name()
-    }
-
-    /// The port.
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.entry.port()
-    }
-
-    /// The addresses to connect to.
-    #[must_use]
-    pub fn addresses(&self) -> &crate::Addresses {
-        self.entry.addresses()
-    }
-}
-
 /// How the DNS client asks a server that it names by its host name: plain, or over an encrypted
 /// transport with the path of DoH.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientTransport {
     /// Plain DNS over UDP or TCP.
     Plain(PlainTransport),
-    /// DNS over TLS, HTTPS on either version, or QUIC.
-    Encrypted(ClientEncryption),
+    /// DNS over TLS, HTTPS on either version, or QUIC (every [`Encryption`] is sent since task 21
+    /// of `11-console-parity/05-resolver-and-forwarders.md`).
+    Encrypted(Encryption),
 }
 
 impl ClientTransport {
@@ -262,9 +127,8 @@ impl PlainTarget {
 pub enum ClientTarget {
     /// A plain address and its port, which [`Forwarder::parse`] reads, asked over UDP or TCP.
     Plain(PlainTarget),
-    /// An encrypted entry that [`Forwarder::parse`] reads, with its one to eight addresses, of a
-    /// transport that the DNS client sends.
-    Encrypted(ClientEntry),
+    /// An encrypted entry that [`Forwarder::parse`] reads, with its one to eight addresses.
+    Encrypted(EncryptedForwarder),
     /// A host name with no addresses, which waits for its lookup.
     Named(NamedTarget),
 }
@@ -328,7 +192,6 @@ impl ClientTarget {
                 }
             },
             Ok(Forwarder::Encrypted(entry)) => {
-                let entry = ClientEntry::from(entry);
                 agrees(entry.protocol(), transport)?;
                 Self::Encrypted(entry)
             }
@@ -548,10 +411,7 @@ fn lists_an_address(text: &str) -> bool {
 }
 
 /// Refuse a `transport` that is not the one of the scheme of the text.
-fn agrees(
-    protocol: &ClientEncryption,
-    transport: Option<Transport>,
-) -> Result<(), ClientTargetError> {
+fn agrees(protocol: &Encryption, transport: Option<Transport>) -> Result<(), ClientTargetError> {
     let own = protocol.transport();
     match transport {
         Some(transport) if transport != own => Err(ClientTargetError::SchemeDisagrees {
@@ -570,8 +430,8 @@ fn named_plain(
     let protocol = match transport {
         None | Some(Transport::Udp) => ClientTransport::Plain(PlainTransport::Udp),
         Some(Transport::Tcp) => ClientTransport::Plain(PlainTransport::Tcp),
-        Some(Transport::Tls) => ClientTransport::Encrypted(ClientEncryption::Tls),
-        Some(Transport::Quic) => ClientTransport::Encrypted(ClientEncryption::Quic),
+        Some(Transport::Tls) => ClientTransport::Encrypted(Encryption::Tls),
+        Some(Transport::Quic) => ClientTransport::Encrypted(Encryption::Quic),
         Some(Transport::Https) => return Err(ClientTargetError::WithoutUrl { scheme: "https" }),
         Some(Transport::Http3) => return Err(ClientTargetError::WithoutUrl { scheme: "h3" }),
     };
@@ -588,9 +448,7 @@ fn named_plain(
             0 => return Err(ForwarderError::PortZero.into()),
             port => port,
         },
-        ClientTransport::Encrypted(encryption) => {
-            forwarder::encrypted_port(&encryption.encryption(), port)?
-        }
+        ClientTransport::Encrypted(encryption) => forwarder::encrypted_port(encryption, port)?,
     };
     Ok(ClientTarget::Named(NamedTarget {
         name,
@@ -645,7 +503,6 @@ fn named_encrypted(
         return Err(ClientTargetError::PlainNotATarget(text.into()));
     };
     let (encryption, name, port) = forwarder::encrypted_head(scheme, rest)?;
-    let encryption = ClientEncryption::from(&encryption);
     agrees(&encryption, transport)?;
     let name = match name {
         PeerName::Host(name) => name,
@@ -657,7 +514,7 @@ fn named_encrypted(
             });
         }
     };
-    let port = forwarder::encrypted_port(&encryption.encryption(), port)?;
+    let port = forwarder::encrypted_port(&encryption, port)?;
     Ok(ClientTarget::Named(NamedTarget {
         name,
         port,
