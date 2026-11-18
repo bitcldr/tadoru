@@ -936,6 +936,20 @@ commits, 9a to 9c.
   admin is made. A token or a session that arrived decides, the forgery token of a session
   included, also in a second `Cookie` header. The tests hold the guard and the handlers apart,
   with a check of each taken out once (review SK-P-003).
+- 9b, `tadoru/src/socket/held.rs` and `tadoru secret list`. `Held` keeps one connection for the
+  whole command, with the uid and the pid that the kernel names for its peer. The command sends
+  nothing to a peer whose user is not the owner of the state root, or that does not hold the lock
+  of the state root: `fcntl(F_GETLK)` for a write lock over the whole of `owner.sqlite`, opened to
+  read alone through the descriptor of the state root, names the holder (reviews SK-P-002 and
+  SK-A-001). So a server of another state root on the same runtime directory gets nothing. Every
+  request after goes over that connection, so a listener that takes the name later gets nothing.
+  The answer goes into one wiped buffer of its largest size, and `cli/secret/reply.rs` reads it in
+  place, for closed words alone: the names and the words of the list, and the `type` of a problem.
+  An answer with a backslash is refused whole, so `serde_json` copies no escaped string into its
+  scratch. The parser sees only `&RawValue` fields, each closed word is matched by hand, and the
+  error of the parser is dropped unread, so no error repeats a byte of the answer (review
+  SK-Y-001). The `detail` of a problem is never read, and an answer that does not read is never
+  printed (reviews SK-P-001, SK-X-001 and SK-X-002). With the server stopped, `list` refuses.
 
 **As built (task 10, after the plan pass of decision 695).** `tadoru/src/cli/secret.rs`.
 
@@ -1440,7 +1454,7 @@ brackets.
       It lands in three parts (decision 762):
 - [x] 9a. `api`: the grant of the socket for the three routes, with the guard and each handler
       tested apart. `manual/api.md`, regenerated, and `manual/accounts.md`. [about 100]
-- [ ] 9b. `tadoru`: `socket::held`, one connection to the process that holds the lock of the state
+- [x] 9b. `tadoru`: `socket::held`, one connection to the process that holds the lock of the state
       root, and `tadoru secret list` over it. `manual/cli.md`. [about 350]
 - [ ] 9c. `tadoru`: `tadoru secret set` and `clear` over the socket, in front of the stopped path of
       task 10. `manual/cli.md`, `manual/troubleshooting.md` and `manual/encrypted-dns.md`.

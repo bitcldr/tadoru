@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 use http_body_util::BodyExt as _;
 
+/// One connection kept for every request of a command, with the uid of its peer: for a command
+/// that sends a secret of the node.
+pub(crate) mod held;
+
 /// The name the API listens on, inside the runtime directory.
 ///
 /// Public because a refusal names it. `tadoru health` says what it looked for when nothing

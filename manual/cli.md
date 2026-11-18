@@ -76,6 +76,7 @@ one command's own.
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
 | `secret set`        | Refused. While the server runs, an admin uses `PUT /api/node/secrets/{name}` |
 | `secret clear`      | Refused. While the server runs, an admin uses `DELETE /api/node/secrets/{name}` |
+| `secret list`       | Needs it. It reads which secrets the server holds               |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
@@ -1403,6 +1404,7 @@ sudo systemctl start tadoru
 | -------------- | ---------------------- | ------- |
 | `secret set`   | The name of the secret | None    |
 | `secret clear` | The name of the secret | None    |
+| `secret list`  | None                   | None    |
 
 The names are `tls_pkcs12_password`, the password of a PKCS #12 file, and
 `outbound_proxy_password`, the password of the user of the outbound proxy. With the server stopped,
@@ -1420,6 +1422,17 @@ off. Then `stty echo` puts it back.
 
 `secret clear` removes the file. A secret that is not set is no error: the command says so, and
 ends with exit code 0.
+
+`secret list` asks the running server over the socket, as root or as the user of the server, with
+no account. It prints one line for each secret, such as
+`tls_pkcs12_password: set, changed 2026-11-18 10:00:00 UTC`. A secret that the server cannot read
+says `unreadable`, with the word of the health report, as
+[Troubleshooting](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives it. Before it
+asks, it checks the process that answers on the socket: its user must be the owner of the state
+root, and it must be the process that holds the lock of the state root. A process of another user,
+or a server of another state root, gets nothing. With the server stopped, `secret list` refuses,
+because the list comes from the server. It never prints the words of the server, only its own. It
+ends with exit code 0 where the list came, and 1 otherwise.
 
 Both need the state root to themselves:
 

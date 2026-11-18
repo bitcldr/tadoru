@@ -1,0 +1,162 @@
+//! The reader of an answer of the routes of the secrets, for `online` (review SK-Y-001).
+//!
+//! An answer can hold what a process on the socket was sent back, so no part of it may be copied
+//! where nothing wipes it. The body is in a wiped buffer, and this reads it in place:
+//!
+//! - An answer that holds a backslash is refused whole, before anything parses it. So no string has
+//!   an escape, and the parser of `serde_json` never copies one into its scratch.
+//! - The parser sees only `&RawValue` fields, which take any value as it is. So the only errors it
+//!   can make are of the syntax, or of a field that is missing or twice there, and none of them
+//!   repeats a byte of the answer.
+//! - Each closed word is read as a slice of the answer and matched here by hand, so a word that this
+//!   command does not know is a fixed refusal, with no `unknown variant` that names it.
+//! - The error of the parser is dropped unread, with `ok()`. Nothing builds its `Display`.
+
+use serde_json::value::RawValue;
+use tadoru_core::{NodeSecret, SecretFault};
+
+/// The text of an answer, where it is UTF-8 and holds no backslash.
+fn plain(body: &[u8]) -> Option<&str> {
+    if body.contains(&b'\\') {
+        return None;
+    }
+    std::str::from_utf8(body).ok()
+}
+
+/// A JSON string with no escape, as the slice between its quotes.
+fn word(raw: &RawValue) -> Option<&str> {
+    raw.get().strip_prefix('"')?.strip_suffix('"')
+}
+
+fn flag(raw: &RawValue) -> Option<bool> {
+    match raw.get() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// The fields of one secret of the list, as the parser leaves them.
+#[derive(serde::Deserialize)]
+struct RawEntry<'a> {
+    #[serde(borrow)]
+    name: &'a RawValue,
+    #[serde(borrow)]
+    set: &'a RawValue,
+    #[serde(borrow)]
+    readable: &'a RawValue,
+    #[serde(borrow, default)]
+    changed_at: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    reason: Option<&'a RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawList<'a> {
+    #[serde(borrow)]
+    secrets: Vec<RawEntry<'a>>,
+}
+
+fn raw_list(body: &[u8]) -> Option<RawList<'_>> {
+    serde_json::from_str::<RawList<'_>>(plain(body)?).ok()
+}
+
+/// One secret of the list, in the words of this command.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub(super) name: NodeSecret,
+    pub(super) set: bool,
+    pub(super) readable: bool,
+    pub(super) changed_at: Option<i64>,
+    pub(super) reason: Option<SecretFault>,
+}
+
+/// The list, or `None` where a field of it does not read, or holds a word that this command does
+/// not know.
+pub(super) fn entries(body: &[u8]) -> Option<Vec<Entry>> {
+    raw_list(body)?
+        .secrets
+        .iter()
+        .map(|entry| {
+            Some(Entry {
+                name: NodeSecret::from_name(word(entry.name)?)?,
+                set: flag(entry.set)?,
+                readable: flag(entry.readable)?,
+                changed_at: match entry.changed_at {
+                    None => None,
+                    Some(at) => Some(at.get().parse().ok()?),
+                },
+                reason: match entry.reason {
+                    None => None,
+                    Some(reason) => Some(fault(word(reason)?)?),
+                },
+            })
+        })
+        .collect()
+}
+
+/// Every word of the health, which the list gives as the reason of a secret that does not read.
+const FAULTS: [SecretFault; 15] = [
+    SecretFault::Link,
+    SecretFault::NotAFile,
+    SecretFault::WrongOwner,
+    SecretFault::WrongMode,
+    SecretFault::Empty,
+    SecretFault::TooLarge,
+    SecretFault::NotUtf8,
+    SecretFault::BadCharacter,
+    SecretFault::Unread,
+    SecretFault::DirectoryLink,
+    SecretFault::DirectoryNotADirectory,
+    SecretFault::DirectoryWrongOwner,
+    SecretFault::DirectoryWrongMode,
+    SecretFault::DirectoryUnread,
+    SecretFault::Unsettled,
+];
+
+fn fault(word: &str) -> Option<SecretFault> {
+    FAULTS.into_iter().find(|fault| fault.word() == word)
+}
+
+/// The kinds of problem of the routes of the secrets that this command words itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    NotFound,
+    Busy,
+    Refused,
+    Invalid,
+    TooLong,
+    Unwritten,
+    Uncertain,
+    Unavailable,
+    /// A problem of another kind.
+    Other,
+}
+
+#[derive(serde::Deserialize)]
+struct RawProblem<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: &'a RawValue,
+}
+
+/// The kind of a problem document, from its `type` alone, or `None` where the answer is not one.
+/// Its `detail` is never read.
+pub(super) fn kind(body: &[u8]) -> Option<Kind> {
+    let problem = serde_json::from_str::<RawProblem<'_>>(plain(body)?).ok()?;
+    Some(match word(problem.kind)? {
+        "/problems/not-found" => Kind::NotFound,
+        "/problems/busy" => Kind::Busy,
+        "/problems/secret-refused" => Kind::Refused,
+        "/problems/invalid-secret" => Kind::Invalid,
+        "/problems/secret-too-long" => Kind::TooLong,
+        "/problems/secret-unwritten" => Kind::Unwritten,
+        "/problems/secret-uncertain" => Kind::Uncertain,
+        "/problems/unavailable" => Kind::Unavailable,
+        _ => Kind::Other,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../tests/secret_reply.rs"]
+mod tests;

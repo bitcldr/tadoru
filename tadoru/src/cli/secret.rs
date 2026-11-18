@@ -1,6 +1,7 @@
 //! `tadoru secret set` and `tadoru secret clear` with the server stopped: the way out of a start
 //! that a secret of the node stops (`11-console-parity/07-web-service.md`, "The command", task 10,
-//! ADR-343 point 11).
+//! ADR-343 point 11). `tadoru secret list` asks the running server, over the socket (task 9,
+//! `online`).
 //!
 //! The command writes the file itself, through [`Files`], in the order of a write of the secret
 //! task. It opens the state root once, and every step after goes through that descriptor: the
@@ -22,6 +23,10 @@ use tadoru_core::NodeSecret;
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use value::read_value;
 
+/// The commands against a running server, over the socket.
+mod online;
+/// The reader of an answer of the server.
+mod reply;
 /// The terminal: its echo off while it asks, and the signals at its prompt.
 mod terminal;
 /// The reader of a value, into one wiped buffer.
@@ -44,6 +49,8 @@ pub enum SecretCommand {
         #[arg(value_parser = secret_name)]
         name: NodeSecret,
     },
+    /// Say which secrets of this node are set and readable. It needs the server running.
+    List,
 }
 
 /// The name of a secret, one of [`NodeSecret::ALL`].
@@ -67,6 +74,7 @@ pub fn secret(command: SecretCommand, roots: &Roots) -> std::process::ExitCode {
             std::io::stderr().as_fd(),
         ),
         SecretCommand::Clear { name } => clear(roots, name),
+        SecretCommand::List => list(roots),
     };
     match said.result {
         Ok(ref line) => println!("{line}"),
@@ -195,6 +203,66 @@ pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
     };
     drop(bound);
     Said::of(result)
+}
+
+/// List the secrets, over the socket alone: the list is the book of a running server, and with the
+/// server stopped there is none.
+pub(crate) fn list(roots: &Roots) -> Said {
+    let path = &roots.state.path;
+    let root = match open_root(path) {
+        Ok(root) => root,
+        Err(stop) => return Said::of(Err(stop)),
+    };
+    let owner = match owner_of(&root, path) {
+        Ok(owner) => owner,
+        Err(stop) => return Said::of(Err(stop)),
+    };
+    let none = || {
+        format!(
+            "no server of this state root answers on {}. The list comes from a running server. \
+             With the server stopped, its next start reads each secret and says which does not \
+             read",
+            roots.runtime.path.join(crate::socket::SOCKET).display()
+        )
+    };
+    let reached = online::reach(roots, root.as_fd(), owner);
+    match online::refusal(reached, roots, owner, none, none, |error| error) {
+        Ok(online) => online.list(),
+        Err(stop) => Said::of(Err(stop)),
+    }
+}
+
+/// The state root at `path`, opened once, following a link at its path as the server does.
+fn open_root(path: &Path) -> Result<OwnedFd, Stop> {
+    rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|errno| match errno {
+        Errno::NOENT => Stop::failed(format!(
+            "there is no state root at {}. A start of the server makes it, also a start that \
+             fails, such as one that a password stops. Start it once, then run this again",
+            path.display()
+        )),
+        errno => Stop::failed(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::from(errno)
+        )),
+    })
+}
+
+/// The owner of the state root `root` at `path`, which the server of that root runs as.
+fn owner_of(root: &OwnedFd, path: &Path) -> Result<u32, Stop> {
+    let stat = rustix::fs::fstat(root).map_err(|errno| {
+        Stop::failed(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::from(errno)
+        ))
+    })?;
+    Ok(seen_owner(stat.st_uid))
 }
 
 fn said_of_write(
@@ -437,6 +505,15 @@ fn held(roots: &Roots, secret: NodeSecret, change: Change) -> Stop {
     })
 }
 
+/// The owner of the state root, as its descriptor says. A test can name another.
+fn seen_owner(owner: u32) -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = OWNER.with(std::cell::Cell::get) {
+        return uid;
+    }
+    owner
+}
+
 /// The refusal of a state root that the user `euid` does not own: `owner` owns it. A file that this
 /// command writes is a file of `euid`, and the next start, as `owner`, finds it unreadable
 /// (review A343-008, decision 695). `command` is the command, for the example.
@@ -480,6 +557,8 @@ thread_local! {
     pub(crate) static PROMPTED: Hook = const { std::cell::RefCell::new(None) };
     /// Gets the files of a change before it runs, so a test sets their faults.
     pub(crate) static FILES_HOOK: FilesHook = const { std::cell::RefCell::new(None) };
+    /// The owner of the state root that a test makes the command see.
+    pub(crate) static OWNER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
