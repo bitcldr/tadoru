@@ -1170,13 +1170,10 @@ async fn a_deadline_shortened_after_the_read_is_a_timeout() {
     drop(silent);
 }
 
-/// A validating service whose upstream answers A and AAAA of the host name at once, signed, and
-/// never answers a chain question. The chase of each reply runs out of the resolution deadline of
-/// 400 ms, which a reload set after the route read 10 s, and neither type answers NXDOMAIN. The
-/// query is `timeout`, with no hint of the rebinding check (task 15c, review CR-X-001). Break:
-/// answer the deadline of a chase with `Unjudged::Unknown` in `pipeline`.
-#[tokio::test]
-async fn a_chase_that_runs_out_of_time_is_a_timeout() {
+/// An upstream on loopback that answers A and AAAA of `dns.example` at once, signed, and never
+/// answers a chain question, with the count of the chain questions it heard, and a validator whose
+/// anchor is the root of the signer.
+async fn chainless_upstream() -> (SocketAddr, Arc<AtomicUsize>, Arc<resolver::Validator>) {
     let root = resolver::testing::Signed::around_now(".");
     let example = resolver::testing::Signed::around_now("example");
     let ttl = Ttl::new(300).unwrap();
@@ -1237,6 +1234,17 @@ async fn a_chase_that_runs_out_of_time_is_a_timeout() {
         failure_ttl: Duration::from_secs(60),
         aggressive: true,
     });
+    (local, chain_asked, validator)
+}
+
+/// A validating service whose upstream answers A and AAAA of the host name at once, signed, and
+/// never answers a chain question. The chase of each reply runs out of the resolution deadline of
+/// 400 ms, which a reload set after the route read 10 s, and neither type answers NXDOMAIN. The
+/// query is `timeout`, with no hint of the rebinding check (task 15c, review CR-X-001). Break:
+/// answer the deadline of a chase with `Unjudged::Unknown` in `pipeline`.
+#[tokio::test]
+async fn a_chase_that_runs_out_of_time_is_a_timeout() {
+    let (local, chain_asked, validator) = chainless_upstream().await;
     let service = forwarding_to(Upstream::udp([local]), Duration::from_millis(400), false);
     service.reload(
         service.revision() + 1,
@@ -1264,6 +1272,55 @@ async fn a_chase_that_runs_out_of_time_is_a_timeout() {
         "{problem}"
     );
     assert!(!problem.contains("NXDOMAIN"), "{problem}");
+    assert!(!problem.contains("rebinding"), "{problem}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(chain_asked.load(Ordering::SeqCst) > 0, "the chase asked");
+}
+
+/// The upstream of [`chainless_upstream`], with one attempt of 200 ms, no retry and a resolution
+/// deadline of 5 s. Each chain question times out on its own attempt while the chase still has
+/// time. The query is `timeout`: both types answer SERVFAIL because no upstream answered in time,
+/// and neither is the cut of the route, with no hint of the rebinding check (task 15d, review
+/// CR-Y-001). Break: map a timeout of the upstreams to `Unjudged::Unknown` in `ask_unjudged` in
+/// `pipeline`.
+#[tokio::test]
+async fn a_chain_question_that_times_out_is_a_timeout() {
+    let (local, chain_asked, validator) = chainless_upstream().await;
+    let resolution = resolver::Resolution::new(
+        resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+        resolver::RetryPolicy {
+            deadline: Duration::from_secs(5),
+            max_retries: 0,
+            backoff: Duration::from_millis(1),
+        },
+    );
+    let service = DnsService::new();
+    service.reload(
+        service.revision() + 1,
+        pipeline::Settings {
+            forwarding: pipeline::Forwarding {
+                resolution,
+                ..pipeline::Forwarding::to(vec![Upstream::udp([local])])
+            },
+            dnssec: Some(validator),
+            deadline: Duration::from_secs(10),
+            ..service.settings()
+        },
+    );
+    let (network, calls, _) = counted();
+    let (lookup, resolving) = real(&service);
+    let (control, _publish) =
+        start_on(Vec::new(), starting(), budget(), lookup, resolving, network);
+    let answered = reply_to(&control, named("dns.example", json!({"timeout_ms": 3000}))).await;
+    assert_eq!(answered.outcome, DnsClientOutcome::Timeout, "{answered:?}");
+    let problem = answered.problem.unwrap();
+    assert_eq!(
+        problem
+            .matches("SERVFAIL, because no upstream answered in time")
+            .count(),
+        2,
+        "{problem}"
+    );
     assert!(!problem.contains("rebinding"), "{problem}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(chain_asked.load(Ordering::SeqCst) > 0, "the chase asked");

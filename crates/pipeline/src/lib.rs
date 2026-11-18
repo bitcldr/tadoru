@@ -10139,6 +10139,12 @@ impl Forwarder {
         // reads that link. Where it asks the same question again, the link went in between, so the
         // question goes out rather than the store being read in a loop.
         let mut skipped: Option<Question<'static>> = None;
+        // Whether the chain question that this chase heard last, and asked itself, got no reply
+        // because it ran out of time on its own attempt or deadline, while the chase still had
+        // time. Where the chase then ends unresolvable on that question, it says that nothing
+        // answered in time (task 15d, reviews CR-Y-001 and CT-A-001). Each question this chase
+        // takes up sets it again, so an earlier timeout says nothing of a later end.
+        let mut unheard_in_time = false;
         loop {
             if tokio::time::Instant::now() >= deadline {
                 return (Err(Unjudged::Late), Some(chase));
@@ -10157,8 +10163,15 @@ impl Forwarder {
             let question = match next {
                 Chased::Ask(question) => question,
                 Chased::Done(verdict) => return (Ok(verdict), Some(chase)),
-                Chased::Unresolvable => return (Err(Unjudged::Unknown), Some(chase)),
+                Chased::Unresolvable => {
+                    let why = match unheard_in_time {
+                        true => Unjudged::Late,
+                        false => Unjudged::Unknown,
+                    };
+                    return (Err(why), Some(chase));
+                }
             };
+            unheard_in_time = false;
             // A zone this server holds answers no chain question. It is unsigned until phase 13,
             // and it takes the place of a signed parent, so the zone the question is about reads
             // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`). A
@@ -10271,6 +10284,7 @@ impl Forwarder {
                 }
                 return (Err(Unjudged::StubExpired), Some(chase));
             }
+            unheard_in_time = matches!(heard, Err(Unjudged::Late));
             let heard = heard.ok();
             chase.hear(
                 &question,
@@ -10362,7 +10376,12 @@ impl Forwarder {
     }
 
     /// The reply of [`Self::ask_with_dnssec`], or why none came: [`Unjudged::StubExpired`] where
-    /// this is the walk of a learned stub past its expire.
+    /// this is the walk of a learned stub past its expire, [`Unjudged::Late`] where nothing
+    /// answered in time, and [`Unjudged::Unknown`] for every other failure. Nothing answered in
+    /// time where the last attempt of the upstreams timed out or their deadline was spent, or
+    /// where the walk ran out of its deadline, also while it primed ([`walk_timed_out`]), as the
+    /// answer of a forward and of a walk read it (task 15d, review CR-Y-001). A reply with a
+    /// failure code is no timeout, and neither is a walk whose servers each timed out.
     ///
     /// It ends at `until` at the latest. The upstreams take it as the bound of their resolution, so
     /// an attempt that it cuts ends with its error and its sample, as a later half of a chase across
@@ -10394,7 +10413,10 @@ impl Forwarder {
                 )
                 .await
                 .unwrap_or(Err(resolver::IterationError::DeadlineSpent))
-                .map_err(|_| Unjudged::Unknown)
+                .map_err(|error| match walk_timed_out(&error) {
+                    true => Unjudged::Late,
+                    false => Unjudged::Unknown,
+                })
             }
             Some(RouteWalk::Stub(walk)) => {
                 let deadline = until.min(tokio::time::Instant::now() + self.resolution.deadline());
@@ -10408,7 +10430,9 @@ impl Forwarder {
                     Ok(Err(resolver::IterationError::StubExpired { .. })) => {
                         Err(Unjudged::StubExpired)
                     }
-                    Ok(Err(_)) | Err(_) => Err(Unjudged::Unknown),
+                    Ok(Err(error)) if walk_timed_out(&error) => Err(Unjudged::Late),
+                    Err(_) => Err(Unjudged::Late),
+                    Ok(Err(_)) => Err(Unjudged::Unknown),
                 }
             }
             None => self
@@ -10422,9 +10446,15 @@ impl Forwarder {
                     path,
                 )
                 .await
-                .ok()
-                .filter(|reply| !resolver::is_failure_code(reply.rcode()))
-                .ok_or(Unjudged::Unknown),
+                .map_err(|error| match error {
+                    resolver::UpstreamError::TimedOut { .. }
+                    | resolver::UpstreamError::DeadlineSpent { .. } => Unjudged::Late,
+                    _ => Unjudged::Unknown,
+                })
+                .and_then(|reply| match resolver::is_failure_code(reply.rcode()) {
+                    true => Err(Unjudged::Unknown),
+                    false => Ok(reply),
+                }),
         }
     }
 }
@@ -10731,7 +10761,7 @@ impl Forwarder {
                     resolver::IterationError::NoSocketsLeft { .. } => Some(Cost::Machine),
                     _ => None,
                 };
-                answer.timed_out = matches!(error, resolver::IterationError::DeadlineSpent);
+                answer.timed_out = walk_timed_out(&error);
                 answer
             }
         }
@@ -11407,12 +11437,14 @@ fn aged(mut records: Vec<Record<'static>>, seconds: u32) -> Vec<Record<'static>>
 /// Why the chase of a reply gave no verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unjudged {
-    /// No reply to a chain question, a route with nobody to ask, or a chain that could not be
-    /// built.
+    /// No reply to a chain question for a cause other than time, such as a failure code, a route
+    /// with nobody to ask, or a chain that could not be built.
     Unknown,
-    /// The deadline of the chase passed before it reached a verdict: nothing answered its chain
-    /// questions in time. Its answer says so in `timed_out`, so the lookup of the server reads it
-    /// as a timeout (`11-console-parity/03-dns-client.md`, task 15c, review CR-X-001).
+    /// Nothing answered the chain questions of the chase in time: its deadline passed before it
+    /// reached a verdict (task 15c, review CR-X-001), or a chain question that it asked ran out of
+    /// time on its own attempt or deadline, and the chase gave no verdict without that reply (task
+    /// 15d, review CR-Y-001). Its answer says so in `timed_out`, so the lookup of the server reads
+    /// it as a timeout (`11-console-parity/03-dns-client.md`).
     Late,
     /// The route of a chain question is the walk of a learned stub past its expire, whose servers
     /// can be gone (`09-authoritative-zones/07-zone-types.md`).
@@ -11435,6 +11467,17 @@ impl Unjudged {
             }
         }
     }
+}
+
+/// Whether a walk failed because it ran out of its deadline: in the walk, or while it primed the
+/// root (review CT-A-003). A walk whose servers each timed out ends with another error, such as
+/// an unresolvable zone, and reads as no timeout, in its own answer as in a chain question.
+fn walk_timed_out(error: &resolver::IterationError) -> bool {
+    matches!(
+        error,
+        resolver::IterationError::DeadlineSpent
+            | resolver::IterationError::Priming(resolver::PrimingError::DeadlineSpent)
+    )
 }
 
 /// A chase that gave no verdict, read against its `deadline`: where the deadline has passed, the
@@ -25352,6 +25395,233 @@ mod tests {
             ),
             "a Bogus reply: {looked:?}"
         );
+    }
+
+    /// What an upstream of [`chain_upstream`] does with a DS or DNSKEY question that its table
+    /// does not hold.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Unheld {
+        /// It sends no reply, so the attempt times out.
+        Silent,
+        /// It answers SERVFAIL at once, a failure that is no timeout.
+        Failed,
+        /// It answers at once with bytes that do not parse as a message, a failure that is no
+        /// timeout. Over UDP the client drops such a datagram and waits on, as it drops a spoofed
+        /// one, so the attempt would time out. This upstream serves TCP, where the bytes end the
+        /// attempt. They start with the ID of the query, which the pooled connection matches a
+        /// reply by, so the reply reaches the query that it answers (review CT-A-006).
+        Garbage,
+    }
+
+    impl Unheld {
+        /// The time of one attempt: short where the attempt is to time out, and long where it is
+        /// not, so a control that answers at once cannot pass by a timeout (review CT-A-005).
+        fn attempt(self) -> Duration {
+            match self {
+                Self::Silent => Duration::from_millis(200),
+                Self::Failed | Self::Garbage => Duration::from_secs(2),
+            }
+        }
+
+        /// The upstream at `at`, over the transport that it serves.
+        fn upstream(self, at: std::net::SocketAddr) -> Upstream {
+            match self {
+                Self::Garbage => Upstream::tcp([at]),
+                Self::Silent | Self::Failed => Upstream::udp([at]),
+            }
+        }
+    }
+
+    /// The reply of an upstream of [`chain_upstream`] to the bytes of `query`, or `None` for no
+    /// reply. A DS or DNSKEY question that `table` does not hold goes to `chain`.
+    fn chain_reply(
+        table: &std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+        unheld: Unheld,
+        chain: &Mutex<Vec<(String, RecordType)>>,
+        query: &[u8],
+    ) -> Option<Vec<u8>> {
+        if crate::not_a_query(query) {
+            return None;
+        }
+        let parsed = Message::parse(query).ok()?;
+        let question = parsed.questions.first()?;
+        let key = (question.name.to_string().to_lowercase(), question.qtype);
+        if table.contains_key(&key) || !matches!(key.1, RecordType::DS | RecordType::DNSKEY) {
+            return scripted_reply(table, &[], &Mutex::new(Vec::new()), query);
+        }
+        chain.lock().unwrap().push(key);
+        match unheld {
+            Unheld::Silent => None,
+            Unheld::Failed => {
+                let mut reply = Message::response_to(&parsed, 1232).into_owned();
+                reply.set_rcode(Rcode::SERVFAIL);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                Some(out)
+            }
+            Unheld::Garbage => Some(vec![query[0], query[1], 0xff, 0xff, 0xff]),
+        }
+    }
+
+    /// An upstream on loopback that answers each question from `table`, as [`scripted_reply`]
+    /// does, and each DS or DNSKEY question that `table` does not hold as `unheld` says. It logs
+    /// each such chain question. It serves UDP, or TCP for [`Unheld::Garbage`], each message of a
+    /// connection in turn.
+    async fn chain_upstream(
+        table: std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+        unheld: Unheld,
+    ) -> (std::net::SocketAddr, Arc<Mutex<Vec<(String, RecordType)>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let chain: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let log = Arc::clone(&chain);
+        let table = Arc::new(table);
+        if unheld == Unheld::Garbage {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let local = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (table, log) = (Arc::clone(&table), Arc::clone(&log));
+                    tokio::spawn(async move {
+                        let mut length = [0u8; 2];
+                        while stream.read_exact(&mut length).await.is_ok() {
+                            let mut query = vec![0u8; usize::from(u16::from_be_bytes(length))];
+                            if stream.read_exact(&mut query).await.is_err() {
+                                return;
+                            }
+                            let Some(out) = chain_reply(&table, unheld, &log, &query) else {
+                                continue;
+                            };
+                            let mut framed =
+                                u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
+                            framed.extend_from_slice(&out);
+                            if stream.write_all(&framed).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            return (local, chain);
+        }
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                if let Some(out) = chain_reply(&table, unheld, &log, &buffer[..len]) {
+                    let _ = socket.send_to(&out, from).await;
+                }
+            }
+        });
+        (local, chain)
+    }
+
+    /// A lookup of the server whose forward answers a signed reply at once, while a chain question
+    /// of its chase times out on its own attempt of 200 ms, with no retry and a resolution
+    /// deadline of 5 s, answers SERVFAIL with `timed_out`, long before that deadline (11.03 task
+    /// 15d, review CR-Y-001). First every chain question goes to the upstream of the answer. Then
+    /// the answer comes from a `[[forward]]` for `example`, which answers the keys of `example`
+    /// too, and the questions that time out are the DS of `example` and the keys of the root,
+    /// which go through the ordinary forward. The controls, attempts of 2 s whose chain questions
+    /// are answered at once with SERVFAIL or, over TCP, with bytes that do not parse, give no
+    /// verdict either and say nothing of time. Breaks: map a timeout of the upstreams to
+    /// `Unjudged::Unknown` in `ask_unjudged`; end an unresolvable chase `Unjudged::Unknown`
+    /// whatever its chain questions heard; map every failure of the upstreams to `Unjudged::Late`.
+    #[tokio::test]
+    async fn a_chain_question_that_times_out_on_its_own_says_so() {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let www = ("www.example.".to_string(), RecordType::A);
+        let lookup = |service: DnsService| async move {
+            let started = tokio::time::Instant::now();
+            let looked = tokio::time::timeout(
+                Duration::from_secs(10),
+                service.flatten_lookup(&name_of("www.example"), RecordType::A),
+            )
+            .await
+            .expect("the chase ends by its deadline");
+            (looked, started.elapsed())
+        };
+        for unheld in [Unheld::Silent, Unheld::Failed, Unheld::Garbage] {
+            let timed_out = unheld == Unheld::Silent;
+            let resolution = resolver::Resolution::new(
+                resolver::UpstreamClient::new().with_timeout(unheld.attempt()),
+                resolver::RetryPolicy {
+                    deadline: Duration::from_secs(5),
+                    max_retries: 0,
+                    backoff: Duration::from_millis(1),
+                },
+            );
+            // The chain questions at the upstream of the answer.
+            let table = std::collections::HashMap::from([(
+                www.clone(),
+                example.sign(vec![a_record("www.example")]),
+            )]);
+            let (alone, chain) = chain_upstream(table, unheld).await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding {
+                    resolution: resolution.clone(),
+                    ..Forwarding::to(vec![unheld.upstream(alone)])
+                },
+                dnssec: Some(validating(root.anchor())),
+                deadline: Duration::from_secs(10),
+                ..settings()
+            });
+            let (looked, took) = lookup(service).await;
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered { rcode: Rcode::SERVFAIL, timed_out: t, .. } if t == timed_out
+                ),
+                "{unheld:?}: {looked:?}"
+            );
+            assert!(took < Duration::from_secs(3), "{unheld:?}: took {took:?}");
+            assert!(
+                !chain.lock().unwrap().is_empty(),
+                "{unheld:?}: no chain question"
+            );
+
+            // The chain questions through another forward.
+            let table = std::collections::HashMap::from([
+                (www.clone(), example.sign(vec![a_record("www.example")])),
+                (
+                    ("example.".to_string(), RecordType::DNSKEY),
+                    example.key_set(),
+                ),
+            ]);
+            let (forward, kept) = chain_upstream(table, Unheld::Silent).await;
+            let (ordinary, chain) = chain_upstream(std::collections::HashMap::new(), unheld).await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding {
+                    resolution,
+                    ..Forwarding::to(vec![unheld.upstream(ordinary)])
+                },
+                forwards: tadoru_core::Forwards::of(vec![forward_to("example", forward)]),
+                dnssec: Some(validating(root.anchor())),
+                deadline: Duration::from_secs(10),
+                ..settings()
+            });
+            let (looked, took) = lookup(service).await;
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered { rcode: Rcode::SERVFAIL, timed_out: t, .. } if t == timed_out
+                ),
+                "{unheld:?} through another forward: {looked:?}"
+            );
+            assert!(took < Duration::from_secs(3), "{unheld:?}: took {took:?}");
+            assert!(
+                kept.lock().unwrap().is_empty(),
+                "the forward held every chain question it was asked: {:?}",
+                kept.lock().unwrap()
+            );
+            assert!(
+                !chain.lock().unwrap().is_empty(),
+                "{unheld:?}: no chain question through the ordinary forward"
+            );
+        }
     }
 
     /// The forwarding driver judges a forwarded answer: the root's keys by the anchor, the DS set
@@ -39758,9 +40028,10 @@ mod tests {
 
         /// A chain question that the walk asks for a chase, cut by the deadline of the chase,
         /// keeps the step of its attempt: the walk takes that deadline as its own and ends with
-        /// a timeout, inside the grace of the cut from outside. The answer is no reply, at the
-        /// deadline and not later. Break: make the grace zero and the deadline of the walk its
-        /// own, and the cut from outside drops the walk with its steps.
+        /// a timeout, inside the grace of the cut from outside. The answer is no reply because
+        /// nothing answered in time, `Unjudged::Late` (task 15d), at the deadline and not later.
+        /// Break: make the grace zero and the deadline of the walk its own, and the cut from
+        /// outside drops the walk with its steps.
         #[tokio::test]
         async fn a_chain_question_cut_at_the_deadline_keeps_its_timeout() {
             let service = recursing(primed_but_silent_root().await);
@@ -39777,7 +40048,7 @@ mod tests {
             let asked = forwarder
                 .ask_unjudged(&question, until, &resolver::Offer::default(), &mut path)
                 .await;
-            assert!(matches!(asked, Err(Unjudged::Unknown)), "{asked:?}");
+            assert!(matches!(asked, Err(Unjudged::Late)), "{asked:?}");
             assert!(started.elapsed() < Duration::from_millis(600));
             let timed_out = path
                 .steps()
@@ -39785,6 +40056,86 @@ mod tests {
                 .filter(|step| step.outcome == resolver::path::Outcome::Timeout)
                 .count();
             assert_eq!(timed_out, 1, "{:?}", path.steps());
+        }
+
+        /// A chain question that the walk asks for a chase before any root is primed, whose one
+        /// hint stays silent, ends at the deadline of the walk, 300 ms, long before `until`, while
+        /// the walk primes. That is no reply because nothing answered in time, `Unjudged::Late`
+        /// (11.03 task 15d, review CT-A-003), and a lookup of the server over the same walk says
+        /// `timed_out`. Break: read `IterationError::DeadlineSpent` alone as a timeout of a walk
+        /// in `walk_timed_out`.
+        #[tokio::test]
+        async fn a_walk_that_runs_out_of_time_while_it_primes_says_so() {
+            let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let hint = silent.local_addr().unwrap();
+            let unprimed = || {
+                let walk = resolver::Iteration::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_secs(10)),
+                    Arc::new(resolver::Delegations::default()),
+                    resolver::Limits::default(),
+                )
+                .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+                .with_route(std::net::IpAddr::V4(ROOT), hint);
+                let resolution = resolver::Resolution::new(
+                    resolver::UpstreamClient::new(),
+                    resolver::RetryPolicy {
+                        deadline: Duration::from_millis(300),
+                        max_retries: 0,
+                        backoff: Duration::from_millis(1),
+                    },
+                );
+                DnsService::new().built_with(Settings {
+                    walk: Some(WalkBase::Root(walk)),
+                    forwarding: Forwarding {
+                        resolution,
+                        ..settings().forwarding
+                    },
+                    deadline: Duration::from_secs(10),
+                    ..settings()
+                })
+            };
+            let service = unprimed();
+            let forwarder = service
+                .policy
+                .load_full()
+                .forwarder
+                .clone()
+                .expect("the route of the walk");
+            let question = Question {
+                name: name("example"),
+                qtype: RecordType::DS,
+                qclass: Class::IN,
+            };
+            let started = tokio::time::Instant::now();
+            let asked = forwarder
+                .ask_unjudged(
+                    &question,
+                    started + Duration::from_secs(5),
+                    &resolver::Offer::default(),
+                    &mut resolver::Path::new(),
+                )
+                .await;
+            assert!(matches!(asked, Err(Unjudged::Late)), "{asked:?}");
+            assert!(started.elapsed() < Duration::from_secs(2));
+
+            let looked = tokio::time::timeout(
+                Duration::from_secs(5),
+                unprimed().flatten_lookup(&name("www.example.test"), RecordType::A),
+            )
+            .await
+            .expect("the walk ends by its deadline");
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered {
+                        rcode: Rcode::SERVFAIL,
+                        timed_out: true,
+                        ..
+                    }
+                ),
+                "{looked:?}"
+            );
+            drop(silent);
         }
 
         /// A recursed answer carries its path only where the query log will store it: with the
@@ -46057,6 +46408,42 @@ mod tests {
                     .map(|error| error.expect("an option this server wrote").code().value())
                     .collect()
             })
+        }
+
+        /// A chain question that the walk of a stub asks for a chase, whose one server stays silent
+        /// past `until`, is no reply because nothing answered in time, `Unjudged::Late` (11.03
+        /// task 15d, review CT-A-004). Break: read the end of a stub walk at its deadline as
+        /// `Unjudged::Unknown` in `ask_unjudged`.
+        #[tokio::test]
+        async fn a_stub_walk_that_runs_out_of_time_says_so() {
+            let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let service = DnsService::new().built_with(with_stubs(
+                silent.local_addr().unwrap(),
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let policy = service.policy.load_full();
+            let forwarder = policy.stubs[0]
+                .forwarder
+                .clone()
+                .expect("the walk of the stub");
+            let question = Question {
+                name: name("corp.example"),
+                qtype: RecordType::DNSKEY,
+                qclass: Class::IN,
+            };
+            let started = tokio::time::Instant::now();
+            let asked = forwarder
+                .ask_unjudged(
+                    &question,
+                    started + Duration::from_millis(150),
+                    &resolver::Offer::default(),
+                    &mut resolver::Path::new(),
+                )
+                .await;
+            assert!(matches!(asked, Err(Unjudged::Late)), "{asked:?}");
+            assert!(started.elapsed() < Duration::from_secs(2));
+            drop(silent);
         }
 
         /// A recursive client gets the answer of the walk from the servers of the stub, without the
