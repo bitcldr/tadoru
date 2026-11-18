@@ -51,7 +51,7 @@ test("a wide row has the label and the short text on the left and the input on t
 test("the label, its button, the input and the short text keep their order in the page", () => {
   const label = SOURCE.indexOf("<FieldLabel")
   const labelEnd = SOURCE.indexOf("</FieldLabel>")
-  const button = SOURCE.indexOf("<HelpTip label={label} help={help} />")
+  const button = SOURCE.indexOf("<HelpTip label={label} help={help} ")
   const control = SOURCE.indexOf("<div className={cn(CONTROL,")
   const text = SOURCE.indexOf("<div className={TEXT}>")
   assert.ok(label > 0 && label < labelEnd && labelEnd < button && button < control && control < text)
@@ -64,39 +64,14 @@ test("the input is described by the short text, and the help is only in the popu
   assert.match(SOURCE, /<div id=\{describedBy\}[^>]*>\s*<FieldDescription>\{short\}<\/FieldDescription>/)
   assert.match(SOURCE, /const short = t\(`\$\{names\}\.short`\)/)
   assert.match(SOURCE, /const help = t\(`\$\{names\}\.help`\)/)
-  assert.equal(SOURCE.split(">{help}<").length - 1, 1, "the help shows once, in the popup")
-  assert.match(SOURCE, /\{help !== short \? <HelpTip label=\{label\} help=\{help\} \/> : null\}/)
-})
-
-// Decision 318: the button opens the whole help on a tap, a click, Enter or
-// Space, as the popup of a donut legend does, and not on a pointer that only
-// passes over the form. Base UI closes the popup on Escape and gives the
-// focus back to the button, so the source sets no focus of its own. On a
-// phone, the popup opens above the button, so it does not cover the input,
-// and a help taller than the room above scrolls inside.
-test("the button beside the label opens the help in a popup named by the label", () => {
-  const tip = SOURCE.slice(SOURCE.indexOf("function HelpTip"))
-  assert.match(tip, /<PopoverTrigger\s+render=\{\s*<Button\s+variant="ghost"\s+size="icon-xs"/)
-  assert.doesNotMatch(tip, /openOnHover|delay=/)
-  assert.match(tip, /aria-label=\{t\("settings\.about", \{ label \}\)\}/)
-  assert.match(tip, /<RiInformationLine aria-hidden="true"/)
-  assert.match(tip, /side=\{phone \? "top" : "bottom"\}/)
-  // A phone keeps the popup above, and never flips it below over the input.
-  assert.match(tip, /collisionAvoidance=\{phone \? ABOVE : undefined\}/)
-  assert.match(SOURCE, /const ABOVE = \{ side: "none", align: "shift", fallbackAxisSide: "none" \} as const/)
-  assert.match(tip, /max-h-\(--available-height\)[^"]*overflow-y-auto/)
-  assert.match(tip, /<PopoverTitle[^>]*>\{label\}<\/PopoverTitle>/)
-  assert.match(tip, /<PopoverDescription[^>]*>\{help\}<\/PopoverDescription>/)
-  assert.doesNotMatch(tip, /initialFocus|finalFocus|modal=/)
-})
-
-// One width for the popups of help text: the popup of a donut legend and the
-// help of a setting are 24rem wide, and never wider than the screen.
-test("the popup of the help is as wide as the popup of a donut legend", () => {
-  const donut = readFileSync(join(ROOT, "features/overview/donut.tsx"), "utf8")
-  for (const source of [SOURCE.slice(SOURCE.indexOf("function HelpTip")), donut]) {
-    assert.match(source, /"[^"]*\bw-96 max-w-\(--available-width\)/)
-  }
+  assert.equal(SOURCE.split(">{help}<").length - 1, 0, "the help shows only in the popup of HelpTip")
+  assert.match(
+    SOURCE,
+    /\{help !== short \? <HelpTip label=\{label\} help=\{help\} about=\{t\("settings\.about", \{ label \}\)\} \/> : null\}/,
+  )
+  // The button is the info button of the core (components/forms/help-tip.tsx), whose test holds it.
+  assert.match(SOURCE, /^import \{ HelpTip \} from "@\/components\/forms\/help-tip"$/m)
+  assert.doesNotMatch(SOURCE, /function HelpTip/)
 })
 
 // docs/07-parity/01-new-settings.md, "The value that another setting gives":

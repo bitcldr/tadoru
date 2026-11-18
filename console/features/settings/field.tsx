@@ -1,5 +1,3 @@
-import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
-import { RiInformationLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
 import { AccessField } from "@/features/settings/access-field"
@@ -10,14 +8,13 @@ import { ForwarderButton } from "@/features/settings/forwarder-picker"
 import { TableField, tableInput } from "@/features/settings/table-field"
 import { Unit, ValueView } from "@/features/settings/value"
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { HelpTip } from "@/components/forms/help-tip"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
-import { Popover, PopoverDescription, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useApi } from "@/contexts/api"
-import { useIsMobile } from "@/hooks/use-mobile"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import { invalidRows } from "@/lib/drafts/access"
@@ -96,7 +93,7 @@ export function Setting(props: SettingProps) {
           {label}
           {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
         </FieldLabel>
-        {help !== short ? <HelpTip label={label} help={help} /> : null}
+        {help !== short ? <HelpTip label={label} help={help} about={t("settings.about", { label })} /> : null}
       </div>
       <div className={cn(CONTROL, editable && field.kind === "switch" && SWITCH_BESIDE_LABEL)}>
         {editable && conflict !== undefined && onPick !== undefined ? (
@@ -194,66 +191,6 @@ function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field"
     >
       {t("settings.useDefault")}
     </Button>
-  )
-}
-
-// The button beside the label that opens the whole help of a setting, with
-// its context and its example (ADR-067). A tap, a click, Enter or Space opens
-// it, as the popup of a donut legend opens, and a pointer that only passes
-// over the form opens nothing. Escape closes it, and the focus goes back to
-// the button. Its name is "About" and the label, and the popup takes the
-// label as its title. The popup is 24rem wide, as the popup of a donut legend
-// is, and never wider than the screen. On a phone, it always opens above the
-// button, so it does not cover the input under the label: it never flips
-// below, and a help taller than the room above scrolls inside
-// (03-design-system.md, "Words"). PopoverContent of components/ui/ passes no
-// collisionAvoidance to its positioner, so the popup is built here from the
-// parts of Base UI, with the classes of that file.
-// The help keeps its side on a phone, and only moves along it to fit.
-const ABOVE = { side: "none", align: "shift", fallbackAxisSide: "none" } as const
-
-// The classes of the popup of PopoverContent in components/ui/popover.tsx.
-const POPUP =
-  "bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 flex origin-(--transform-origin) flex-col rounded-lg shadow-md ring-1 outline-hidden duration-100"
-
-function HelpTip({ label, help }: { label: string; help: string }) {
-  const { t } = useTranslation()
-  const phone = useIsMobile()
-  return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="text-muted-foreground"
-            aria-label={t("settings.about", { label })}
-          />
-        }
-      >
-        <RiInformationLine aria-hidden="true" className="size-4" />
-      </PopoverTrigger>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Positioner
-          align="start"
-          side={phone ? "top" : "bottom"}
-          sideOffset={4}
-          collisionAvoidance={phone ? ABOVE : undefined}
-          className="isolate z-50"
-        >
-          <PopoverPrimitive.Popup
-            data-slot="popover-content"
-            className={cn(
-              POPUP,
-              "max-h-(--available-height) w-96 max-w-(--available-width) gap-2 overflow-y-auto p-3 text-sm",
-            )}
-          >
-            <PopoverTitle className="font-semibold">{label}</PopoverTitle>
-            <PopoverDescription className="text-popover-foreground">{help}</PopoverDescription>
-          </PopoverPrimitive.Popup>
-        </PopoverPrimitive.Positioner>
-      </PopoverPrimitive.Portal>
-    </Popover>
   )
 }
 
