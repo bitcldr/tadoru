@@ -4,16 +4,10 @@
 //! manifest, the digest that `check-payload` prints for the image index. A missing tag is read only
 //! from the exact error that the one supported skopeo printed for it on GHCR when it was measured,
 //! parsed as a whole. Every other answer stops the run as C7.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "release publish of a later task reads the registry"
-    )
-)]
 
 use std::path::Path;
 use std::process::Command;
+#[cfg(test)]
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
@@ -26,7 +20,8 @@ use crate::run::{self, Attempt, Limits, Vars, escaped};
 /// job, whose errors the fixtures of this module are.
 pub const SKOPEO_VERSION: &str = "skopeo version 1.13.3\n";
 
-/// The time that one skopeo command may take.
+/// The time that one skopeo command may take, in the tests of the real program.
+#[cfg(test)]
 pub const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The most output kept of one skopeo command: room for any manifest, and for its errors.
@@ -72,7 +67,9 @@ pub fn reference(image: &str, version: &str) -> String {
 }
 
 /// Reads the tag `version` of `image`, such as `ghcr.io/bitcldr/tadoru`, with the skopeo at
-/// `path`, after it checks that this skopeo is the supported one.
+/// `path`, after it checks that this skopeo is the supported one. Publication runs the same
+/// commands through its own runner; this proves them against a real program.
+#[cfg(test)]
 pub fn read_image_tag(
     path: &Path,
     image: &str,

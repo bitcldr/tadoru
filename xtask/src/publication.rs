@@ -5,13 +5,6 @@
 //! or whose answer was lost, so it never acts on an old observation. Where G8 needs the relation of
 //! two commits, `decide` gives `Decision::Compare`: the reader reads `compare/{base}...{head}` and
 //! decides again with the answer in `History::ancestry`.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "release publish of a later task reads GitHub and calls it"
-    )
-)]
 
 use serde::Deserialize;
 use tadoru_core::Version;

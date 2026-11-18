@@ -358,7 +358,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       bytes from the checked `SHA256SUMS`; the observation of GitHub and the registry with one deadline for each
       phase, read retries with backoff, and the waits of GitHub's rate limits. A failed read is never data. A
       login or permission failure stops at once. [about 2400, in three commits]
-- [ ] 19. `xtask`: `release publish --stage draft|final` and W4, with the full `check-payload` on the private
+- [x] 19. `xtask`: `release publish --stage draft|final` and W4, with the full `check-payload` on the private
       copy. After each write, a bounded read-only observation until the write shows with its expected digest. A
       failed or unanswered write stops the run after a bounded reconciliation read. Right before a deletion, an
       upload or a publication, the release is read again by its ID and must still be a draft. The check after
@@ -367,7 +367,7 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       after each write, and an abrupt stop; each write stopped before GitHub accepts it, and each with its
       answer lost; stale reads after a lost publication and after a push; an image that reads missing after its
       push, then present; a resume to the end; `stop_after_upload` at each boundary, on attempt 1 and off on
-      attempt 2, with the same payload; C0 and an image-only rerun that both reach the check. [about 1600]
+      attempt 2, with the same payload; C0 and an image-only rerun that both reach the check. [about 2800, in five commits]
 - [ ] 20. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. The job
       installs skopeo 1.13.3 and checks `skopeo --version`, sets `LC_ALL=C`, and keeps its login in
       `$RUNNER_TEMP/registry-auth.json` through `REGISTRY_AUTH_FILE`, removed in a final step that always runs

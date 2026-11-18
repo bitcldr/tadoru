@@ -4,10 +4,6 @@
 //! again until the phase ends, and then stops the run. It never counts as an empty list or as a
 //! missing image. Every program runs through `Outside`, so the tests run the same code against
 //! fakes and a clock of their own.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "release publish of task 19 calls the reads")
-)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

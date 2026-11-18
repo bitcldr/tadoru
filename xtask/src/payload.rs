@@ -247,10 +247,6 @@ fn check_archive(archive: &str, bytes: &[u8]) -> Result<Vec<Entry>, Error> {
 /// downloaded payload can change after its check, and a copy that nothing else writes cannot.
 /// Each entry of `src` must be a plain file. The names are not checked here: `check` refuses a
 /// missing or extra file of the copy.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "release publish of task 19 calls it")
-)]
 pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
     std::fs::DirBuilder::new()
@@ -281,10 +277,6 @@ pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
 /// the sum that `SHA256SUMS` gives it, and `SHA256SUMS` with `sums_sha256`, the SHA-256 that the
 /// build job handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes
 /// from the build and none from a file read after the check.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "release publish of task 19 calls it")
-)]
 pub fn expected(
     dir: &Path,
     version: &str,
