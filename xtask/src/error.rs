@@ -711,6 +711,16 @@ pub enum Error {
     )]
     SkopeoVersion { found: String, expected: String },
 
+    #[error(
+        "after publication, GitHub does not show the release {tag} as published; check the release on GitHub, then re-run the failed jobs"
+    )]
+    NotPublished { tag: String },
+
+    #[error(
+        "after publication, the release {tag} still needs: {steps}; check the release and the image on GitHub, then re-run the failed jobs"
+    )]
+    PublishedIncomplete { tag: String, steps: String },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

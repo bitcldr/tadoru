@@ -557,6 +557,49 @@ fn found(asset: &Asset) -> String {
     }
 }
 
+/// The check after publication: the release of `plan`, read again, is published, and `decide` finds
+/// nothing left to write on it. So it holds every asset and digest, the image digest, its mark, and
+/// its tag at the planned commit, by the same rules as the decision.
+pub fn verify(
+    plan: &Plan,
+    expected: &Expected,
+    own: Option<Own<'_>>,
+    tags: &[TagAt],
+    image: &ImageTag,
+    history: History<'_>,
+) -> Result<(), Error> {
+    let incomplete = |steps: String| Error::PublishedIncomplete {
+        tag: plan.tag.clone(),
+        steps,
+    };
+    let Some(own) = own.filter(|own| !own.release.draft) else {
+        return Err(Error::NotPublished {
+            tag: plan.tag.clone(),
+        });
+    };
+    match decide(plan, expected, Some(own), tags, image, history)? {
+        Decision::Write(steps) if steps.is_empty() => Ok(()),
+        Decision::Write(steps) => {
+            let steps: Vec<String> = steps.iter().map(Step::describe).collect();
+            Err(incomplete(steps.join(", ")))
+        }
+        Decision::Compare { .. } => Err(incomplete("a comparison of commits".to_owned())),
+    }
+}
+
+impl Step {
+    /// The step in words, for a message.
+    fn describe(&self) -> String {
+        match self {
+            Self::CreateDraft { .. } => "create the draft".to_owned(),
+            Self::DeleteAsset { name, .. } => format!("delete the asset {name}"),
+            Self::UploadAsset { name, .. } => format!("upload {name}"),
+            Self::PushImage => "push the image".to_owned(),
+            Self::Publish { .. } => "publish the draft".to_owned(),
+        }
+    }
+}
+
 /// The IDs of releases, for a message.
 pub fn ids(ids: &[ReleaseId]) -> String {
     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
@@ -1658,5 +1701,137 @@ mod tests {
             history(&releases, None),
         );
         assert_eq!(found.ok(), Some(compare(OTHER)));
+    }
+
+    // The check after publication.
+
+    fn check(
+        plan: &Plan,
+        own: Option<(&Release, &[Asset])>,
+        tags: &[TagAt],
+        image: &ImageTag,
+        releases: &[Release],
+    ) -> Result<(), Error> {
+        let own = own.map(|(release, assets)| Own { release, assets });
+        let history = History {
+            releases,
+            ancestry: None,
+        };
+        verify(plan, &expected_of(&plan.version), own, tags, image, history)
+    }
+
+    #[test]
+    fn the_check_passes_a_complete_published_release() {
+        for (plan, prerelease) in kinds() {
+            let published = release_of(&plan.tag, false, prerelease, SHA);
+            let assets = uploaded_of(&plan.version);
+            let tags = tag_at(&plan.tag, SHA);
+            let found = check(
+                &plan,
+                Some((&published, &assets)),
+                &tags,
+                &image(Some('e')),
+                &[],
+            );
+            assert!(matches!(found, Ok(())), "{}: {found:?}", plan.tag);
+        }
+    }
+
+    #[test]
+    fn the_check_fails_what_publication_did_not_finish() {
+        let plan = main();
+        let published = release(false, true, SHA);
+        let draft = release(true, true, SHA);
+        let assets = uploaded();
+        let own = Some((&published, &assets[..]));
+        let at = tag_at(&plan.tag, SHA);
+        let e = image(Some('e'));
+        // The tag at another commit, named twice, or gone.
+        let elsewhere = check(&plan, own, &tag_at(&plan.tag, OTHER), &e, &[]);
+        assert!(
+            matches!(&elsewhere, Err(Error::TagElsewhere { commit, .. }) if commit == OTHER),
+            "{elsewhere:?}"
+        );
+        let named_twice = tags(&[(plan.tag.as_str(), SHA), (plan.tag.as_str(), SHA)]);
+        assert!(matches!(
+            check(&plan, own, &named_twice, &e, &[]),
+            Err(Error::TagTwice { .. })
+        ));
+        assert!(matches!(
+            check(&plan, own, &[], &e, &[]),
+            Err(Error::PublishedNoTag { .. })
+        ));
+        // A draft, or no release.
+        for own in [Some((&draft, &assets[..])), None] {
+            let found = check(&plan, own, &at, &e, &[]);
+            assert!(
+                matches!(found, Err(Error::NotPublished { .. })),
+                "{found:?}"
+            );
+        }
+        // The wrong mark.
+        let marked = release(false, false, SHA);
+        let found = check(&plan, Some((&marked, &assets)), &at, &e, &[]);
+        assert!(
+            matches!(found, Err(Error::PublishedMarks { .. })),
+            "{found:?}"
+        );
+        // An asset missing, extra, named twice, with no digest or another digest.
+        let [amd, ..] = names(DEV);
+        let mut extra = uploaded();
+        extra.push(asset(4, "notes.txt", "uploaded", Some('d')));
+        let mut twice = uploaded();
+        twice.push(asset(4, &amd, "uploaded", Some('a')));
+        let mut no_digest = uploaded();
+        no_digest[0] = asset(1, &amd, "uploaded", None);
+        let mut other = uploaded();
+        other[0] = asset(1, &amd, "uploaded", Some('f'));
+        for (case, assets) in [
+            ("missing", uploaded()[1..].to_vec()),
+            ("extra", extra),
+            ("twice", twice),
+            ("no digest", no_digest),
+            ("another digest", other),
+        ] {
+            let found = check(&plan, Some((&published, &assets)), &at, &e, &[]);
+            assert!(
+                matches!(found, Err(Error::PublishedDiffers { .. })),
+                "{case}: {found:?}"
+            );
+        }
+        // The image missing, or another image.
+        let found = check(&plan, own, &at, &image(None), &[]);
+        assert!(
+            matches!(&found, Err(Error::PublishedIncomplete { steps, .. }) if steps == "push the image"),
+            "{found:?}"
+        );
+        let found = check(&plan, own, &at, &image(Some('f')), &[]);
+        assert!(matches!(found, Err(Error::ImageOther { .. })), "{found:?}");
+    }
+
+    #[test]
+    fn the_check_holds_the_floor() {
+        let releases = devs(30..=49);
+        for (n, passes) in [(30, true), (29, false)] {
+            let plan = dev(n);
+            let published = release_of(&plan.tag, false, true, SHA);
+            let assets = uploaded_of(&plan.version);
+            let tags = tag_at(&plan.tag, SHA);
+            let found = check(
+                &plan,
+                Some((&published, &assets)),
+                &tags,
+                &image(Some('e')),
+                &releases,
+            );
+            if passes {
+                assert!(matches!(found, Ok(())), "{n}: {found:?}");
+            } else {
+                assert!(
+                    matches!(found, Err(Error::BelowFloor { number: 29, .. })),
+                    "{found:?}"
+                );
+            }
+        }
     }
 }
