@@ -2266,7 +2266,7 @@ health report reads `reload_failed` with no `expires_at` until a read serves. Th
 setting and the file:
 
 ```
-tadoru: ./data/config, setting configuration: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the server stopped, with tadoru secret set tls_pkcs12_password
+tadoru: ./data/config, setting configuration: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with tadoru secret set tls_pkcs12_password, which asks the server while it runs and writes the file with it stopped
 ```
 
 The file takes the rules of a key file: root or the account that runs the server owns it, it gives
@@ -2326,8 +2326,9 @@ itself. Fix it, then restart the server:
 | `unsettled`                                                         | Nothing: the last change did not end in a known state, and the next change reads the file again                 |
 
 A file that cannot be fixed can be removed. The secret is then not set. Or write the value again
-with the server stopped, with `tadoru secret set` (see "A start that a secret of the node stops").
-It replaces the file with one of the account that runs it, with mode 0600. That fixes each `reason`
+with `tadoru secret set`. While the server runs, the server writes it. With the server stopped,
+the command writes it itself (see "A start that a secret of the node stops"). Either way the file
+becomes one of the account that runs the server, with mode 0600. That fixes each `reason`
 of a file, except a directory at the name of the secret: the command removes no directory, so move
 it away first. A `reason` of a directory, one that starts with `directory_`, makes the command
 refuse too, and it repairs nothing.
@@ -2352,12 +2353,14 @@ secret too. Delete it, or keep it as you keep the secret.
 ## A change of a secret of the node that is refused
 
 `PUT /api/node/secrets/{name}` writes a secret of the node, and `DELETE` clears it. Both need an
-admin. The answer never holds the value, and neither does the log.
+admin, or a caller on the management socket that is root or the user of the server, with no token
+or session. `tadoru secret set` and `tadoru secret clear` send them that way while the server runs.
+The answer never holds the value, and neither does the log.
 
 The route checks a change before it hands it on: the role, the name, the body and the value, and
 whether another change runs. A change that one of these checks refuses writes no line. A change
 that passes them goes to the writer of the secrets. It writes one line, with the name of the
-secret, the account that asked and the result:
+secret, the account that asked, or `uid:N` for a caller on the socket, and the result:
 
 ```
 INFO tadoru::secrets::routes: a change of a secret of the node is in place secret=tls_pkcs12_password caller=7f3a9c01 change="write" reload="none"
@@ -2404,6 +2407,21 @@ precision of a second. The same change again ends with its own value. Where anot
 the secret in between, the change sent again writes over that change. A secret listed with
 `readable: false` and the reason `unsettled` stays so until the next change reads the disk again.
 
+While the server runs, `tadoru secret set`, `clear` and `list` go to it over the socket. `set`
+and `clear` say what the reload did, as the table above says it, and `list` says whether each
+secret is set and readable. Their other words:
+
+| The command says                                     | What to do                                                                                     |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `the server proved nobody for this`                  | Run it as root or as the user of the server. A server of an older release takes neither: update it |
+| `the running server knows no secret`                 | The server is older than the command. Update it                                                 |
+| `another change of a secret is running`              | Run it again once that change ends                                                             |
+| `and that stays, but the reload after it failed`     | The value is in place, and the old certificate serves. Fix the file, as the table above says. The command ends with 1 |
+| `nothing changed`                                    | The server refused the change, or it never got it. The words after it say why, in words of the command: it never repeats the words of the server |
+| `does not hold the state root`, `a process of user`  | The process on the socket is not the server of this state root, and the command sent it nothing. Find what listens there, or point the command at the right `--runtime-dir` |
+| `came free while this ran`                           | The server stopped while the command ran. Run it again                                         |
+| `it is not known whether`                            | Run the same command again. `tadoru secret list` shows whether the secret is set and readable, but not which value is in place |
+
 ## A start that a secret of the node stops
 
 A route cannot reach a server that does not start. A restore of an older backup, or a change of a
@@ -2422,8 +2440,8 @@ of that account, it refuses, because a file of root stops the next start again.
 
 | The command says                                                                                                                | What to do                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `the server is running`                                                                                                         | Stop it first, or change the secret through the route while it runs                        |
-| `the state root is locked and no server answers on the socket`                                                                  | Another command holds the state root. Run this again once it ends                          |
+| `the state root is locked, and no server answers on`                                                                            | Another command holds the state root, or a server is starting or stopping, or runs with another runtime directory. Run this again once it ends |
+| `a process of user ... answers on`                                                                                              | The socket belongs to a process of another user than the owner of the state root, and the command sent it nothing. Find what listens there |
 | `the socket could not be asked`                                                                                                 | Something holds the state root, and the socket did not answer. Stop the server, or wait    |
 | `there is no state root at`, `holds no owner.sqlite`                                                                            | Start the server once. A start that fails makes both too                                   |
 | `belongs to user`                                                                                                               | Run it as that user, as in `sudo -u tadoru`                                                |

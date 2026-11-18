@@ -51,10 +51,11 @@ const RSA_BITS: usize = 2048;
 /// The setting that names a PKCS #12 file.
 const PKCS12_SETTING: &str = "tls_pkcs12_file";
 
-/// How to set the password of a PKCS #12 file, after a refusal that the password causes. A start
-/// that the password stops has no API, so the command with the server stopped is named too.
-const PASSWORD_HINT: &str = ". Set the password with PUT /api/node/secrets/tls_pkcs12_password, or \
-                             with the server stopped, with tadoru secret set tls_pkcs12_password";
+/// How to set the password of a PKCS #12 file, after a refusal that the password causes. The
+/// command goes to a server that runs, and writes the file itself where a start stopped, so it
+/// is the way at a start and at a reload alike (review SK-A-005).
+const PASSWORD_HINT: &str = ". Set the password with tadoru secret set tls_pkcs12_password, which \
+                             asks the server while it runs and writes the file with it stopped";
 
 /// The hint of [`PASSWORD_HINT`] for a refusal of the MAC, which another password can fix.
 /// Nothing for the other refusals: where the MAC matched and a safe did not decrypt, the file holds
@@ -1703,8 +1704,8 @@ pub(crate) mod tests {
     /// Break: give the hint to every refusal of the reader, or to none.
     #[test]
     fn a_refusal_of_the_password_says_how_to_set_it() {
-        let hint = "Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the \
-                    server stopped, with tadoru secret set tls_pkcs12_password";
+        let hint = "Set the password with tadoru secret set tls_pkcs12_password, which asks the \
+                    server while it runs and writes the file with it stopped";
         let unset = opened_p12("p256.p12", Password::Unset)
             .unwrap_err()
             .to_string();

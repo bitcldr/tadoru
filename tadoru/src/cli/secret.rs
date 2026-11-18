@@ -1,12 +1,23 @@
-//! `tadoru secret set` and `tadoru secret clear` with the server stopped: the way out of a start
-//! that a secret of the node stops (`11-console-parity/07-web-service.md`, "The command", task 10,
-//! ADR-343 point 11). `tadoru secret list` asks the running server, over the socket (task 9,
-//! `online`).
+//! `tadoru secret set`, `clear` and `list` (`11-console-parity/07-web-service.md`, "The command",
+//! tasks 9 and 10, ADR-343 points 10 and 11).
 //!
-//! The command writes the file itself, through [`Files`], in the order of a write of the secret
-//! task. It opens the state root once, and every step after goes through that descriptor: the
-//! owner rule, the proof that the lock it took is the lock of that root, the mark of a restore, and
-//! the files. A path that names another directory after the check sends nothing there.
+//! The lock of the state root and its owner choose the path, and the socket follows them:
+//!
+//! - The user of the command owns the state root. It takes the lock. Free, the command writes the
+//!   file itself, with the server stopped: the way out of a start that a secret of the node stops.
+//!   Held, it asks the socket (review SS-P-007).
+//! - The user does not own it, such as root. It takes no lock, and asks the socket. Nobody there,
+//!   or a free lock, is the refusal of the owner.
+//!
+//! Either way, the process on the socket gets a request only where it is of the owner of the state
+//! root and holds its lock (review SK-A-001), so a process on the socket beside a free lock never
+//! gets a value. A command that went to the socket never falls back to the files (`online`).
+//!
+//! With the server stopped, the command writes the file through [`Files`], in the order of a write
+//! of the secret task. It opens the state root once, and every step after goes through that
+//! descriptor: the owner rule, the proof that the lock it took is the lock of that root, the mark
+//! of a restore, and the files. A path that names another directory after the check sends nothing
+//! there.
 //!
 //! No text here holds a byte of a value: a result is a step and a code of the system, a word of a
 //! closed set, or fixed words.
@@ -21,6 +32,7 @@ use rustix::io::Errno;
 use tadoru_core::NodeSecret;
 
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
+use online::Online;
 use value::read_value;
 
 /// The commands against a running server, over the socket.
@@ -35,15 +47,16 @@ mod value;
 /// What `tadoru secret` can do.
 #[derive(Debug, Clone, Subcommand)]
 pub enum SecretCommand {
-    /// Write a secret of this node, with the server stopped. The value comes from standard input.
+    /// Write a secret of this node. The value comes from standard input.
     ///
-    /// On a terminal the value is asked for and not shown. One final line break is removed.
+    /// On a terminal the value is asked for and not shown. One final line break is removed. While
+    /// the server runs, the server tries the value and writes it.
     Set {
         /// The name of the secret: tls_pkcs12_password or outbound_proxy_password.
         #[arg(value_parser = secret_name)]
         name: NodeSecret,
     },
-    /// Clear a secret of this node, with the server stopped.
+    /// Clear a secret of this node.
     Clear {
         /// The name of the secret: tls_pkcs12_password or outbound_proxy_password.
         #[arg(value_parser = secret_name)]
@@ -136,16 +149,9 @@ impl Change {
             Self::Clear => format!("tadoru secret clear {secret}"),
         }
     }
-
-    fn route(self, secret: NodeSecret) -> String {
-        match self {
-            Self::Set => format!("writes this one with `PUT /api/node/secrets/{secret}`"),
-            Self::Clear => format!("clears this one with `DELETE /api/node/secrets/{secret}`"),
-        }
-    }
 }
 
-/// Write `secret` from `input`, with the server stopped. `prompt` is where a terminal is asked.
+/// Write `secret` from `input`. `prompt` is where a terminal is asked.
 pub(crate) fn set(
     roots: &Roots,
     secret: NodeSecret,
@@ -153,7 +159,8 @@ pub(crate) fn set(
     prompt: BorrowedFd<'_>,
 ) -> Said {
     let bound = match Bound::open(roots, secret, Change::Set) {
-        Ok(bound) => bound,
+        Ok(Taken::Stopped(bound)) => bound,
+        Ok(Taken::Running(online)) => return online.set(secret, input, prompt),
         Err(stop) => return Said::of(Err(stop)),
     };
     let read = read_value(input, prompt, secret);
@@ -184,10 +191,11 @@ pub(crate) fn set(
     Said { result, after }
 }
 
-/// Clear `secret`, with the server stopped.
+/// Clear `secret`.
 pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
     let bound = match Bound::open(roots, secret, Change::Clear) {
-        Ok(bound) => bound,
+        Ok(Taken::Stopped(bound)) => bound,
+        Ok(Taken::Running(online)) => return online.clear(secret),
         Err(stop) => return Said::of(Err(stop)),
     };
     let files = bound.files();
@@ -354,6 +362,12 @@ fn unknown(secret: NodeSecret, failed: Failed) -> String {
     )
 }
 
+/// Where a change goes: to the files, with the server stopped, or to the server of the state root.
+enum Taken {
+    Stopped(Bound),
+    Running(Online),
+}
+
 /// The state root of one command: a descriptor of it, opened and judged once, and the lock of the
 /// same directory.
 struct Bound {
@@ -364,43 +378,33 @@ struct Bound {
 impl Bound {
     /// Open the state root of `roots`, judge its owner, take its lock and prove that the lock is
     /// the lock of that directory, and refuse a restore that did not finish (review SS-P-001).
-    fn open(roots: &Roots, secret: NodeSecret, change: Change) -> Result<Self, Stop> {
+    /// Where the user does not own the state root, or a server holds its lock, the server of the
+    /// state root on the socket takes the change instead.
+    fn open(roots: &Roots, secret: NodeSecret, change: Change) -> Result<Taken, Stop> {
         let path = &roots.state.path;
         // A link at the path is followed here, once, as the server and the walk of the secrets do.
         // From here on, only the descriptor names the root.
-        let root = rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|errno| match errno {
-            Errno::NOENT => Stop::failed(format!(
-                "there is no state root at {}. A start of the server makes it, also a start that \
-                 fails, such as one that a password stops. Start it once, then run this again",
-                path.display()
-            )),
-            errno => Stop::failed(format!(
-                "{}: {}",
-                path.display(),
-                std::io::Error::from(errno)
-            )),
-        })?;
-        let owner = rustix::fs::fstat(&root)
-            .map_err(|errno| {
-                Stop::failed(format!(
-                    "{}: {}",
-                    path.display(),
-                    std::io::Error::from(errno)
-                ))
-            })?
-            .st_uid;
-        if let Some(refusal) = refusal_of_owner(
-            rustix::process::geteuid().as_raw(),
-            owner,
-            path,
-            &change.command(secret),
-        ) {
-            return Err(Stop::failed(refusal));
+        let root = open_root(path)?;
+        let owner = owner_of(&root, path)?;
+        if let Some(refusal) = refusal_of_owner(euid(), owner, path, &change.command(secret)) {
+            // No lock is taken here, as before the rule of the owner. The server that holds the
+            // state root writes as itself, so the change goes to it. Where nobody answers, or the
+            // lock is free, no server runs, and the rule of the owner stands (review SK-A-002).
+            let reached = online::reach(roots, root.as_fd(), owner);
+            let unasked = |error| {
+                format!(
+                    "{refusal}. The socket could not be asked whether that server runs: {error}"
+                )
+            };
+            return online::refusal(
+                reached,
+                roots,
+                owner,
+                || refusal.clone(),
+                || refusal.clone(),
+                unasked,
+            )
+            .map(Taken::Running);
         }
         #[cfg(test)]
         hook(&AFTER_THE_CHECK);
@@ -433,7 +437,7 @@ impl Bound {
         let held_before = state::descriptors_of(identity).map_err(Stop::failed)?;
         let claim = match state::Owner::take_existing(path) {
             Ok(claim) => claim,
-            Err(state::StoreError::Owned { .. }) => return Err(held(roots, secret, change)),
+            Err(state::StoreError::Owned { .. }) => return held(roots, root.as_fd(), owner),
             // Not a running server: its own words, and no advice to stop one (the rule of `claim`).
             Err(error) => return Err(Stop::failed(error.to_string())),
         };
@@ -465,10 +469,10 @@ impl Bound {
                 )));
             }
         }
-        Ok(Self {
+        Ok(Taken::Stopped(Self {
             root,
             _claim: claim,
-        })
+        }))
     }
 
     /// The files of the secrets of this root, through a descriptor of their own.
@@ -484,25 +488,42 @@ impl Bound {
     }
 }
 
-/// The refusal of a state root whose lock somebody holds. The lock has decided already: the
-/// socket is asked only to choose the words (review SS-P-007).
-fn held(roots: &Roots, secret: NodeSecret, change: Change) -> Stop {
-    Stop::failed(match super::answering(roots) {
-        Ok(Some(_)) => format!(
-            "the server is running, and it writes its secrets itself. While it runs, an admin {}. \
-             Or stop the server, run this again, and start it afterwards",
-            change.route(secret)
-        ),
-        Ok(None) => String::from(
-            "the state root is locked and no server answers on the socket, so another command \
-             holds it. Run this again once it ends",
-        ),
-        Err(problem) => format!(
+/// A state root of `owner` whose lock somebody holds. The lock has decided already that the files
+/// are not this command's: the server of the state root on the socket takes the change, and
+/// otherwise the words say what was seen (reviews SS-P-007 and SK-P-004).
+fn held(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Result<Taken, Stop> {
+    let nobody = || {
+        format!(
+            "the state root is locked, and no server answers on {}. Another command may hold the \
+             lock, or a server is starting or stopping, or runs with another runtime directory. \
+             Nothing was written. Run this again once it ends",
+            roots.runtime.path.join(crate::socket::SOCKET).display()
+        )
+    };
+    let unheld = || {
+        String::from(
+            "the lock of the state root came free while this ran, so no server holds it now. \
+             Nothing was sent. Run this again",
+        )
+    };
+    let unasked = |problem| {
+        format!(
             "the state root is locked, and the socket could not be asked whether a server holds \
              it: {problem}. Nothing was written. Stop the server, or wait for the command that \
              holds it, then run this again"
-        ),
-    })
+        )
+    };
+    let reached = online::reach(roots, root, owner);
+    online::refusal(reached, roots, owner, nobody, unheld, unasked).map(Taken::Running)
+}
+
+/// The effective uid of the command. A test can name another.
+fn euid() -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = EUID.with(std::cell::Cell::get) {
+        return uid;
+    }
+    rustix::process::geteuid().as_raw()
 }
 
 /// The owner of the state root, as its descriptor says. A test can name another.
@@ -557,6 +578,8 @@ thread_local! {
     pub(crate) static PROMPTED: Hook = const { std::cell::RefCell::new(None) };
     /// Gets the files of a change before it runs, so a test sets their faults.
     pub(crate) static FILES_HOOK: FilesHook = const { std::cell::RefCell::new(None) };
+    /// The effective uid that a test gives the command.
+    pub(crate) static EUID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// The owner of the state root that a test makes the command see.
     pub(crate) static OWNER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }

@@ -1,7 +1,7 @@
-//! `tadoru secret set` and `clear` through the built binary, beside a real server
-//! (`11-console-parity/07-web-service.md`, task 10): the refusal while the server runs, the command
-//! that holds the state root while it asks, a start that then reads the value, and the signals at
-//! the prompt of a terminal. Every wait has a deadline.
+//! `tadoru secret set`, `clear` and `list` through the built binary, beside a real server
+//! (`11-console-parity/07-web-service.md`, tasks 9 and 10): the commands over the socket while the
+//! server runs, the command that holds the state root while it asks, a start that then reads the
+//! value, and the signals at the prompt of a terminal. Every wait has a deadline.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -408,32 +408,63 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// The order server first: with the server running, `set` and `clear` are refused with the route of
-/// each, and no file is written. Break: the stopped path run beside a running server.
+/// The order server first: with the server running, `set`, `list` and `clear` go to it over the
+/// socket, with the word of the kernel alone. The server writes the file and clears it, the list
+/// says so, and the line of each change names the uid of the command. No output and no line of the
+/// log holds the value (task 9). Break: take the socket from the rows of the secrets.
 #[test]
-fn a_running_server_refuses_the_command_with_its_route() {
+fn a_running_server_takes_the_commands_over_the_socket() {
     let roots = Roots::new();
     let server = roots.start();
     let mut set = roots.command();
     set.args(["secret", "set", "tls_pkcs12_password"]);
     let (status, out, errors) = run(&mut set, format!("{MARKER}\n").as_bytes());
-    assert_eq!(status.code(), Some(1), "{out}{errors}");
+    assert_eq!(status.code(), Some(0), "{out}{errors}");
+    assert_eq!(
+        out,
+        "tls_pkcs12_password is written. No source of the running configuration reads it\n"
+    );
+    let written = std::fs::read(roots.secret_file()).expect("the server wrote the file");
+    assert_eq!(written, MARKER.as_bytes());
+    assert_eq!(roots.listed()["set"], true);
+    let mut list = roots.command();
+    list.args(["secret", "list"]);
+    let (status, listed, list_errors) = run(&mut list, b"");
+    assert_eq!(status.code(), Some(0), "{list_errors}");
     assert!(
-        errors
-            .contains("an admin writes this one with `PUT /api/node/secrets/tls_pkcs12_password`"),
-        "{errors}"
+        listed.starts_with("tls_pkcs12_password: set, changed "),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("outbound_proxy_password: not set"),
+        "{listed}"
     );
     let mut clear = roots.command();
     clear.args(["secret", "clear", "tls_pkcs12_password"]);
-    let (status, _, cleared) = run(&mut clear, b"");
-    assert_eq!(status.code(), Some(1));
-    assert!(
-        cleared.contains("clears this one with `DELETE /api/node/secrets/tls_pkcs12_password`"),
-        "{cleared}"
+    let (status, cleared, clear_errors) = run(&mut clear, b"");
+    assert_eq!(status.code(), Some(0), "{clear_errors}");
+    assert_eq!(
+        cleared,
+        "tls_pkcs12_password is not set now. No source of the running configuration reads it\n"
     );
     assert!(!roots.secret_file().exists());
     roots.stop(server);
-    assert!(!format!("{out}{errors}{cleared}{}", roots.log()).contains(MARKER));
+    let log = roots.log();
+    let uid = rustix::process::geteuid().as_raw();
+    let changes: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("a change of a secret of the node is in place"))
+        .collect();
+    assert_eq!(changes.len(), 2, "{log}");
+    assert!(
+        changes
+            .iter()
+            .all(|line| line.contains(&format!("caller=uid:{uid}"))),
+        "{log}"
+    );
+    assert!(
+        !format!("{out}{errors}{listed}{list_errors}{cleared}{clear_errors}{log}").contains(MARKER)
+    );
 }
 
 /// The order command first: the command holds the state root while it waits at its prompt, so a
@@ -464,7 +495,7 @@ fn the_command_holds_the_state_root_while_it_asks_and_a_start_reads_its_value() 
     let (status, _, errors) = run(&mut second, b"other\n");
     assert_eq!(status.code(), Some(1));
     assert!(
-        errors.contains("the state root is locked and no server answers on the socket"),
+        errors.contains("the state root is locked, and no server answers on "),
         "{errors}"
     );
     assert!(

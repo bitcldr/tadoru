@@ -151,25 +151,20 @@ fn a_start_after_a_write_reads_the_new_value() {
     assert!(!leftover.exists());
 }
 
-/// A held lock is refused before the value is read: a running server gets the route of a write,
-/// `PUT`, and the pipe is left unread. Break: `DELETE` for a write, or the value read first.
+/// A held lock with nobody on the socket is refused before the value is read, and the pipe is left
+/// unread. Break: the value read first.
 #[test]
-fn a_held_lock_refuses_a_write_with_its_route_and_reads_no_value() {
+fn a_held_lock_refuses_a_write_and_reads_no_value() {
     let (_dir, roots) = stopped();
     let _server = state::Owner::take(&roots.state.path).unwrap();
-    let _listener =
-        std::os::unix::net::UnixListener::bind(roots.runtime.path.join(crate::socket::SOCKET))
-            .unwrap();
     let (read, write) = rustix::pipe::pipe().unwrap();
     put(write.as_fd(), b"v\n").unwrap();
     drop(write);
     let prompt = nowhere();
     let said = set(&roots, NAME, read.as_fd(), prompt.as_fd());
-    assert_eq!(
-        refused(&said),
-        "the server is running, and it writes its secrets itself. While it runs, an admin writes \
-         this one with `PUT /api/node/secrets/tls_pkcs12_password`. Or stop the server, run this \
-         again, and start it afterwards"
+    assert!(
+        refused(&said).starts_with("the state root is locked, and no server answers on "),
+        "{said:?}"
     );
     let mut left = Vec::new();
     std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut left).unwrap();

@@ -75,29 +75,18 @@ fn names(path: &Path) -> Vec<String> {
     names
 }
 
-/// A held lock is refused before anything is changed. A server on the socket gets the route of the
-/// clear, `DELETE`; no server gets the words of another command. Break: the probe asked before
-/// the lock, or the words of a running server for both.
+/// A held lock with nobody on the socket is refused before anything is changed, and the words say
+/// what was seen (review SK-P-004). A server on the socket takes the change instead
+/// (`secret_online.rs`). Break: the files changed under a held lock.
 #[test]
-fn a_held_lock_is_refused_with_the_words_of_its_holder() {
+fn a_held_lock_is_refused_with_what_was_seen() {
     let (_dir, roots) = stopped();
     put_secret(&roots.state.path, "kept");
     let _server = state::Owner::take(&roots.state.path).unwrap();
-
-    assert_eq!(
-        refused(&clear(&roots, NAME)),
-        "the state root is locked and no server answers on the socket, so another command holds \
-         it. Run this again once it ends"
-    );
-    let _listener =
-        std::os::unix::net::UnixListener::bind(roots.runtime.path.join(crate::socket::SOCKET))
-            .unwrap();
     let said = clear(&roots, NAME);
-    assert_eq!(
-        refused(&said),
-        "the server is running, and it writes its secrets itself. While it runs, an admin clears \
-         this one with `DELETE /api/node/secrets/tls_pkcs12_password`. Or stop the server, run \
-         this again, and start it afterwards"
+    assert!(
+        refused(&said).starts_with("the state root is locked, and no server answers on "),
+        "{said:?}"
     );
     assert_eq!(said.result.as_ref().map_err(|stop| stop.code), Err(1));
     assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"kept");

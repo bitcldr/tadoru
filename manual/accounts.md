@@ -33,7 +33,7 @@ management socket, root and the user of the server use all three with no account
 write the files of the secrets on the disk already. This is the one place where the socket does
 what an admin does, and it gives no other power of an admin. A caller on the socket that sends a
 token or a session is judged by that credential instead, so an operator's token there cannot change
-a secret. No route returns a value. The log names the
+a secret. `tadoru secret` uses the socket this way. No route returns a value. The log names the
 account of each change, or `uid:N` for a caller on the socket, never the value.
 
 There are two secrets: `tls_pkcs12_password`, the password of a PKCS #12 file, and

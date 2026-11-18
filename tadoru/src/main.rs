@@ -262,10 +262,11 @@ enum Command {
         #[command(subcommand)]
         what: cli::AcmeCommand,
     },
-    /// Write or clear a secret of this node, such as the password of a PKCS #12 file.
+    /// Write, clear or list the secrets of this node, such as the password of a PKCS #12 file.
     ///
-    /// These need the server stopped: they write the file under the state root themselves, as the
-    /// account that owns the state root. While the server runs, an admin uses the API.
+    /// While the server runs, they ask it over the socket, as root or as the user of the server.
+    /// With the server stopped, `set` and `clear` write the file under the state root themselves,
+    /// as the account that owns the state root.
     // The design is `11-console-parity/07-web-service.md`, "The command". It is not in the doc
     // comment above, because that comment is what `--help` prints.
     Secret {
@@ -565,8 +566,8 @@ fn main() -> std::process::ExitCode {
         return cli::acme(what, &roots);
     }
 
-    // A secret of the node, written with the server stopped under the state root's lock
-    // (`11-console-parity/07-web-service.md`, ADR-343).
+    // A secret of the node: over the socket while the server runs, and written under the state
+    // root's lock with it stopped (`11-console-parity/07-web-service.md`, ADR-343).
     if let Some(Command::Secret { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,

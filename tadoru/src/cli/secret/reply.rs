@@ -61,6 +61,15 @@ fn raw_list(body: &[u8]) -> Option<RawList<'_>> {
     serde_json::from_str::<RawList<'_>>(plain(body)?).ok()
 }
 
+/// The names of the list, each a plain word, also a name that this command does not know.
+pub(super) fn names(body: &[u8]) -> Option<Vec<&str>> {
+    raw_list(body)?
+        .secrets
+        .iter()
+        .map(|entry| word(entry.name))
+        .collect()
+}
+
 /// One secret of the list, in the words of this command.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -153,6 +162,53 @@ pub(super) fn kind(body: &[u8]) -> Option<Kind> {
         "/problems/secret-uncertain" => Kind::Uncertain,
         "/problems/unavailable" => Kind::Unavailable,
         _ => Kind::Other,
+    })
+}
+
+/// What the reload after a change did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reload {
+    Served,
+    Failed(Option<Failure>),
+    NextRequest,
+    None,
+}
+
+/// Why the reload after a change failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    DoesNotOpen,
+    Refused,
+    Moved,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChanged<'a> {
+    #[serde(borrow)]
+    reload: &'a RawValue,
+    #[serde(borrow, default)]
+    reason: Option<&'a RawValue>,
+}
+
+/// The answer of a change, or `None` where it does not read or holds a word that this command does
+/// not know.
+pub(super) fn changed(body: &[u8]) -> Option<Reload> {
+    let changed = serde_json::from_str::<RawChanged<'_>>(plain(body)?).ok()?;
+    let reason = match changed.reason {
+        None => None,
+        Some(reason) => Some(match word(reason)? {
+            "does_not_open" => Failure::DoesNotOpen,
+            "refused" => Failure::Refused,
+            "moved" => Failure::Moved,
+            _ => return None,
+        }),
+    };
+    Some(match word(changed.reload)? {
+        "served" => Reload::Served,
+        "failed" => Reload::Failed(reason),
+        "next_request" => Reload::NextRequest,
+        "none" => Reload::None,
+        _ => return None,
     })
 }
 

@@ -15,7 +15,7 @@ fn list_with(entry: &str) -> String {
     format!(r#"{{"secrets":[{entry}]}}"#)
 }
 
-/// The words of the server read as this command's own: a full list and a problem.
+/// The words of the server read as this command's own: a full list, a change, a problem.
 #[test]
 fn the_words_of_the_server_read() {
     let listed = list_with(
@@ -41,10 +41,17 @@ fn the_words_of_the_server_read() {
         ])
     );
     assert_eq!(
+        changed(br#"{"reload":"failed","reason":"moved"}"#),
+        Some(Reload::Failed(Some(Failure::Moved)))
+    );
+    assert_eq!(changed(br#"{"reload":"none"}"#), Some(Reload::None));
+    assert_eq!(
         kind(br#"{"type":"/problems/secret-uncertain","detail":"x"}"#),
         Some(Kind::Uncertain)
     );
     assert_eq!(kind(br#"{"type":"/problems/another"}"#), Some(Kind::Other));
+    let newer = list_with(r#"{"name":"a_newer_name","set":false,"readable":true}"#);
+    assert_eq!(names(newer.as_bytes()), Some(vec!["a_newer_name"]));
 }
 
 /// A word that this command does not know, the marker with an escape, and a value of the wrong
@@ -73,6 +80,19 @@ fn an_unknown_word_or_an_escape_in_any_field_is_refused() {
             let listed = list_with(entry);
             assert_eq!(entries(listed.as_bytes()), None, "{listed}");
         }
+        // The names alone read any plain word, and nothing else.
+        let named = list_with(&fields[0]);
+        let read = names(named.as_bytes());
+        assert!(
+            read.is_none() || read == Some(vec![MARKER]),
+            "{named}: {read:?}"
+        );
+        for body in [
+            format!(r#"{{"reload":{bad}}}"#),
+            format!(r#"{{"reload":"failed","reason":{bad}}}"#),
+        ] {
+            assert_eq!(changed(body.as_bytes()), None, "{body}");
+        }
         // A type that this command does not know is a problem of another kind, in fixed words.
         let problem = format!(r#"{{"type":{bad}}}"#);
         let read = kind(problem.as_bytes());
@@ -92,7 +112,8 @@ fn a_backslash_anywhere_refuses_the_answer() {
         kind(br#"{"type":"/problems/busy","detail":"MARKER-r3\u0070"}"#),
         None
     );
-    assert_eq!(entries(br#"{"secrets":[],"x":"\n"}"#), None);
+    assert_eq!(changed(br#"{"reload":"none","other":"\"}"#), None);
+    assert_eq!(names(br#"{"secrets":[],"x":"\n"}"#), None);
     assert_eq!(plain(b"\xff"), None);
     assert_eq!(plain(br#"{"type":"x"}"#), Some(r#"{"type":"x"}"#));
 }
@@ -140,7 +161,7 @@ fn no_error_of_the_parser_is_kept_or_shown() {
         .filter(|line| line.contains("serde_json::"))
         .filter(|line| !line.trim_start().starts_with("use "))
         .collect();
-    assert_eq!(parses.len(), 2, "{parses:?}");
+    assert_eq!(parses.len(), 3, "{parses:?}");
     for line in parses {
         assert!(
             line.trim_end().ends_with(".ok()?;") || line.trim_end().ends_with(".ok()"),

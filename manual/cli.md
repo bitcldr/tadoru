@@ -74,8 +74,8 @@ one command's own.
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
-| `secret set`        | Refused. While the server runs, an admin uses `PUT /api/node/secrets/{name}` |
-| `secret clear`      | Refused. While the server runs, an admin uses `DELETE /api/node/secrets/{name}` |
+| `secret set`        | Works. The server tries the value and writes it, sent over its socket |
+| `secret clear`      | Works. The server clears the secret                             |
 | `secret list`       | Needs it. It reads which secrets the server holds               |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `dig`               | Works. It asks from its own process, and needs no server        |
@@ -83,11 +83,10 @@ one command's own.
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Thirteen commands need the server stopped. `restore` replaces the files the server is reading, so it
+Eleven commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
 lock too. `acme rotate-account-key` writes the account key, which the
-running server writes too. `secret set` and `secret clear` write a secret of the node, which the
-running server writes itself. `zone journal
+running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
 serial witness, `serials.sqlite`, which the server writes at each change of a zone. Each of those
@@ -1388,16 +1387,15 @@ command deletes it and rotates again with the old key.
 
 ## `tadoru secret`
 
-Write or clear a secret of this node with the server stopped. A secret of the node is a file under
-`secrets/node/` of the state root, such as the password of a PKCS #12 file. Use this where the
-server does not start because of a secret, for example after a restore of an older backup. While
-the server runs, an admin writes a secret with `PUT /api/node/secrets/{name}` and clears it with
-`DELETE /api/node/secrets/{name}`.
+Write, clear or list the secrets of this node. A secret of the node is a file under
+`secrets/node/` of the state root, such as the password of a PKCS #12 file. While the server runs,
+the commands ask it over the socket, and the server makes the change. With the server stopped,
+`secret set` and `secret clear` write the file themselves. That is the way out where the server
+does not start because of a secret, for example after a restore of an older backup.
 
 ```bash
-sudo systemctl stop tadoru
 sudo -u tadoru tadoru secret set tls_pkcs12_password
-sudo systemctl start tadoru
+sudo -u tadoru tadoru secret list
 ```
 
 | Command        | Argument               | Options |
@@ -1407,12 +1405,12 @@ sudo systemctl start tadoru
 | `secret list`  | None                   | None    |
 
 The names are `tls_pkcs12_password`, the password of a PKCS #12 file, and
-`outbound_proxy_password`, the password of the user of the outbound proxy. With the server stopped,
-nothing is tried, so only the rule of a value below holds, and the next start reads it.
+`outbound_proxy_password`, the password of the user of the outbound proxy.
 
-`secret set` reads the value from standard input. From a file or a pipe it reads to the end, as in
-`tadoru secret set tls_pkcs12_password < password.txt`. It removes one final line break, `\n` or
-`\r\n`. The value is 1 to 1024 bytes of UTF-8, with no NUL and no other line break.
+`secret set` reads the value from standard input, never from the command line. From a file or a
+pipe it reads to the end, as in `tadoru secret set tls_pkcs12_password < password.txt`. It removes
+one final line break, `\n` or `\r\n`. The value is 1 to 1024 bytes of UTF-8, with no NUL and no
+other line break. No output of the command holds the value.
 
 On a terminal, `secret set` asks for the value. It turns the echo off before the question shows, so
 the value is not shown, and it reads one line. Ctrl-C cancels: nothing is written, and the command
@@ -1420,28 +1418,64 @@ ends with exit code 130. Ctrl-Z stops the command with the echo back on, and `fg
 nothing kept of what was typed before. A `kill -9` of the command leaves the terminal with its echo
 off. Then `stty echo` puts it back.
 
-`secret clear` removes the file. A secret that is not set is no error: the command says so, and
-ends with exit code 0.
+`secret clear` removes the secret. A secret that is not set is no error: the command ends with exit
+code 0.
 
-`secret list` asks the running server over the socket, as root or as the user of the server, with
-no account. It prints one line for each secret, such as
+### While the server runs
+
+The commands go over the socket, as root or as the user of the server, and need no account. The
+server takes the word of the operating system for these two users on the socket, as for an admin
+on these routes alone ([Accounts](accounts.md)). Another user is refused by the server.
+
+- The command finds a running server in two ways. Run as the user that owns the state root, it
+  takes the lock of the state root first, and asks the socket only where a server holds the lock.
+  Run as another user, such as root, it takes no lock and asks the socket.
+- Before anything goes out, it checks the process that answers on the socket. Its user must be the
+  owner of the state root, and it must be the process that holds the lock of the state root. So a
+  process on the socket beside a stopped server, or a server of another state root, gets nothing,
+  for root too. Each request after goes over that one connection.
+- `secret set` asks for the list first, so a server that refuses this user, or knows no secret of
+  that name, refuses before the value is asked. Then the server tries the value on a certificate
+  source that reads it, writes it, and reloads.
+- Once the command has asked the server, it never writes the file itself, whatever the answer.
+
+Each change prints what the server did with it:
+
+| The line says                                            | Means                                                                  |
+| -------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `The certificate opened with it, and serves the next handshake` | The certificate of `tls_pkcs12_file` serves with the new value  |
+| `The next request through the outbound proxy takes the change`  | A user of the outbound proxy is set, and the next request reads it |
+| `No source of the running configuration reads it`        | Nothing reads the secret now. The next source that does reads it         |
+| `and that stays, but the reload after it failed`         | The value is in place, and the old certificate keeps serving. The command ends with 1 |
+
+`secret list` prints one line for each secret, such as
 `tls_pkcs12_password: set, changed 2026-11-18 10:00:00 UTC`. A secret that the server cannot read
 says `unreadable`, with the word of the health report, as
-[Troubleshooting](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives it. Before it
-asks, it checks the process that answers on the socket: its user must be the owner of the state
-root, and it must be the process that holds the lock of the state root. A process of another user,
-or a server of another state root, gets nothing. With the server stopped, `secret list` refuses,
-because the list comes from the server. It never prints the words of the server, only its own. It
-ends with exit code 0 where the list came, and 1 otherwise.
+[Troubleshooting](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives it. With the
+server stopped, `secret list` refuses, because the list comes from the server.
 
-Both need the state root to themselves:
+A change that the server refuses, or never gets, says `nothing changed` and why, in the words of
+the command: it never prints the words of the server, which could hold what it was sent. A change
+whose answer did not come says `it is not known whether` it changed. Then run it again: the same
+command ends in the same state, also over a change that another admin made in between.
+`secret list` shows whether the secret is set and readable, but not which value is in place.
+
+### With the server stopped
+
+```bash
+sudo systemctl stop tadoru
+sudo -u tadoru tadoru secret set tls_pkcs12_password
+sudo systemctl start tadoru
+```
+
+Nothing is tried, so only the rule of a value above holds, and the next start reads it. Both
+commands need the state root to themselves:
 
 - They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
   user, over a state root of `tadoru`, they refuse, because a file of another owner stops the next
   start again.
 - They take the lock of the state root before they read the value, and hold it until they end. So a
-  start of the server while `secret set` waits for the value is refused. A server that runs makes
-  them refuse, with the route that does the change.
+  start of the server while `secret set` waits for the value is refused.
 - They refuse a state root with no `owner.sqlite`. A start of the server makes the state root and
   that file, also a start that fails, such as one that a password stops. So on a new installation,
   start the server once first.
@@ -1449,11 +1483,13 @@ Both need the state root to themselves:
 - They use the state root that they found when they started. If the path names another directory
   while they run, they write nothing there.
 
-Each ends with exit code 0 where the change is on the disk and synced, and where a clear finds
-nothing to clear. It ends with exit code 1 where a change failed or is not certain: nothing changed,
-or the change is in place but not synced, or not known. Run it again then: the same change again
-ends in the same state. A cancel at the question ends with 130, and a name that is not a secret with
-2. No text that they print holds the value.
+### Exit codes
+
+Each command ends with exit code 0 where the change is in place and synced, where a clear finds
+nothing to clear, and where the list came. It ends with exit code 1 where a change failed, was
+refused, or is not certain, and where the reload after a change failed. Run it again then: the same
+change again ends in the same state. A cancel at the question ends with 130, and a name that is not
+a secret with 2.
 
 ## `tadoru health`
 
