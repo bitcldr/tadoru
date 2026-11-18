@@ -697,6 +697,13 @@ new line. When the log is back under that size, the line
 `the query log's write-ahead log is back to a size that needs no warning` says so. The metric
 `dns_querylog_wal_bytes` gives the size of the log at each prune.
 
+The writer of the log prunes between its batches of rows, so it spends about 100 ms at a time on
+the prune, and takes the rows that wait before it goes on. One delete removes 1000 rows at most.
+Where old rows are left past `retention_days`, the next prune follows at once. A log over its size
+by its data is the exception: once a prune ends over the size, the next one removes at least what
+came in since, even past the 100 ms, so the data does not keep growing past its size. On a disk
+that deletes slower than queries come, rows can then drop as `queue_full`.
+
 Nothing is pruned until the server has read its configuration, so a start never prunes to
 limits that you did not set. Where the counts and the lists of the hours take all the room and
 no row is left to remove, the log says once: `the query log is over its size limit and has no

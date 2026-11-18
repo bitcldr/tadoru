@@ -535,6 +535,11 @@ struct InMemory {
 
 impl InMemory {
     fn at_its_size() -> Self {
+        Self::at_its_size_with(true)
+    }
+
+    /// [`Self::at_its_size`], with checkpoints that fail where `failing`.
+    fn at_its_size_with(failing: bool) -> Self {
         use super::mount_tests::{ID, directory, memory, roots, tmpfs};
         let roots = roots();
         let fake = tmpfs(&roots.runtime, 512 * MIB);
@@ -566,9 +571,11 @@ impl InMemory {
             max_bytes: live_bytes(&connection, placed.file.path()) + 32 * 1024,
             ..Retention::default()
         };
-        room::failing::fail(&directory(&roots, ID));
-        // The first checkpoint arms the failure, and turns off the automatic one.
-        room::checkpoint_now(&connection, placed.file.path());
+        if failing {
+            room::failing::fail(&directory(&roots, ID));
+            // The first checkpoint arms the failure, and turns off the automatic one.
+            room::checkpoint_now(&connection, placed.file.path());
+        }
         Self {
             _roots: roots,
             _fake: fake,
@@ -659,4 +666,365 @@ fn in_memory_the_allowance_counts_the_excess_at_the_start_alone() {
         allowance: u64::MAX,
     });
     assert_eq!(store.rows(), kept, "rows gave way beside a cancelled pass");
+}
+
+use super::upkeep::{Step, clock};
+
+/// `count` rows by SQL from `first`, at `at`, with names of `long` octets, in one commit.
+fn rows_by_sql(connection: &Connection, first: u32, count: u32, at: i64, long: usize) {
+    connection.execute_batch("BEGIN").unwrap();
+    for n in first..first + count {
+        let mut row = scattered(at + i64::from(n), n);
+        if long > 0 {
+            row.name = Some(format!("{}.n{n}.example.", "x".repeat(long)));
+        }
+        write_one(connection, &row);
+    }
+    connection.execute_batch("COMMIT").unwrap();
+}
+
+/// A store of 3000 recent rows, then 3000 more, over a size that the first 3000 fill, and `old`
+/// rows of 40 days ago. The limits are that size, with 30 days.
+fn over_its_size(old: u32) -> (tempfile::TempDir, Connection, PathBuf, Limits) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    let now = now_millis() - 60_000;
+    rows_by_sql(&connection, 0, 3000, now - 3000, 0);
+    let size = data_bytes(&connection);
+    rows_by_sql(&connection, 3000, 3000, now - 3000, 0);
+    rows_by_sql(&connection, 10_000, old, now_millis() - 40 * 86_400_000, 0);
+    room::checkpoint_now(&connection, &path);
+    let limits = Limits::new(Retention::default());
+    limits.set(Retention {
+        max_bytes: size,
+        ..Retention::default()
+    });
+    (dir, connection, path, limits)
+}
+
+fn size_of(limits: &Limits) -> u64 {
+    limits.get().max_bytes
+}
+
+/// With the budget spent from the start of each pass, a pass runs its first step alone: a chunk by
+/// age while old rows wait, and then a chunk by size. While the data is over its size, rows of a
+/// large name come between the passes, and each pass deletes past its budget until the data is no
+/// more than the last pass ended with. Once they stop, the passes bring the store under its size.
+/// Breaks: read the budget before the first step, and a pass runs nothing; give each kind its own
+/// first step, and a pass runs a chunk by age and one by size; no catch-up, and the data grows.
+#[test]
+fn a_spent_budget_runs_one_step_a_pass_and_the_data_never_grows() {
+    let (dir, connection, path, limits) = over_its_size(3500);
+    let controlled = clock::control(dir.path());
+    controlled.budget(Duration::ZERO);
+    let mut pruning = Pruning::new();
+
+    let mut passes = Vec::new();
+    for _ in 0..5 {
+        pruning.run(&connection, &limits, &path);
+        passes.push(controlled.steps());
+    }
+    use Step::{AgeChunk, SizeChunk};
+    assert_eq!(
+        passes,
+        [
+            vec![AgeChunk],
+            vec![AgeChunk],
+            vec![AgeChunk],
+            vec![AgeChunk],
+            vec![SizeChunk]
+        ]
+    );
+
+    let size = size_of(&limits);
+    let mut ended = data_bytes(&connection);
+    assert!(ended > size, "control: the store is still over its size");
+    let mut past_the_budget = 0;
+    for round in 0..4 {
+        rows_by_sql(&connection, 20_000 + round * 100, 100, now_millis(), 1500);
+        assert!(data_bytes(&connection) > ended, "control: the data grew");
+        pruning.run(&connection, &limits, &path);
+        let chunks = controlled.steps().len();
+        let now = data_bytes(&connection);
+        assert!(
+            now <= ended || now <= size,
+            "round {round}: the data grew from {ended} to {now} in {chunks} chunks"
+        );
+        past_the_budget += chunks.saturating_sub(1);
+        ended = now;
+    }
+    assert!(past_the_budget > 0, "control: no pass went past its budget");
+    for _ in 0..100 {
+        if data_bytes(&connection) <= size {
+            break;
+        }
+        pruning.run(&connection, &limits, &path);
+    }
+    assert!(
+        data_bytes(&connection) <= size,
+        "the store did not come under"
+    );
+}
+
+/// The budget ends the prune by size between its chunks: at 40 ms a chunk and 100 ms a pass, each
+/// pass runs three (from 0, 40 and 80 ms), and the passes bring the store under in as many chunks
+/// as one pass with no cost. Breaks: no budget, and the first pass runs every chunk; read the
+/// budget after the chunk, and a pass runs four.
+#[test]
+fn the_budget_ends_the_prune_by_size_between_chunks() {
+    let (free_dir, free, free_path, free_limits) = over_its_size(0);
+    let unbound = clock::control(free_dir.path());
+    unbound.budget(Duration::from_secs(3600));
+    Pruning::new().run(&free, &free_limits, &free_path);
+    let all = unbound.steps();
+    assert!(all.len() > 3, "{} chunks is short of the case", all.len());
+    assert!(data_bytes(&free) <= size_of(&free_limits));
+
+    let (dir, connection, path, limits) = over_its_size(0);
+    let controlled = clock::control(dir.path());
+    controlled.cost(Step::SizeChunk, Duration::from_millis(40));
+    let mut pruning = Pruning::new();
+    let mut total = 0;
+    for pass in 0..20 {
+        if data_bytes(&connection) <= size_of(&limits) {
+            break;
+        }
+        pruning.run(&connection, &limits, &path);
+        let steps = controlled.steps();
+        if pass == 0 {
+            assert_eq!(steps, [Step::SizeChunk; 3]);
+        }
+        assert!(steps.len() <= 3, "pass {pass} ran {} chunks", steps.len());
+        total += steps.len();
+    }
+    assert_eq!(total, all.len(), "the passes took another count of chunks");
+}
+
+/// The prune by age on the disk goes in chunks of 1000 rows, within the budget: 3500 old rows at
+/// 40 ms a chunk take three chunks in the first pass. Old rows are left, so the next pass is due at
+/// once, not a minute later, and it takes the last 500. Breaks: one delete of 20,000 rows, and the
+/// first pass takes all of them in one step; no flag of the rows left, and the next pass waits its
+/// minute.
+#[test]
+fn the_prune_by_age_goes_in_chunks_within_the_budget() {
+    let (dir, connection, path, limits) = over_its_size(3500);
+    limits.set(Retention {
+        max_bytes: u64::MAX,
+        ..Retention::default()
+    });
+    let controlled = clock::control(dir.path());
+    controlled.cost(Step::AgeChunk, Duration::from_millis(40));
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(controlled.steps(), [Step::AgeChunk; 3]);
+    assert_eq!(rows_in(&connection), 6000 + 500);
+    assert!(pruning.due(), "old rows are left, and the next pass waits");
+    pruning.run(&connection, &limits, &path);
+    assert_eq!(controlled.steps(), [Step::AgeChunk]);
+    assert_eq!(rows_in(&connection), 6000);
+    assert!(!pruning.due(), "no old row is left, and the passes go on");
+}
+
+/// The gap records by age get their chunk in every pass, outside the budget: with the budget spent
+/// from the start and old rows by age that fill each pass, 2500 old gap records go in three passes,
+/// beside a chunk of old rows each time. Break: the gap records under the budget after the rows,
+/// and no pass reaches them while old rows are left.
+#[test]
+fn the_gap_records_by_age_get_their_turn_beside_old_rows() {
+    let (dir, connection, path, limits) = over_its_size(3500);
+    limits.set(Retention {
+        max_bytes: u64::MAX,
+        ..Retention::default()
+    });
+    let old = now_millis() - 40 * 86_400_000;
+    connection.execute_batch("BEGIN").unwrap();
+    for n in 0..2500 {
+        connection
+            .execute(
+                "INSERT INTO drops (first_at, last_at, lost) VALUES (?1, ?1, 1)",
+                [old + n],
+            )
+            .unwrap();
+    }
+    connection.execute_batch("COMMIT").unwrap();
+    let gaps = || -> i64 {
+        connection
+            .query_row("SELECT COUNT(*) FROM drops", [], |row| row.get(0))
+            .unwrap()
+    };
+    let controlled = clock::control(dir.path());
+    controlled.budget(Duration::ZERO);
+    let mut pruning = Pruning::new();
+    let mut left = Vec::new();
+    for _ in 0..3 {
+        assert!(
+            pruning.due() || left.is_empty(),
+            "a pass with work left waited"
+        );
+        pruning.run(&connection, &limits, &path);
+        assert_eq!(controlled.steps(), [Step::DropsByAge, Step::AgeChunk]);
+        left.push(gaps());
+    }
+    assert_eq!(left, [1500, 500, 0]);
+}
+
+/// The catch-up passes the cap of 20,000 rows a pass, and keeps its reference through a pass that
+/// fails. 60,000 small rows are over their size; a pass with its budget spent ends over it, and
+/// keeps its data. Rows with names of 10,000 bytes come, and the next pass fails under a lock of
+/// another writer. More such rows come, and the pass after the lock deletes past its budget and
+/// past the cap until the data is back to the reference. Breaks: the cap ends the catch-up, and
+/// the data grows; the reference goes at the failed pass, and the data grows.
+#[test]
+fn the_catch_up_passes_the_cap_and_outlives_a_failed_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    rows_by_sql(&connection, 0, 60_000, now_millis() - 3_600_000, 0);
+    let limits = Limits::new(Retention::default());
+    limits.set(Retention {
+        max_bytes: data_bytes(&connection) - MIB,
+        ..Retention::default()
+    });
+    let controlled = clock::control(dir.path());
+    controlled.budget(Duration::ZERO);
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    let reference = data_bytes(&connection);
+    assert!(
+        reference > size_of(&limits),
+        "control: the pass ended over its size"
+    );
+
+    rows_by_sql(&connection, 100_000, 300, now_millis(), 10_000);
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    pruning.run(&connection, &limits, &path);
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        data_bytes(&connection) > reference,
+        "control: the failed pass deleted rows"
+    );
+
+    rows_by_sql(&connection, 200_000, 300, now_millis(), 10_000);
+    let before = rows_in(&connection);
+    pruning.run(&connection, &limits, &path);
+    let removed = before - rows_in(&connection);
+    assert!(
+        removed > 20_000,
+        "control: {removed} rows is short of the cap"
+    );
+    let data = data_bytes(&connection);
+    assert!(
+        data <= reference,
+        "the data grew from {reference} to {data} past the catch-up"
+    );
+}
+
+/// In memory a reader that begins in the middle of a catch-up ends it after the chunk that it
+/// follows: the log takes room there, and a delete grows a log that a reader holds. With the budget
+/// spent and a reference that keeps the catch-up going, one chunk runs. Break: no look for a
+/// reader between the chunks, and the catch-up runs on under the reader.
+#[test]
+fn in_memory_a_reader_ends_the_catch_up_after_its_chunk() {
+    let store = InMemory::at_its_size_with(false);
+    let controlled = clock::control(store.path().parent().unwrap());
+    controlled.budget(Duration::ZERO);
+    let reader: Arc<std::sync::Mutex<Option<Connection>>> = Arc::default();
+    let chunks = Arc::new(AtomicUsize::new(0));
+    {
+        let (reader, chunks, file) = (
+            Arc::clone(&reader),
+            Arc::clone(&chunks),
+            store.path().to_path_buf(),
+        );
+        in_a_chunk::set(store.path(), move || {
+            chunks.fetch_add(1, Ordering::Relaxed);
+            let mut slot = reader.lock().unwrap();
+            if slot.is_none() {
+                let connection = Connection::open(&file).unwrap();
+                connection
+                    .execute_batch("BEGIN; SELECT count(*) FROM queries;")
+                    .unwrap();
+                *slot = Some(connection);
+            }
+        });
+    }
+    let over = Retention {
+        max_bytes: store.retention.max_bytes - 96 * 1024,
+        ..store.retention
+    };
+    let deadline = super::upkeep::Deadline::after(super::upkeep::UPKEEP_BUDGET, store.path());
+    prune_within(
+        &store.connection,
+        over,
+        store.path(),
+        None,
+        &deadline,
+        Some(0),
+    );
+    in_a_chunk::clear(store.path());
+    assert_eq!(
+        chunks.load(Ordering::Relaxed),
+        1,
+        "the catch-up ran on under the reader"
+    );
+}
+
+/// Another writer holds the lock of the file: the upkeep runs with no busy wait, so its deletes
+/// fail at once. A hook inside the pass reads the wait of the connection there: 0. After the pass
+/// the wait is what it was, and the next pass after the lock goes deletes the rows. Break: keep
+/// the wait for the upkeep, and the hook reads 5000.
+#[test]
+fn the_upkeep_waits_for_no_lock_of_another_writer() {
+    let (dir, connection, path, limits) = over_its_size(3500);
+    let connection = std::rc::Rc::new(connection);
+    let wait = |connection: &Connection| -> i64 {
+        connection
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = wait(&connection);
+    assert!(
+        before >= 5000,
+        "a busy wait of {before} ms is short of the case"
+    );
+    let inside = std::rc::Rc::new(std::cell::Cell::new(None));
+    {
+        let (connection, inside) = (std::rc::Rc::clone(&connection), std::rc::Rc::clone(&inside));
+        prune::in_a_pass::set(move || inside.set(Some(wait(&connection))));
+    }
+    let other = Connection::open(dir.path().join(FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    prune::in_a_pass::clear();
+    assert_eq!(inside.get(), Some(0), "the upkeep kept its busy wait");
+    assert_eq!(rows_in(&connection), 9500, "a row went under the lock");
+    assert_eq!(wait(&connection), before);
+
+    other.execute_batch("ROLLBACK").unwrap();
+    pruning.run(&connection, &limits, &path);
+    assert!(rows_in(&connection) < 9500, "no row went after the lock");
+}
+
+/// The real clock with the real budget, as the writer runs: a store over its size by its data, a
+/// reader that holds the log, and passes that bring it under. No count of steps is asserted, only
+/// that the passes end and that the reader does not keep the store over.
+#[test]
+fn on_the_real_clock_the_passes_bring_the_store_under() {
+    let (dir, connection, path, limits) = over_its_size(3500);
+    let controlled = clock::control(dir.path());
+    controlled.real();
+    let reader = held_read(dir.path());
+    let mut pruning = Pruning::new();
+    for _ in 0..200 {
+        if data_bytes(&connection) <= size_of(&limits) && rows_in(&connection) <= 6000 {
+            break;
+        }
+        pruning.run(&connection, &limits, &path);
+    }
+    assert!(data_bytes(&connection) <= size_of(&limits));
+    assert!(rows_in(&connection) <= 6000, "the old rows stayed");
+    drop(reader);
 }
