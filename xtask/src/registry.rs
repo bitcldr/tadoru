@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
 use crate::publication::{Digest, ImageTag};
-use crate::run::{self, Attempt, Limits, Vars};
+use crate::run::{self, Attempt, Limits, Vars, escaped};
 
 /// What `skopeo --version` of the one supported skopeo prints: the version pinned in the publish
 /// job, whose errors the fixtures of this module are.
@@ -275,19 +275,6 @@ fn answer(attempt: &Attempt) -> String {
             format!("{exit}: {}", escaped(&line))
         }
     }
-}
-
-/// `text` with each control character written as an escape, so no terminal code reaches a message.
-fn escaped(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

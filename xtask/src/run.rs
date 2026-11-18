@@ -302,6 +302,19 @@ fn read(pipe: Option<Pipe>, limit: usize) -> Collected {
     }
 }
 
+/// `text` with each control character written as an escape, so no terminal code reaches a message.
+pub fn escaped(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// The variables that make git read another repository, work tree, index or object store than
 /// the one of the directory it runs in. A program starts without them, so `dir` alone decides.
 const GIT_REPOSITORY_VARIABLES: [&str; 13] = [

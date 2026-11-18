@@ -8,6 +8,7 @@ mod checkout;
 mod error;
 mod event;
 mod gate;
+mod github;
 mod image;
 mod layer;
 mod payload;
