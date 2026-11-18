@@ -2,8 +2,8 @@ name: Release
 
 # The release of one commit: docs/18-ops-polish/01-packaging-final.md and ADR-358. `plan` decides
 # whether this run may release and which commit and version, and builds the helper. `build` makes
-# the payload of both targets and the image on the self-hosted runner. The test and publish jobs
-# come with later tasks of that file.
+# the payload of both targets and the image on the self-hosted runner. `test` runs packaging.yml on
+# those bytes, on amd64 and on arm64. The publish job comes with a later task of that file.
 on:
   # A CI run of a push to main that passed. The run is in the context of the default branch, and
   # its commit is `workflow_run.head_sha`, never `github.sha` (G2).
@@ -318,3 +318,16 @@ jobs:
           retention-days: 30
           compression-level: 0
           if-no-files-found: error
+
+  # "The tests of the payload": the image, the unit and glibc 2.31, on the bytes of `build`, on a
+  # hosted runner of each machine. A called workflow cannot raise these permissions. A read of the
+  # checkout is all it needs: an artifact of the same run downloads without a token.
+  test:
+    name: test
+    needs: [plan, build]
+    uses: ./.github/workflows/packaging.yml
+    permissions:
+      contents: read
+    with:
+      payload-artifact-id: ${{ needs.build.outputs.payload-artifact-id }}
+      sha: ${{ needs.plan.outputs.sha }}

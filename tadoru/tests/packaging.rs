@@ -475,10 +475,15 @@ fn the_release_image_runs_nothing_on_its_platform_and_copies_the_binary_last() {
     );
 }
 
+/// One file of `.github/workflows/`, as text.
+fn workflow(name: &str) -> String {
+    let path = root().join(".github/workflows").join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
 /// The release workflow, as text.
 fn release_workflow() -> String {
-    let path = root().join(".github/workflows/release.yml");
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    workflow("release.yml")
 }
 
 /// The lines of `text` after the line `start`, up to the first line indented `indent` spaces or
@@ -488,7 +493,7 @@ fn block_after(text: &str, start: &str, indent: usize) -> String {
     let at = lines
         .iter()
         .position(|line| *line == start)
-        .unwrap_or_else(|| panic!("release.yml has no line `{start}`"));
+        .unwrap_or_else(|| panic!("the workflow has no line `{start}`"));
     let body: Vec<&str> = lines[at + 1..]
         .iter()
         .take_while(|line| line.len() - line.trim_start().len() > indent)
@@ -636,6 +641,303 @@ fn the_release_build_isolates_each_call_of_mise() {
         checked += 1;
     }
     assert_eq!(checked, 2, "build calls mise in two steps");
+}
+
+/// The jobs of a workflow by name, each as its text up to the next job.
+fn jobs(text: &str) -> Vec<(String, String)> {
+    let body = &text[text.find("\njobs:\n").expect("the workflow has jobs")..];
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in body.lines().skip(2) {
+        let name = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'));
+        match name {
+            Some(name) if !name.starts_with([' ', '#']) => {
+                out.push((name.to_owned(), String::new()))
+            }
+            _ => {
+                if let Some((_, job)) = out.last_mut() {
+                    job.push_str(line);
+                    job.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The steps of a job, without the comment lines, which name commands they do not run.
+fn steps(job: &str) -> Vec<String> {
+    job.split("\n      - ")
+        .skip(1)
+        .map(|step| {
+            step.lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+/// `test` calls packaging.yml with the payload of `build` and the commit of `plan`, and gives it
+/// a read of the checkout and nothing more. A called workflow cannot raise it.
+#[test]
+fn the_release_tests_its_payload_through_packaging() {
+    let workflow = release_workflow();
+    let (_, test) = jobs(&workflow)
+        .into_iter()
+        .find(|(name, _)| name == "test")
+        .expect("release.yml has a job test");
+    for line in [
+        "needs: [plan, build]",
+        "uses: ./.github/workflows/packaging.yml",
+        "payload-artifact-id: ${{ needs.build.outputs.payload-artifact-id }}",
+        "sha: ${{ needs.plan.outputs.sha }}",
+    ] {
+        assert!(
+            test.lines().any(|found| found.trim() == line),
+            "the job test lacks `{line}`"
+        );
+    }
+    let job = format!("  test:\n{test}");
+    assert_eq!(
+        block_after(&job, "    permissions:", 4),
+        "contents: read",
+        "the job test gives packaging.yml another token"
+    );
+}
+
+/// The inputs of a call, a read token for every job, and a group that differs from the group of
+/// the caller in a call, and from the group of a push run of packaging.yml.
+#[test]
+fn packaging_takes_a_payload_in_a_group_of_its_own() {
+    let workflow = workflow("packaging.yml");
+    for input in ["      payload-artifact-id:", "      sha:"] {
+        assert!(
+            block_after(&workflow, input, 6).ends_with(" type: string required: true"),
+            "the input {input} of a call is not a required string"
+        );
+    }
+    assert_eq!(block_after(&workflow, "permissions:", 0), "contents: read");
+    assert!(
+        workflow
+            .lines()
+            .any(|line| line == "  group: packaging-${{ github.workflow }}-${{ github.ref }}"),
+        "the group of packaging.yml does not name the workflow"
+    );
+}
+
+/// In a call no job compiles or builds an image: each such step, or its job, runs without `sha`.
+#[test]
+fn a_call_of_packaging_builds_nothing() {
+    let workflow = workflow("packaging.yml");
+    let builds = [
+        "docker build",
+        "docker buildx build",
+        "cargo build",
+        "docker/build-push-action",
+    ];
+    let mut checked = 0;
+    for (name, job) in jobs(&workflow) {
+        let header = &job[..job.find("    steps:").expect("a job has steps")];
+        let job_skips = header.contains("if: ${{ !inputs.sha ");
+        for step in steps(&job) {
+            if builds.iter().any(|build| step.contains(build)) {
+                assert!(
+                    job_skips
+                        || step
+                            .lines()
+                            .any(|line| line.trim() == "if: ${{ !inputs.sha }}"),
+                    "a step of {name} builds in a call: {}",
+                    step.lines().next().unwrap_or_default()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 4, "packaging.yml builds in four steps");
+}
+
+/// Each job checks out the planned commit, and a job that downloads the payload checks it at
+/// once, on a runner of the machine it tests, before it uses a byte of it.
+#[test]
+fn each_job_of_a_call_checks_its_commit_and_its_machine() {
+    let workflow = workflow("packaging.yml");
+    let mut downloads = 0;
+    for (name, job) in jobs(&workflow) {
+        let steps = steps(&job);
+        for (at, step) in steps.iter().enumerate() {
+            if step.starts_with("uses: actions/checkout@") {
+                assert!(
+                    step.contains("ref: ${{ inputs.sha }}"),
+                    "{name} checks out another commit"
+                );
+            }
+            if step.contains("uses: actions/download-artifact@") {
+                let next = steps.get(at + 1).map_or("", String::as_str);
+                assert!(
+                    next.contains("packaging/release/unpack-payload.sh \"$RUNNER_TEMP/release-payload\" \"$SHA\" \"$ARCH\""),
+                    "{name} uses the payload before it checks it"
+                );
+                downloads += 1;
+            }
+        }
+    }
+    assert_eq!(
+        downloads, 3,
+        "image, unit and oldest-libc download the payload"
+    );
+    let script = packaged("release/unpack-payload.sh");
+    for line in [
+        "amd64) machine=x86_64 elf=3e00 ;;",
+        "arm64) machine=aarch64 elf=b700 ;;",
+    ] {
+        assert!(
+            live(&script).contains(&line),
+            "unpack-payload.sh lacks `{line}`"
+        );
+    }
+    let runner = "${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' ||";
+    assert_eq!(
+        workflow.matches(runner).count(),
+        3,
+        "a job of a call runs arm64 off the arm64 runner"
+    );
+}
+
+/// A call tests both machines, and names the machine in its check names alone: a push or a pull
+/// request keeps the names it had. The image of a call is the image of the payload for the machine
+/// of the runner, with the binary of the archive, and its version line is exact.
+#[test]
+fn a_call_tests_the_image_of_the_payload_on_both_machines() {
+    let workflow = workflow("packaging.yml");
+    let jobs = jobs(&workflow);
+    let job = |name: &str| {
+        jobs.iter()
+            .find(|(found, _)| found == name)
+            .map(|(_, job)| job.as_str())
+            .unwrap_or_else(|| panic!("packaging.yml has a job {name}"))
+    };
+    for (name, title, matrix) in [
+        (
+            "image",
+            "the image builds and answers",
+            "arch: ${{ fromJSON(inputs.sha && '[\"amd64\", \"arm64\"]' || '[\"amd64\"]') }}",
+        ),
+        (
+            "unit",
+            "the unit starts, serves and restarts",
+            "arch: ${{ fromJSON(inputs.sha && '[\"amd64\", \"arm64\"]' || '[\"amd64\"]') }}",
+        ),
+        (
+            "oldest-libc",
+            "the archive binary runs on glibc 2.31",
+            "arch: [amd64, arm64]",
+        ),
+    ] {
+        let lines: Vec<&str> = job(name).lines().map(str::trim).collect();
+        assert!(
+            lines.contains(&matrix),
+            "the matrix of {name} is not `{matrix}`"
+        );
+        let named = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("name: "))
+            .unwrap_or_default();
+        let call_only =
+            format!("{title}${{{{ inputs.sha && format(' ({{0}})', matrix.arch) || '' }}}}");
+        assert!(
+            named == call_only || (name == "oldest-libc" && named == title),
+            "the check name of {name} changes outside a call: {named}"
+        );
+    }
+    let image = steps(job("image"));
+    let at = |text: &str| {
+        image
+            .iter()
+            .position(|step| step.contains(text))
+            .unwrap_or_else(|| panic!("the job image lacks `{text}`"))
+    };
+    let load = at("skopeo copy --override-os linux --override-arch \"$ARCH\"");
+    assert!(
+        at("command -v skopeo") < load,
+        "image loads before it has skopeo"
+    );
+    for line in [
+        "[ \"$platform\" = \"linux/$ARCH\" ] || {",
+        "cmp \"$RUNNER_TEMP/image-tadoru\" \"$ARCHIVE_DIR/tadoru\" || {",
+    ] {
+        assert_eq!(at(line), load, "the load step lacks `{line}`");
+    }
+    let exact = "[ \"$said\" = \"$EXPECTED_VERSION\" ] || {";
+    assert!(
+        image[at("if [ -n \"$SHA\" ]; then")].contains(exact),
+        "the version line of a call is not exact"
+    );
+    assert!(
+        steps(job("oldest-libc"))
+            .iter()
+            .any(|step| step.contains(exact)),
+        "the version line on Debian 11 is not exact"
+    );
+}
+
+/// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
+/// jactionlint uses it too, whatever the runner carries. It runs on every script of
+/// `packaging/release/`, which jactionlint does not read.
+#[test]
+fn the_workflow_lint_checks_each_script_of_the_release() {
+    let ci = workflow("ci.yml");
+    let lines: Vec<&str> = ci.lines().map(str::trim).collect();
+    let at = |line: &str| {
+        lines
+            .iter()
+            .position(|found| *found == line)
+            .unwrap_or_else(|| panic!("the workflow lint lacks `{line}`"))
+    };
+    at("SHELLCHECK_VERSION: 0.10.0");
+    at("SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87");
+    let checked = at("echo \"$SHELLCHECK_SHA256  $RUNNER_TEMP/$archive\" | sha256sum --check");
+    let unpacked = at("tar -xJf \"$RUNNER_TEMP/$archive\" -C \"$RUNNER_TEMP\"");
+    let first = at("echo \"$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}\" >> \"$GITHUB_PATH\"");
+    let lint = at("run: '\"$RUNNER_TEMP/jactionlint\" -color .github/workflows/*.yml'");
+    let scripts = at("run: shellcheck packaging/release/*.sh");
+    assert!(
+        checked < unpacked && unpacked < first && first < lint && lint < scripts,
+        "shellcheck is not checked, unpacked and first on the path before jactionlint runs"
+    );
+    let any_script = std::fs::read_dir(root().join("packaging/release"))
+        .expect("packaging/release")
+        .any(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".sh")
+        });
+    assert!(any_script, "packaging/release holds no script to check");
+}
+
+/// glibc 2.31 is the Debian 11 of one index digest, so only a commit moves it.
+#[test]
+fn the_oldest_libc_is_pinned_by_digest() {
+    let workflow = workflow("packaging.yml");
+    let named: Vec<&str> = workflow
+        .match_indices("debian:bullseye")
+        .map(|(at, _)| &workflow[at + "debian:bullseye".len()..])
+        .collect();
+    assert_eq!(named.len(), 1, "packaging.yml names Debian 11 once");
+    let digest = named[0]
+        .strip_prefix("@sha256:")
+        .expect("Debian 11 is named by its digest");
+    assert!(
+        digest.len() > 64
+            && digest[..64]
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            && digest[64..].starts_with('\n'),
+        "the digest of Debian 11 is not 64 lower-case hexadecimal digits"
+    );
 }
 
 /// The instructions of the final stage of a Dockerfile that set how the container runs.

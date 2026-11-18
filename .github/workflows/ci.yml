@@ -354,6 +354,10 @@ jobs:
     env:
       JACTIONLINT_VERSION: 1.8.2
       JACTIONLINT_SHA256: 6533bd8047fc012a3f66238d84f65cacdac669da00b9f6cf042c1734c252bc93
+      # The shellcheck of jactionlint and of the scripts, the same on both runners. The release
+      # publishes no digest, so this one is of the archive that the release served on 2026-11-17.
+      SHELLCHECK_VERSION: 0.10.0
+      SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
     steps:
       - uses: actions/checkout@v5
         with:
@@ -363,7 +367,7 @@ jobs:
       # it lacks, rather than fail inside a pipe.
       - name: Check the tools
         run: |
-          for tool in curl sha256sum tar; do
+          for tool in curl sha256sum tar xz; do
             command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
           done
 
@@ -376,8 +380,25 @@ jobs:
           echo "$JACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" jactionlint
 
+      # First on the path, so jactionlint runs this one on the `run:` text, and not one that the
+      # runner may or may not carry.
+      - name: Install shellcheck
+        run: |
+          set -euo pipefail
+          archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$archive"
+          echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
+
       - name: jactionlint
         run: '"$RUNNER_TEMP/jactionlint" -color .github/workflows/*.yml'
+
+      # jactionlint reads the `run:` text of the workflows alone. The packaging tests of a release
+      # run these scripts, so they get the same shellcheck here.
+      - name: shellcheck of the scripts of the release
+        run: shellcheck packaging/release/*.sh
 
   # The one status check that a branch rule needs. It runs when a job it needs
   # fails or is skipped, and it fails then, because a skipped job is not a

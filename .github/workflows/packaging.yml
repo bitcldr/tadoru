@@ -14,8 +14,27 @@ name: Packaging
 #
 # Pushes and pull requests test amd64. A manual run can also build amd64 and arm64.
 # Nothing is published to a registry.
+#
+# `release.yml` calls this file with the payload of a release: "The tests of the payload" in
+# docs/18-ops-polish/01-packaging-final.md. A call names `sha`, and a push, a pull request and a
+# run by hand do not. In a call no job compiles or builds an image. Each job tests the bytes of
+# the payload on amd64 and on arm64, each on a runner of its own machine:
+#
+# - `image`: the image of the payload, loaded, with the binary of the archive.
+# - `unit`: the archive's own `install.sh` and binary.
+# - `oldest-libc`: the archive binary on glibc 2.31.
 
 on:
+  workflow_call:
+    inputs:
+      payload-artifact-id:
+        description: The ID of the artifact `release-payload` of the calling run
+        type: string
+        required: true
+      sha:
+        description: The planned commit, which the payload names
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       multiarch:
@@ -33,26 +52,98 @@ on:
       # The image builds the console and embeds it (ADR-351).
       - "console/**"
 
+# No job writes. A call gets no more than its caller gives, and the payload of the same run downloads
+# without a token.
+permissions:
+  contents: read
+
+# In a call, `github.workflow` and `github.ref` are those of the caller. The workflow name keeps
+# this group apart from the group of the caller, which would otherwise wait on itself, and from the
+# group of a push run of this file.
 concurrency:
-  group: packaging-${{ github.ref }}
+  group: packaging-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image:
-    name: the image builds and answers
-    runs-on: ubuntu-latest
+    # The machine shows in the name in a call alone, so a push or a pull request keeps its check name.
+    name: the image builds and answers${{ inputs.sha && format(' ({0})', matrix.arch) || '' }}
+    # A call tests both machines on hosted runners of their own. Everything else tests amd64.
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.sha && '["amd64", "arm64"]' || '["amd64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || inputs.sha && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+      SHA: ${{ inputs.sha }}
     steps:
+      # A call checks out the planned commit. Without `sha` this is the commit of the event.
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       # The runner image carries `dig` today. This step keeps the job from failing on the day it
       # stops carrying it.
       - name: Make sure that dig is there
         run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
 
+      # `merge-multiple` puts the files of the artifact in `path` itself.
+      - name: Download the payload
+        if: inputs.sha
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ inputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # The runner, the checkout, the plan, the sums and the machine of the archive binary.
+      - name: Check and unpack the payload
+        if: inputs.sha
+        run: |
+          set -euo pipefail
+          packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
+            "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
+
+      # The runner images carry skopeo today. This step keeps the job from failing on the day one
+      # stops carrying it.
+      - name: Make sure that skopeo is there
+        if: inputs.sha
+        run: |
+          command -v skopeo >/dev/null || {
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+          }
+
+      # Docker reads no OCI archive without a `manifest.json`, and BuildKit writes none. skopeo
+      # takes the image of this machine from the index, in the form that `docker load` reads.
+      # The image must run the very binary of the archive.
+      - name: Load the image of the payload
+        if: inputs.sha
+        run: |
+          set -euo pipefail
+          skopeo copy --override-os linux --override-arch "$ARCH" \
+            "oci-archive:$RUNNER_TEMP/release-payload/tadoru-$VERSION-image.tar" \
+            "docker-archive:$RUNNER_TEMP/image.tar:tadoru:ci"
+          docker load -i "$RUNNER_TEMP/image.tar"
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' tadoru:ci)
+          [ "$platform" = "linux/$ARCH" ] || {
+            echo "the loaded image is $platform, not linux/$ARCH" >&2
+            exit 1
+          }
+          id=$(docker create tadoru:ci)
+          docker cp "$id:/usr/bin/tadoru" "$RUNNER_TEMP/image-tadoru"
+          docker rm "$id"
+          cmp "$RUNNER_TEMP/image-tadoru" "$ARCHIVE_DIR/tadoru" || {
+            echo "the binary of the image is not the binary of the archive" >&2
+            exit 1
+          }
+
       # The commit time gives the binary its clock floor, and the hash names the build. The build
       # context holds no `.git`, so both go in as arguments.
       - name: Build the image
+        if: ${{ !inputs.sha }}
         run: |
           docker build -f packaging/Dockerfile -t tadoru:ci \
             --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
@@ -199,11 +290,19 @@ jobs:
           docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE tadoru:ci --version
 
       # The version names the commit that the image was built from, so a build argument that does
-      # not reach the build fails here.
+      # not reach the build fails here. In a call the line is exact: the version of the plan and
+      # the whole planned commit.
       - name: The version names the commit
         run: |
           said=$(docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE tadoru:ci --version)
           printf '%s\n' "$said"
+          if [ -n "$SHA" ]; then
+            [ "$said" = "$EXPECTED_VERSION" ] || {
+              echo "the version line is '$said', and the plan gives '$EXPECTED_VERSION'" >&2
+              exit 1
+            }
+            exit 0
+          fi
           printf '%s\n' "$said" | grep -qF "($(git rev-parse --short HEAD))" || {
             echo "the version names no commit, or another one: $said" >&2
             exit 1
@@ -230,29 +329,57 @@ jobs:
           docker logs tadoru 2>&1 || true
 
   unit:
-    name: the unit starts, serves and restarts
-    runs-on: ubuntu-latest
+    name: the unit starts, serves and restarts${{ inputs.sha && format(' ({0})', matrix.arch) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.sha && '["amd64", "arm64"]' || '["amd64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || inputs.sha && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
+    env:
+      ARCH: ${{ matrix.arch }}
+      SHA: ${{ inputs.sha }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.sha }}
 
       - name: Make sure that dig is there
         run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
 
+      - name: Download the payload
+        if: inputs.sha
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ inputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      - name: Check and unpack the payload
+        if: inputs.sha
+        run: |
+          set -euo pipefail
+          packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
+            "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
+
       # The commit time gives the binary its clock floor, and the hash names the build, the same as
       # the image.
       - name: Build the binary
+        if: ${{ !inputs.sha }}
         run: |
           TADORU_COMMIT="$(git rev-parse --short HEAD)" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             cargo build --release --bin tadoru
 
+      # In a call, the installer and the binary of the archive. Without one, those of the checkout.
       - name: Install it
-        run: sudo ./packaging/install.sh --binary target/release/tadoru
+        run: sudo "${ARCHIVE_DIR:-./packaging}/install.sh" --binary "${ARCHIVE_DIR:-target/release}/tadoru"
 
       - name: Running it twice is safe
-        run: sudo ./packaging/install.sh --binary target/release/tadoru
+        run: sudo "${ARCHIVE_DIR:-./packaging}/install.sh" --binary "${ARCHIVE_DIR:-target/release}/tadoru"
 
       # Unknown directive names are a typo systemd only warns about, so nothing else catches one.
       # The exit code is not enough either: some of those warnings come with a zero status. So this
@@ -477,13 +604,63 @@ jobs:
         if: always()
         run: sudo journalctl -u tadoru --no-pager -n 100 || true
 
+  # The release links against glibc 2.31, and Debian 11 ships 2.31. A symbol of a later glibc fails
+  # the start here. The base is named by its tag and the digest of its index, as in
+  # packaging/release/Release.Dockerfile, so only a commit moves it.
+  oldest-libc:
+    name: the archive binary runs on glibc 2.31
+    if: inputs.sha
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    env:
+      ARCH: ${{ matrix.arch }}
+      SHA: ${{ inputs.sha }}
+      BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Download the payload
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ inputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      - name: Check and unpack the payload
+        run: |
+          set -euo pipefail
+          packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
+            "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
+
+      - name: The version line on Debian 11
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "linux/$ARCH" "$BULLSEYE" ldd --version | head -n 1
+          said=$(docker run --rm --platform "linux/$ARCH" -v "$ARCHIVE_DIR:/archive:ro" "$BULLSEYE" \
+            /archive/tadoru --version)
+          printf '%s\n' "$said"
+          [ "$said" = "$EXPECTED_VERSION" ] || {
+            echo "the version line is '$said', and the plan gives '$EXPECTED_VERSION'" >&2
+            exit 1
+          }
+
   both-architectures:
     name: amd64 and arm64
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.multiarch }}
+    if: ${{ !inputs.sha && github.event_name == 'workflow_dispatch' && inputs.multiarch }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       # The emulator the arm64 build runs under.
       - uses: docker/setup-qemu-action@v3
