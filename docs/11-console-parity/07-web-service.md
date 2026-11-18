@@ -1546,7 +1546,7 @@ brackets.
       - a revision whose preflight made a generation and that a later check refuses: `current`
         does not move, and the next start removes the directory
       - exactly two generations stay [about 350]
-- [ ] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
+- [x] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
       problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
       console-only node with a name loads, and its health holds no problem of discovery. [about 150]
 - [ ] 18. `config`, `api` and `tadoru`: `tls_self_signed` as a source. The first certificate in the

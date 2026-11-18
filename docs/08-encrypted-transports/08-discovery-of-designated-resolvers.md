@@ -370,9 +370,13 @@ entries. Both belong to this machine, because a host name and a certificate belo
 trailing dot are refused. So are `resolver.arpa` and every name under it, in any case. RFC 9462
 section 4 forbids that TargetName, and the zone of this file answers NODATA for its address. A
 revision that sets it with no encrypted listener is refused, because the entry then does nothing.
+An address in `console_listen` or `api_listen` counts as one too, because decision 324 makes the
+name the name of the certificate that the server makes for those doors
+([Web Service](../11-console-parity/07-web-service.md), "The name of the server").
 
-With no `tls_server_name`, or with `advertise_encrypted = false`, there is no designation. Every
-query under `resolver.arpa` then answers NODATA from the zone.
+With no `tls_server_name`, with `advertise_encrypted = false`, or with no address in `tls_listen`,
+`https_listen`, `quic_listen` or `http3_listen`, there is no designation, and the health report has
+no discovery part. Every query under `resolver.arpa` then answers NODATA from the zone.
 
 Rejected: reading the host name from the certificate. A certificate can hold several names, and a
 wildcard name is not a host name. An explicit entry also gives feature 02 the host of its URI, and

@@ -233,8 +233,9 @@
 #: A host name of two labels or more, with no final dot, such as
 #: dns.example.net. An IP address, a wildcard, and resolver.arpa or a name under
 #: it are refused. A name here needs an address in tls_listen, https_listen,
-#: quic_listen or http3_listen. None by default, so the setting is not written
-#: below, and the node names no endpoint. For example:
+#: quic_listen, http3_listen, console_listen or api_listen. A node with none in
+#: the first four names no endpoint, whatever the name. None by default, so the
+#: setting is not written below, and the node names no endpoint. For example:
 #:
 #:     tls_server_name = "dns.example.net"
 
