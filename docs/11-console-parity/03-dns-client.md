@@ -1059,9 +1059,19 @@ time:
 
 - the last attempt of a forward timed out
 - the deadline of the resolution, or of its question, was spent
-- a walk ran out of its deadline
+- a walk ran out of its deadline, also while it primed the root (review CT-A-003)
 - the chase of a reply ran out of its deadline before a verdict, because its chain questions went
   unanswered (`Unjudged::Late`, review CR-X-001), also in a later half of a chase across routes
+- a chain question that the chase asked itself timed out on its own attempt, or ran out of its own
+  deadline, while the chase still had time, where the chase then ends unresolvable on that
+  question (task 15d, reviews CR-Y-001 and CT-A-001). `Forwarder::ask_unjudged` says
+  `Unjudged::Late` where the last attempt of the upstreams timed out or their deadline was spent,
+  and the chase that ends unresolvable on the question it heard last is `Unjudged::Late`. This
+  holds where the chain question goes to the upstreams of another forward too. On the route of a
+  walk, from the root or of a stub, only the deadline of the walk counts, also while it primes
+  the root: a walk whose servers all time out reads unresolvable, as the answer of the walk does
+  (review CT-A-002). A chain question that the chase joins in the flight of another chase gives
+  no cause, and the chase asks it again itself where that flight heard nothing
 - the deadline of the query cut the lookup
 
 A shared resolution sends a clone of its answer to each waiter, so a waiter keeps the fact. The task
@@ -1069,9 +1079,8 @@ reads such a type as `OfType::TimedOut`. The query is then `timeout`, with "no u
 time" and no hint of the rebinding check. An NXDOMAIN of the other type still makes it
 `unresolved`. A failure that the failure cache gives back carries no `timed_out`. So a name that
 timed out a moment ago reads as `unresolved`, with the hint that names that cause. A chain question
-that times out on its own attempt while the chase still has time leaves the chase unjudged with no
-`timed_out` yet, and the query `unresolved` with that hint: task 15d keeps that cause (review
-CR-Y-001).
+answered with a failure code or with bytes that do not parse, a route of a chain question with
+nobody to ask, and a verdict such as Bogus carry no `timed_out`.
 
 ### The answer
 
@@ -1708,15 +1717,21 @@ route, so the route lands with its whole behavior (review DC-P-014).
         `timeout`
       - a reload that shortens the resolution deadline between the read of the route and the
         lookup: `timeout`
-- [ ] 15d. `pipeline` and `tadoru`: a chain question of the chase that times out on its own short
+- [x] 15d. `pipeline` and `tadoru`: a chain question of the chase that times out on its own short
       attempt, while the chase still has time, keeps that cause, so the chase that it leaves
       unjudged says `timed_out` and the query is `timeout` and not `unresolved` (review CR-Y-001,
-      Zeus decision 723). Today `ask_unjudged` drops the error of the chain question, and the
-      chase ends `Unjudged::Unknown`. A conclusive verdict such as Bogus, and a failure that is no
-      timeout, stay false. Tests, each with one attempt of 200 ms, no retry and a resolution
-      deadline of 5 s, and the answer signed while every DS and DNSKEY question stays silent:
+      Zeus decision 723). Before this task, `ask_unjudged` dropped the error of the chain
+      question, and the chase ended `Unjudged::Unknown`. A conclusive verdict such as Bogus, and a
+      failure that is no timeout, stay false. Tests, those of a forward with one attempt of 200
+      ms, no retry and a resolution deadline of 5 s, and the answer signed while every DS and
+      DNSKEY question stays silent:
       - `pipeline`: the lookup of the server answers SERVFAIL with `timed_out`, also where the
-        chain question goes through another forward
+        chain question goes through another forward. The controls, with an attempt of 2 s: the
+        same chain questions answered at once with SERVFAIL, or over TCP with bytes that do not
+        parse, say nothing of time (reviews CT-A-005 and CT-A-006)
+      - `pipeline`: a chain question of a walk that runs out of its deadline while it primes the
+        root, and one of the walk of a stub whose server stays silent past the deadline of the
+        chase, are `Unjudged::Late` (reviews CT-A-003 and CT-A-004)
       - `tadoru`: through the route, the query is `timeout`, with no hint of the rebinding check
 - [x] 16. `api`: `POST /api/dns-client`, with the role, the forgery token, the guard row that needs
       a credential on the socket, and each answer of the table. `manual/api.md`,
