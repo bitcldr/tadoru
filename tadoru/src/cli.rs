@@ -12886,7 +12886,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let roots = fake_roots(dir.path());
         let socket = dir.path().join(crate::socket::SOCKET);
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        blocklist_import::stale_socket(&socket);
         assert!(socket.exists());
         let file = dir.path().join("server.toml");
         std::fs::write(&file, "max_retries = 900\n").unwrap();

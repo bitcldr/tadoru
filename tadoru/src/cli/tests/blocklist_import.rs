@@ -833,13 +833,34 @@ fn an_import_beside_a_held_root_names_the_way_out() {
     );
 }
 
+/// Leave at `socket` a socket file that nobody listens on, as a server that stopped leaves it.
+///
+/// The listener closes in this process at once. But a child that another test of this process
+/// starts at that moment holds a copy of each open file until its `exec` closes it, and while it
+/// does, a connect still lands, so the socket reads as a server. So this waits, within a deadline,
+/// until a connect is refused. Once the last copy closes, nothing listens there again.
+pub(super) fn stale_socket(socket: &Path) {
+    drop(std::os::unix::net::UnixListener::bind(socket).unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match std::os::unix::net::UnixStream::connect(socket) {
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
+            other => assert!(
+                std::time::Instant::now() < deadline,
+                "a copy of the listener still takes a connect: {other:?}"
+            ),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// A socket that nobody listens on is no server, so the import takes the path with no server.
 /// Break: read a refused connect as a server, and the import fails.
 #[test]
 fn a_stale_socket_takes_the_path_with_no_server() {
     let (dir, roots) = adopted_with_runtime();
     let socket = roots.runtime.path.join(crate::socket::SOCKET);
-    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    stale_socket(&socket);
     assert!(socket.exists());
     let file = dir.path().join("names.txt");
     std::fs::write(&file, NAMES).unwrap();
