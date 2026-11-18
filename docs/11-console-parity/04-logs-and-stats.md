@@ -2121,6 +2121,27 @@ top. The estimate of each is in brackets.
       where rows of their own times stay at about 500. The page still answers the right rows. Test:
       the work of SQLite of a deep page, in both directions and on each index, is the same in 1,000
       and 100,000 rows of one millisecond
+- [ ] 23. `state`: the writer of the query log does not stall at its size (ADR-364, decisions 731 to
+      734). The maintainer saw rows lost as `queue_full` while the console was open. Task 23 is
+      split into 23a to 23e (decision 623)
+- [x] 23a. Docs: ADR-364, and the note on ADR-325 points 8 and 9 [about 90]
+- [ ] 23b. `state`: the prune by size counts the pages in use on the disk, and the warning of a
+      write-ahead log that another connection holds, with the gauge `dns_querylog_wal_bytes`. Tests:
+      the reproduction of the stall (20 chunks and 1904 rows lost before, one chunk and none after),
+      an outside reader, a failed checkpoint, a fold or a recount of the server, the gauge, and the
+      allowance of a fold in memory [about 230]
+- [ ] 23c. `state`: the budget of 100 ms of the upkeep of a pass, the catch-up of the data past the
+      budget and the cap, the chunks by age with their next pass, the gap records outside the budget,
+      and no busy wait. Tests on the clock of the test: a spent budget, three chunks a pass, the
+      chunks by age, the gap records, a catch-up past the cap and a failed pass, a reader in memory,
+      and a lock of another writer [about 470]
+- [ ] 23d. `state`: the give-back of free pages within the budget, across passes, with its own
+      retry, the two shares of free pages, the pages that left the file, and the open with the same
+      budget and no busy wait. Tests: the share, the pages that new rows take, a restart, a held
+      log, a failed checkpoint, and the open [about 300]
+- [ ] 23e. `state`: the line of a slow turn of the writer, with its parts, once a minute, with the
+      losses of the turns that it held back, and the warning of the rows lost while the log opened.
+      Tests: the parts and the rate, the held-back losses, a queued fold, and the open [about 450]
 
 Notes for Zeus:
 

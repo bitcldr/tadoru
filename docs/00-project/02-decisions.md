@@ -9418,6 +9418,12 @@ FS-P-001 to FS-P-006).
       sustained. At that rate the file fills within the hour, so the prune removes old rows as new
       ones come, and its deletes grow the log too: the rate is lower, down to about 900 where a
       delete writes as much log as an insert (`99-reference/benchmarks.md`).
+
+**On the disk, the first sentence of point 8 and point 9 are superseded by ADR-364**: the prune by size there counts
+the pages in use and not the write-ahead log, so no row gives way to a log that a fold holds. The cancel of a pass past
+its allowance stands, because it ends the hold. In memory both points stand. Kept as written, because this log is
+append-only.
+
 - **Consequences:**
   - The writer stops for the publication alone, one transaction of up to 24 hours of lists. A
     bucket is as old as the last publication. Redactions that repeat drop the passes, and delay
@@ -11788,26 +11794,82 @@ PC-X-009 and PC-A-001 to PC-A-012. The landing fixes the number.
     open task of the feature file binds the id to its state root. Until then the manual tells a
     person to check the path before they delete.
 
-## ADR-364: A pruned dev version is never completed again (amends point 10 of ADR-358)
+## ADR-364: The prune by size counts the pages in use of the query log, and the writer spends a budget of time on its upkeep in each pass (supersedes on the disk the first sentence of ADR-325 point 8 and ADR-325 point 9)
 
-Decided 2026-11-17 by the maintainer, with task 15 of `18-ops-polish/01-packaging-final.md`, after the plan pass of
-Codex.
+Decided 2026-11-17 by the maintainer (decisions 731 and 733), with Zeus decisions 732 and 734, for
+task 23 of `11-console-parity/04-logs-and-stats.md`. The review is the plan pass of task 23,
+LS-P-001 to LS-P-014.
 
 - **Context:**
-  - Point 10 of ADR-358 says that a rerun adds what is missing and keeps what matches. Rule C0 of the feature file
-    completes a release with the same tag, commit and bytes, and no order rule refuses it.
-  - Pruning deletes a dev version in three steps: the image, the release, the tag (P4). A pruning that stops after
-    the image leaves a complete release with no image. C0 would then push the image of a pruned version again.
+  - A server at `retention_mib` lost rows of its query log as `queue_full`, while the console was
+    open. Its writer stalled in the prune by size.
+  - On the disk the prune counted the pages in use and the whole `-wal` file. A read of the console
+    holds the write-ahead log, so a checkpoint cannot cut it. A delete of 1000 rows then writes a
+    frame for each page that it touches, up to about 2000 pages of the two scattered indexes, and
+    frees far less. So each chunk raised the measure, the loop ran its 20 chunks with a checkpoint
+    after each, the pass ended over its size, and the next pass ran the same loop at once.
+  - The writer takes no row while it prunes, so the queue of 4096 rows filled. The prune also
+    removed 20,000 rows a pass that never needed to go.
+  - Deletes never make a held log smaller. So counting it never bounded the disk: under a reader
+    that stays, the old prune grew the log faster, and ended with no row left.
 - **Decision:**
-  1. A dev version whose run number is below the floor of pruning is refused in every state, before C0. The floor
-     is the lowest N of the 20 published dev releases with the highest N, and a version at the floor completes.
-  2. The floor comes from the releases that exist when publication runs. With fewer than 20 dev releases there is no
-     floor.
-- **What it changes of older rules:** point 10 of ADR-358: a rerun adds what is missing, except for a dev version
-  below the floor, which it refuses.
+  1. On the disk, the prune by size compares the pages in use, `(page_count - freelist_count) *
+     page_size`, with `retention_mib`. The `-wal` file does not count. In memory the measure stays
+     the pages in use and the log, because the log takes room in the mount there, and the prune
+     there already waits while a reader holds the log.
+  2. A connection that holds the log for hours, such as a shell of `sqlite3` with an open
+     transaction, makes the log grow with every write and with no bound. This is accepted
+     (decision 733). No row is lost for it. At the end of a prune pass, the writer warns when the log
+     is over the larger of an eighth of `retention_mib` and the allowance of a fold, and no fold of
+     the server holds it. Its words follow what a checkpoint found: another connection holds the
+     log, or the checkpoint failed. It warns again when the size doubles or the cause changes. The
+     gauge `dns_querylog_wal_bytes` shows the size, and a line says when the log comes back under.
+  3. The upkeep of the writer in each pass, the prune and the give-back of free pages, has a budget
+     of 100 ms. The budget is read between operations, so one operation that began runs to its end.
+     The first step of the upkeep that has work always runs, and each later step reads the budget
+     first. The delete of the gap records by age, one chunk a pass, runs outside the budget, so the
+     rows by age never take its turn. A pass that the budget ends with old rows left is followed
+     at once. The deletes of the upkeep run with no busy wait, so a lock of another writer fails
+     them at once, and they try again at their minute.
+  4. While the data is over `retention_mib`, a prune pass ends with no more data than the last pass
+     that ended over its size. To hold this, the prune by size runs past the budget and past its
+     cap of 20,000 rows a pass (decision 734). Three things end it first: a delete that fails, no
+     row or gap record left to remove, and, in memory, a reader that holds the log, because there
+     the log takes room and a delete grows it. The reference stays through a pass that fails or
+     that waits for the lists. It goes when the data is under its size, or when nothing is left
+     to remove. Where the deletes are slower than the inserts, rows then drop as `queue_full`.
+  5. A give-back starts where the file is mostly free. It goes on in later passes, within the
+     budget, while a page is free, and counts the pages that it gave back. It waits a minute of its
+     own after a reader held the log or a checkpoint failed. The give-back of the open has the same
+     budget and no busy wait, and the passes go on with the rest. A crash loses only the memory of
+     a give-back that goes on: the next start begins one again only where the file is still
+     mostly free, and below that the free pages stay for new rows.
+  6. A turn of the writer that takes more than 1 s, not counting its wait for rows, logs a line
+     with the time of each part of the turn that took 10 ms or more. The prune and the give-back are
+     one part. The line comes once a minute at most. It counts the slow turns since the last line,
+     and the rows that a full queue lost in them, and it is a warning where that count is above 0.
+- **What it changes of older rules:** on the disk, the first sentence of point 8 of ADR-325 ("the
+  prune by size counts the log") and its point 9, the allowance that the prune did not count. The
+  cancel of a pass of the fold past its allowance stands: it ends the hold of the log. In memory
+  both points stand. The sentence of `manual/configuration.md` that `retention_mib` counts the log
+  goes.
+- **Rejected:**
+  - A cap on the passes in a row that end over the size: rows still give way to a log that deletes
+    cannot shrink, and the stall only gets shorter.
+  - A count of the log only as far as a checkpoint can cut it now: close to point 1, at the cost of
+    a checkpoint for each measure.
+  - A stop of the writes past a held log of `retention_mib`, or below a floor of free space: each
+    bounds the disk, at the cost of rows lost while a reader stays, a new reason of loss and a new
+    number. It can follow as an open task (decision 733).
+  - A budget that wins over the size: the data can then pass `retention_mib` with no bound.
 - **Consequences:**
-  - A rerun of a pruned run fails, also where its release is still there. The next build of main makes a new version.
-  - A dev release deleted by hand lowers the floor, so a pruned run can publish again. Do not delete dev releases by
-    hand.
-- **Rejected:** a floor kept in a file or a variable of its own. It is a second source of truth that pruning must
-  write, and the releases already hold it.
+  - The file on disk can be over `retention_mib` by the size of a log that a connection holds. The
+    server's own holders end: the fold at its allowance or after 10 minutes, and a read of a route
+    with its request.
+  - A busy server keeps about `retention_mib` of rows, and no longer loses 20,000 rows at a time
+    while the console is open.
+  - A pass can still pass its budget: by one operation, which is a delete chunk, a chunk of the
+    give-back, a checkpoint of a large log after its reader lets go, the prune of the buckets, the
+    cut of the lists, or the full `VACUUM` of a file without incremental vacuum; by the delete of
+    the gap records by age; and by the catch-up of point 4. The line of a slow turn names the part
+    of the turn that took the time, such as `prune`, and not the operation inside it.
