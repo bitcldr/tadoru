@@ -1172,7 +1172,7 @@ This takes no parameters and no body.
 | --- | --- | --- |
 | 200 | [`NodeSecrets`](#schema-nodesecrets) as `application/json` | Every secret of the node, set or not |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -1214,7 +1214,7 @@ another admin made in between. The guard reads a body of at most 16 KiB and drop
 | --- | --- | --- |
 | 200 | [`SecretChanged`](#schema-secretchanged) as `application/json` | The secret is not set, and durable, with what its reload did |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No secret of the node has this name |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
@@ -1252,7 +1252,7 @@ made in between.
 | --- | --- | --- |
 | 200 | [`SecretChanged`](#schema-secretchanged) as `application/json` | The value is in place and durable, with what its reload did |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No secret of the node has this name |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |

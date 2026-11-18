@@ -223,9 +223,9 @@ pub struct Route {
     /// What the caller needs.
     pub needs: Needs,
     /// Whether the kernel's word on the socket counts for this route: ADR-025, ADR-031, ADR-032,
-    /// ADR-041, ADR-087, ADR-095, ADR-098, ADR-150 and ADR-334, and ADR-093, whose eight routes of
-    /// `blocking.toml` and `clients.toml` land one by one. Over TCP only the role counts. A row
-    /// changes with the check of its handler, in the same commit.
+    /// ADR-041, ADR-087, ADR-095, ADR-098, ADR-150, ADR-334 and ADR-343, and ADR-093, whose eight
+    /// routes of `blocking.toml` and `clients.toml` land one by one. Over TCP only the role
+    /// counts. A row changes with the check of its handler, in the same commit.
     pub socket: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
     pub body: usize,
@@ -561,22 +561,23 @@ pub const ROUTES: &[Route] = &[
         false,
         SMALL_BODY,
     ),
-    // The secrets of the node (ADR-343 point 8). No socket until task 9 of
-    // `11-console-parity/07-web-service.md` grants it to all three. A `DELETE` keeps a limit, and
-    // the guard reads and drops what it sends.
-    read("/api/node/secrets", Needs::Operator, false),
+    // The secrets of the node (ADR-343 point 8). The socket's word counts for all three (ADR-343
+    // point 10): its two uids can write `secrets/node/` on the disk already. They are the only
+    // rows of an admin that take it, and a test holds the table to that. A `DELETE` keeps a
+    // limit, and the guard reads and drops what it sends.
+    read("/api/node/secrets", Needs::Operator, true),
     change(
         Method::PUT,
         "/api/node/secrets/{name}",
         Needs::Admin,
-        false,
+        true,
         SMALL_BODY,
     ),
     change(
         Method::DELETE,
         "/api/node/secrets/{name}",
         Needs::Admin,
-        false,
+        true,
         SMALL_BODY,
     ),
     change(
@@ -750,13 +751,15 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
     }
     let headers = request.headers();
     if route.socket
-        && matches!(route.needs, Needs::Viewer | Needs::Operator)
+        && matches!(route.needs, Needs::Viewer | Needs::Operator | Needs::Admin)
         && door == Door::Socket
         && extensions.get::<crate::Local>().is_some()
         && !crate::auth::presented(headers)
     {
         // The kernel's word stands for an operator (ADR-025), so it serves a row that needs a
-        // viewer or an operator, and no other. A test holds the table to that as well.
+        // viewer or an operator. It serves a row of an admin only where ADR-343 point 10 grants
+        // it: the two changes of a secret of the node, which a test holds the table to. Never a
+        // row of one's own credentials, which has no account behind the word.
         return Ok(Admission::Open);
     }
     let changes = if matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -1505,6 +1508,11 @@ mod tests {
                 "/api/blocking/sources/{id}/refresh",
                 axum::routing::post(ran),
             )
+            .route("/api/node/secrets", axum::routing::get(ran))
+            .route(
+                "/api/node/secrets/{name}",
+                axum::routing::put(ran).delete(ran),
+            )
             .route_layer(axum::middleware::from_fn_with_state(state, role))
             .layer(axum::Extension(door))
     }
@@ -1710,6 +1718,61 @@ mod tests {
             ask(&api, "GET", "/api/server", None, true).await,
             (StatusCode::UNAUTHORIZED, false),
             "the word of the socket counts at its own door alone"
+        );
+    }
+
+    /// The guard alone, before any handler: on the socket, the kernel's word with no credential lets
+    /// the three routes of a secret through (ADR-343 point 10), and nothing else of an admin. The
+    /// same word on a TCP door, a bad token or a session cookie in a second `Cookie` header beside
+    /// it, or the socket with no word, never reach the handler. Break: drop `Needs::Admin` from the
+    /// match of `admit`, its check of the door, or its check of `presented`, one at a time.
+    #[tokio::test]
+    async fn the_guard_admits_the_socket_for_the_secrets_alone() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let socket = guarded(state.clone(), Door::Socket);
+        let routes = [
+            ("GET", "/api/node/secrets"),
+            ("PUT", "/api/node/secrets/tls_pkcs12_password"),
+            ("DELETE", "/api/node/secrets/tls_pkcs12_password"),
+        ];
+        for (method, path) in routes {
+            assert_eq!(
+                ask(&socket, method, path, None, true).await,
+                (StatusCode::OK, true),
+                "{method} {path}"
+            );
+            assert_eq!(
+                ask(&socket, method, path, None, false).await,
+                (StatusCode::UNAUTHORIZED, false),
+                "{method} {path} with no word of the kernel"
+            );
+            assert_eq!(
+                ask(&socket, method, path, Some("guess.wrong"), true).await,
+                (StatusCode::UNAUTHORIZED, false),
+                "{method} {path} with a bad token"
+            );
+            let cookies = [
+                ("cookie", String::from("other=1")),
+                ("cookie", String::from("tadoru_session=guess.wrong")),
+            ];
+            assert_eq!(
+                send(&socket, method, path, &cookies, true).await,
+                (StatusCode::UNAUTHORIZED, false),
+                "{method} {path} with a session in a second cookie header"
+            );
+            for door in [Door::Api, Door::Console] {
+                let tcp = guarded(state.clone(), door);
+                assert_eq!(
+                    ask(&tcp, method, path, None, true).await,
+                    (StatusCode::UNAUTHORIZED, false),
+                    "{method} {path} at {door:?}"
+                );
+            }
+        }
+        // An admin row with no socket keeps refusing the word.
+        assert_eq!(
+            ask(&socket, "POST", "/api/accounts", None, true).await,
+            (StatusCode::UNAUTHORIZED, false)
         );
     }
 
@@ -2456,18 +2519,28 @@ mod tests {
         }
     }
 
-    /// The socket's word counts for a route that needs a role it can stand for, never for an
-    /// open route or for one of an account's own credentials.
+    /// The socket's word counts for a route that needs a viewer or an operator, and for the two
+    /// rows of an admin that ADR-343 point 10 names, never for an open route or for one of an
+    /// account's own credentials. Break: give `POST /api/accounts` the socket.
     #[test]
-    fn the_socket_counts_for_viewer_and_operator_rows_alone() {
+    fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
+        let mut admin = Vec::new();
         for route in ROUTES.iter().filter(|route| route.socket) {
-            assert!(
-                matches!(route.needs, Needs::Viewer | Needs::Operator),
-                "{} {} takes the socket and needs {:?}",
-                route.method,
-                route.path,
-                route.needs
-            );
+            match route.needs {
+                Needs::Viewer | Needs::Operator => {}
+                Needs::Admin => admin.push((route.method.clone(), route.path)),
+                Needs::Open | Needs::Own => panic!(
+                    "{} {} takes the socket and needs {:?}",
+                    route.method, route.path, route.needs
+                ),
+            }
         }
+        assert_eq!(
+            admin,
+            [
+                (Method::PUT, "/api/node/secrets/{name}"),
+                (Method::DELETE, "/api/node/secrets/{name}"),
+            ]
+        );
     }
 }

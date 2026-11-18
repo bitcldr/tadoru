@@ -256,9 +256,9 @@ async fn each_role_gets_what_its_row_says() {
     }
 }
 
-/// The rows of the guard of the three routes: what each needs, no socket until task 9, and the
-/// limit of a body. The handlers refuse the same callers, so this alone holds the rows. Break:
-/// give `PUT` the need of an operator, or the list the socket.
+/// The rows of the guard of the three routes: what each needs, the socket's word for all three
+/// (ADR-343 point 10), and the limit of a body. The handlers refuse the same callers, so this alone
+/// holds the rows. Break: give `PUT` the need of an operator, or take the socket from the list.
 #[test]
 fn the_rows_of_the_guard() {
     use crate::guard::{Needs, SMALL_BODY, row};
@@ -266,13 +266,13 @@ fn the_rows_of_the_guard() {
     let list = row(&Method::GET, "/api/node/secrets").unwrap();
     assert_eq!(
         (list.needs, list.socket, list.body),
-        (Needs::Operator, false, 0)
+        (Needs::Operator, true, 0)
     );
     for method in [Method::PUT, Method::DELETE] {
         let change = row(&method, "/api/node/secrets/{name}").unwrap();
         assert_eq!(
             (change.needs, change.socket, change.body),
-            (Needs::Admin, false, SMALL_BODY),
+            (Needs::Admin, true, SMALL_BODY),
             "{method}"
         );
     }
@@ -290,30 +290,116 @@ async fn the_refusal_of_an_operator_says_that_it_needs_an_admin() {
     assert!(!body.contains("who exists"), "{body}");
 }
 
-/// On the socket, the kernel's word proves nobody for these routes until task 9, and a token
-/// there still decides. Break: give the rows `socket: true`.
+/// `request` with the kernel's word of uid 998, as the accept loop of the socket inserts it.
+fn local(mut request: Request<Body>) -> Request<Body> {
+    request.extensions_mut().insert(crate::Local {
+        uid: 998,
+        pid: None,
+    });
+    request
+}
+
+/// `request` with a second `Cookie` header that holds `session`, after one of another cookie.
+fn second_cookie(mut request: Request<Body>, session: &str) -> Request<Body> {
+    let headers = request.headers_mut();
+    headers.append("cookie", axum::http::HeaderValue::from_static("other=1"));
+    headers.append(
+        "cookie",
+        axum::http::HeaderValue::from_str(session).unwrap(),
+    );
+    request
+}
+
+/// On the socket, through the guard and the handler, the kernel's word with no credential reads
+/// the list, writes and clears, and the change names `uid:998` (ADR-343 point 10). Break: take the
+/// socket from one row.
 #[tokio::test]
-async fn the_socket_alone_proves_nobody_here_yet() {
-    let (_dir, state, token, script) = served(Role::Admin);
+async fn the_socket_alone_reads_writes_and_clears() {
+    let (_dir, state, _token, script) = served(Role::Viewer);
     let router = crate::testing::router(state, crate::Door::Socket);
-    let local = |mut request: Request<Body>| {
-        request.extensions_mut().insert(crate::Local {
-            uid: 998,
-            pid: None,
-        });
-        request
-    };
     for request in [
         get(Proof::Nobody),
         put(Proof::Nobody, &body_of("pass")),
         delete(Proof::Nobody),
     ] {
         let (status, _, body) = call(&router, local(request)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let seen = script.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|seen| seen.actor == "uid:998"), "{seen:?}");
+}
+
+/// On the socket, a credential that arrives decides, through the guard and the handler: a bad
+/// token is 401, a viewer 403, an operator reads and is refused a change, an admin changes as
+/// itself, and a session in a second `Cookie` header needs its forgery token. Break: let the
+/// kernel's word win over a credential that arrived.
+#[tokio::test]
+async fn on_the_socket_a_credential_decides_instead_of_the_user() {
+    for (role, read, change) in [
+        (Role::Viewer, StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+        (Role::Operator, StatusCode::OK, StatusCode::FORBIDDEN),
+        (Role::Admin, StatusCode::OK, StatusCode::OK),
+    ] {
+        let (_dir, state, token, script) = served(role);
+        let account = state.auth.account_named("tester").unwrap().unwrap().id;
+        let router = crate::testing::router(state, crate::Door::Socket);
+        for (proof, read, change) in [
+            (
+                Proof::Token("guess.wrong"),
+                StatusCode::UNAUTHORIZED,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (Proof::Token(&token), read, change),
+        ] {
+            let (status, _, body) = call(&router, local(get(proof))).await;
+            assert_eq!(status, read, "{role:?} GET: {body}");
+            let (status, _, body) = call(&router, local(put(proof, &body_of("pass")))).await;
+            assert_eq!(status, change, "{role:?} PUT: {body}");
+            let (status, _, body) = call(&router, local(delete(proof))).await;
+            assert_eq!(status, change, "{role:?} DELETE: {body}");
+        }
+        let seen = script.seen();
+        assert_eq!(
+            seen.len(),
+            if role == Role::Admin { 2 } else { 0 },
+            "{role:?}"
+        );
+        assert!(seen.iter().all(|seen| seen.actor == account), "{seen:?}");
+    }
+    let (_dir, state, _token, script) = served(Role::Admin);
+    let cookie = session(&state);
+    let account = state.auth.account_named("tester").unwrap().unwrap().id;
+    let router = crate::testing::router(state, crate::Door::Socket);
+    for request in [put(Proof::Nobody, &body_of("pass")), delete(Proof::Nobody)] {
+        let (status, _, body) = call(&router, local(second_cookie(request, &cookie))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert!(script.seen().is_empty());
+    let mut request = second_cookie(put(Proof::Nobody, &body_of("pass")), &cookie);
+    request.headers_mut().insert(
+        crate::auth::CSRF_HEADER,
+        axum::http::HeaderValue::from_static("the-forgery-token"),
+    );
+    assert_eq!(call(&router, local(request)).await.0, StatusCode::OK);
+    assert_eq!(script.seen()[0].actor, account);
+}
+
+/// On the socket, a uid that the accept loop does not trust carries no `Local`, and is 401 on all
+/// three, through the guard and the handler. Break: admit on the socket's door alone.
+#[tokio::test]
+async fn the_socket_with_no_word_of_the_kernel_proves_nobody() {
+    let (_dir, state, _token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    for request in [
+        get(Proof::Nobody),
+        put(Proof::Nobody, &body_of("pass")),
+        delete(Proof::Nobody),
+    ] {
+        let (status, _, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
     assert!(script.seen().is_empty());
-    let (status, _, body) = call(&router, local(put(Proof::Token(&token), &body_of("pass")))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// A session changes a secret with its forgery token alone, and reads the list without it.
@@ -354,6 +440,11 @@ async fn a_session_changes_with_its_forgery_token_and_reads_without_it() {
 /// The routes with no guard of the role, with the door and the client of a TCP door in each
 /// request, so each handler is held to its own checks (review SR-P-010).
 fn unguarded(state: ApiState) -> axum::Router {
+    unguarded_at(state, crate::Door::Api)
+}
+
+/// [`unguarded`] at `door`. A TCP door gets the client of a TCP peer, and the socket none.
+fn unguarded_at(state: ApiState, door: crate::Door) -> axum::Router {
     async fn remote(mut request: axum::extract::Request) -> axum::extract::Request {
         let peer =
             tadoru_core::PeerAddress::new(std::net::SocketAddr::from(([192, 0, 2, 9], 40000)))
@@ -364,11 +455,87 @@ fn unguarded(state: ApiState) -> axum::Router {
         });
         request
     }
-    axum::Router::new()
+    let router = axum::Router::new()
         .nest("/api", crate::routes::router())
-        .with_state(state)
-        .layer(axum::middleware::map_request(remote))
-        .layer(axum::Extension(crate::Door::Api))
+        .with_state(state);
+    match door {
+        crate::Door::Socket => router,
+        crate::Door::Api | crate::Door::Console => {
+            router.layer(axum::middleware::map_request(remote))
+        }
+    }
+    .layer(axum::Extension(door))
+}
+
+/// With no guard, each handler takes the kernel's word on the socket's door alone: on the socket
+/// it reads, writes and clears as `uid:998`, and the same word on the door of the API or of the
+/// console is 401 on all three. Break: drop the arm of the socket in `changer` or in the read, or
+/// the check of the door in `FromSocket`, one at a time.
+#[tokio::test]
+async fn each_handler_takes_the_word_of_the_kernel_on_the_socket_alone() {
+    let (_dir, state, _token, script) = served(Role::Viewer);
+    let router = unguarded_at(state.clone(), crate::Door::Socket);
+    for request in [
+        get(Proof::Nobody),
+        put(Proof::Nobody, &body_of("pass")),
+        delete(Proof::Nobody),
+    ] {
+        let (status, _, body) = call(&router, local(request)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let seen = script.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|seen| seen.actor == "uid:998"), "{seen:?}");
+    for door in [crate::Door::Api, crate::Door::Console] {
+        let router = unguarded_at(state.clone(), door);
+        for request in [
+            get(Proof::Nobody),
+            put(Proof::Nobody, &body_of("pass")),
+            delete(Proof::Nobody),
+        ] {
+            let (status, _, body) = call(&router, local(request)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{door:?}: {body}");
+        }
+    }
+    assert_eq!(script.seen().len(), 2);
+}
+
+/// With no guard, on the socket, a credential that arrived decides in each handler, and the
+/// kernel's word does not stand in for it: a bad token is 401, a viewer's token 403, and an admin
+/// session in a second `Cookie` header with no forgery token 403 on a change. Break: drop the check
+/// of `presented` in `changer`, or read the list with the kernel's word over a credential.
+#[tokio::test]
+async fn each_handler_lets_a_credential_on_the_socket_decide() {
+    let (_dir, state, token, script) = served(Role::Viewer);
+    let router = unguarded_at(state, crate::Door::Socket);
+    for (proof, read, change) in [
+        (
+            Proof::Token("guess.wrong"),
+            StatusCode::UNAUTHORIZED,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            Proof::Token(&token),
+            StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (status, _, body) = call(&router, local(get(proof))).await;
+        assert_eq!(status, read, "GET: {body}");
+        let (status, _, body) = call(&router, local(put(proof, &body_of("pass")))).await;
+        assert_eq!(status, change, "PUT: {body}");
+        let (status, _, body) = call(&router, local(delete(proof))).await;
+        assert_eq!(status, change, "DELETE: {body}");
+    }
+    assert!(script.seen().is_empty());
+    let (_dir, state, _token, script) = served(Role::Admin);
+    let cookie = session(&state);
+    let router = unguarded_at(state, crate::Door::Socket);
+    for request in [put(Proof::Nobody, &body_of("pass")), delete(Proof::Nobody)] {
+        let (status, _, body) = call(&router, local(second_cookie(request, &cookie))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert!(script.seen().is_empty());
 }
 
 /// With no guard, an operator's change, a viewer's read, and an admin session's change with no

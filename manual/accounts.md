@@ -20,16 +20,21 @@ whose user is the one the server runs as, or root. The server takes the operatin
 connected and treats that caller as an operator. That holds for the configuration and revision
 routes, the blocking routes, the two cache routes, `GET /api/cache` and `POST /api/cache/flush`,
 and the zone routes: the list, a zone, its records and its export, making, changing and deleting a
-zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. Every other
-route wants a token or a session. Only an administrator reads the account list, so a viewer does
+zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. It holds for
+the three routes of the secrets of the node too, below. Every other route wants a token or a
+session. Only an administrator reads the account list, so a viewer does
 not learn who exists. An operator sees the names of accounts in the recent lines of the log, such
 as the line of a failed login or of a change, so an operator can learn who exists there.
 
 The secrets of the node, such as the password of a PKCS #12 file, have three routes.
 `GET /api/node/secrets` says which secrets are set and readable, and needs an operator or an admin.
-`PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. All three want
-a token or a session, on the socket too, and no route returns a value. The log names the account
-of each change, never the value.
+`PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. On the
+management socket, root and the user of the server use all three with no account, because they can
+write the files of the secrets on the disk already. This is the one place where the socket does
+what an admin does, and it gives no other power of an admin. A caller on the socket that sends a
+token or a session is judged by that credential instead, so an operator's token there cannot change
+a secret. No route returns a value. The log names the
+account of each change, or `uid:N` for a caller on the socket, never the value.
 
 There are two secrets: `tls_pkcs12_password`, the password of a PKCS #12 file, and
 `outbound_proxy_password`, the password of the user of the outbound proxy. A write of the password
