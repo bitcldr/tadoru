@@ -1278,7 +1278,7 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
 The maintainer gave feedback on the page on 2026-11-17 (decision 740). The tasks that follow
 build it. "The form of the DNS client" and "The known servers" give the design.
 
-- [ ] 8a. Move `HelpTip` from `features/settings/field.tsx` to `components/forms/help-tip.tsx`,
+- [x] 8a. Move `HelpTip` from `features/settings/field.tsx` to `components/forms/help-tip.tsx`,
       so two features use one info button (ADR-048.3). The caller gives the name of the button,
       so the settings page keeps the key `settings.about`. The test of the button moves from
       `tests/features/settings/field.test.ts` to `tests/components/help-tip.test.ts`. The
