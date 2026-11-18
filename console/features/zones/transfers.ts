@@ -18,8 +18,8 @@ import { sameValue } from "../../lib/drafts/values.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
+import { canChangeZone } from "../../lib/zone-rights.ts"
 import { KEPT_NOWHERE } from "./records-outcome.ts"
-import { canChangeZone } from "./view.ts"
 
 // One row of the panel, in the order of the panel.
 export type TransfersRow = "transfer" | "notify" | "servedSerial" | "firstSerial"

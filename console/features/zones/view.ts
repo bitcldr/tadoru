@@ -10,6 +10,7 @@ import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { splitRecord, withoutFinalDot, zoneName } from "../../lib/record-line.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
+import { canChangeRecords, canChangeZone } from "../../lib/zone-rights.ts"
 
 // The word of a state. A state that the console does not know gets the key
 // `zones.stateWord.other`, with the word of the server. A `null` color is
@@ -182,21 +183,6 @@ export function oneLabel(name: string, apex: string): string | null {
   const zone = withoutFinalDot(apex.trim())
   if (!HOST_LABEL.test(label) || zone === "" || label.toLowerCase() === zone.toLowerCase()) return null
   return `${label}.${zone}`
-}
-
-// "Remove zone", "Turn off" and "Turn on" are for an `operator` or an `admin`
-// on a primary zone that is not frozen, because the routes refuse a stub and a
-// frozen zone. Freeze and thaw have their own rule: the page offers one of the
-// two to a primary zone.
-export function canChangeZone(row: Pick<ZoneRow, "kind" | "state">, role: Role): boolean {
-  return canWrite(role) && row.kind === "primary" && row.state !== "frozen"
-}
-
-// The records of a zone change through the draft for an `operator` or an
-// `admin`, on a primary zone that is on and not frozen. The route refuses a
-// stub, a frozen zone and a zone that is off.
-export function canChangeRecords(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): boolean {
-  return role !== null && canChangeZone(zone, role) && zone.enabled
 }
 
 // True where the page says to turn the zone on to change its records: a

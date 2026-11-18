@@ -4,8 +4,6 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
 import {
-  canChangeRecords,
-  canChangeZone,
   draftWaits,
   recordMenu,
   turnOnToEdit,
@@ -232,14 +230,6 @@ test("needsAddresses for a name server outside the zone", () => {
   assert.equal(needsAddresses("", "ns.example.com"), false)
 })
 
-test("canChangeZone is for an operator and an admin on a primary zone that is not frozen", () => {
-  assert.equal(canChangeZone(zone(), "viewer"), false)
-  assert.equal(canChangeZone(zone(), "operator"), true)
-  assert.equal(canChangeZone(zone(), "admin"), true)
-  assert.equal(canChangeZone(zone({ kind: "stub" }), "admin"), false)
-  assert.equal(canChangeZone(zone({ state: "frozen" }), "admin"), false)
-})
-
 test("a row keeps its kind and state for the menu", () => {
   const [stub] = zoneRows([zone({ kind: "stub", state: "static" })], NOW)
   assert.deepEqual([stub?.rawKind, stub?.rawState], ["stub", "static"])
@@ -322,16 +312,6 @@ test("oneLabel gives null for the apex itself and for a label that is no host na
   assert.equal(oneLabel("@", "corp.example"), null)
   assert.equal(oneLabel("dc_1", "corp.example"), null)
   assert.equal(oneLabel("dc-1", "corp.example"), "dc-1.corp.example")
-})
-
-test("canChangeRecords holds for a writer on a primary zone that is on and not frozen", () => {
-  assert.equal(canChangeRecords(zone(), "operator"), true)
-  assert.equal(canChangeRecords(zone({ state: "static" }), "admin"), true)
-  assert.equal(canChangeRecords(zone(), "viewer"), false)
-  assert.equal(canChangeRecords(zone(), null), false)
-  assert.equal(canChangeRecords(zone({ kind: "stub", state: "static" }), "admin"), false)
-  assert.equal(canChangeRecords(zone({ state: "frozen" }), "admin"), false)
-  assert.equal(canChangeRecords(zone({ enabled: false }), "admin"), false)
 })
 
 test("turnOnToEdit holds for a writer on a primary zone that is off, and nowhere else", () => {

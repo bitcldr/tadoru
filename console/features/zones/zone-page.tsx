@@ -63,16 +63,9 @@ import { reviewHelpKey, reviewRows, shownSet } from "@/features/zones/review-row
 import { changedLines } from "@/features/zones/row-marks"
 import { noteFields, notesOfLine } from "@/features/zones/notes"
 import { anameLines, stubPanel } from "@/features/zones/stub"
-import {
-  canChangeRecords,
-  draftWaits,
-  type RecordMenuItem,
-  recordMenu,
-  turnOnToEdit,
-  zoneGone,
-  zoneMenu,
-} from "@/features/zones/view"
+import { draftWaits, type RecordMenuItem, recordMenu, turnOnToEdit, zoneGone, zoneMenu } from "@/features/zones/view"
 import { splitRecord, withoutFinalDot } from "@/lib/record-line"
+import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
 // and "Download zone file". The id comes from the path (ADR-047). The page
