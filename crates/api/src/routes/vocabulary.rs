@@ -36,6 +36,7 @@ pub enum CertificateHealthState {
     ReloadFailed,
     RenewalFailing,
     WaitingForAcme,
+    WaitingForFiles,
     Expired,
 }
 
@@ -48,6 +49,7 @@ impl From<tadoru_core::CertificateState> for CertificateHealthState {
             State::ReloadFailed => Self::ReloadFailed,
             State::RenewalFailing => Self::RenewalFailing,
             State::WaitingForAcme => Self::WaitingForAcme,
+            State::WaitingForFiles => Self::WaitingForFiles,
             State::Expired => Self::Expired,
         }
     }
@@ -420,6 +422,7 @@ mod tests {
             (CertificateState::ReloadFailed, "reload_failed"),
             (CertificateState::RenewalFailing, "renewal_failing"),
             (CertificateState::WaitingForAcme, "waiting_for_acme"),
+            (CertificateState::WaitingForFiles, "waiting_for_files"),
             (CertificateState::Expired, "expired"),
         ];
         for (state, literal) in certificates {

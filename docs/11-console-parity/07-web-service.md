@@ -690,6 +690,14 @@ even a refusal, where it moved. A refusal that the password can cause names the 
   revision that names `tls_pkcs12_file` beside `acme_names` is refused on `tls_pkcs12_file`, the
   input that the console shows the words under.
 
+**As built, task 15f (review PS-Y-003).** A slot of files that waits for its first certificate
+reads `waiting_for_files`, a new word of `CertificateHealthState`, and `reload_failed` once a read
+of it was refused, with the refusal in `problem` and no `expires_at`. The refusal takes the word
+that a refusal of the files already has, as a failed first order of ACME takes `renewal_failing`
+(`08-encrypted-transports/06-acme.md`): one word per source for a failure, before the first
+certificate and after it. `waiting_for_files` is a problem like `waiting_for_acme`, because every
+handshake fails until the first read serves. The console agreed the word.
+
 ### The secrets of a node (decision 326)
 
 The password of a PKCS #12 file is the first secret of a node. The proxy of feature 08 adds the
@@ -1522,7 +1530,7 @@ brackets.
   - [x] 15d. `core`, `api` and `tadoru`: the try of a new password and the reload after its commit,
         the refusal `CannotServe` and the reason `refused`, and the recovery of a start through task
         10.
-- [ ] 15f. `core`, `api` and `tadoru`: a state of its own for a slot that waits for its first
+- [x] 15f. `core`, `api` and `tadoru`: a state of its own for a slot that waits for its first
       certificate from a file source, such as a PKCS #12 file with a wrong password. Until then
       the slot reports the states of ACME, `waiting_for_acme` and `renewal_failing`. Test: the
       state of a waiting files slot, with a problem and with none, over the API.

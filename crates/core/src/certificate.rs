@@ -28,11 +28,12 @@ pub struct CertificateReport {
     pub origin: CertificateOrigin,
     /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
     pub file: PathBuf,
-    /// When the leaf that serves now starts and ends. `None` while the slots wait for the first
-    /// ACME certificate.
+    /// When the leaf that serves now starts and ends. `None` while the slots wait for their first
+    /// certificate: from ACME, or from the first read of a PKCS #12 file.
     pub validity: Option<Validity>,
     /// Why the last reload of the files failed, or why the last ACME order or renewal failed.
-    /// `None` where the last attempt worked. The certificate before the failure keeps serving.
+    /// `None` where the last attempt worked. The certificate before the failure keeps serving,
+    /// where one served.
     pub problem: Option<String>,
 }
 
@@ -48,12 +49,16 @@ pub struct Validity {
 pub enum CertificateState {
     /// The leaf expired. Every client refuses it.
     Expired,
-    /// The last reload failed, so a renewal does not reach the listeners.
+    /// The last read of the files was refused, so a renewal does not reach the listeners. Before
+    /// the first certificate of the files, every handshake fails.
     ReloadFailed,
     /// The last ACME order failed. Before the first certificate, every handshake fails.
     RenewalFailing,
     /// No ACME certificate yet, and no order failed.
     WaitingForAcme,
+    /// No certificate from the files yet, and no read of them was refused. A slot waits so for a
+    /// PKCS #12 file whose password moved before the commit of its revision, until the next read.
+    WaitingForFiles,
     /// The leaf expires soon: inside [`EXPIRES_SOON`] for files, and inside a sixth of its lifetime
     /// for ACME.
     ExpiresSoon,
@@ -63,11 +68,12 @@ pub enum CertificateState {
 impl CertificateState {
     /// Every state, worst first, for the test of the API that holds each word of its schema to
     /// this type.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Expired,
         Self::ReloadFailed,
         Self::RenewalFailing,
         Self::WaitingForAcme,
+        Self::WaitingForFiles,
         Self::ExpiresSoon,
         Self::Ok,
     ];
@@ -80,6 +86,7 @@ impl CertificateState {
             Self::ReloadFailed => "reload_failed",
             Self::RenewalFailing => "renewal_failing",
             Self::WaitingForAcme => "waiting_for_acme",
+            Self::WaitingForFiles => "waiting_for_files",
             Self::ExpiresSoon => "expires_soon",
             Self::Ok => "ok",
         }
@@ -95,16 +102,26 @@ impl CertificateReport {
     /// An ACME certificate reads `expires_soon` at a sixth of its lifetime rather than at 14 days.
     /// That is half of the margin the renewal task leaves at two thirds, which is the reason
     /// [`EXPIRES_SOON`] gives for files.
+    ///
+    /// Before the first certificate, a failure reads as it does after one, `reload_failed` for
+    /// files and `renewal_failing` for ACME, and the absent validity says that nothing serves
+    /// (review PS-Y-003).
     #[must_use]
     pub fn state(&self, now: SystemTime) -> CertificateState {
-        let failed = match self.origin {
-            CertificateOrigin::Files => CertificateState::ReloadFailed,
-            CertificateOrigin::Acme => CertificateState::RenewalFailing,
+        let (failed, waiting) = match self.origin {
+            CertificateOrigin::Files => (
+                CertificateState::ReloadFailed,
+                CertificateState::WaitingForFiles,
+            ),
+            CertificateOrigin::Acme => (
+                CertificateState::RenewalFailing,
+                CertificateState::WaitingForAcme,
+            ),
         };
         let Some(validity) = self.validity else {
             return match self.problem {
-                Some(_) => CertificateState::RenewalFailing,
-                None => CertificateState::WaitingForAcme,
+                Some(_) => failed,
+                None => waiting,
             };
         };
         let soon = match self.origin {
@@ -208,5 +225,25 @@ mod tests {
             CertificateState::RenewalFailing
         );
         assert_eq!(acme(0, Some("x")).state(now), CertificateState::Expired);
+    }
+
+    /// A slot of files that waits for its first certificate reads `waiting_for_files`, and
+    /// `reload_failed` once a read of it was refused: never a state of ACME (PS-Y-003).
+    /// Break: return the states of ACME for every report with no validity.
+    #[test]
+    fn a_files_slot_that_waits_has_the_states_of_files() {
+        let (served, now) = report(30 * 24 * 60 * 60, None);
+        let waiting = CertificateReport {
+            validity: None,
+            ..served
+        };
+        assert_eq!(waiting.state(now), CertificateState::WaitingForFiles);
+        assert_eq!(waiting.state(now).label(), "waiting_for_files");
+        let refused = CertificateReport {
+            problem: Some(String::from("the key is not the key of its leaf")),
+            ..waiting
+        };
+        assert_eq!(refused.state(now), CertificateState::ReloadFailed);
+        assert_eq!(refused.state(now).label(), "reload_failed");
     }
 }

@@ -1705,7 +1705,8 @@ impl Listeners {
                 problem: current.problem.clone(),
             }),
             // A slot that waits for the first read of its PKCS #12 file, with the refusal of that
-            // read, so the health names the file while every handshake fails (PS-A-006).
+            // read, so the health names the file while every handshake fails (PS-A-006). It reads
+            // `waiting_for_files`, or `reload_failed` after a refusal (PS-Y-003).
             (None, None) => {
                 served
                     .awaiting

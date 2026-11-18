@@ -220,6 +220,8 @@ the state is the worse one: `expired`, then `reload_failed`, then `expires_soon`
 outranks a near expiry, because it is why the renewal does not arrive. Fourteen days is half of the
 renewal margin certbot leaves by default, so a renewal that failed once still shows in time. The
 entry also names the certificate file, the expiry time, and the refusal of a failed reload.
+Later words: `06-acme.md` "Health and metrics" for ACME, and task 15f of
+`11-console-parity/07-web-service.md` for `waiting_for_files`.
 
 The expiry time is the `notAfter` field of the leaf. `x509-parser` reads it (ADR-061), because
 rustls reads the field only to verify a chain and gives it to nobody. `certificates::load` reads it
