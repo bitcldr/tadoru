@@ -61,6 +61,7 @@ const TABLE: [Change, Action[]][] = [
   [{ kind: "blocking-switch-failed" }, [invalidate(["blocking", "state"]), invalidate(["blocking", "search"], false)]],
   [{ kind: "rollback-failed" }, [restart(["revisions", "list"])]],
   [{ kind: "settings-conflict", file: "node" }, [invalidate(["settings", "node"])]],
+  [{ kind: "secret" }, [invalidate(["secrets", "node"]), invalidate(["health"])]],
   [
     { kind: "blocklists" },
     [invalidate(["blocking", "sources"]), invalidate(["health"]), invalidate(["blocking", "search"], false)],
@@ -105,6 +106,7 @@ test("a rollback resets each family of pages and marks every other family but th
     reset(["cache"], false),
     invalidate(["settings"], false),
     invalidate(["forwarders"], false),
+    invalidate(["secrets"], false),
     restart(["revisions", "list"], false),
     reset(["revisions", "difference"], false),
     invalidate(["accounts", "list"], false),
@@ -147,6 +149,7 @@ test("each key of the table belongs to one family", () => {
     keys.cacheName("example.com."),
     keys.settings("clients"),
     keys.forwarderCatalog,
+    keys.nodeSecrets,
     keys.difference("7"),
     keys.zone("z1"),
     keys.records("z1"),

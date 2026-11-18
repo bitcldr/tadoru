@@ -4,7 +4,7 @@ import { afterEach, mock, test } from "node:test"
 import { toast } from "sonner"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { failed, info, notify, saved, stopped } from "../../../lib/feedback/toast.ts"
+import { failed, info, notify, saved, stopped, warned } from "../../../lib/feedback/toast.ts"
 
 // A stub of the i18next function that gives the key.
 function t(key: string): string {
@@ -102,4 +102,38 @@ test("notify shows each notice in order, with the action of a saved toast", () =
   assert.deepEqual(shown.mock.calls[0]?.arguments, ["settings.stillStored.nameSome", undefined])
   assert.deepEqual(error.mock.calls[0]?.arguments, ["The pass failed", { description: "the body ends early" }])
   assert.deepEqual(error.mock.calls[1]?.arguments, ["zones.thawFirst"])
+})
+
+test("warned shows a warning with its second line, and alone with none", () => {
+  const warning = mock.method(toast, "warning", () => 1)
+  warned("Password saved, but the certificate did not reload.", "The file does not open with it.")
+  warned("Password saved, but the certificate did not reload.")
+  assert.deepEqual(warning.mock.calls[0]?.arguments, [
+    "Password saved, but the certificate did not reload.",
+    { description: "The file does not open with it." },
+  ])
+  assert.deepEqual(warning.mock.calls[1]?.arguments, ["Password saved, but the certificate did not reload.", undefined])
+})
+
+// A done toast wrote no revision, so it has no action, even where the page gives one.
+test("notify shows a done notice as a success with no action, and a warning with its second line", () => {
+  const success = mock.method(toast, "success", () => 1)
+  const warning = mock.method(toast, "warning", () => 1)
+  notify(
+    [
+      { kind: "done", phrase: { key: "settings.secret.saved.served", values: {} } },
+      {
+        kind: "warning",
+        phrase: { key: "settings.secret.saved.failed", values: {} },
+        description: { key: "settings.secret.reason.does_not_open", values: {} },
+      },
+    ],
+    t,
+    () => ({ label: "Show in History", onClick: () => undefined }),
+  )
+  assert.deepEqual(success.mock.calls[0]?.arguments, ["settings.secret.saved.served"])
+  assert.deepEqual(warning.mock.calls[0]?.arguments, [
+    "settings.secret.saved.failed",
+    { description: "settings.secret.reason.does_not_open" },
+  ])
 })
