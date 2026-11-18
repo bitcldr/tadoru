@@ -841,17 +841,20 @@ fn an_off_while_pending_keeps_the_unfinished_replay() {
     say(&dispatch, &sink, &["pending B"]);
     handed(&pipe, &sink);
     off(&pipe, 2);
-    handed(&pipe, &sink);
+    // One Command item for all three wants, which coalesce in the Commands cell. The On of
+    // revision 1 sent it.
+    assert!(is_command(&next_any(&receiver)));
+    // The B line, which went live through Target::Hold while Pending. The Off sends it, so it
+    // arriving says the distributor applied the Off with the ring still held. A wake holds no
+    // claim of the pipe, so `handed` does not wait for it, and a hold dropped first lets the Off
+    // send the replay of A before B.
+    assert!(says(next_any(&receiver), "pending B"));
     drop(hold);
     say(&dispatch, &sink, &["off line"]);
     handed(&pipe, &sink);
     on(&pipe, 3, &link, wide());
     say(&dispatch, &sink, &["after"]);
     handed(&pipe, &sink);
-    // One Command item for all three wants, which coalesce in the Commands cell.
-    assert!(is_command(&next_any(&receiver)));
-    // The B line, which went live through Target::Hold while Pending.
-    assert!(says(next_any(&receiver), "pending B"));
     // The replay of the second On: A and off-line, but NOT B, which already reached the worker
     // (decision 550, review LF11-001).
     let (texts, unavailable, excluded, _since_off) = replay_of(next_any(&receiver));
