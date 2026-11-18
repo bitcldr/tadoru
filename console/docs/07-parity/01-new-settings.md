@@ -82,10 +82,11 @@ The secrets use three new routes of server feature 11.07:
 - 422 `secret-refused`: the running source of a certificate does not open with the value, or the
   kind of the proxy cannot carry it. The old value stays.
 - 503 `secret-unwritten`: the server did not write the value, and the old value stays. 503
-  `secret-uncertain`: the new value serves, but a crash can still lose it.
+  `secret-uncertain`: the new value serves but a crash can still lose it, or the server does not
+  know whether the change took (decision 744).
 - Each write needs the forgery token, as every write does. A problem never holds the value.
-- `lib/api/secrets.ts` holds `readNodeSecrets(signal?, send?)`, `writeNodeSecret(name, value,
-send?)` and `clearNodeSecret(name, send?)`. Each calls the generated SDK through `call`. The types
+- `lib/api/secrets.ts` holds `readNodeSecrets(signal?, send?)`, `writeSecret(name, value,
+send?)` and `clearSecret(name, send?)`. Each calls the generated SDK through `call`. The types
   come from `pnpm api:types` against the server of the task.
 
 ### What each server feature adds, and its task
@@ -122,8 +123,8 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | `rate_udp_queries_per_minute`                                                                                                    | 17           | No             |
 | 11.07          | `http_help_page`                                                                                                                 | 4            | Yes            |
 | 11.07          | `http_listen` and `acme_http_listen` share an address, new help                                                                  | 5            | Yes            |
-| 11.07          | The three secret routes, and `tls_pkcs12_password`                                                                               | 7, 8         | No             |
-| 11.07          | `tls_pkcs12_file`                                                                                                                | 15           | No             |
+| 11.07          | The three secret routes, and `tls_pkcs12_password`                                                                               | 7, 8         | Yes            |
+| 11.07          | `tls_pkcs12_file`                                                                                                                | 15           | Yes            |
 | 11.07          | A wider check of `tls_server_name`, new help                                                                                     | 17           | No             |
 | 11.07          | `tls_self_signed`                                                                                                                | 18           | No             |
 | 11.07          | `console_http3`                                                                                                                  | 20, 21       | No             |
@@ -361,7 +362,8 @@ The state:
 - One input of the type `password`, with `autocomplete="new-password"`. Its value lives in the
   state of the form alone. When the drawer closes, the value goes. It never goes to `localStorage`,
   `sessionStorage`, the address or the cache of a query (ADR-003).
-- The write is `secretChange` of `lib/api/secret-change.ts`, run through `runSecret`. So no
+- The write is `secretWriteChange` of `features/settings/reads.ts`, which wraps its options in
+  `secretChange` of `lib/api/secret-change.ts`, run through `runSecret`. So no
   observer and no cache of a change keeps the value after the answer.
 - An empty input gives "Type a password." and sends nothing. The server checks the rest: the
   length, a NUL and a line break.
@@ -380,29 +382,36 @@ The state:
   then fails. With an HTTP proxy, requests send an empty password.". SOCKS5 has no empty password,
   so the server itself fails such a request (11.08). The button says "Clear password", in the destructive style.
 
-The answers, from `secretOutcome(result)` of `features/settings/secret-outcome.ts`:
+The answers, from `secretOutcome(change, result)` of `features/settings/secret-outcome.ts`, where
+`change` is `write` or `clear`:
 
-| Answer                         | What the page does                                                                                                                 |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 200 `served`                   | The drawer closes. Toast: "Password saved. The certificate of the file serves now."                                                |
-| 200 `failed`                   | The drawer closes. A warning toast: "Password saved, but the certificate did not reload.", with `reason`                           |
-| 200 `next_request`             | The drawer closes. Toast: "Password saved. The next request through the proxy uses it."                                            |
-| 200 `none`                     | The drawer closes. Toast: "Password saved. No setting of this node uses it now."                                                   |
-| 200 with another `reload`      | The drawer closes. Toast: "Password saved."                                                                                        |
-| 422 `secret-refused`           | The drawer stays, and the input keeps its value. The words of the server show under the input                                      |
-| 413, or 422 of another type    | The drawer stays. The words of the server show under the input                                                                     |
-| 503 `secret-unwritten`         | The drawer stays. "The server did not write the password. The old password stays." and "Try again"                                 |
-| 503 `secret-uncertain`         | The drawer closes. A warning toast: "The server wrote the password, but a crash can still lose it. Look at its state in a moment." |
-| A network problem or a timeout | The drawer stays. "The server did not say whether it saved the password. Save it again to ask."                                    |
-| Any other problem              | The drawer stays, with `Failure`, the words of the server and "Try again"                                                          |
+| Answer                                                          | What the page does                                                                                                                                       |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200 `served`                                                    | The drawer closes. Toast: "Password saved. The certificate of the file serves now."                                                                      |
+| 200 `failed`                                                    | The drawer closes. A warning toast: "Password saved, but the certificate did not reload.", with `reason`                                                 |
+| 200 `next_request`                                              | The drawer closes. Toast: "Password saved. The next request through the proxy uses it."                                                                  |
+| 200 `none`                                                      | The drawer closes. Toast: "Password saved. No setting of this node uses it now."                                                                         |
+| 200 with another `reload`                                       | The drawer closes. Toast: "Password saved."                                                                                                              |
+| 422 `secret-refused`                                            | The drawer stays, and the input keeps its value. The words of the server show under the input                                                            |
+| 413, or 422 of another type                                     | The drawer stays. The words of the server show under the input                                                                                           |
+| 503 `secret-unwritten`                                          | The drawer stays. "The server did not write the password. The old password stays." and "Try again"                                                       |
+| 503 `secret-uncertain`                                          | The drawer stays, and the input keeps its value. "The server could not confirm the password. Look at its state, and save it again if it did not change." |
+| A network problem, a timeout, or a 200 whose body does not read | The drawer stays. "The server did not say whether it saved the password. Save it again to ask."                                                          |
+| Any other problem                                               | The drawer stays, with `Failure`, the words of the server and "Try again"                                                                                |
 
 - A clear gives the same toasts with "Password cleared." in place of "Password saved.". A clear
-  closes no drawer, and its refusal shows as an error toast with the words of the server.
+  closes no drawer, and its refusal shows as an error toast with the words of the server. A 503
+  `secret-unwritten`, a 503 `secret-uncertain` and a network problem of a clear have their own
+  words. The first and the last are error toasts, and the second is a warning toast that does not
+  claim the clear.
+- The second line of the warning of a 200 `failed` gives its `reason`: `does_not_open`, `refused`
+  or `moved`. A reason that this console does not know shows as it is.
 - A write of the same value again ends in the same state (server 11.07). So "Save it again" after
   a network problem is safe, as the help of the line says.
-- Each answer that can change the state reads `GET /api/node/secrets` again. These are every
-  200, a 503 `secret-uncertain`, and a network problem or a timeout of a `PUT` or a `DELETE`. After
-  a network problem, the server can have written or cleared the value. The table "Changes" of
+- Each answer that can change the state reads `GET /api/node/secrets` again, and marks the health
+  stale, which names a secret that does not read and the state of the certificate. These are every
+  200, a 503 `secret-uncertain`, and a network problem, a timeout or a 200 whose body does not read,
+  of a `PUT` or a `DELETE`. After those, the server can have written or cleared the value. The table "Changes" of
   `07-server-state.md` gets that row.
 
 The order of a PKCS #12 file (decision 368):
@@ -546,8 +555,15 @@ The words of the frame:
 | `settings.secret.cleared.none`                     | Password cleared. No setting of this node used it.                                                                           |
 | `settings.secret.cleared.other`                    | Password cleared.                                                                                                            |
 | `settings.secret.unwritten`                        | The server did not write the password. The old password stays.                                                               |
-| `settings.secret.uncertain`                        | The server wrote the password, but a crash can still lose it. Look at its state in a moment.                                 |
+| `settings.secret.uncertain`                        | The server could not confirm the password. Look at its state, and save it again if it did not change.                        |
 | `settings.secret.unknown`                          | The server did not say whether it saved the password. Save it again to ask.                                                  |
+| `settings.secret.unwrittenClear`                   | The server did not clear the password. The old password stays.                                                               |
+| `settings.secret.uncertainClear`                   | The server could not confirm the clear. Look at the state of the password, and clear it again if it did not change.          |
+| `settings.secret.unknownClear`                     | The server did not say whether it cleared the password. Clear it again to ask.                                               |
+| `settings.secret.reason.does_not_open`             | The PKCS #12 file does not open.                                                                                             |
+| `settings.secret.reason.refused`                   | The certificate of the file cannot serve. The health of the server says why.                                                 |
+| `settings.secret.reason.moved`                     | The settings changed while the server reloaded. The next reload takes the password.                                          |
+| `settings.secret.reason.other`                     | The server gave the reason {{reason}}.                                                                                       |
 
 The words of the new sections:
 

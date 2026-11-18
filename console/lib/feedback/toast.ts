@@ -21,6 +21,12 @@ export function saved(message: string, action?: ToastAction, description?: strin
   else toast.success(message)
 }
 
+// A change that took only in part, or whose outcome is not known, such as a password saved whose
+// certificate did not reload. The second line says why.
+export function warned(message: string, description?: string): void {
+  toast.warning(message, description ? { description } : undefined)
+}
+
 // The change failed. The toast shows the words of the problem.
 export function failed(problem: Problem, t: Translate): void {
   const { title, detail } = problemMessage(problem, t)
@@ -47,9 +53,12 @@ export function info(message: string, description?: string): void {
 
 // One toast that a rule of lib/ asks for, as keys and not words, so a test
 // can hold it. A saved toast keeps its revision, so the page can give it an
-// action, such as "Show in History". An info toast can have a second line.
+// action, such as "Show in History". A done toast is a success that wrote no
+// revision. An info toast and a warning can have a second line.
 export type Notice =
   | { kind: "saved"; phrase: Phrase; revision: number }
+  | { kind: "done"; phrase: Phrase }
+  | { kind: "warning"; phrase: Phrase; description?: Phrase }
   | { kind: "info"; phrase: Phrase; description?: Phrase }
   | { kind: "failed"; problem: Problem }
   | { kind: "failedPhrase"; phrase: Phrase }
@@ -60,6 +69,15 @@ export function notify(notices: readonly Notice[], t: Translate, action?: (revis
     switch (notice.kind) {
       case "saved":
         saved(t(notice.phrase.key, notice.phrase.values), action?.(notice.revision))
+        break
+      case "done":
+        saved(t(notice.phrase.key, notice.phrase.values))
+        break
+      case "warning":
+        warned(
+          t(notice.phrase.key, notice.phrase.values),
+          notice.description ? t(notice.description.key, notice.description.values) : undefined,
+        )
         break
       case "info":
         info(

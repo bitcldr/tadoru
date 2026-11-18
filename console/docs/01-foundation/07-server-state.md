@@ -370,6 +370,7 @@ family of its routes.
 | `GET /api/blocking/sources`                                                 | `["blocking", "sources"]`                                        | no               |
 | `GET /api/blocking/search`                                                  | `["blocking", "search", name, by, device, type]`                 | no               |
 | `GET /api/forwarders/catalog`                                               | `["forwarders", "catalog"]`                                      | no               |
+| `GET /api/node/secrets`                                                     | `["secrets", "node"]`                                            | no               |
 | `GET /api/queries`                                                          | `["queries", filters]`                                           | no               |
 | `GET /api/cache/...`                                                        | `["cache", name]`, its pages under it                            | no               |
 | `GET /api/server`, `/api/node`, `/api/clients`, the read of `blocking.toml` | `["settings", file]`                                             | yes              |
@@ -433,6 +434,7 @@ whether the key matches exactly or as a prefix:
 | A zone action refused, or with no answer            | the actions of its change, so a stale tag reads the zone again                                                                                        |
 | A zone action that gets 404                         | nothing on the page of the zone, which goes back to the list. From the list, its actions                                                              |
 | Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                     |
+| A write or a clear of a secret of the node          | invalidate `["secrets", "node"]` and `["health"]` exact, after every 200, a 503 `secret-uncertain`, a network problem, a timeout and a bad body       |
 | Login, setup, log out                               | "The end of a session"                                                                                                                                |
 
 The rollback comes from the list `families` of `lib/api/keys.ts`. Each family there is plain, a
@@ -463,8 +465,8 @@ of pages.
   the cache when it ends, and its variables keep no step or signal of a closed page. The
   changes of the accounts and the tokens give the `Result` of their route, or the outcome of
   `makeAccount`, and never throw either. The add of an account, a password set by an admin and
-  the add of a token, the change of your own password, a login and a setup leave the cache as
-  they settle (`secretChange` of `lib/api/secret-change.ts`, with `gcTime: 0` behind it), because
+  the add of a token, the change of your own password, a login, a setup and the write of a secret
+  of the node leave the cache as they settle (`secretChange` of `lib/api/secret-change.ts`, with `gcTime: 0` behind it), because
   their variables hold a password or their answer holds the secret of a token.
 - Problem documents. A failed read throws its `Problem` into `query.error`. A failed change gives
   its `Problem` in its outcome, or throws it into `mutation.error`. `problemMessage` and

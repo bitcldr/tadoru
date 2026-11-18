@@ -5,9 +5,18 @@ import { afterEach, test } from "node:test"
 
 import { MutationObserver, QueryObserver } from "@tanstack/query-core"
 
-import { checkChange, forwarderCatalogQuery, saveChange, takeRead } from "../../../features/settings/reads.ts"
+import {
+  checkChange,
+  forwarderCatalogQuery,
+  nodeSecretsQuery,
+  saveChange,
+  secretClearChange,
+  secretWriteChange,
+  takeRead,
+} from "../../../features/settings/reads.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { runSecret } from "../../../lib/api/secret-change.ts"
 import { settingsQuery } from "../../../lib/api/settings.ts"
 import { type Conflict, pickValue } from "../../../lib/drafts/conflicts.ts"
 import { type Draft, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
@@ -217,4 +226,112 @@ test("forwarderCatalogQuery reads the catalog under keys.forwarderCatalog with n
   assert.equal(calls[0]?.url, "/api/forwarders/catalog")
   const failing = forwarderCatalogQuery(stubFetch(() => problem(500, { type: "/problems/500", title: "Failed" })).send)
   await assert.rejects(makeQueryClient().fetchQuery(failing), (error: { status?: number }) => error.status === 500)
+})
+
+// docs/07-parity/01-new-settings.md, "The secret". The state of the secrets and the health, both
+// watched. The test counts the reads of the health.
+async function secretsPage(send: typeof fetch) {
+  session.set({ identity: { id: "1", user: "dana", role: "admin" }, csrf: "token-1" })
+  const client = makeQueryClient()
+  const health = { reads: 0 }
+  const queryFn = async () => ++health.reads
+  const stops = [
+    new QueryObserver(client, nodeSecretsQuery(send)).subscribe(() => undefined),
+    new QueryObserver(client, { queryKey: keys.health, queryFn }).subscribe(() => undefined),
+  ]
+  while (client.isFetching() > 0) await pause(1)
+  return { client, health, stop: () => stops.forEach((stop) => stop()) }
+}
+
+async function settled(client: ReturnType<typeof makeQueryClient>) {
+  await pause(1)
+  while (client.isFetching() > 0) await pause(1)
+}
+
+const SECRETS = { secrets: [{ name: "tls_pkcs12_password", set: false, readable: true }] }
+const VALUE = "the password of the file"
+
+test("nodeSecretsQuery reads the list under keys.nodeSecrets with no poll", async () => {
+  const { calls, send } = stubFetch(() => json(SECRETS))
+  const options = nodeSecretsQuery(send)
+  assert.equal(options.queryKey, keys.nodeSecrets)
+  assert.equal("refetchInterval" in options, false)
+  assert.deepEqual(await makeQueryClient().fetchQuery(options), SECRETS.secrets)
+  assert.equal(calls[0]?.url, "/api/node/secrets")
+})
+
+test("after the answer of a write, no change in the cache and no observer holds the value", async () => {
+  const { lines, send } = server(
+    () => json(SECRETS),
+    () => problem(422, { type: "/problems/secret-refused", title: "Refused" }),
+  )
+  const { client, stop } = await secretsPage(send)
+  const write = new MutationObserver(client, secretWriteChange(send))
+  const variables = { name: "tls_pkcs12_password" as const, value: VALUE }
+  const answer = await runSecret(
+    (input: typeof variables) => write.mutate(input),
+    () => write.reset(),
+    variables,
+  )
+  assert.equal(answer.ok, false)
+  assert.equal(write.getCurrentResult().variables, undefined)
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  assert.ok(
+    !JSON.stringify(
+      client
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.state),
+    ).includes(VALUE),
+  )
+  assert.deepEqual(lines(), ["GET /api/node/secrets", "PUT /api/node/secrets/tls_pkcs12_password"])
+  stop()
+})
+
+test("a write that took reads the secrets again and marks the health, and a refusal marks nothing", async () => {
+  const { lines, send } = server(
+    () => json(SECRETS),
+    () => json({ reload: "served" }),
+    () => json(SECRETS),
+  )
+  const { client, health, stop } = await secretsPage(send)
+  await new MutationObserver(client, secretWriteChange(send)).mutate({ name: "tls_pkcs12_password", value: VALUE })
+  await settled(client)
+  assert.deepEqual(lines(), [
+    "GET /api/node/secrets",
+    "PUT /api/node/secrets/tls_pkcs12_password",
+    "GET /api/node/secrets",
+  ])
+  assert.equal(health.reads, 2)
+  stop()
+
+  const refused = server(
+    () => json(SECRETS),
+    () => problem(422, { type: "/problems/secret-refused", title: "Refused" }),
+  )
+  const page = await secretsPage(refused.send)
+  await new MutationObserver(page.client, secretClearChange(refused.send)).mutate({ name: "tls_pkcs12_password" })
+  await settled(page.client)
+  assert.deepEqual(refused.lines(), ["GET /api/node/secrets", "DELETE /api/node/secrets/tls_pkcs12_password"])
+  assert.equal(page.health.reads, 1)
+  page.stop()
+})
+
+// The server can have cleared the value, so the state reads again.
+test("a clear with no answer reads the secrets again", async () => {
+  const { lines, send } = server(
+    () => json(SECRETS),
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    () => json(SECRETS),
+  )
+  const { client, stop } = await secretsPage(send)
+  const answer = await new MutationObserver(client, secretClearChange(send)).mutate({ name: "tls_pkcs12_password" })
+  await settled(client)
+  assert.equal(answer.ok, false)
+  assert.deepEqual(lines(), [
+    "GET /api/node/secrets",
+    "DELETE /api/node/secrets/tls_pkcs12_password",
+    "GET /api/node/secrets",
+  ])
+  stop()
 })

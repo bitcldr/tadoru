@@ -43,6 +43,8 @@ export const keys = {
   // A save of server.toml or of node.toml marks it: `in_use` follows server.toml, and the mark of
   // decision 360 follows the proxy of node.toml.
   forwarderCatalog: ["forwarders", "catalog"],
+  // Which secrets of the node are set. No answer holds a value.
+  nodeSecrets: ["secrets", "node"],
   revisions: ["revisions", "list"],
   difference: (revision: string) => ["revisions", "difference", revision],
   accounts: ["accounts", "list"],
@@ -72,6 +74,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },
   { key: ["forwarders"], kind: "plain" },
+  { key: ["secrets"], kind: "plain" },
   // The History page and the history of the accounts keep their rows while they read again.
   { key: keys.revisions, kind: "restart" },
   // The preview of a rollback reads its files page by page, with the `next` of the page before.
@@ -102,6 +105,7 @@ export type Change =
   | { kind: "blocking-switch"; state: unknown }
   | { kind: "blocking-switch-failed" }
   | { kind: "settings-conflict"; file: SettingsFile }
+  | { kind: "secret" }
   | { kind: "blocklists" }
   | { kind: "cache-flush" }
   | { kind: "log-clear" }
@@ -151,6 +155,10 @@ export function afterChange(change: Change): Action[] {
     // runs the merge under the draft.
     case "settings-conflict":
       return [invalidate(keys.settings(change.file))]
+    // A write or a clear of a secret, or one whose answer did not come. The health names each
+    // secret that does not read, and the state of the certificate that its reload served.
+    case "secret":
+      return [invalidate(keys.nodeSecrets), invalidate(keys.health)]
     case "blocklists":
       // A new read of a list changes what a search answers.
       return [invalidate(keys.blockingSources), invalidate(keys.health), invalidate(keys.blockingSearches, false)]

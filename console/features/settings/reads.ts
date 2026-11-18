@@ -9,6 +9,8 @@ import type { MutationFunctionContext, QueryFunctionContext } from "@tanstack/qu
 import { unwrap } from "../../lib/api/client.ts"
 import { readForwarderCatalog } from "../../lib/api/forwarders.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
+import { secretChange } from "../../lib/api/secret-change.ts"
+import { clearSecret, readNodeSecrets, type SecretName, writeSecret } from "../../lib/api/secrets.ts"
 import {
   changeBlocking,
   changeNodeSettings,
@@ -28,6 +30,7 @@ import type { Notice } from "../../lib/feedback/toast.ts"
 import { type SaveOutcome, sendGuarded } from "../../lib/drafts/save.ts"
 import type { Answer } from "../../lib/drafts/values.ts"
 import { settleRead } from "./blocking.ts"
+import { type SecretChange, secretOutcome } from "./secret-outcome.ts"
 
 export type FormRead = {
   // The base and the tag of the draft come from the same answer, so a save never sends the tag of
@@ -109,4 +112,41 @@ export function forwarderCatalogQuery(send?: typeof fetch) {
     queryKey: keys.forwarderCatalog,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readForwarderCatalog(signal, send)),
   }
+}
+
+// Which secrets of the node are set (docs/07-parity/01-new-settings.md, "The secret"). It reads with
+// the form, and after each write or clear. No answer holds a value.
+export function nodeSecretsQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.nodeSecrets,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readNodeSecrets(signal, send)),
+  }
+}
+
+type Apply = ReturnType<typeof startChange>
+
+// One write or clear of a secret. It keeps the session of its start (startChange), and reads the
+// secrets and the health again where the state can have changed (secretOutcome).
+function secretRun<V>(change: SecretChange, run: (variables: V) => ReturnType<typeof writeSecret>) {
+  return {
+    mutationFn: run,
+    onMutate: (_variables: V, { client }: MutationFunctionContext): Apply => startChange(client),
+    onSuccess: (answer: Awaited<ReturnType<typeof writeSecret>>, _variables: V, apply: Apply | undefined) => {
+      if (apply && secretOutcome(change, answer).reread) void apply({ kind: "secret" })
+    },
+  }
+}
+
+export type SecretWrite = { name: SecretName; value: string }
+
+// The variables hold the value, so the change leaves the cache of changes as it settles
+// (secretChange), and the page sends it through runSecret, which resets its observer.
+export function secretWriteChange(send?: typeof fetch) {
+  return secretChange(secretRun("write", ({ name, value }: SecretWrite) => writeSecret(name, value, send)))
+}
+
+export function secretClearChange(send?: typeof fetch) {
+  return secretRun("clear", ({ name }: { name: SecretName }) => clearSecret(name, send))
 }
