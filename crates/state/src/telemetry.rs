@@ -2762,6 +2762,138 @@ fn dropped_in(connection: &Connection, from: i64, to: i64) -> Result<u64, StoreE
     Ok(u64::try_from(lost).unwrap_or(0))
 }
 
+/// What a pass of the writer keeps from one pass to the next, for [`close_pass`].
+struct PassState<'a> {
+    pruning: &'a mut prune::Pruning,
+    folding: &'a mut folding::Folding,
+    scrub: &'a mut scrub::Scrub,
+    slow: &'a mut upkeep::SlowTurns,
+}
+
+/// Whether the end of a pass turns the fold. The test helper `Turns` of `admit_tests.rs` leaves it
+/// out: the pass of the fold on a snapshot is out of scope there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoldTurnIn {
+    Runs,
+    #[cfg(test)]
+    LeftOut,
+}
+
+/// The end of a pass of the writer, after its batch is written: the record of drops, the bound of
+/// the fold, the prune where it is due, the turn of the fold, the scrub, the checkpoint of a stall,
+/// the look at an old copy and the line of a slow turn. `write_rows` and the test helper `Turns` of
+/// `admit_tests.rs` both call it, so that helper cannot drift from the order of the writer (task 16f). `wrote` is the rows of the batch, for a test that asks for a prune.
+fn close_pass(
+    sink: &Sink<'_>,
+    retention: &Arc<Limits>,
+    path: &Path,
+    state: &mut PassState<'_>,
+    timing: &mut upkeep::Timing,
+    #[cfg(test)] wrote: usize,
+    fold_turn: FoldTurnIn,
+) {
+    let PassState {
+        pruning,
+        folding,
+        scrub,
+        slow,
+    } = state;
+    let connection = sink.connection;
+    let dropped = sink.dropped;
+    // Whatever the query path dropped since the last pass, written down once
+    // rather than per row: the row that was dropped is gone, and what a reader
+    // needs is that this interval has a hole in it and how big. In memory it waits while the
+    // store has no room for a write that grows.
+    if let Some(window) = dropped.take() {
+        match sink.admits(admit::batch_bound()) {
+            Err(_) => dropped.put_back(window),
+            Ok(()) => {
+                if let Err(error) = record_drops(connection, window) {
+                    // Put it back, so the next pass tries again rather than losing the
+                    // fact that rows were lost.
+                    tracing::warn!(%error, lost = window.lost, "could not record dropped rows");
+                    dropped.put_back(window);
+                }
+            }
+        }
+    }
+
+    timing.lap(upkeep::Part::Drops);
+
+    // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
+    // prune counts none of its log (review A-FS-002).
+    folding.bound(connection);
+
+    // Every pass while there is still too much, rather than once a minute.
+    // One pass removes a bounded number of rows, so a busy server that is over
+    // the limit needs several, and waiting a minute between them means never
+    // catching up. Found by review.
+    #[cfg(test)]
+    let asked = folding_tests::prune_now::take(path, wrote);
+    #[cfg(test)]
+    let due = pruning.due() || asked.is_some();
+    #[cfg(not(test))]
+    let due = pruning.due();
+    // In memory the prune is due at each pass where the data passes its bound, not once a
+    // minute: a minute of rows can fill a small room (review SR-A-001).
+    let due = due
+        || (sink.memory.is_some()
+            && live_bytes(connection, path)
+                > admit::writer::data_aim().map_or(retention.get().max_bytes, |aim| {
+                    aim.min(retention.get().max_bytes)
+                }));
+    let pruned = due && sink.may_give_room_back(path);
+    timing.lap(upkeep::Part::Other);
+    if pruned {
+        pruning.run_beside(connection, retention, path, folding.held_log());
+    }
+    timing.lap(upkeep::Part::Prune);
+    // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
+    // no room for it leaves the ask to the next (review SR-K-004).
+    #[cfg(test)]
+    if let Some(done) = asked {
+        if pruned || sink.memory.is_none() {
+            let _ = done.send(());
+        } else {
+            folding_tests::prune_now::put_back(path, done);
+        }
+    }
+
+    // The folding: every five minutes, so a dashboard is at most that far behind. A thread
+    // of its own reads the pass on a snapshot, and the writer writes what it read (ADR-325).
+    if fold_turn == FoldTurnIn::Runs
+        && folding.turn_if(
+            connection,
+            sink.privacy,
+            !scrub.holds_the_fold() && !sink.stage.stalled(),
+        )
+    {
+        pruning.lists_changed();
+    }
+    timing.lap(upkeep::Part::FoldTurn);
+
+    // After the answer of a redaction, never before it: the answer says that the values are
+    // cleared, and the scrub of the file follows (ADR-324, plan pass SD-P-001).
+    if sink.may_give_room_back(path) {
+        scrub.run(connection, path);
+    }
+    timing.lap(upkeep::Part::Scrub);
+    after_a_stall(sink, folding, path);
+    // An old copy that a change left, once a minute while it is there (task 17).
+    sink.stage.look_again_at_old_copy();
+    timing.lap(upkeep::Part::Other);
+    slow.end(
+        timing,
+        dropped.lost_to_a_full_queue(),
+        if pruned {
+            pruning.removed()
+        } else {
+            upkeep::Removed::default()
+        },
+        path,
+    );
+}
+
 /// The writer thread: batch, write, prune, repeat.
 ///
 /// It owns the connection for its whole life, which is what makes "one writer"
@@ -2852,95 +2984,20 @@ fn write_rows(
         sink.write(&mut batch);
         timing.lap(upkeep::Part::Write);
 
-        // Whatever the query path dropped since the last pass, written down once
-        // rather than per row: the row that was dropped is gone, and what a reader
-        // needs is that this interval has a hole in it and how big. In memory it waits while the
-        // store has no room for a write that grows.
-        if let Some(window) = dropped.take() {
-            match sink.admits(admit::batch_bound()) {
-                Err(_) => dropped.put_back(window),
-                Ok(()) => {
-                    if let Err(error) = record_drops(&connection, window) {
-                        // Put it back, so the next pass tries again rather than losing the
-                        // fact that rows were lost.
-                        tracing::warn!(%error, lost = window.lost, "could not record dropped rows");
-                        dropped.put_back(window);
-                    }
-                }
-            }
-        }
-
-        timing.lap(upkeep::Part::Drops);
-
-        // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
-        // prune counts none of its log (review A-FS-002).
-        folding.bound(&connection);
-
-        // Every pass while there is still too much, rather than once a minute.
-        // One pass removes a bounded number of rows, so a busy server that is over
-        // the limit needs several, and waiting a minute between them means never
-        // catching up. Found by review.
-        #[cfg(test)]
-        let asked = folding_tests::prune_now::take(path, wrote);
-        #[cfg(test)]
-        let due = pruning.due() || asked.is_some();
-        #[cfg(not(test))]
-        let due = pruning.due();
-        // In memory the prune is due at each pass where the data passes its bound, not once a
-        // minute: a minute of rows can fill a small room (review SR-A-001).
-        let due = due
-            || (sink.memory.is_some()
-                && live_bytes(&connection, path)
-                    > admit::writer::data_aim().map_or(retention.get().max_bytes, |aim| {
-                        aim.min(retention.get().max_bytes)
-                    }));
-        let pruned = due && sink.may_give_room_back(path);
-        timing.lap(upkeep::Part::Other);
-        if pruned {
-            pruning.run_beside(&connection, retention, path, folding.held_log());
-        }
-        timing.lap(upkeep::Part::Prune);
-        // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
-        // no room for it leaves the ask to the next (review SR-K-004).
-        #[cfg(test)]
-        if let Some(done) = asked {
-            if pruned || sink.memory.is_none() {
-                let _ = done.send(());
-            } else {
-                folding_tests::prune_now::put_back(path, done);
-            }
-        }
-
-        // The folding: every five minutes, so a dashboard is at most that far behind. A thread
-        // of its own reads the pass on a snapshot, and the writer writes what it read (ADR-325).
-        if folding.turn_if(
-            &connection,
-            privacy,
-            !scrub.holds_the_fold() && !stage.stalled(),
-        ) {
-            pruning.lists_changed();
-        }
-        timing.lap(upkeep::Part::FoldTurn);
-
-        // After the answer of a redaction, never before it: the answer says that the values are
-        // cleared, and the scrub of the file follows (ADR-324, plan pass SD-P-001).
-        if sink.may_give_room_back(path) {
-            scrub.run(&connection, path);
-        }
-        timing.lap(upkeep::Part::Scrub);
-        after_a_stall(&sink, &mut folding, path);
-        // An old copy that a change left, once a minute while it is there (task 17).
-        stage.look_again_at_old_copy();
-        timing.lap(upkeep::Part::Other);
-        slow.end(
-            &timing,
-            dropped.lost_to_a_full_queue(),
-            if pruned {
-                pruning.removed()
-            } else {
-                upkeep::Removed::default()
-            },
+        close_pass(
+            &sink,
+            retention,
             path,
+            &mut PassState {
+                pruning: &mut pruning,
+                folding: &mut folding,
+                scrub: &mut scrub,
+                slow: &mut slow,
+            },
+            &mut timing,
+            #[cfg(test)]
+            wrote,
+            FoldTurnIn::Runs,
         );
 
         if stopping.load(Ordering::Relaxed) {

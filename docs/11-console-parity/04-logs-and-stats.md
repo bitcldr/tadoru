@@ -2071,11 +2071,18 @@ top. The estimate of each is in brackets.
       stop during the reset, before the marker and after the removals, a crash at each point of the
       reset, side files with no main file, a file of the store with a second name, and a marker
       that does not go [about 500]
-- [ ] 16f. `state`: move the end of a pass of the writer, what `write_rows` does after its batch
+- [x] 16f. `state`: move the end of a pass of the writer, what `write_rows` does after its batch
       (the record of drops, the prune where it is due, the scrub and the checkpoint of a stall),
       into one function that `write_rows` and the test helper `Turns` of `admit_tests.rs` both
-      call, so the tests that drive the writer on their own thread cannot drift from its order
-      (review PF-A-003)
+      call, so that helper cannot drift from its order (review PF-A-003)
+      As built: `close_pass` in `telemetry.rs` holds the record of drops, the bound of the fold,
+      the prune, the turn of the fold, the scrub, the checkpoint of a stall, the look at an old
+      copy and the line of a slow turn (task 23e), in the order that the writer had. `Turns` calls
+      it with `FoldTurnIn::LeftOut`, the one step that it leaves out, because its fold on a
+      snapshot is out of scope. The test `a_busy_hour_at_the_bound_of_the_least_room_publishes` of
+      `fold_room_tests.rs` keeps its own pass, because it publishes between the prune and the end
+      of the stall, so the turn of the fold does not fit it. No change of behavior. Break: a step
+      left out of `close_pass` fails a test
 - [x] 17. `state`: a change of the place, by the eight steps, with the pending record of
       `telemetry.place`. The server never deletes the old copy, and reports its absolute
       directory, its files and their room until it is gone, with no command (decisions 702 and
