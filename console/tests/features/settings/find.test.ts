@@ -69,3 +69,16 @@ test("the form acts on ?setting= and the settings routes read it", () => {
   assert.equal(router.match(/validateSearch: settingsSearch/g)?.length, 3)
   assert.match(router, /textKeys\(search, \["tab", "setting"\]\)/)
 })
+
+// A secret is no field, but the search box finds it: its tab opens, and its first button takes the
+// focus, else its row (docs/07-parity/01-new-settings.md, "The secret").
+test("settingStep opens the tab of a secret, then focuses its button, its row or its section", () => {
+  assert.deepEqual(settingStep("node", "tls_pkcs12_password", "listening"), { kind: "open", tab: "encryption" })
+  const field = { file: "node" as const, key: "tls_pkcs12_password" }
+  assert.deepEqual(settingStep("node", "tls_pkcs12_password", "encryption"), {
+    kind: "show",
+    focus: [settingId(field), settingRowId(field), sectionId("encrypted")],
+    mark: [settingRowId(field), sectionId("encrypted")],
+  })
+  assert.deepEqual(settingStep("server", "tls_pkcs12_password", "resolving"), { kind: "drop" })
+})

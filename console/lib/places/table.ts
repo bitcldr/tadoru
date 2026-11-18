@@ -1,11 +1,11 @@
 // The places that the search box of the shell opens: each page of the
 // sidebar, Your account, the tabs of the pages, each setting of the
-// settings forms, and each zone of the server. A label is the key of common.json that the page itself
+// settings forms with each secret of This node, and each zone of the server. A label is the key of common.json that the page itself
 // shows, so the box and the page say the same thing. The design is in
 // docs/01-foundation/09-search.md, under "The places" (ADR-064).
 
 import type { Translate } from "../feedback/problem-message.ts"
-import { FIELDS, type SettingsFile, TABS } from "../drafts/fields.ts"
+import { FIELDS, SECRETS, type SettingsFile, TABS } from "../drafts/fields.ts"
 import { ACCOUNT_PATH, canOpen, findPage, navigation } from "../navigation.ts"
 import { stringifySearch } from "../nav-target.ts"
 import { zoneName } from "../record-line.ts"
@@ -100,9 +100,19 @@ function tabPlaces(page: string, tabs: readonly { id: string; label: string }[])
   }))
 }
 
-// Each setting of FIELDS, on the page and the tab that show it.
+// Each setting of FIELDS, on the page and the tab that show it, and each
+// secret of SECRETS right after the field that it follows, as the form shows
+// it. A secret is a place of the kind setting, with the words of a field.
 function settingPlaces(): PlaceEntry[] {
-  return FIELDS.flatMap((field): PlaceEntry[] => {
+  const shown = FIELDS.flatMap((field) => [
+    field,
+    ...SECRETS.filter((secret) => secret.file === field.file && secret.after === field.key).map((secret) => ({
+      key: secret.name,
+      file: secret.file,
+      section: secret.section,
+    })),
+  ])
+  return shown.flatMap((field): PlaceEntry[] => {
     const page = SETTINGS_PAGES[field.file]
     const tabs = TABS[field.file]
     const index = tabs.findIndex((tab) => tab.sections.includes(field.section))

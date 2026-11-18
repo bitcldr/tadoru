@@ -226,8 +226,9 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
 }
 
 // A secret of the node that does not read. The server still runs, so it is
-// degraded. No page of the console edits a secret yet, so it has no link.
-// The server sends the name and the reason, never the value.
+// degraded. The link opens its row on the This node page, where an admin
+// writes it again (docs/07-parity/01-new-settings.md, "The secret"). The
+// server sends the name and the reason, never the value.
 function secretProblem(secret: Secret): HealthProblem {
   const known = Object.hasOwn(SECRET_HELP, secret.reason)
   return {
@@ -235,6 +236,8 @@ function secretProblem(secret: Secret): HealthProblem {
     level: "degraded",
     values: known ? { name: secret.name } : { name: secret.name, reason: secret.reason },
     help: { key: `overview.health.help.secret.${known ? SECRET_HELP[secret.reason] : "other"}`, values: {} },
+    href: "/settings/node/",
+    setting: secret.name,
   }
 }
 

@@ -580,7 +580,7 @@ test("the line of help of a zone follows its state", () => {
 })
 
 // Server 11.07 task 7: each unreadable secret of the node gives one degraded problem with its name
-// and a key for its reason, with no link, because no page of the console edits a secret yet. The
+// and a key for its reason, with a link to its row on the This node page (07.01 task 12). The
 // line of help follows the group of the reason, as the table of the troubleshooting page of the
 // server does. A reason of a newer server gets the key and the help of other, with the word.
 type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
@@ -603,7 +603,7 @@ const SECRET_HELP: [SecretReason, string][] = [
   ["unsettled", "unsettled"],
 ]
 
-test("each unreadable secret gives its name and reason as a degraded problem with no link", () => {
+test("each unreadable secret gives its name and reason as a degraded problem that opens its row", () => {
   for (const [reason, group] of SECRET_HELP) {
     const health: Health = { ...BASE, secrets: [{ name: "tls_pkcs12_password", reason }] }
     assert.deepEqual(
@@ -614,6 +614,8 @@ test("each unreadable secret gives its name and reason as a degraded problem wit
           level: "degraded",
           values: { name: "tls_pkcs12_password" },
           help: { key: `overview.health.help.secret.${group}`, values: {} },
+          href: "/settings/node/",
+          setting: "tls_pkcs12_password",
         },
       ],
       reason,
@@ -629,6 +631,8 @@ test("a secret with a reason the console does not know names the reason", () => 
       level: "degraded",
       values: { name: "tls_pkcs12_password", reason: "expired" },
       help: { key: "overview.health.help.secret.other", values: {} },
+      href: "/settings/node/",
+      setting: "tls_pkcs12_password",
     },
   ])
 })

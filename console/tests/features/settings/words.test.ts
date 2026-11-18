@@ -10,7 +10,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { families, keys } from "../../../lib/api/keys.ts"
-import { FIELDS, fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { FIELDS, fieldsOf, SECRETS, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
 import { english, taskWordsTable, wordsTable } from "../../helpers.ts"
 
@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 55, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 56, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -213,6 +213,47 @@ const LANDED_FRAME = [
   "settingsSections.node.sockets",
   "settingsSections.node.logFile",
   "settings.unit.KiB",
+  "settings.secret.set",
+  "settings.secret.notSet",
+  "settings.secret.changedAt",
+  "settings.secret.unreadable",
+  "settings.secret.unreadableDirectory",
+  "settings.secret.unreadableUnsettled",
+  "settings.secret.stateNow",
+  "settings.secret.adminOnly",
+  "settings.secret.viewer",
+  "settings.secret.unread",
+  "settings.secret.setButton",
+  "settings.secret.change",
+  "settings.secret.clear",
+  "settings.secret.formTitle",
+  "settings.secret.formTitleNew",
+  "settings.secret.newPassword",
+  "settings.secret.missing",
+  "settings.secret.save",
+  "settings.secret.formHelp.tls_pkcs12_password",
+  "settings.secret.clearAsk.tls_pkcs12_password",
+  "settings.secret.clearDescription.tls_pkcs12_password",
+  "settings.secret.saved.served",
+  "settings.secret.saved.failed",
+  "settings.secret.saved.nextRequest",
+  "settings.secret.saved.none",
+  "settings.secret.saved.other",
+  "settings.secret.cleared.served",
+  "settings.secret.cleared.failed",
+  "settings.secret.cleared.nextRequest",
+  "settings.secret.cleared.none",
+  "settings.secret.cleared.other",
+  "settings.secret.unwritten",
+  "settings.secret.uncertain",
+  "settings.secret.unknown",
+  "settings.secret.unwrittenClear",
+  "settings.secret.uncertainClear",
+  "settings.secret.unknownClear",
+  "settings.secret.reason.does_not_open",
+  "settings.secret.reason.refused",
+  "settings.secret.reason.moved",
+  "settings.secret.reason.other",
 ]
 const LANDED_FIELDS = [
   "server.forwarder_timeout_ms",
@@ -233,6 +274,8 @@ const LANDED_FIELDS = [
   "node.udp_receive_buffer_kib",
   "node.udp_send_buffer_kib",
   "node.http_help_page",
+  "node.tls_pkcs12_file",
+  "node.tls_pkcs12_password",
   "node.log_resolution_errors",
   "node.log_local_time",
   "node.log_file_days",
@@ -549,4 +592,23 @@ test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
   const servers = sentences("settingsTableMembers.forward.to.help")
   assert.ok(servers.includes("A tcp:// server, such as tcp://192.168.1.1, gets its questions over TCP alone."))
   assert.ok(servers.includes("A tls://, https://, quic:// or h3:// server works too."))
+})
+
+// 07.01 task 12: a secret has a label, a short text and a help, as a field does, and the help of
+// the PKCS #12 file and of its password give the two ways to change both (decision 368).
+test("each secret has the words of a field, and the PKCS #12 helps give the two ways to change both", () => {
+  for (const secret of SECRETS) {
+    for (const part of ["label", "short", "help"]) {
+      const text = english(`settingsFields.${secret.file}.${secret.name}.${part}`)
+      assert.equal(typeof text, "string", `${secret.name}.${part}`)
+      assert.notEqual(String(text).trim(), "", `${secret.name}.${part}`)
+    }
+  }
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  for (const key of ["tls_pkcs12_file", "tls_pkcs12_password"]) {
+    const help = String(english(`settingsFields.node.${key}.help`))
+    assert.ok(help.includes("put the new file at the same path, then set its password"), key)
+    assert.ok(help.includes("then the new password, then the new file"), key)
+  }
+  assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_pkcs12_password")))
 })
