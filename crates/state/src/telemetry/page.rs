@@ -188,7 +188,8 @@ impl Filter {
     /// `id` alone, so it reads every other condition on the rows past `after`, and those can be
     /// every row: a cursor past the sequence starts again from the first, so its value says
     /// nothing. Only a damaged file holds a time below 0, so a `from` of 0 or less keeps every
-    /// row. One gap stays: rows of one millisecond (task 22b of `04-logs-and-stats.md`).
+    /// row. A deep page seeks its place inside the rows of one millisecond too (task 22b of
+    /// `04-logs-and-stats.md`).
     pub fn scans(&self, from: i64, to: i64, order: Order, cursor: Cursor) -> bool {
         match cursor {
             Cursor::After(_) => *self != Self::default() || from > 0 || to < i64::MAX,
@@ -600,9 +601,9 @@ fn window_rows(start: Position, range: Range, filter: &Filter, wanted: usize) ->
 ///
 /// The older walk names its index, so its order is the order of the index and no sort runs:
 /// `queries_by_time` holds `(at, id)`, `queries_by_client` `(client, at, id)` and
-/// `queries_by_name` `(name, at, id)`. Its upper end on `at` is one bound parameter, the smaller of
-/// `to` and the position. With two, SQLite starts the range at `to`, and a deep page reads every
-/// row above its position.
+/// `queries_by_name` `(name, at, id)`. Its upper end is one comparison of row values on
+/// `(at, id)`, at the smaller of `to` and the position. With two upper ends, SQLite starts the
+/// range at `to`, and a deep page reads every row above its position.
 ///
 /// The newer walk reads the primary key from `after`, and says so: with a range of `at`, SQLite
 /// takes `queries_by_time` and sorts the rows by `id`, which reads every row of the range for a
@@ -678,10 +679,13 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
             // The far end is in the step. Without one, the step reads to the end of the index.
             if let Some(edge) = edge {
                 let within = match start.order.direction {
-                    Direction::Descending => "(elapsed_us, at, id) >= (?, ?, ?)",
-                    Direction::Ascending => "(elapsed_us, at, id) <= (?, ?, ?)",
+                    Direction::Descending => ">=",
+                    Direction::Ascending => "<=",
                 };
-                sql.and(within, [edge.value, edge.at, edge.id].map(Value::from));
+                sql.and(
+                    &format!("(elapsed_us, at, id) {within} (?, ?, {ID})"),
+                    [edge.value, edge.at, edge.id].map(Value::from),
+                );
             }
             sql.and(
                 "at >= ? AND at <= ? AND id <= ?",
@@ -698,16 +702,15 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
                 at: range.to,
                 id: i64::MAX,
             });
+            // The far end is a comparison of row values too, so the step stops at it, and does
+            // not pass over the rest of its millisecond.
             let mut sql = Sql::new(&format!(
-                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at <= ?",
+                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE (at, id) <= (?, {ID})",
                 filter.along().index()
             ));
-            sql.values.push(Value::from(upper.at));
+            sql.values.extend([upper.at, upper.id].map(Value::from));
             newer_lower(&mut sql, start, range);
-            sql.and(
-                "(at < ? OR id <= ?) AND id <= ?",
-                [upper.at, upper.id, start.ceiling].map(Value::from),
-            );
+            sql.and("id <= ?", [Value::from(start.ceiling)]);
             filter.conditions(&mut sql);
             sql.push(" ORDER BY at, id");
             sql
@@ -720,15 +723,12 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
                 id: i64::MIN,
             });
             let mut sql = Sql::new(&format!(
-                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at >= ?",
+                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE (at, id) >= (?, {ID})",
                 filter.along().index()
             ));
-            sql.values.push(Value::from(lower.at));
+            sql.values.extend([lower.at, lower.id].map(Value::from));
             older_upper(&mut sql, start, range);
-            sql.and(
-                "(at > ? OR id >= ?) AND id <= ?",
-                [lower.at, lower.id, start.ceiling].map(Value::from),
-            );
+            sql.and("id <= ?", [Value::from(start.ceiling)]);
             filter.conditions(&mut sql);
             sql.push(" ORDER BY at DESC, id DESC");
             sql
@@ -751,6 +751,11 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
 /// The upper end of the older walk: strictly below its position, and at `to` at most. Within one
 /// millisecond the order goes on by `id`. Below the position's millisecond, every `id` of `to`
 /// comes.
+///
+/// It is one comparison of row values on `(at, id)`, the key of each index of the time walk, so
+/// SQLite starts the range at the position itself. A bound on `at` alone, with `id` checked on
+/// each entry, starts at the top of the position's millisecond, and a place inside many rows of
+/// one millisecond passes over each row above it (task 22b of `04-logs-and-stats.md`).
 fn older_upper(sql: &mut Sql, start: Position, range: Range) {
     let (upper, below) = if start.at <= range.to {
         (start.at, start.id)
@@ -758,13 +763,14 @@ fn older_upper(sql: &mut Sql, start: Position, range: Range) {
         (range.to, i64::MAX)
     };
     sql.and(
-        "at <= ? AND (at < ? OR id < ?)",
-        [upper, upper, below].map(Value::from),
+        &format!("(at, id) < (?, {ID})"),
+        [upper, below].map(Value::from),
     );
 }
 
 /// The lower end of the walk oldest first: strictly above its position, and at `from` at least.
-/// It mirrors [`older_upper`], with one lower end on `at`, so SQLite starts the range there.
+/// It mirrors [`older_upper`], with one comparison of row values, so SQLite starts the range at
+/// the position.
 fn newer_lower(sql: &mut Sql, start: Position, range: Range) {
     let (lower, above) = if start.at >= range.from {
         (start.at, start.id)
@@ -772,8 +778,8 @@ fn newer_lower(sql: &mut Sql, start: Position, range: Range) {
         (range.from, i64::MIN)
     };
     sql.and(
-        "at >= ? AND (at > ? OR id > ?)",
-        [lower, lower, above].map(Value::from),
+        &format!("(at, id) > (?, {ID})"),
+        [lower, above].map(Value::from),
     );
 }
 
@@ -783,12 +789,20 @@ const DURATION_INDEX: &str = "queries_by_duration";
 
 /// The rows strictly past `start` in the order of the duration sort, as one comparison of row
 /// values, which SQLite reads as a range of the index.
-const fn past(start: Position) -> &'static str {
-    match start.order.direction {
-        Direction::Descending => "(elapsed_us, at, id) < (?, ?, ?)",
-        Direction::Ascending => "(elapsed_us, at, id) > (?, ?, ?)",
-    }
+fn past(start: Position) -> String {
+    let past = match start.order.direction {
+        Direction::Descending => "<",
+        Direction::Ascending => ">",
+    };
+    format!("(elapsed_us, at, id) {past} (?, ?, {ID})")
 }
+
+/// The value of `id` in a comparison of row values whose last part is `id`, the rowid that ends
+/// each index. The rowid has no collation of its own, and SQLite 3.50 makes the rowid part of the
+/// seek only where the comparison names one. Without it, the seek stops at `at`, and reads each
+/// entry of that millisecond to check its `id` (task 22b of `04-logs-and-stats.md`). Binary is
+/// the collation of the rowid in every index, and it does not change how two integers compare.
+const ID: &str = "? COLLATE BINARY";
 
 /// The `ORDER BY` of the duration sort, every part of the key in one direction.
 const fn key_order(order: Order) -> &'static str {

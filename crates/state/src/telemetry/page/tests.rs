@@ -367,8 +367,10 @@ fn a_position_whose_row_was_pruned_still_bounds_the_walk() {
 }
 
 /// Each walk reads along its index, with no sort of the rows, and the far end of a step from the
-/// index alone. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and sorts
-/// the range by `id`.
+/// index alone. The older walk seeks both parts of its key, `at` and the rowid, at each end of a
+/// step (task 22b). Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and
+/// sorts the range by `id`. Drop `COLLATE BINARY` from `ID`, and the seek of SQLite 3.50 stops at
+/// `at`.
 #[test]
 fn each_walk_reads_along_its_index() {
     let log = log();
@@ -403,19 +405,17 @@ fn each_walk_reads_along_its_index() {
         at: 0,
         id: 0,
     });
-    for (walk, filter, index) in [
-        (
-            older,
-            Filter::default(),
-            "INDEX queries_by_time (at>? AND at<?)",
-        ),
+    // The index of each older walk, and the key of the filter before `at` in it.
+    for (walk, filter, index, key) in [
+        (older, Filter::default(), "queries_by_time", ""),
         (
             older,
             Filter {
                 client,
                 ..Filter::default()
             },
-            "INDEX queries_by_client (client=? AND at>? AND at<?)",
+            "queries_by_client",
+            "client=? AND ",
         ),
         (
             older,
@@ -424,7 +424,8 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "INDEX queries_by_name (name=? AND at>? AND at<?)",
+            "queries_by_name",
+            "name=? AND ",
         ),
         (
             older,
@@ -432,7 +433,8 @@ fn each_walk_reads_along_its_index() {
                 name: subtree.clone(),
                 ..Filter::default()
             },
-            "INDEX queries_by_time (at>? AND at<?)",
+            "queries_by_time",
+            "",
         ),
         (
             older,
@@ -441,7 +443,8 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "INDEX queries_by_client (client=? AND at>? AND at<?)",
+            "queries_by_client",
+            "client=? AND ",
         ),
         (
             newer,
@@ -450,18 +453,25 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "INTEGER PRIMARY KEY (rowid>? AND rowid<?)",
+            "",
+            "",
         ),
     ] {
+        let (rows_along, edge_along) = match walk {
+            Walk::Older(_) => (
+                format!("USING INDEX {index} ({key}(at,rowid)>(?,?) AND (at,rowid)<(?,?))"),
+                format!("USING COVERING INDEX {index} ({key}at>? AND (at,rowid)<(?,?))"),
+            ),
+            Walk::Newer { .. } => (
+                "USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)".to_string(),
+                "USING INTEGER PRIMARY KEY (rowid>?)".to_string(),
+            ),
+        };
         let rows = plan(between(walk, edge_at, range, &filter).text);
-        assert!(rows.contains(&format!("USING {index}")), "{rows}");
+        assert!(rows.contains(&rows_along), "{rows}");
         assert!(!rows.contains("TEMP B-TREE"), "{rows}");
         let edge = plan(edge(walk, range, &filter, 4096).text);
-        let alone = match walk {
-            Walk::Older(_) => format!("USING COVERING {index}"),
-            Walk::Newer { .. } => "USING INTEGER PRIMARY KEY (rowid>?)".to_string(),
-        };
-        assert!(edge.contains(&alone), "{edge}");
+        assert!(edge.contains(&edge_along), "{edge}");
         assert!(!edge.contains("TEMP B-TREE"), "{edge}");
     }
 }
@@ -992,7 +1002,7 @@ fn a_newer_read_takes_the_same_rows_in_every_order() {
 /// The duration walk reads `queries_by_duration` as a range of its key, and the oldest-first walk
 /// reads the index of its filter, each with no sort. Break: leave `at` out of the index, and the
 /// rows of a step need a sort by the key. Compare the key column by column, and the position is
-/// no range.
+/// no range. Drop `COLLATE BINARY` from `ID`, and the range stops before the rowid.
 #[test]
 fn each_sorted_walk_reads_along_its_index() {
     let log = log();
@@ -1038,16 +1048,21 @@ fn each_sorted_walk_reads_along_its_index() {
             order,
             ..Position::newest_first(0, 0, 0)
         });
-        for (bounds, sql) in [
-            (2, between(walk, far, range, &filter).text),
-            (1, between(walk, None, range, &filter).text),
-            (1, edge(walk, range, &filter, 64).text),
+        // How many ends of each read seek on the key: by duration, and by time, whose rows with
+        // no far end still stop at `to` as a comparison of row values.
+        for ((duration, time), sql) in [
+            ((2, 2), between(walk, far, range, &filter).text),
+            ((1, 2), between(walk, None, range, &filter).text),
+            ((1, 1), edge(walk, range, &filter, 64).text),
         ] {
             let plan = plan(sql);
-            // The rows of a step between two ends seek on both: the position and the far end.
-            if order.sort == Sort::Duration {
-                assert_eq!(plan.matches("(elapsed_us,at").count(), bounds, "{plan}");
-            }
+            // The rows of a step between two ends seek on both: the position and the far end,
+            // each on every part of the key, the rowid too (task 22b).
+            let (key, bounds) = match order.sort {
+                Sort::Duration => ("(elapsed_us,at,rowid)", duration),
+                Sort::Time => ("(at,rowid)", time),
+            };
+            assert_eq!(plan.matches(key).count(), bounds, "{plan}");
             assert!(plan.contains(index), "{order:?}: {plan}");
             assert!(!plan.contains("TEMP B-TREE"), "{order:?}: {plan}");
         }
@@ -1427,6 +1442,15 @@ fn which_reads_take_a_place() {
 /// The work of one page in operations of SQLite, every statement of it counted.
 fn work(log: &Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
     let (from, to, filter, order, cursor) = read;
+    work_of(log, || {
+        log.reader
+            .sorted(from, to, filter, order, cursor, 10)
+            .unwrap();
+    })
+}
+
+/// The work of `read` in operations of SQLite on the connection of the reader.
+fn work_of(log: &Log, read: impl FnOnce()) -> u64 {
     let counted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let sink = std::sync::Arc::clone(&counted);
     log.reader.connection.progress_handler(
@@ -1436,9 +1460,7 @@ fn work(log: &Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
             false
         }),
     );
-    log.reader
-        .sorted(from, to, filter, order, cursor, 10)
-        .unwrap();
+    read();
     log.reader
         .connection
         .progress_handler(1, None::<fn() -> bool>);
@@ -1452,9 +1474,9 @@ fn work(log: &Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
 /// row, does work that grows with the log. A deep page of a walk that the console made is cheap,
 /// but its `before` comes from the caller, so it takes a place too (review RL-A-001). So the
 /// rule follows the SQL of each walk (reviews RL-P-002 and RL-P-006). Every row has its own time:
-/// rows of one millisecond are task 22b. Breaks: seek the newer walk by time, or judge `name`
-/// with `client`, `client` by duration, a `before`, or the `after` of a `client` as cheap, and a
-/// row fails.
+/// `a_deep_page_in_one_millisecond_reads_only_its_rows` tests rows of one millisecond. Breaks:
+/// seek the newer walk by time, or judge `name` with `client`, `client` by duration, a `before`,
+/// or the `after` of a `client` as cheap, and a row fails.
 #[test]
 fn reads_with_no_place_do_the_work_of_their_rows() {
     let log = log();
@@ -1698,5 +1720,151 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
                 "{label}: {small} operations, then {large}"
             );
         }
+    }
+}
+
+/// A deep page whose place is inside many rows of one millisecond does the same work in 1,000 such
+/// rows and in 100,000, in both directions, on each index of the walks, and gives the next rows
+/// of the walk past its place. Its place is halfway, so half the rows of that millisecond are
+/// above it in the order of the walk. Every row takes the same time too, so the key of the
+/// duration sort ties on `elapsed_us` and `at` (task 22b, review RL-P-002). Break: bound `at`
+/// alone and check `(at < ? OR id < ?)` on each entry, as `older_upper` and `newer_lower` did, or
+/// drop `COLLATE BINARY` from `ID`, and the seek passes over every row of the millisecond before
+/// the place: the work grows about a hundred times.
+#[test]
+fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
+    const AT: i64 = 100;
+    let log = log();
+    let name = Filter {
+        name: Some(NameFilter::exact(&Name::from_text("example.").unwrap())),
+        ..Filter::default()
+    };
+    let client = Filter {
+        client: Some(A.parse().unwrap()),
+        ..Filter::default()
+    };
+    let [newest, oldest, slowest, fastest] = ORDERS;
+    // `Log::write` gives client `A` to the rows of an odd id here, and every row the name
+    // `example.`, because `AT` divides by 5. A window of 0 walks the duration index for any
+    // range, as a range of more than `MAX_EXAMINED / 2` rows does.
+    let walked = Bound {
+        window: 0,
+        ..super::BOUND
+    };
+    /// An index, a filter that walks it, which ids of the log the filter keeps, and two orders.
+    type DeepRead = (&'static str, Filter, fn(i64) -> bool, [Order; 2]);
+    let reads: [DeepRead; 4] = [
+        (
+            "queries_by_time",
+            Filter::default(),
+            |_| true,
+            [newest, oldest],
+        ),
+        (
+            "queries_by_client",
+            client,
+            |id| id % 2 == 1,
+            [newest, oldest],
+        ),
+        ("queries_by_name", name, |_| true, [newest, oldest]),
+        (
+            "queries_by_duration",
+            Filter::default(),
+            |_| true,
+            [slowest, fastest],
+        ),
+    ];
+    let range = Range {
+        from: i64::MIN,
+        to: i64::MAX,
+    };
+    let measure = |rows: i64| -> Vec<u64> {
+        let place = rows / 2 + 1;
+        let mut work_done = Vec::new();
+        for (index, filter, keeps, orders) in &reads {
+            for order in *orders {
+                let cursor = Cursor::Before(Position {
+                    order,
+                    value: if order.sort == Sort::Time { AT } else { 0 },
+                    ..Position::newest_first(AT, place, rows)
+                });
+                let read = || {
+                    log.reader
+                        .walked(range, filter, order, cursor, 10, walked)
+                        .unwrap()
+                };
+                let want: Vec<i64> = match order.direction {
+                    Direction::Descending => (1..place).rev().filter(|&id| keeps(id)).collect(),
+                    Direction::Ascending => (place + 1..=rows).filter(|&id| keeps(id)).collect(),
+                };
+                assert_eq!(ids(&read()), want[..10], "{index}, {order:?}, {rows} rows");
+                work_done.push(work_of(&log, || {
+                    read();
+                }));
+            }
+        }
+        work_done
+    };
+    let rows = |count: usize| [(AT, A), (AT, B)].repeat(count / 2);
+    log.write(&rows(1_000));
+    let small = measure(1_000);
+    log.write(&rows(99_000));
+    let large = measure(100_000);
+    let labels = reads
+        .iter()
+        .flat_map(|(index, _, _, orders)| orders.map(|order| (*index, order.direction)));
+    for ((label, small), large) in labels.zip(small).zip(large) {
+        assert!(
+            small > 0 && large * 10 <= small * 11,
+            "{label:?}: {small} operations in 1,000 rows, {large} in 100,000"
+        );
+    }
+}
+
+/// A page with a filter outside the key of its index that matches nothing reads its bound of rows
+/// in steps, in 100,000 rows of one millisecond as in 100,000 rows of their own times, in both
+/// directions. Each step reads the rows between its two ends, so each far end stops the read of
+/// the rows at its place (task 22b, review DP-A-003). SQLite checks a bound of row values again on
+/// each row that it reads, and the `id` part of that check runs only where `at` ties, so a row of
+/// one millisecond costs more: about 1.4 times the work, for the same rows. Break: bound the far
+/// end of the rows of either direction by `at` alone and check `id` on each entry, as `rows` did,
+/// and each step of that direction reads the rest of the millisecond past its far end: about 18
+/// times the work.
+#[test]
+fn a_page_that_matches_nothing_reads_its_bound_in_one_millisecond() {
+    const AT: i64 = 100;
+    let nothing = Filter {
+        qtype: Values::new(vec![99]),
+        ..Filter::default()
+    };
+    let spread = log();
+    let times: Vec<(i64, &str)> = (0..100_000)
+        .map(|at| (at, if at % 2 == 0 { A } else { B }))
+        .collect();
+    spread.write(&times);
+    let tied = log();
+    tied.write(&[(AT, A), (AT, B)].repeat(50_000));
+    let [newest, oldest, ..] = ORDERS;
+    for order in [newest, oldest] {
+        let [(spread_work, spread_end), (tied_work, tied_end)] = [&spread, &tied].map(|log| {
+            let page = log
+                .reader
+                .sorted(i64::MIN, i64::MAX, &nothing, order, Cursor::Newest, 10)
+                .unwrap();
+            assert!(page.rows.is_empty(), "{order:?}");
+            let end = page.before.map(|position| position.id);
+            (
+                work(log, (i64::MIN, i64::MAX, &nothing, order, Cursor::Newest)),
+                end,
+            )
+        });
+        // Both read the same entries, `MAX_EXAMINED` of them, and stop at the same row.
+        assert!(spread_end.is_some() && spread_end == tied_end, "{order:?}");
+        assert!(
+            spread_work > 0 && tied_work * 2 <= spread_work * 3,
+            "{:?}: {spread_work} operations in rows of their own times, {tied_work} in one \
+             millisecond",
+            order.direction
+        );
     }
 }

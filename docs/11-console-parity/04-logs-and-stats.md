@@ -2202,7 +2202,7 @@ top. The estimate of each is in brackets.
       of it in a log four times larger, the reads of each kind refused with both places held and the
       others served, the queue in order with places freed one at a time, and real readers held at
       the gate of the reader that keep their places
-- [ ] 22b. `state`: a deep page in one millisecond reads more than `MAX_EXAMINED` counts (review
+- [x] 22b. `state`: a deep page in one millisecond reads more than `MAX_EXAMINED` counts (review
       RL-P-002, decision 653). The seek of a deep page bounds `at` alone and checks
       `(at < ? OR id < ?)` on each entry (`older_upper` and `newer_lower` in `page.rs`), so a page
       whose place is inside many rows of one millisecond passes over each row of it before its
@@ -2210,6 +2210,15 @@ top. The estimate of each is in brackets.
       where rows of their own times stay at about 500. The page still answers the right rows. Test:
       the work of SQLite of a deep page, in both directions and on each index, is the same in 1,000
       and 100,000 rows of one millisecond
+      As built: each end of a step of the older walk is one comparison of row values on the key
+      of its index, `(at, id)` or `(elapsed_us, at, id)`, with `COLLATE BINARY` on the value of
+      `id`. The rowid has no collation of its own, and SQLite 3.50 seeks the rowid part only with
+      it, so the duration walk had the same gap in rows of one time taken. The rows, their order
+      and the cursors stay the same. Tests: the work of each index and direction, 1,275 to 1,548
+      operations in both logs, where the old seek took 4,240 to 14,545 and then 325,990 to
+      1,301,545; a page that matches nothing reads its bound in rows of one millisecond with about
+      1.4 times the work of rows of their own times, where the old far end of a step took 18
+      times; and the plan of each step seeks the rowid
 - [x] 23. `state`: the writer of the query log does not stall at its size (ADR-364, decisions 731 to
       734). The maintainer saw rows lost as `queue_full` while the console was open. Task 23 is
       split into 23a to 23e (decision 623)

@@ -3976,8 +3976,8 @@ refused:
   writes such a byte as its escape, such as `\032` for a space, so send the escape.
 
 Some reads of the query log can answer `429` with the type `/problems/busy` and
-`Retry-After: 1`. One page of such a read can count up to 65 536 rows, and more where a deep page
-sits among many rows of the same millisecond. So the server runs two of them at once, and the
+`Retry-After: 1`. One page of such a read can count up to 65 536 rows. So the server runs two of
+them at once, and the
 others wait in turn for up to a second. These are the reads:
 
 - A read with a filter other than `name` alone or `client` alone, such as `qtype`, `failure`,

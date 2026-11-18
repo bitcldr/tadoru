@@ -377,10 +377,10 @@ A test counts the work of SQLite for each line of the table, in a log of 2,000 r
 8,000. The reads with no place do the same work in both. The others that match nothing, or that
 have a ceiling below the rows, do about four times as much. On 262 144 rows of short names, a page
 with no place took about 2 ms. A page with a place that matched nothing took 28 to 108 ms, the
-most by duration, and an `after` from the first row about 10 ms. One gap stays: rows of one
-millisecond. The seek of a deep page bounds `at` alone, so it passes over every row of that
-millisecond before its place, and a page reads more than `MAX_EXAMINED` counts (task 22b of
-`11-console-parity/04-logs-and-stats.md`).
+most by duration, and an `after` from the first row about 10 ms. A deep page whose place is inside
+many rows of one millisecond seeks its place too: each end of a step is one comparison of row
+values on the whole key of its index, `id` included, so the work of a page is the same in 1,000
+and 100,000 rows of one millisecond (task 22b of `11-console-parity/04-logs-and-stats.md`).
 
 The route takes the permit after the filters read and before the read starts. A read that finds
 no place free waits in turn, up to `SCANNING_WAIT`, one second, as the place of the large bodies
@@ -413,9 +413,8 @@ parameter. No text of a request goes into the SQL.
 A filter that no index serves reads rows until it finds `limit` of them. A rare match over a month
 reads the month. So one answer counts at most `MAX_EXAMINED` entries, 65 536, along the index it
 walks: the entries that each step asks for, matched or not. It stops at `limit` matches or at that
-bound, whichever comes first. One case reads more than it counts: where the place of a deep page is
-inside many rows of one millisecond, the seek passes over each row of that millisecond before the
-place, and none of them is counted (review RL-C-001, task 22b of
+bound, whichever comes first. The seek reaches the place of a deep page inside many rows of one
+millisecond without reading the rows before it (review RL-C-001, task 22b of
 `11-console-parity/04-logs-and-stats.md`). Where it stops at the bound, it
 answers the rows it found and a cursor at the place it reached. The next request goes on from
 there.
