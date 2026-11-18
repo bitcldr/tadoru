@@ -68,6 +68,7 @@ pub struct Release {
     pub id: ReleaseId,
     pub tag_name: String,
     pub draft: bool,
+    pub prerelease: bool,
     /// The commit or branch that a draft names. GitHub ignores it where the tag exists.
     pub target_commitish: String,
 }
@@ -151,6 +152,13 @@ pub enum Marks {
     Latest,
 }
 
+impl Marks {
+    /// The `prerelease` field of GitHub.
+    pub fn prerelease(self) -> bool {
+        self == Self::Prerelease
+    }
+}
+
 /// The release that a step writes to: the draft that `CreateDraft` makes, or one that exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum On {
@@ -203,7 +211,7 @@ pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'
     }
 }
 
-/// C2 to C6: the writes still missing for the release of `plan`, or the rule that refuses it.
+/// C0 to C6: the writes still missing for the release of `plan`, or the rule that refuses it.
 pub fn decide(
     plan: &Plan,
     expected: &Expected,
@@ -229,9 +237,21 @@ pub fn decide(
         });
     }
     if let Some(own) = own.filter(|own| !own.release.draft) {
-        return Err(Error::PublishedUnchecked {
+        if tag.is_none() {
+            return Err(Error::PublishedNoTag {
+                tag: plan.tag.clone(),
+                id: own.release.id,
+                sha: sha.to_owned(),
+            });
+        }
+        published(plan, expected, own, marks)?;
+        let image = image_step(plan, expected, image)?;
+        return Ok(Decision::Write(image.into_iter().collect()));
+    }
+    if plan.kind == Kind::Tag && tag.is_none() {
+        return Err(Error::TagGone {
             tag: plan.tag.clone(),
-            id: own.release.id,
+            sha: sha.to_owned(),
         });
     }
     let (on, mut steps, kept) = match own {
@@ -272,6 +292,64 @@ fn marks(plan: &Plan) -> Result<Marks, Error> {
     } else {
         Marks::Latest
     })
+}
+
+/// C0 or C1: a published release has its mark, and exactly the assets of this run.
+fn published(plan: &Plan, expected: &Expected, own: Own<'_>, marks: Marks) -> Result<(), Error> {
+    let release = own.release;
+    if release.prerelease != marks.prerelease() {
+        return Err(Error::PublishedMarks {
+            tag: plan.tag.clone(),
+            id: release.id,
+            found: release.prerelease,
+            expected: marks.prerelease(),
+        });
+    }
+    let differs = |asset: &str, found: String, wanted: String| Error::PublishedDiffers {
+        tag: plan.tag.clone(),
+        id: release.id,
+        asset: asset.to_owned(),
+        found,
+        expected: wanted,
+    };
+    for asset in own.assets {
+        let wanted = expected
+            .assets
+            .iter()
+            .find(|wanted| wanted.name == asset.name);
+        let Some(wanted) = wanted else {
+            return Err(differs(
+                &asset.name,
+                found(asset),
+                "no such asset".to_owned(),
+            ));
+        };
+        if asset.state != UPLOADED || asset.digest.as_ref() != Some(&wanted.digest) {
+            return Err(differs(
+                &asset.name,
+                found(asset),
+                wanted.digest.to_string(),
+            ));
+        }
+    }
+    for wanted in &expected.assets {
+        let found = match own
+            .assets
+            .iter()
+            .filter(|asset| asset.name == wanted.name)
+            .count()
+        {
+            1 => continue,
+            0 => "missing",
+            _ => "two assets",
+        };
+        return Err(differs(
+            &wanted.name,
+            found.to_owned(),
+            wanted.digest.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// C6, C2 and C3: a draft of the planned commit whose uploaded assets are of this run. It gives the
@@ -401,6 +479,15 @@ mod tests {
 
     fn stable() -> Plan {
         plan(Kind::Tag, "0.2.0")
+    }
+
+    /// A build of main, a stable tag and a pre-release tag, each with its `prerelease` mark.
+    fn kinds() -> [(Plan, bool); 3] {
+        [
+            (main(), true),
+            (stable(), false),
+            (plan(Kind::Tag, "0.2.0-rc.1"), true),
+        ]
     }
 
     /// The names of the assets of `version`: the two archives and `SHA256SUMS`.
@@ -748,6 +835,8 @@ mod tests {
     #[test]
     fn the_image_tag_with_another_digest_is_refused() {
         let draft = release(true, true, SHA);
+        let published = release(false, true, SHA);
+        let tags = tag_at("v0.1.0-dev.42", SHA);
         let mut created = vec![Step::CreateDraft {
             marks: Marks::Prerelease,
         }];
@@ -763,6 +852,7 @@ mod tests {
         for (own, tags, all) in [
             (None, &[][..], created),
             (Some((&draft, &uploaded()[..])), &[][..], publish),
+            (Some((&published, &uploaded()[..])), &tags[..], vec![]),
         ] {
             let found = run(&main(), own, tags, &image(Some('f')));
             assert!(
@@ -776,11 +866,16 @@ mod tests {
 
     #[test]
     fn a_tag_at_another_commit_is_refused() {
-        for (plan, prerelease) in [(main(), true), (stable(), false)] {
+        for (plan, prerelease) in kinds() {
             let tags = tag_at(&plan.tag, OTHER);
+            let published = release_of(&plan.tag, false, prerelease, SHA);
             let draft = release_of(&plan.tag, true, prerelease, SHA);
             let assets = uploaded_of(&plan.version);
-            for own in [None, Some((&draft, &assets[..]))] {
+            for own in [
+                None,
+                Some((&draft, &assets[..])),
+                Some((&published, &assets[..])),
+            ] {
                 let found = run(&plan, own, &tags, &image(Some('e')));
                 assert!(
                     matches!(&found, Err(Error::TagElsewhere { commit, .. }) if commit == OTHER),
@@ -792,21 +887,15 @@ mod tests {
 
     #[test]
     fn a_tag_named_twice_is_refused_in_either_order() {
-        let draft = release_of("v0.2.0", true, false, SHA);
-        let assets = uploaded_of("0.2.0");
-        let own = Some((&draft, &assets[..]));
-        let name = "v0.2.0";
+        let published = release(false, true, SHA);
+        let own = Some((&published, &uploaded()[..]));
+        let name = "v0.1.0-dev.42";
         for list in [[(name, SHA), (name, OTHER)], [(name, OTHER), (name, SHA)]] {
-            let found = run(&stable(), own, &tags(&list), &image(Some('e')));
+            let found = run(&main(), own, &tags(&list), &image(Some('e')));
             assert!(matches!(found, Err(Error::TagTwice { .. })), "{found:?}");
         }
         let list = tags(&[(name, SHA), ("v0.1.0", OTHER)]);
-        let found = steps(run(&stable(), own, &list, &image(Some('e'))));
-        let publish = Step::Publish {
-            on: ON,
-            marks: Marks::Latest,
-        };
-        assert_eq!(found, vec![publish], "the control");
+        assert_eq!(steps(run(&main(), own, &list, &image(Some('e')))), vec![]);
     }
 
     #[test]
@@ -902,5 +991,138 @@ mod tests {
         let null = json!({ "id": 1, "name": "SHA256SUMS", "state": "starter", "digest": null });
         let null: Asset = serde_json::from_value(null).expect("a null digest");
         assert_eq!(null.digest, None);
+    }
+
+    // The published path.
+
+    #[test]
+    fn a_published_release_with_the_same_bytes_needs_no_release_write() {
+        for (plan, prerelease) in kinds() {
+            // The target of a published release does not count: the tag holds the commit.
+            let published = release_of(&plan.tag, false, prerelease, "main");
+            let tags = tag_at(&plan.tag, SHA);
+            let assets = uploaded_of(&plan.version);
+            let own = Some((&published, &assets[..]));
+            // A crash after publication, or a check that passed: only the check runs again.
+            assert_eq!(steps(run(&plan, own, &tags, &image(Some('e')))), vec![]);
+            // An image that went missing is pushed again, and nothing else.
+            let found = run(&plan, own, &tags, &image(None));
+            assert_eq!(steps(found), vec![Step::PushImage], "{}", plan.tag);
+        }
+    }
+
+    #[test]
+    fn a_published_release_with_wrong_marks_is_refused() {
+        for (plan, prerelease) in kinds() {
+            let tags = tag_at(&plan.tag, SHA);
+            let assets = uploaded_of(&plan.version);
+            let wrong = release_of(&plan.tag, false, !prerelease, SHA);
+            let found = run(&plan, Some((&wrong, &assets)), &tags, &image(Some('e')));
+            assert!(
+                matches!(found, Err(Error::PublishedMarks { found, expected, .. })
+                    if found != prerelease && expected == prerelease),
+                "{}: {found:?}",
+                plan.tag
+            );
+            let right = release_of(&plan.tag, false, prerelease, SHA);
+            let found = run(&plan, Some((&right, &assets)), &tags, &image(Some('e')));
+            assert_eq!(steps(found), vec![], "the control");
+        }
+    }
+
+    #[test]
+    fn a_published_release_whose_assets_differ_is_refused() {
+        for (plan, prerelease) in kinds() {
+            let [_, arm, sums] = names(&plan.version);
+            let published = release_of(&plan.tag, false, prerelease, SHA);
+            let tags = tag_at(&plan.tag, SHA);
+            let changed = |replace: Asset| {
+                let mut assets = uploaded_of(&plan.version);
+                assets[1] = replace;
+                assets
+            };
+            let added = |extra: Asset| {
+                let mut assets = uploaded_of(&plan.version);
+                assets.push(extra);
+                assets
+            };
+            let missing = uploaded_of(&plan.version)[..2].to_vec();
+            for (case, assets, name) in [
+                (
+                    "other digest",
+                    changed(asset(2, &arm, "uploaded", Some('f'))),
+                    arm.as_str(),
+                ),
+                ("no digest", changed(asset(2, &arm, "uploaded", None)), &arm),
+                (
+                    "not uploaded",
+                    changed(asset(2, &arm, "starter", Some('b'))),
+                    &arm,
+                ),
+                (
+                    "extra",
+                    added(asset(4, "notes.txt", "uploaded", Some('d'))),
+                    "notes.txt",
+                ),
+                ("twice", added(asset(4, &arm, "uploaded", Some('b'))), &arm),
+                ("missing", missing, &sums),
+            ] {
+                let found = run(&plan, Some((&published, &assets)), &tags, &image(Some('e')));
+                assert!(
+                    matches!(&found, Err(Error::PublishedDiffers { asset, .. }) if asset == name),
+                    "{} {case}: {found:?}",
+                    plan.tag
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_published_release_without_its_tag_is_refused() {
+        for (plan, prerelease) in kinds() {
+            let published = release_of(&plan.tag, false, prerelease, SHA);
+            let assets = uploaded_of(&plan.version);
+            let own = Some((&published, &assets[..]));
+            let other = tag_at("v0.0.9", SHA);
+            for tags in [&[][..], &other[..]] {
+                let found = run(&plan, own, tags, &image(Some('e')));
+                assert!(
+                    matches!(
+                        found,
+                        Err(Error::PublishedNoTag {
+                            id: ReleaseId(5),
+                            ..
+                        })
+                    ),
+                    "{}: {found:?}",
+                    plan.tag
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tag_run_whose_tag_is_gone_is_refused() {
+        // The tag was deleted after the run started: publication must not make it again.
+        let draft = release_of("v0.2.0", true, false, SHA);
+        for own in [None, Some((&draft, &[][..]))] {
+            let found = run(&stable(), own, &[], &image(Some('e')));
+            assert!(
+                matches!(&found, Err(Error::TagGone { tag, .. }) if tag == "v0.2.0"),
+                "{found:?}"
+            );
+            let tags = tag_at("v0.2.0", SHA);
+            let found = steps(run(&stable(), own, &tags, &image(Some('e'))));
+            let publish = found.last().expect("the control publishes");
+            assert!(matches!(
+                publish,
+                Step::Publish {
+                    marks: Marks::Latest,
+                    ..
+                }
+            ));
+        }
+        // A build of main makes its tag at publication.
+        assert_eq!(steps(run(&main(), None, &[], &image(Some('e')))).len(), 5);
     }
 }
