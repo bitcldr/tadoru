@@ -2542,3 +2542,32 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
 - **Consequences:** The lines keep the TTL of the reply. A move to the zone page with the leave
   guard, a refusal such as `outside-zone`, and the save itself work as on the page of the zone. A
   log out drops lines that no page took, also for the same account when it logs in again.
+
+## ADR-081: A field of free text with suggestions is an Autocomplete of Base UI, wrapped outside `components/ui/` (extends ADR-076)
+
+- **Context:** The field "Server" of the DNS client takes any server, and the maintainer asked for
+  a list of known servers under it (decision 740). ADR-076 makes a choice from a closed list a
+  `ChoiceBox`, on the shadcn `Combobox`. The docs of Base UI 1.9 say that its `Combobox` "does not
+  allow free-form text input", and send such a field to `Autocomplete`. The shadcn registry has no
+  part for `Autocomplete`: the style `base-nova` has `combobox` alone. On 2026-11-17 decision 741
+  chose this design.
+- **Decision:**
+  1. A field whose value is free text, with suggestions that the user can pick or ignore, is built
+     from the parts of `@base-ui/react/autocomplete`, in a component of the feature or of the core,
+     never in `components/ui/`. It takes the classes of `components/ui/combobox.tsx` and
+     `components/ui/input-group.tsx`, so it looks like a `ChoiceBox`. The first such field is
+     `ServerBox` of `features/dns-client/server-box.tsx`.
+  2. The input keeps the rules of the text field that it replaces: its id, its label, its error,
+     `autoComplete` and `spellCheck`. The root has no `name`, so the form holds no hidden copy of
+     the text.
+  3. A click in the input opens nothing. A button with the arrow at the end opens the whole list,
+     and typing opens the matches. A pick puts the text of the entry in the field, and the user can
+     change it. Enter on a highlighted entry picks it and does not send the form.
+  4. A closed list stays a `ChoiceBox` (ADR-076).
+- **Options rejected:**
+  - The shadcn `Combobox` with an entry that takes the typed text, as in its example "Creatable".
+    The typed text becomes an item of the list, and the field of a server can hold a token.
+  - A `ChoiceBox` of known servers beside a text field. Two controls set one value.
+  - A part for `Autocomplete` in `components/ui/` written by hand. The shadcn CLI owns that folder.
+- **Consequences:** A later field of free text with suggestions, such as a name, follows this
+  pattern. If the shadcn registry adds an `Autocomplete`, a new ADR can move the field to it.
