@@ -2261,7 +2261,9 @@ The server reads the file that `tls_pkcs12_file` names, with the password
 `tls_pkcs12_password`, at each revision, at each look of the watch where it changed, and every
 hour. A file or a password that fails refuses the revision, and the old revision keeps serving. At
 a start, it stops the start. In the watch, the old certificate keeps serving, and the health report
-names the refusal. The line names the setting and the file:
+names the refusal. Where no certificate served yet, nothing serves: every handshake fails, and the
+health report reads `reload_failed` with no `expires_at` until a read serves. The line names the
+setting and the file:
 
 ```
 tadoru: ./data/config, setting configuration: node.toml: tls_pkcs12_file names /etc/tadoru/tls/server.p12, which does not open: the password does not open the file, or the file changed after it was written. Set the password with PUT /api/node/secrets/tls_pkcs12_password, or with the server stopped, with tadoru secret set tls_pkcs12_password

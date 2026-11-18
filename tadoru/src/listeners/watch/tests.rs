@@ -976,8 +976,10 @@ mod pkcs12 {
     }
 
     /// R5b, a switch from a source that served nothing: the slot waits for its first read, which
-    /// the watch takes at once with the password of now.
-    /// Break: drop step 1 of the commit, or let the watch skip a slot that waits.
+    /// the watch takes at once with the password of now. While it waits, the health reads
+    /// `waiting_for_files`, not a state of ACME (PS-Y-003).
+    /// Break: drop step 1 of the commit, or let the watch skip a slot that waits, or give a slot
+    /// of files that waits the states of ACME.
     #[tokio::test]
     async fn a_first_pkcs12_file_after_a_write_of_the_password_waits_for_its_read() {
         let served =
@@ -987,6 +989,10 @@ mod pkcs12 {
         set(&served.book, password("secret"));
         served.commit(second);
         assert_eq!(served.leaf(), None, "a stale read was published");
+        assert_eq!(
+            state_of(&served.listeners),
+            Some(tadoru_core::CertificateState::WaitingForFiles)
+        );
         assert_eq!(served.period(), Watched::Served);
         assert_eq!(served.leaf(), Some(p256_leaf()));
         assert_eq!(served.problem(), None);
@@ -1615,6 +1621,14 @@ mod pkcs12 {
             .map(|report| (report.file.clone(), report.problem.clone()))
     }
 
+    /// The state of the certificate that the health report reads now.
+    fn state_of(listeners: &Listeners) -> Option<tadoru_core::CertificateState> {
+        let report = listeners.certificate_report().load_full();
+        report
+            .first()
+            .map(|report| report.state(std::time::SystemTime::now()))
+    }
+
     /// The commit of a revision that read the PKCS #12 file decides and installs under the read
     /// lock of the book, so no write of the password commits between the check of its generation
     /// and the install (PS-X-001, PS-A-001).
@@ -1793,6 +1807,11 @@ mod pkcs12 {
         let (file, problem) = health(&served.listeners).expect("an entry while it waits");
         assert_eq!(file, served.file);
         assert!(problem.is_some_and(|problem| problem.contains("not the key of its leaf")));
+        assert_eq!(
+            state_of(&served.listeners),
+            Some(tadoru_core::CertificateState::ReloadFailed),
+            "a refused first read reads as a refusal of the files (PS-Y-003)"
+        );
         let Watched::Unserved { first: false, .. } = served.period() else {
             panic!("the same refusal is new again");
         };

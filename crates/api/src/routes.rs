@@ -643,14 +643,17 @@ pub struct CertificateHealth {
     pub ok: bool,
     /// `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
     /// `reload_failed` where the last read of the files was refused; `renewal_failing`
-    /// where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or
+    /// where the last ACME order failed; `waiting_for_acme` before the first ACME certificate;
+    /// `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused
+    /// yet, a problem like `waiting_for_acme`, because every handshake fails until then; or
     /// `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
-    /// `renewal_failing`, and `expires_soon`.
+    /// `renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads
+    /// `reload_failed` and a failed order `renewal_failing`, with no `expires_at`.
     pub state: CertificateHealthState,
     /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
     pub file: String,
     /// When the certificate that serves now expires, in seconds since the Unix epoch. Absent
-    /// while the server waits for its first ACME certificate.
+    /// while the server waits for its first certificate, from ACME or from a PKCS #12 file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
     /// Why the last read of the files was refused, or why the last ACME order failed. A
@@ -658,7 +661,7 @@ pub struct CertificateHealth {
     /// names it, the HTTP status where the answer held no problem document, or "a problem that
     /// this server does not know". It never holds the detail text of the authority. A failure on
     /// the way, such as an authority that does not answer, names that. The certificate before it
-    /// keeps serving. Absent where the last attempt worked.
+    /// keeps serving, where one served. Absent where the last attempt worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -8339,6 +8342,11 @@ pub const CONTRACT_VERSION: &str = "3";
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/secret_health_tests.rs"]
 mod secret_health_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/certificate_health_tests.rs"]
+mod certificate_health_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

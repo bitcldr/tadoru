@@ -475,11 +475,15 @@ dig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 kdig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 ```
 
-`tadoru health` lists the certificate under `certificates`. Its `state` is one of six words. `ok`
+`tadoru health` lists the certificate under `certificates`. Its `state` is one of seven words. `ok`
 is a certificate in order. `expires_soon` expires inside 14 days, or inside a sixth of its lifetime
 for a certificate from ACME. `reload_failed` says that the last read of the files was
 refused, and `expired` is a certificate past its date. A certificate from ACME has two more states:
 `waiting_for_acme` before the first certificate, and `renewal_failing` after an order that failed.
+Where no certificate serves yet, a PKCS #12 file reads `waiting_for_files` until its first read.
+This happens where the password changed while a revision that names the file landed, and the
+server reads the file again at once. Where that read is refused, the state is `reload_failed`, with the
+refusal in `problem`. Until the first certificate serves, every handshake fails.
 Where two hold, the worse one shows: `expired`, then `reload_failed` or `renewal_failing`, then
 `expires_soon`. The entry also names the file, and the time the certificate expires where one
 serves.

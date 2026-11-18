@@ -323,7 +323,9 @@ The expiry date is not a rule. A server with an expired certificate serves it, a
 refuses it.
 
 The health report lists the certificate under `certificates`. Its `state` is `ok`, `expires_soon`
-inside 14 days, `reload_failed` where the last read of the files was refused, or `expired`. Three
+inside 14 days, `reload_failed` where the last read of the files was refused, or `expired`. Where
+no certificate serves yet, a PKCS #12 file reads `waiting_for_files` until its first read, or
+`reload_failed` where that read was refused. Three
 metrics follow DNS over TLS. The gauge `dns_tls_certificate_expiry_seconds` is the Unix time at
 which the certificate expires. The counter `dns_tls_handshake_failures_total` counts the
 handshakes that did not finish, by `reason`: `timeout`, `protocol`, `eof`, or `no_certificate` where no certificate serves yet. The gauge
