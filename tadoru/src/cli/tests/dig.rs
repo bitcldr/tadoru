@@ -1,0 +1,581 @@
+//! Tests of the query of `tadoru dig` (11.03 task 17): each option reaches its field of the query,
+//! the default server of `node.toml`, a lookup through the resolver that the test gives, a
+//! certificate for another name, and each transport of a host name.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use api::dns_client::{DnsClientAttemptOutcome, DnsClientOutcome, DnsClientTransport};
+use dns_proto::{Class, RecordType};
+use resolver::Recursion;
+use resolver::dns_client::{AfterTruncation, ClientEdns, ClientProtocol, ClientQuery};
+use resolver::testing::Peer;
+use tadoru_core::{AttemptTime, PayloadSize, PlainTransport};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+use super::*;
+
+/// The longest that a test waits for one query, past its own deadline of 15 seconds.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// Options with `server` and `name` alone.
+fn options(server: &str, name: &str) -> DnsClientQuery {
+    DnsClientQuery {
+        server: Some(server.to_owned()),
+        name: Some(name.to_owned()),
+        ..DnsClientQuery::default()
+    }
+}
+
+/// A default server that the test does not expect to be asked for.
+fn no_default() -> Result<SocketAddr, String> {
+    Err(String::from("the default server was read"))
+}
+
+/// A lookup that the test does not expect to run.
+async fn no_lookup(_: String, _: u16) -> std::io::Result<Vec<IpAddr>> {
+    Err(std::io::Error::other("a lookup ran"))
+}
+
+/// Plain transports, with no TLS client.
+fn plain() -> Transports {
+    Transports::new(resolver::SocketBudget::new(8))
+}
+
+/// Transports whose TLS clients trust the root of `peer` alone.
+fn trusting(peer: &Peer) -> Transports {
+    let clients = resolver::TlsClients::new(peer.roots.clone()).unwrap();
+    plain().with_tls(&clients)
+}
+
+/// The reply of one question with QR set, from the octets of the query.
+fn echoed(query: &[u8]) -> Vec<u8> {
+    let mut reply = query.to_vec();
+    reply[2] |= 0x80;
+    reply
+}
+
+/// Ask, and wait no longer than [`WAIT`].
+async fn asked<D, L, LFut>(
+    options: DnsClientQuery,
+    default: D,
+    transports: &Transports,
+    lookup: L,
+) -> Result<DnsClientReply, NotAsked>
+where
+    D: FnOnce() -> Result<SocketAddr, String>,
+    L: FnOnce(String, u16) -> LFut,
+    LFut: Future<Output = std::io::Result<Vec<IpAddr>>>,
+{
+    tokio::time::timeout(WAIT, ask(options, default, transports, lookup))
+        .await
+        .expect("the query ends by its deadline")
+}
+
+/// A server of this test on 127.0.0.1 over UDP, which answers each query with its own octets and
+/// QR set, and keeps the last query in `seen`.
+async fn echo_over_udp(seen: Arc<Mutex<Vec<u8>>>) -> SocketAddr {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buffer = [0; 4096];
+        while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+            *seen.lock().unwrap() = buffer[..length].to_vec();
+            let _ = socket.send_to(&echoed(&buffer[..length]), from).await;
+        }
+    });
+    address
+}
+
+/// A server of this test on 127.0.0.1 over TCP, which answers each query on a connection with its
+/// own octets and QR set.
+async fn echo_over_tcp() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut length = [0; 2];
+                while stream.read_exact(&mut length).await.is_ok() {
+                    let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
+                    if stream.read_exact(&mut query).await.is_err() {
+                        return;
+                    }
+                    let reply = echoed(&query);
+                    let mut framed = u16::try_from(reply.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&reply);
+                    if stream.write_all(&framed).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+/// A port on 127.0.0.1 where nothing listens over UDP, as far as the test can make one.
+fn closed_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A config root in a new directory, whose `node.toml` holds `text`.
+fn config_root(text: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(config::node::FILE), text).unwrap();
+    dir
+}
+
+/// The query that `options` make, pinned as `tadoru dig` pins it.
+async fn query_of(options: DnsClientQuery) -> ClientQuery {
+    let request = match prepared(options, no_default) {
+        Ok(request) => request,
+        Err(not_asked) => panic!("the options are refused: {not_asked:?}"),
+    };
+    let Ok((server, _)) = pin(&request, Instant::now() + WAIT, no_lookup).await else {
+        panic!("the server of the options does not pin");
+    };
+    client_query(&request, server)
+}
+
+/// Every option left out gives the query of the route's defaults, and each option set changes its
+/// own field to the value that it names. Break: `recursion` read inverted, or `payload_size`
+/// dropped for the default.
+#[tokio::test]
+async fn each_option_builds_its_field() {
+    let defaults = query_of(options("192.0.2.1", "Www.Example.com")).await;
+    assert_eq!(
+        defaults.server.address(),
+        "192.0.2.1:53".parse::<SocketAddr>().unwrap()
+    );
+    assert_eq!(
+        defaults.server.protocol(),
+        &ClientProtocol::Plain(PlainTransport::Udp)
+    );
+    assert_eq!(defaults.question.name().to_string(), "Www.Example.com.");
+    assert_eq!(defaults.question.qtype(), RecordType::A);
+    assert_eq!(defaults.question.qclass(), Class::IN);
+    assert_eq!(defaults.recursion, Recursion::Desired);
+    assert!(!defaults.checking_disabled);
+    assert_eq!(
+        defaults.edns,
+        Some(ClientEdns {
+            payload_size: PayloadSize::new(1232).unwrap(),
+            dnssec_ok: false,
+        })
+    );
+    assert_eq!(defaults.after_truncation, AfterTruncation::AskOverTcp);
+    assert_eq!(
+        defaults.attempt_time,
+        AttemptTime::new(Duration::from_millis(3000)).unwrap()
+    );
+
+    let set = query_of(DnsClientQuery {
+        transport: Some(String::from("tcp")),
+        qtype: Some(String::from("MX")),
+        class: Some(String::from("CH")),
+        recursion: Some(false),
+        checking_disabled: Some(true),
+        dnssec: Some(true),
+        payload_size: Some(4096),
+        tcp_after_truncation: Some(false),
+        timeout_ms: Some(250),
+        ..options("192.0.2.1:5353", "example.com")
+    })
+    .await;
+    assert_eq!(
+        set.server.address(),
+        "192.0.2.1:5353".parse::<SocketAddr>().unwrap()
+    );
+    assert_eq!(
+        set.server.protocol(),
+        &ClientProtocol::Plain(PlainTransport::Tcp)
+    );
+    assert_eq!(set.question.qtype(), RecordType::MX);
+    assert_eq!(set.question.qclass(), Class::CH);
+    assert_eq!(set.recursion, Recursion::Clear);
+    assert!(set.checking_disabled);
+    assert_eq!(
+        set.edns,
+        Some(ClientEdns {
+            payload_size: PayloadSize::new(4096).unwrap(),
+            dnssec_ok: true,
+        })
+    );
+    assert_eq!(set.after_truncation, AfterTruncation::Keep);
+    assert_eq!(
+        set.attempt_time,
+        AttemptTime::new(Duration::from_millis(250)).unwrap()
+    );
+
+    let bare = query_of(DnsClientQuery {
+        edns: Some(false),
+        ..options("192.0.2.1", "example.com")
+    })
+    .await;
+    assert_eq!(bare.edns, None, "no OPT record without edns");
+}
+
+/// An option that the route refuses is refused here with the same refusal, before any lookup or
+/// read of `node.toml`, and a default server that does not read asks nothing. Break: fill the
+/// default server before the check of a given one.
+#[tokio::test]
+async fn a_refused_option_asks_nothing() {
+    let refused = asked(
+        DnsClientQuery {
+            dnssec: Some(true),
+            edns: Some(false),
+            ..options("dns.example.test", "example.com")
+        },
+        no_default,
+        &plain(),
+        no_lookup,
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(NotAsked::Query(QueryRefusal::DnssecWithoutEdns))
+        ),
+        "{refused:?}"
+    );
+    let refused = asked(
+        options("tls://dns.example.test:53", "example.com"),
+        no_default,
+        &plain(),
+        no_lookup,
+    )
+    .await;
+    match refused {
+        Err(NotAsked::Query(refusal)) => assert_eq!(refusal.field(), "server"),
+        other => panic!("a TLS server on port 53 is asked: {other:?}"),
+    }
+    let unread = asked(
+        DnsClientQuery {
+            server: None,
+            ..options("", "example.com")
+        },
+        || Err(String::from("SENTINEL-NODE")),
+        &plain(),
+        no_lookup,
+    )
+    .await;
+    match unread {
+        Err(NotAsked::Server(words)) => assert_eq!(words, "SENTINEL-NODE"),
+        other => panic!("a default server that does not read is asked: {other:?}"),
+    }
+}
+
+/// With no `--server`, the query goes to the first address of `listen` in `node.toml`, and the
+/// server there answers with the question the options named. Break: take the last address of
+/// `listen`, or drop the DO bit.
+#[tokio::test]
+async fn a_query_against_a_running_server_answers() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = echo_over_udp(Arc::clone(&seen)).await;
+    let root = config_root(&format!(
+        "listen = [\"127.0.0.1:{}\", \"127.0.0.1:1\"]\n",
+        server.port()
+    ));
+    let reply = asked(
+        DnsClientQuery {
+            server: None,
+            dnssec: Some(true),
+            ..options("", "Answer.Test")
+        },
+        || default_server(root.path()),
+        &plain(),
+        no_lookup,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.outcome, DnsClientOutcome::Answered, "{reply:?}");
+    assert_eq!(reply.server.address, Some(server.ip()));
+    assert_eq!(reply.server.port, server.port());
+    let message = reply.message.expect("the message of the answer");
+    assert_eq!(message.question[0].name, "Answer.Test.");
+    let edns = message.edns.expect("the echoed OPT record");
+    assert!(edns.dnssec_ok, "the query carried the DO bit");
+    let query = seen.lock().unwrap().clone();
+    assert_eq!(query[2] & 0x01, 0x01, "RD is set in the query");
+}
+
+/// With no server where `node.toml` points, the attempt finds nothing there: `unreachable`, with
+/// the address and the port of the file. Break: read the port of the fallback in place of the file.
+#[tokio::test]
+async fn a_query_with_no_server_there_is_unreachable() {
+    let port = closed_port();
+    let root = config_root(&format!("listen = [\"127.0.0.1:{port}\"]\n"));
+    let reply = asked(
+        DnsClientQuery {
+            server: None,
+            timeout_ms: Some(2000),
+            ..options("", "example.com")
+        },
+        || default_server(root.path()),
+        &plain(),
+        no_lookup,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.outcome, DnsClientOutcome::Unreachable, "{reply:?}");
+    assert_eq!(reply.server.port, port);
+    assert_eq!(reply.attempts.len(), 1);
+    assert_eq!(reply.attempts[0].transport, DnsClientTransport::Udp);
+}
+
+/// The default server of each `node.toml`: no config root, a config root with no file, the
+/// default `listen`, the first of two addresses, a file that does not read, and a `listen` that is
+/// empty. Break: read a missing file as an error, or take the last address.
+#[test]
+fn the_default_server_comes_from_node_toml() {
+    let missing = tempfile::tempdir().unwrap();
+    assert_eq!(
+        default_server(&missing.path().join("no-such-root")).unwrap(),
+        "127.0.0.1:53".parse::<SocketAddr>().unwrap(),
+        "no config root"
+    );
+    assert_eq!(
+        default_server(missing.path()).unwrap(),
+        "127.0.0.1:53".parse::<SocketAddr>().unwrap(),
+        "a config root with no node.toml"
+    );
+    let defaults = config_root("");
+    assert_eq!(
+        default_server(defaults.path()).unwrap(),
+        "127.0.0.1:5300".parse::<SocketAddr>().unwrap(),
+        "the default of listen"
+    );
+    let named = config_root("listen = [\"[::1]:5353\", \"127.0.0.1:53\"]\n");
+    assert_eq!(
+        default_server(named.path()).unwrap(),
+        "[::1]:5353".parse::<SocketAddr>().unwrap(),
+        "the first address, as written"
+    );
+    let wildcard = config_root("listen = [\"0.0.0.0:5353\"]\n");
+    let error = default_server(wildcard.path()).unwrap_err();
+    assert!(error.contains("listens on every address"), "{error}");
+    let broken = config_root("listen = 7\n");
+    let error = default_server(broken.path()).unwrap_err();
+    assert!(error.ends_with("Name the server with --server"), "{error}");
+    let empty = config_root("listen = []\n");
+    let error = default_server(empty.path()).unwrap_err();
+    assert!(error.contains("listens nowhere"), "{error}");
+}
+
+/// An entry of `listen` that names a device is skipped, and where every entry names one, the
+/// default server is refused with the words to name one. Break: take the first entry, device or
+/// not. A device is a form of Linux alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_default_server_skips_an_entry_with_a_device() {
+    let mixed = config_root("listen = [\"127.0.0.1:5353@lo\", \"[::1]:5354\"]\n");
+    assert_eq!(
+        default_server(mixed.path()).unwrap(),
+        "[::1]:5354".parse::<SocketAddr>().unwrap()
+    );
+    let devices = config_root("listen = [\"127.0.0.1:5353@lo\"]\n");
+    let error = default_server(devices.path()).unwrap_err();
+    assert!(error.contains("names a device"), "{error}");
+    assert!(error.ends_with("Name the server with --server"), "{error}");
+}
+
+/// A server whose certificate holds another name than the one asked for is refused at the
+/// handshake, and the same server with its own name answers. Break: build the transports with no
+/// check of the name.
+#[tokio::test]
+async fn a_certificate_for_another_name_is_refused() {
+    let peer = Peer::over_tls(echoed).await;
+    let transports = trusting(&peer);
+    let port = peer.socket.port();
+    let refused = asked(
+        options(
+            &format!("tls://other.example.test:{port} (127.0.0.1)"),
+            "example.com",
+        ),
+        no_default,
+        &transports,
+        no_lookup,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused.outcome, DnsClientOutcome::Tls, "{refused:?}");
+    assert_eq!(refused.attempts[0].outcome, DnsClientAttemptOutcome::Tls);
+    assert!(refused.message.is_none());
+
+    let answered = asked(
+        options(
+            &format!("tls://{}:{port} (127.0.0.1)", Peer::NAME),
+            "example.com",
+        ),
+        no_default,
+        &transports,
+        no_lookup,
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered.outcome, DnsClientOutcome::Answered, "{answered:?}");
+    assert_eq!(
+        answered.server.certificate_name.as_deref(),
+        Some(Peer::NAME)
+    );
+}
+
+/// A `tcp://` host name is looked up with its name and its port, pinned to the first address of
+/// the lookup, and asked over TCP alone. Break: pin the last address, or ask over UDP first.
+#[tokio::test]
+async fn a_tcp_host_name_is_looked_up_and_asked_over_tcp() {
+    let server = echo_over_tcp().await;
+    let asked_for = Arc::new(Mutex::new(None));
+    let lookup = {
+        let asked_for = Arc::clone(&asked_for);
+        move |host: String, port: u16| async move {
+            *asked_for.lock().unwrap() = Some((host, port));
+            Ok(vec![server.ip(), "127.0.0.2".parse().unwrap()])
+        }
+    };
+    let reply = asked(
+        options(
+            &format!("tcp://{}:{}", Peer::NAME, server.port()),
+            "example.com",
+        ),
+        no_default,
+        &plain(),
+        lookup,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        asked_for.lock().unwrap().clone(),
+        Some((Peer::NAME.to_owned(), server.port()))
+    );
+    assert_eq!(reply.outcome, DnsClientOutcome::Answered, "{reply:?}");
+    let transports: Vec<_> = reply.attempts.iter().map(|it| it.transport).collect();
+    assert_eq!(transports, [DnsClientTransport::Tcp]);
+    assert_eq!(reply.server.address, Some(server.ip()));
+    assert_eq!(reply.server.host_name.as_deref(), Some(Peer::NAME));
+    assert_eq!(
+        reply.server.resolved,
+        [server.ip(), "127.0.0.2".parse::<IpAddr>().unwrap()]
+    );
+}
+
+/// An `h3://` host name is asked over HTTP/3 at the address of its lookup, with the certificate
+/// checked against the host name, and answers with the status 200. Break: ask an `h3` target over
+/// HTTP/2.
+#[tokio::test]
+async fn an_h3_host_name_is_asked_over_http3() {
+    let peer = Peer::over_http3(echoed).await;
+    let address = peer.socket.ip();
+    let reply = asked(
+        options(
+            &format!("h3://{}:{}{}", Peer::NAME, peer.socket.port(), Peer::PATH),
+            "example.com",
+        ),
+        no_default,
+        &trusting(&peer),
+        move |_, _| async move { Ok(vec![address]) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.outcome, DnsClientOutcome::Answered, "{reply:?}");
+    assert_eq!(reply.attempts[0].transport, DnsClientTransport::Http3);
+    assert_eq!(reply.attempts[0].status, Some(200));
+    assert_eq!(reply.server.path.as_deref(), Some(Peer::PATH));
+}
+
+/// A lookup that gives no address, fails, or does not end in the time of one attempt asks
+/// nothing: `unresolved` twice and `timeout`, each with no attempt and with its problem. Break:
+/// read an empty lookup as an answer, or a failed one as `timeout`.
+#[tokio::test]
+async fn a_host_name_with_no_address_asks_nothing() {
+    let host = || options("dns.example.test", "example.com");
+    let empty = asked(host(), no_default, &plain(), |_, _| async {
+        Ok(Vec::new())
+    })
+    .await
+    .unwrap();
+    assert_eq!(empty.outcome, DnsClientOutcome::Unresolved, "{empty:?}");
+    assert!(empty.attempts.is_empty());
+    assert!(empty.server.address.is_none());
+
+    let failed = asked(host(), no_default, &plain(), |_, _| async {
+        Err(std::io::Error::other("SENTINEL-LOOKUP"))
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed.outcome, DnsClientOutcome::Unresolved, "{failed:?}");
+    assert!(
+        failed
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.ends_with("SENTINEL-LOOKUP")),
+        "{failed:?}"
+    );
+
+    let started = Instant::now();
+    let slow = asked(
+        DnsClientQuery {
+            timeout_ms: Some(100),
+            ..host()
+        },
+        no_default,
+        &plain(),
+        |_, _| std::future::pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(slow.outcome, DnsClientOutcome::Timeout, "{slow:?}");
+    assert!(slow.attempts.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the lookup ends at the time of one attempt, not at the deadline"
+    );
+}
+
+/// The resolver of this machine gives `localhost` as loopback addresses, each once.
+#[tokio::test]
+async fn the_machine_looks_localhost_up_as_loopback() {
+    let addresses = tokio::time::timeout(WAIT, machine_lookup(String::from("localhost"), 53))
+        .await
+        .expect("the lookup ends")
+        .expect("localhost resolves");
+    assert!(!addresses.is_empty());
+    assert!(addresses.iter().all(IpAddr::is_loopback), "{addresses:?}");
+    let unique: std::collections::HashSet<_> = addresses.iter().collect();
+    assert_eq!(unique.len(), addresses.len(), "{addresses:?}");
+}
+
+/// A network part that never ends is cut at the end of the network part, as on the route: the
+/// outcome is `timeout` with the words of the route, the server is the one asked, and the command
+/// does not hang. The clock is paused, so the 14 seconds pass at once. Break: call the network part
+/// with no backstop, and the wait of the test ends it.
+#[tokio::test(start_paused = true)]
+async fn a_network_part_that_never_ends_is_cut() {
+    let started = Instant::now();
+    let reply = tokio::time::timeout(
+        WAIT,
+        ask_with(
+            options("192.0.2.1", "example.com"),
+            no_default,
+            no_lookup,
+            |_, _| std::future::pending::<resolver::dns_client::ClientReply>(),
+        ),
+    )
+    .await
+    .expect("the backstop ends the query")
+    .unwrap();
+    assert_eq!(reply.outcome, DnsClientOutcome::Timeout, "{reply:?}");
+    assert_eq!(reply.problem.as_deref(), Some(NOT_ENDED));
+    assert!(reply.attempts.is_empty());
+    assert_eq!(reply.server.address, Some("192.0.2.1".parse().unwrap()));
+    assert_eq!(
+        started.elapsed(),
+        DnsClientControl::QUERY_TIME - CONVERSION,
+        "the cut is the end of the network part"
+    );
+}

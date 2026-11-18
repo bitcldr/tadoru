@@ -47,14 +47,14 @@ mod named;
 
 /// The part of the deadline of a query that is kept for the conversion of its reply (review
 /// DC-C-003). The network part ends this long before the deadline.
-const CONVERSION: Duration = Duration::from_secs(1);
+pub(crate) const CONVERSION: Duration = Duration::from_secs(1);
 
 /// How long past the deadline a socket of a query can stay open before the task says so. The
 /// permit stays taken after the line too.
 const DRAIN_WARNING: Duration = Duration::from_secs(10);
 
 /// The problem of a query whose network part did not end by its deadline.
-const NOT_ENDED: &str = "the query did not end by its deadline";
+pub(crate) const NOT_ENDED: &str = "the query did not end by its deadline";
 
 /// What the task needs for every query.
 pub(crate) struct Asking {
@@ -548,7 +548,7 @@ async fn drained(lingering: &Lingering, warn_at: Instant) {
 }
 
 /// The query of `request`, to `server`.
-fn client_query(request: &DnsClientRequest, server: ClientServer) -> ClientQuery {
+pub(crate) fn client_query(request: &DnsClientRequest, server: ClientServer) -> ClientQuery {
     ClientQuery {
         question: request.question.clone(),
         server,
@@ -591,7 +591,7 @@ fn server_of(server: &ClientServer) -> DnsClientServer {
 /// The server of the answer of a pinned query, with the host name of the target and every
 /// address of its lookup where the target named a host name. At most [`named::SHOWN`] addresses
 /// are shown.
-fn shown_server(
+pub(crate) fn shown_server(
     server: &ClientServer,
     target: &ClientTarget,
     resolved: Option<&[IpAddr]>,
@@ -607,7 +607,7 @@ fn shown_server(
 /// The server of the answer to a host name that no query went to: no address, the name, the port
 /// and the path that the request named, and at most [`named::SHOWN`] of the addresses of its
 /// lookup.
-fn named_server(target: &ClientTarget, resolved: &[IpAddr]) -> DnsClientServer {
+pub(crate) fn named_server(target: &ClientTarget, resolved: &[IpAddr]) -> DnsClientServer {
     let (host_name, certificate_name) = match target {
         ClientTarget::Named(named) => {
             let name = named.name().as_str().to_owned();
@@ -630,7 +630,7 @@ fn named_server(target: &ClientTarget, resolved: &[IpAddr]) -> DnsClientServer {
 }
 
 /// What the attempts gave, as the handler converts it, with `shown` as its server.
-fn unconverted(shown: DnsClientServer, reply: &ClientReply) -> Unconverted {
+pub(crate) fn unconverted(shown: DnsClientServer, reply: &ClientReply) -> Unconverted {
     let attempts = reply.attempts().map(attempt_of).collect();
     if let Some(answer) = reply.message() {
         return Unconverted::answered(shown, attempts, answer.octets().to_vec());
