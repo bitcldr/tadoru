@@ -494,6 +494,9 @@ An operator and an admin can change the records of a primary zone. Your changes 
 until you save them, and the server saves them all as one change. The serial of the zone moves
 forward once.
 
+"Add to a zone" of the [DNS client](dns-client.md#add-records-to-a-zone) opens the page of a zone
+with the records that you picked under "New records". Review and save them as any other change.
+
 To add a record:
 
 1. Click "Add record". A panel opens at the right side of the page. On a phone, it rises from the

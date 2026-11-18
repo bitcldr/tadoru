@@ -42,3 +42,14 @@ The checks in headless Chrome passed on 2026-11-12, and the design says what the
       the word.
 - [ ] In Safari, open a page with a long line. The folded part does not show under "Show the whole
       line", and a click on it shows the whole line.
+
+## DoT and DoQ from the DNS client
+
+From the exit criterion of the DNS client in `07-parity/00-phase.md` (decision 736). It needs a
+server of `main` on a network where ports 53 and 853 to the internet are open, and a browser. The
+development machine cannot reach a public server on those ports. UDP, TCP, DoH and DoH3 passed
+from it on 2026-11-17 (task 7b of `07-parity/04-tools.md`).
+
+- [ ] On the DNS client page, ask `example.com` of `tls://dns.quad9.net (9.9.9.9)` over DoT, on
+      port 853, and of a public DoQ server with `quic://`. Each shows "Answered in" with its
+      response code, and its attempt names DNS over TLS (DoT) or DNS over QUIC (DoQ).

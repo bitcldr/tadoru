@@ -2508,3 +2508,37 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     for a link from another page.
 - **Consequences:** Back from another page shows an empty form. "Add to a zone" hands on the line
   for a zone of each record that the user picks, and nothing of the server (task 7b).
+
+## ADR-080: "Add to a zone" hands the picked lines to the page of the zone, which adds them to its draft (extends ADR-038 and ADR-048)
+
+- **Context:** The DNS client shows the records of a reply, and server feature 11.03 gives each
+  record that a zone can hold its `zone_line`, the line of `add` of `POST /api/zones/{id}/records`.
+  The page of a zone already sends a change of records with its key, `If-Match` and a refusal per
+  line (ADR-038). A feature imports no other feature (ADR-048.3), and the DNS client keeps nothing
+  of a query in the address (ADR-079). On 2026-11-17 decision 727, item 11, chose this design.
+- **Decision:**
+  1. "Add to a zone" in the heading of "Records" opens a form drawer. It offers each record that
+     has `zone_line`, with the records of "Answer" picked, and the zones that can take a change of
+     their records (`canChangeRecords` of `lib/zone-rights.ts`). Until the user picks a zone, the
+     field takes the zone with the longest name that holds every picked name. Each record with
+     `not_addable` shows under the field with its reason.
+  2. The drawer sends nothing. It hands `{ zone, lines }`, the id of the zone and the `zone_line`
+     of each picked record, to `RecordsHandoff` of `contexts/records-handoff.tsx`, and opens
+     `/zones/<id>/`. The context holds the lines in memory alone, for the session that handed
+     them: a log out, or another account, drops them (`forOwner` of `lib/records-handoff.ts`).
+     The words test holds the type `RecordsHanded` of that file to those two fields.
+  3. The page of the zone takes the lines once, after its zone loaded, where the role can change
+     its records (`handoffStep` of `lib/records-handoff.ts`), as adds of its draft (`withAdds` of
+     `features/zones/records-draft.ts`). They show under "New records", and the user reviews and
+     saves them as any change of the records. A line that the draft holds already comes once. A
+     zone that is frozen, off or of another kind, or a role that cannot change records, takes no
+     line, and a gray line over the records says why. Either way the context lets the lines go,
+     and a newer hand-over stays.
+- **Options rejected:**
+  - The drawer sends the record change itself. The DNS client would need a copy of the rules of the
+    key, of `If-Match` and of the refusals of the page of a zone.
+  - The lines in the query string of the page of the zone. The address would hold records of the
+    reply, and a reload would add them again.
+- **Consequences:** The lines keep the TTL of the reply. A move to the zone page with the leave
+  guard, a refusal such as `outside-zone`, and the save itself work as on the page of the zone. A
+  log out drops lines that no page took, also for the same account when it logs in again.

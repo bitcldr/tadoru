@@ -572,6 +572,14 @@ draft as one request (ADR-038).
   and MX give fields for their data in place of Data, and "Write the data as text" opens Data. In
   the fields, a name in the data with no final dot goes under the zone. `03-record-fields.md`
   designs the fields of each type.
+- "Add to a zone" of the DNS client hands the lines of the records that the user picked to the
+  page of their zone, through `RecordsHandoff` of `contexts/records-handoff.tsx` (ADR-080). The page
+  takes them once, after the zone loaded and where `canChangeRecords` holds (`handoffStep` of
+  `lib/records-handoff.ts`), as adds of its draft (`withAdds`), and they show under "New records".
+  A line that the draft adds already comes once. The review and the refusals of the server judge
+  them as any add. A zone that cannot take them gets none, and the gray line over the records
+  says why: `zones.edit.handoff.frozen`, `.off`, `.kind` or `.role`. A zone that is gone shows
+  its page of a missing zone, and the lines go.
 - "Edit" opens the same drawer with Name and Type fixed, filled from the change that the draft holds
   for the row, else from the record (`editFields`). New data is a removal and an add with no TTL.
   Data that differs only in the case of a name, or in the form of an address, is no change
@@ -852,6 +860,10 @@ the header of the records table and the fields of the record dialog.
 | `zones.edit.emptySetLead`      | No record of this name and type stays, so its new TTL cannot apply:                                                                                |
 | `zones.edit.emptySetUndo`      | Undo the TTL or a removal.                                                                                                                         |
 | `zones.edit.waitsKind`         | These changes wait. This kind of zone takes no change of records.                                                                                  |
+| `zones.edit.handoff.kind`      | The records from the DNS client did not go into your changes, because this kind of zone takes no change of records.                                |
+| `zones.edit.handoff.role`      | The records from the DNS client did not go into your changes, because your role cannot change records.                                             |
+| `zones.edit.handoff.frozen`    | The records from the DNS client did not go into your changes, because the zone is frozen. Thaw it, then add them again.                            |
+| `zones.edit.handoff.off`       | The records from the DNS client did not go into your changes, because the zone is off. Turn it on, then add them again.                            |
 | `zones.form.addTitle`          | Add a record                                                                                                                                       |
 | `zones.form.editTitle`         | Edit a record                                                                                                                                      |
 | `zones.form.fixed`             | To change the name or the type, remove the record and add a new one.                                                                               |

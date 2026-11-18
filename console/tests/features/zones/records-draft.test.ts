@@ -30,6 +30,7 @@ import {
   setOfLine,
   setTtls,
   saveBlock,
+  withAdds,
   withEdit,
   withoutEdit,
   withRowDialog,
@@ -705,4 +706,14 @@ test("Edit of a row of a replaced set opens with the TTL of its adds, and keepin
   assert.equal(draftTtlOfLine(emptyDraft(), "not a line"), undefined)
   assert.deepEqual(withSetTtl(both, WWW, "60").ttls, [])
   assert.deepEqual(withSetTtl(both, WWW, "120").ttls, [{ owner: "www.home.arpa.", type: "A", ttl: 120 }])
+})
+
+test("withAdds adds each handed line once, after the edits of the draft", () => {
+  const removal: RecordEdit = { kind: "remove", line: "old.home.arpa. 300 IN A 192.0.2.9" }
+  const start = withEdit(emptyDraft(), removal)
+  const lines = ["www.home.arpa. 300 IN A 192.0.2.80", "www.home.arpa. 300 IN A 192.0.2.81"]
+  const draft = withAdds(start, lines)
+  assert.deepEqual(draft.edits, [removal, ...lines.map((line): RecordEdit => ({ kind: "add", line }))])
+  assert.equal(withAdds(draft, lines), draft)
+  assert.deepEqual(withAdds(draft, [lines[1] ?? "", "mail.home.arpa. 300 IN A 192.0.2.25"]).edits.length, 4)
 })

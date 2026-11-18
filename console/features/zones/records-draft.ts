@@ -181,6 +181,13 @@ export function withEdit(draft: RecordsDraft, edit: RecordEdit): RecordsDraft {
   return { ...draft, edits: draft.edits.map((other, index) => (index === at ? next : other)) }
 }
 
+// The draft with an add of each line that another page handed on, such as "Add to a zone" of the
+// DNS client (ADR-080). A line that the draft adds already comes once, so the same lines twice
+// give the same draft. The review and the refusals of the server judge each line.
+export function withAdds(draft: RecordsDraft, lines: readonly string[]): RecordsDraft {
+  return lines.reduce((next, line) => withEdit(next, { kind: "add", line }), draft)
+}
+
 // The comment and the expiry time that a change gives its record.
 export function notesOfEdit(edit: RecordEdit): NoteChange | undefined {
   return edit.kind === "remove" ? undefined : edit.notes

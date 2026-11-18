@@ -510,9 +510,9 @@ of this section only, through its second parameter.
   reads.
 - A query ends 15 seconds after the server took it, whatever it waits for.
 
-`docs/99-reference/server-requests.md` has one row of 11.03 left for this page: the line for a
-zone of each record, which task 7b removes. Task 6a1 removed the three rows of the route, the
-attempts and the refusals.
+`docs/99-reference/server-requests.md` has no row left for this page. Task 6a1 removed the
+three rows of the route, the attempts and the refusals, and task 7b the row of the line for a
+zone.
 
 ### What the page never keeps
 
@@ -532,7 +532,8 @@ the text of "Server" and these three fields as it treats a password that the use
   what the user typed in it.
 - "Add to a zone" hands on the `zone_line` of each record that the user picks, and nothing of
   `server`.
-- The words test of the page scans each file under `features/dns-client/` for a toast, a
+- The words test of the page scans each file under `features/dns-client/`, and the files of the
+  handoff, `contexts/records-handoff.tsx` and `lib/records-handoff.ts`, for a toast, a
   `console` call, web storage, a cookie, the cache storage, a broadcast channel, a read or a write
   of the query string, a query key and a mutation key. A self-test shows that each pattern catches
   its lines. Task 6a1 adds a check that the route has no `validateSearch` and that "Server" has
@@ -736,8 +737,9 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
   - "Records": a checkbox for each record that has `zone_line`, by its section, as a
     `LabeledRecord`. The records of "Answer" start picked, and the others start not picked.
   - "Zone": a `ChoiceBox` of the zones that can take a change of their records
-    (`canChangeRecords`), from `zonesQuery`. It starts on the zone with the longest name that
-    holds every picked name, where one does. The server judges each line all the same.
+    (`canChangeRecords`), from `zonesQuery`. Until the user picks a zone, it takes the zone with
+    the longest name that holds every picked name, where one does. The server judges each line
+    all the same.
   - "These records cannot go into a zone": each record with `not_addable`, gray, with its reason
     in words, such as "A zone has one SOA record, which the server writes.".
   - The footer has "Cancel" and "Open the zone with 3 records". The drawer holds no change that a
@@ -800,7 +802,8 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
   sections. `add-drawer.tsx`: "Add to a zone".
 - The feature imports no other feature (ADR-048). `canChangeRecords` and `canChangeZone` move from
   `features/zones/view.ts` to `lib/zone-rights.ts`, so both features read one rule.
-  `contexts/records-handoff.tsx` holds the lines between the two pages.
+  `contexts/records-handoff.tsx` holds the lines between the two pages, with the rules of who
+  holds them and when the page of a zone takes them in `lib/records-handoff.ts`.
 
 ### Words on the screen
 
@@ -1069,7 +1072,7 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
 - [x] 7a. Move `canChangeZone` and `canChangeRecords` from `features/zones/view.ts` to
       `lib/zone-rights.ts`, with their tests (ADR-048.3). The Zones page does not change. A
       `refactor` commit of about 80 lines.
-- [ ] 7b. Build "Add to a zone": the drawer, `zone-pick.ts`, `contexts/records-handoff.tsx` and its
+- [x] 7b. Build "Add to a zone": the drawer, `zone-pick.ts`, `contexts/records-handoff.tsx` and its
       provider, and the take of the lines as adds of the draft of the page of a zone. Append
       ADR-080 for the handoff. Update "Change the records" of `06-serve/01-zones.md`,
       `manual/zones.md` and `manual/dns-client.md`. Remove the row of the line for a zone from
@@ -1136,6 +1139,9 @@ The tests of the DNS client:
   and with each flag. EDNS with an extended error that has a name, one without, and an option.
   The sections of a message, of a message with an empty section, and of `too-large`. A record of
   class CH, and a record with `wire_ttl`.
+- `tests/lib/records-handoff.test.ts`: a log out drops the lines also for the same account, a
+  newer hand-over survives the release of an older one, and the page of a zone takes the lines of
+  its own zone once, after it loaded, or lets them go with the reason.
 - `tests/features/dns-client/zone-pick.test.ts`: the records that the drawer offers and the
   reasons of the others. `zoneFor` picks the longest zone that holds every name, and none where
   no zone holds them all. An apex and a name compare without case and without a final dot.
