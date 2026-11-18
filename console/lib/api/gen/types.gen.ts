@@ -898,7 +898,7 @@ export type CatalogTopic = 'ads' | 'privacy' | 'security' | 'adult' | 'gambling'
 export type CertificateHealth = {
     /**
      * When the certificate that serves now expires, in seconds since the Unix epoch. Absent
-     * while the server waits for its first ACME certificate.
+     * while the server waits for its first certificate, from ACME or from a PKCS #12 file.
      */
     expires_at?: number | null;
     /**
@@ -915,15 +915,18 @@ export type CertificateHealth = {
      * names it, the HTTP status where the answer held no problem document, or "a problem that
      * this server does not know". It never holds the detail text of the authority. A failure on
      * the way, such as an authority that does not answer, names that. The certificate before it
-     * keeps serving. Absent where the last attempt worked.
+     * keeps serving, where one served. Absent where the last attempt worked.
      */
     problem?: string | null;
     /**
      * `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
      * `reload_failed` where the last read of the files was refused; `renewal_failing`
-     * where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or
+     * where the last ACME order failed; `waiting_for_acme` before the first ACME certificate;
+     * `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused
+     * yet, a problem like `waiting_for_acme`, because every handshake fails until then; or
      * `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
-     * `renewal_failing`, and `expires_soon`.
+     * `renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads
+     * `reload_failed` and a failed order `renewal_failing`, with no `expires_at`.
      */
     state: CertificateHealthState;
 };
@@ -931,7 +934,7 @@ export type CertificateHealth = {
 /**
  * Where a certificate that the encrypted listeners serve stands.
  */
-export type CertificateHealthState = 'ok' | 'expires_soon' | 'reload_failed' | 'renewal_failing' | 'waiting_for_acme' | 'expired';
+export type CertificateHealthState = 'ok' | 'expires_soon' | 'reload_failed' | 'renewal_failing' | 'waiting_for_acme' | 'waiting_for_files' | 'expired';
 
 /**
  * How a file changed.
@@ -3287,7 +3290,8 @@ export type Node = {
      * as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice
      * are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be
      * `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with
-     * `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
+     * `tls_certificate_file` or `tls_pkcs12_file`, and it needs `acme_terms_agreed` and a TLS
+     * listener.
      */
     acme_names?: Array<string> | null;
     /**
@@ -3358,7 +3362,8 @@ export type Node = {
      * Where to serve the web console and the management API, over TLS, on one origin. An address
      * with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
      * entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
-     * non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+     * non-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,
+     * `tls_pkcs12_file`, or `acme_names`.
      * A binary built without the console refuses a non-empty list.
      */
     console_listen?: Array<string> | null;
@@ -3389,7 +3394,8 @@ export type Node = {
      * DNS over TLS. An address with a port after it, or without one to default to 443. The rules
      * of `listen` apply, the device included. An address and port in `listen` or `quic_listen`
      * cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by
-     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
+     * default. A non-empty list needs a certificate: `tls_certificate_file` and
+     * `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     http3_listen?: Array<string> | null;
     /**
@@ -3437,8 +3443,8 @@ export type Node = {
      * Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
      * TLS. An address with a port after it, or without one to default to 443. The rules of
      * `listen` apply, the device included. An address and port in `listen`, `tls_listen` or
-     * `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and
-     * `tls_private_key_file`.
+     * `http_listen` cannot also be here. Empty by default. A non-empty list needs a certificate:
+     * `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     https_listen?: Array<string> | null;
     /**
@@ -3535,7 +3541,7 @@ export type Node = {
      * An address with a port after it, or without one to default to 853. The rules of `listen`
      * apply, the device included, and port 53 is refused as well. An address and port in
      * `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
-     * needs `tls_certificate_file` and `tls_private_key_file`.
+     * needs a certificate: `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     quic_listen?: Array<string> | null;
     /**
@@ -3582,9 +3588,20 @@ export type Node = {
      * Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
      * without one to default to 853. The rules of `listen` apply, the device included, and port
      * 53 is refused as well. An address and port in `listen` cannot also be here. Empty by
-     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
+     * default. A non-empty list needs a certificate: `tls_certificate_file` and
+     * `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     tls_listen?: Array<string> | null;
+    /**
+     * A PKCS #12 file that holds the certificate chain and its key, in place of the two PEM
+     * files: an absolute path. None by default. It cannot go with `tls_certificate_file`,
+     * `tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key
+     * file: owned by root or the user that runs the server, with no bit for other users and no
+     * group write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the
+     * node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no
+     * password is set, the server tries the empty one.
+     */
+    tls_pkcs12_file?: string | null;
     /**
      * The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None
      * by default. The server reads the key in place and never copies it, so a backup of the
@@ -3659,7 +3676,8 @@ export type NodePatch = {
      * as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice
      * are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be
      * `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with
-     * `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
+     * `tls_certificate_file` or `tls_pkcs12_file`, and it needs `acme_terms_agreed` and a TLS
+     * listener.
      */
     acme_names?: Array<string> | null;
     /**
@@ -3730,7 +3748,8 @@ export type NodePatch = {
      * Where to serve the web console and the management API, over TLS, on one origin. An address
      * with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
      * entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
-     * non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+     * non-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,
+     * `tls_pkcs12_file`, or `acme_names`.
      * A binary built without the console refuses a non-empty list.
      */
     console_listen?: Array<string> | null;
@@ -3761,7 +3780,8 @@ export type NodePatch = {
      * DNS over TLS. An address with a port after it, or without one to default to 443. The rules
      * of `listen` apply, the device included. An address and port in `listen` or `quic_listen`
      * cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by
-     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
+     * default. A non-empty list needs a certificate: `tls_certificate_file` and
+     * `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     http3_listen?: Array<string> | null;
     /**
@@ -3809,8 +3829,8 @@ export type NodePatch = {
      * Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
      * TLS. An address with a port after it, or without one to default to 443. The rules of
      * `listen` apply, the device included. An address and port in `listen`, `tls_listen` or
-     * `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and
-     * `tls_private_key_file`.
+     * `http_listen` cannot also be here. Empty by default. A non-empty list needs a certificate:
+     * `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     https_listen?: Array<string> | null;
     /**
@@ -3907,7 +3927,7 @@ export type NodePatch = {
      * An address with a port after it, or without one to default to 853. The rules of `listen`
      * apply, the device included, and port 53 is refused as well. An address and port in
      * `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
-     * needs `tls_certificate_file` and `tls_private_key_file`.
+     * needs a certificate: `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     quic_listen?: Array<string> | null;
     /**
@@ -3954,9 +3974,20 @@ export type NodePatch = {
      * Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
      * without one to default to 853. The rules of `listen` apply, the device included, and port
      * 53 is refused as well. An address and port in `listen` cannot also be here. Empty by
-     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
+     * default. A non-empty list needs a certificate: `tls_certificate_file` and
+     * `tls_private_key_file`, or `tls_pkcs12_file`.
      */
     tls_listen?: Array<string> | null;
+    /**
+     * A PKCS #12 file that holds the certificate chain and its key, in place of the two PEM
+     * files: an absolute path. None by default. It cannot go with `tls_certificate_file`,
+     * `tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key
+     * file: owned by root or the user that runs the server, with no bit for other users and no
+     * group write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the
+     * node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no
+     * password is set, the server tries the empty one.
+     */
+    tls_pkcs12_file?: string | null;
     /**
      * The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None
      * by default. The server reads the key in place and never copies it, so a backup of the
@@ -5129,7 +5160,7 @@ export type SecretReload = 'served' | 'failed' | 'next_request' | 'none';
 /**
  * Why the reload after a change failed.
  */
-export type SecretReloadReason = 'does_not_open' | 'moved';
+export type SecretReloadReason = 'does_not_open' | 'refused' | 'moved';
 
 /**
  * The body of a write: one JSON object with the one member `value`, and no other member.
@@ -9556,7 +9587,7 @@ export type ClearNodeSecretErrors = {
      */
     413: Problem;
     /**
-     * `secret-refused`: a running source does not open its file with no password, and the value stays
+     * `secret-refused`: a running source does not open its file with no password, or cannot serve with none, and the value stays
      */
     422: Problem;
     /**
@@ -9625,7 +9656,7 @@ export type WriteNodeSecretErrors = {
      */
     415: Problem;
     /**
-     * `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays
+     * `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays
      */
     422: Problem;
     /**

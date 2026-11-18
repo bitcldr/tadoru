@@ -52,9 +52,10 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "Blocking is in the state paused"                          | A newer server reports a state that the console does not know. Blocking may not work |
 | "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                                                       |
 | "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now                                          |
-| "The certificate cert.pem could not be read again"         | The server kept the old certificate after a change                                   |
+| "The certificate cert.pem could not be read"               | The last read was refused, or a new password waits. Any older certificate serves     |
 | "The certificate cert.pem could not be renewed"            | The automatic renewal failed                                                         |
 | "The certificate cert.pem waits for its first ACME order"  | The server waits for its first certificate                                           |
+| "The certificate server.p12 waits for its first read"      | The server waits to read the PKCS #12 file, so no certificate serves yet             |
 | "The certificate cert.pem is in the state revoked"         | A newer server reports a state that the console does not know                        |
 | "DNSSEC validation fails"                                  | The server cannot check the signatures of DNS answers                                |
 | "The clock of the server is wrong"                         | Signatures and certificates cannot be checked                                        |
@@ -86,6 +87,15 @@ zone answers SERVFAIL for every name in it, and a zone turned off answers none.
 When the server says why a certificate failed, its words show in gray right under the problem,
 with a line at their left, and the line that says what to do comes after them. For
 example, the words can name the step of the renewal that the authority refused.
+
+"Could not be read" means that the server refused the last read of the certificate files, or
+that a new password of a PKCS #12 file waits for the next read. A PKCS #12 file holds the
+certificate and its key in one file. If a certificate served before, it still serves. If none
+served yet, devices that use encrypted DNS cannot connect until a read works. The gray words say
+which case it is. A refusal names what to fix, such as a wrong password. A new password needs
+nothing: the next read takes it. "Waits for its first read" comes
+after a change of the password of a PKCS #12 file. The server reads the file again at once, and
+no certificate serves until then.
 
 A secret of this node, such as a password, is a file under `secrets/node/` of the state root of
 the server. When the server cannot read one, the panel names the secret and the reason, for

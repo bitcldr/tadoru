@@ -59,8 +59,19 @@ const SECRET_HELP = {
 } satisfies Record<Secret["reason"], string>
 
 // The states of a certificate that the console has words for. An expired
-// certificate is failing. The others still serve, so they are degraded.
-const CERTIFICATE_STATES = new Set(["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"])
+// certificate is failing. The others are degraded: an older certificate can
+// still serve, or the server waits for its first one, from ACME or from a
+// PKCS #12 file (the leads agreed the level of waiting_for_files). Each state
+// of the server but `ok` has an entry, so a new state fails the type check
+// until it has its words. A state of a newer server gets `other`.
+const CERTIFICATE_STATES = {
+  expired: true,
+  expires_soon: true,
+  reload_failed: true,
+  renewal_failing: true,
+  waiting_for_acme: true,
+  waiting_for_files: true,
+} satisfies Record<Exclude<Certificate["state"], "ok">, true>
 
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
@@ -199,7 +210,7 @@ function blockingProblem(current: Switch, now: number): HealthProblem | null {
 // The key names the state. `count` is the whole days left, and is absent
 // while no certificate serves.
 function certificateProblem(certificate: Certificate, now: number): HealthProblem {
-  const known = CERTIFICATE_STATES.has(certificate.state)
+  const known = Object.hasOwn(CERTIFICATE_STATES, certificate.state)
   const values: Record<string, string | number> = { file: certificate.file }
   if (!known) values.state = certificate.state
   else if (typeof certificate.expires_at === "number") {

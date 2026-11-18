@@ -380,6 +380,47 @@ test("a certificate that waits for ACME is degraded and has no days left", () =>
   ])
 })
 
+// A PKCS #12 file before its first read: no certificate serves, no read was
+// refused yet, so the server gives no expires_at and no problem (11.07 task 15f).
+test("a PKCS #12 file that waits for its first read is degraded and has no days left", () => {
+  const waiting = { ...certificate("waiting_for_files"), file: "/etc/tadoru/tls/server.p12" }
+  const problems = healthProblems({ ...BASE, certificates: [waiting] }, NOW, null)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.certificate.waiting_for_files",
+      level: "degraded",
+      values: { file: "/etc/tadoru/tls/server.p12" },
+      href: "/settings/node/",
+    },
+  ])
+})
+
+// A refused read before the first certificate: reload_failed with the
+// refusal and no expires_at, so the problem gives no days left. With an older
+// certificate that still serves, the same state gives its days left.
+test("a refused read gives its words, and the days left only where a certificate serves", () => {
+  const refusal = "the password does not open the file"
+  const first = { ...certificate("reload_failed"), problem: refusal }
+  const later = { ...certificate("reload_failed", NOW / 1000 + 40 * DAY_SECONDS), problem: refusal }
+  const problems = healthProblems({ ...BASE, certificates: [first, later] }, NOW, null)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.certificate.reload_failed",
+      level: "degraded",
+      values: { file: "certs/dot.pem" },
+      detail: refusal,
+      href: "/settings/node/",
+    },
+    {
+      key: "overview.health.certificate.reload_failed",
+      level: "degraded",
+      values: { file: "certs/dot.pem", count: 40 },
+      detail: refusal,
+      href: "/settings/node/",
+    },
+  ])
+})
+
 test("a certificate in a state the console does not know is degraded and names the state", () => {
   const problems = healthProblems({ ...BASE, certificates: [certificate(laterWord("revoked"))] }, NOW, null)
   assert.deepEqual(problems, [

@@ -80,6 +80,7 @@ test("each key that the helpers give has a text", () => {
     "reload_failed",
     "renewal_failing",
     "waiting_for_acme",
+    "waiting_for_files",
     laterWord("revoked"),
   ]
   const certificates = states.map((state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 }))
@@ -142,9 +143,20 @@ test("each problem that the helpers give has its line of help", () => {
     upstreams: 1,
     query_log: "ready",
     blocking: { ok: false, serving: 0, sources: 1 },
-    certificates: (["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"] as const).map(
-      (state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 }),
-    ),
+    certificates: [
+      ...(
+        [
+          "expired",
+          "expires_soon",
+          "reload_failed",
+          "renewal_failing",
+          "waiting_for_acme",
+          "waiting_for_files",
+        ] as const
+      ).map((state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 })),
+      // A refused read before the first certificate has no expires_at.
+      { file: "certs/dot.p12", ok: false, state: "reload_failed", problem: "the password does not open the file" },
+    ],
     clock: { state: "wrong", floor: 0, grace: false, graced: 0, now: 0, refused: 0, witnessed: true },
     discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] },
     dnssec: { ok: false },
@@ -193,6 +205,8 @@ test("each problem that the helpers give has its line of help", () => {
     "blockingSetting",
     "blockingState",
     "certificate.other",
+    "certificate.reload_failed",
+    "certificate.waiting_for_files",
     "zone.stopped",
     "zone.other",
     "secret.mode",
@@ -209,6 +223,67 @@ test("each problem that the helpers give has its line of help", () => {
   for (const key of helps) assert.equal(typeof english(key), "string", key)
   const table = new Set(wordsTable(FEATURE).map(([key]) => key))
   for (const key of helps) assert.ok(table.has(key), `the words table has no ${key}`)
+})
+
+// FS-A-002: a refused read of the files is reload_failed both where an older
+// certificate still serves (with expires_at) and where none served yet (with
+// none). Its one line of help says what each case means, and so does the
+// line of a file that waits for its first read.
+test("the help of a refused read holds with and without a certificate that serves", () => {
+  const refusal = "the password does not open the file"
+  const health = (expires_at?: number): Health => ({
+    live: true,
+    revision: 1,
+    listen: [],
+    upstreams: 1,
+    query_log: "ready",
+    certificates: [{ file: "server.p12", ok: false, state: "reload_failed", problem: refusal, expires_at }],
+  })
+  const [serving] = healthProblems(health(2_000_000_000), 0, null)
+  const [none] = healthProblems(health(), 0, null)
+  assert.ok(serving && none)
+  assert.notEqual(serving.values.count, undefined)
+  assert.equal(none.values.count, undefined)
+  const key = problemHelp(serving).key
+  assert.equal(problemHelp(none).key, key)
+  const help = english(key)
+  assert.equal(typeof help, "string")
+  assert.match(help as string, /Where a certificate served before, it still serves\./)
+  assert.match(help as string, /Where none served yet, devices cannot use encrypted DNS .* until a read works\./)
+  assert.doesNotMatch(english("overview.health.certificate.reload_failed") as string, /again/)
+  const waiting = english("overview.health.help.certificate.waiting_for_files")
+  assert.match(waiting as string, /no certificate serves/)
+})
+
+// C78-A-001: a certificate serves, and the password of its PKCS #12 file
+// changes while a revision lands. The server sends reload_failed with
+// expires_at and the problem PASSWORD_MOVED of tadoru/src/listeners.rs.
+// Nothing was refused, so the help names this case too, and asks for a fix
+// only where the words name a refusal.
+test("the help of reload_failed holds for a password that waits for the next read", () => {
+  const moved = "the password of tls_pkcs12_file changed while a revision landed. The next read takes it"
+  const [problem] = healthProblems(
+    {
+      live: true,
+      revision: 1,
+      listen: [],
+      upstreams: 1,
+      query_log: "ready",
+      certificates: [
+        { file: "/etc/tadoru/dns.p12", ok: false, state: "reload_failed", problem: moved, expires_at: 2_000_000_000 },
+      ],
+    },
+    0,
+    null,
+  )
+  assert.ok(problem)
+  assert.equal(problem.key, "overview.health.certificate.reload_failed")
+  assert.equal(problem.detail, moved)
+  assert.notEqual(problem.values.count, undefined)
+  const help = english(problemHelp(problem).key)
+  assert.equal(typeof help, "string")
+  assert.match(help as string, /a change of the password of a PKCS #12 file waits for the next read\./)
+  assert.match(help as string, /If they name a refusal, fix what they name/)
 })
 
 // The labels of the cards (01-shell.md, the labels of the values): each key is in

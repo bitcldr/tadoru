@@ -5616,7 +5616,7 @@
             }
           },
           "422": {
-            "description": "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays",
+            "description": "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5737,7 +5737,7 @@
             }
           },
           "422": {
-            "description": "`secret-refused`: a running source does not open its file with no password, and the value stays",
+            "description": "`secret-refused`: a running source does not open its file with no password, or cannot serve with none, and the value stays",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12088,7 +12088,7 @@
           "expires_at": {
             "type": ["integer", "null"],
             "format": "int64",
-            "description": "When the certificate that serves now expires, in seconds since the Unix epoch. Absent\nwhile the server waits for its first ACME certificate.",
+            "description": "When the certificate that serves now expires, in seconds since the Unix epoch. Absent\nwhile the server waits for its first certificate, from ACME or from a PKCS #12 file.",
             "minimum": 0
           },
           "file": {
@@ -12101,18 +12101,26 @@
           },
           "problem": {
             "type": ["string", "null"],
-            "description": "Why the last read of the files was refused, or why the last ACME order failed. A\nrefusal of the authority names the step and a category: the problem type where RFC 8555\nnames it, the HTTP status where the answer held no problem document, or \"a problem that\nthis server does not know\". It never holds the detail text of the authority. A failure on\nthe way, such as an authority that does not answer, names that. The certificate before it\nkeeps serving. Absent where the last attempt worked."
+            "description": "Why the last read of the files was refused, or why the last ACME order failed. A\nrefusal of the authority names the step and a category: the problem type where RFC 8555\nnames it, the HTTP status where the answer held no problem document, or \"a problem that\nthis server does not know\". It never holds the detail text of the authority. A failure on\nthe way, such as an authority that does not answer, names that. The certificate before it\nkeeps serving, where one served. Absent where the last attempt worked."
           },
           "state": {
             "$ref": "#/components/schemas/CertificateHealthState",
-            "description": "`ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;\n`reload_failed` where the last read of the files was refused; `renewal_failing`\nwhere the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or\n`expired`. Where two hold, the word is the first of `expired`, `reload_failed` or\n`renewal_failing`, and `expires_soon`."
+            "description": "`ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;\n`reload_failed` where the last read of the files was refused; `renewal_failing`\nwhere the last ACME order failed; `waiting_for_acme` before the first ACME certificate;\n`waiting_for_files` before the first read of a PKCS #12 file, where no read was refused\nyet, a problem like `waiting_for_acme`, because every handshake fails until then; or\n`expired`. Where two hold, the word is the first of `expired`, `reload_failed` or\n`renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads\n`reload_failed` and a failed order `renewal_failing`, with no `expires_at`."
           }
         }
       },
       "CertificateHealthState": {
         "type": "string",
         "description": "Where a certificate that the encrypted listeners serve stands.",
-        "enum": ["ok", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme", "expired"]
+        "enum": [
+          "ok",
+          "expires_soon",
+          "reload_failed",
+          "renewal_failing",
+          "waiting_for_acme",
+          "waiting_for_files",
+          "expired"
+        ]
       },
       "Change": {
         "type": "string",
@@ -14897,7 +14905,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The names on the certificate that the server gets and renews from an ACME authority, such\nas Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice\nare refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be\n`\"dns-01\"`. Empty by default, which turns ACME off. A non-empty list cannot go with\n`tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.",
+            "description": "The names on the certificate that the server gets and renews from an ACME authority, such\nas Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice\nare refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be\n`\"dns-01\"`. Empty by default, which turns ACME off. A non-empty list cannot go with\n`tls_certificate_file` or `tls_pkcs12_file`, and it needs `acme_terms_agreed` and a TLS\nlistener.",
             "default": [],
             "maxItems": 100
           },
@@ -14999,7 +15007,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 5343. The rules of `listen` apply, but an\nentry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list.",
+            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 5343. The rules of `listen` apply, but an\nentry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,\n`tls_pkcs12_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list.",
             "default": []
           },
           "ecs_trust": {
@@ -15042,7 +15050,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of\nDNS over TLS. An address with a port after it, or without one to default to 443. The rules\nof `listen` apply, the device included. An address and port in `listen` or `quic_listen`\ncannot also be here, and one in `https_listen` can, because that one is TCP. Empty by\ndefault. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.",
+            "description": "Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of\nDNS over TLS. An address with a port after it, or without one to default to 443. The rules\nof `listen` apply, the device included. An address and port in `listen` or `quic_listen`\ncannot also be here, and one in `https_listen` can, because that one is TCP. Empty by\ndefault. A non-empty list needs a certificate: `tls_certificate_file` and\n`tls_private_key_file`, or `tls_pkcs12_file`.",
             "default": [],
             "x-restart": true
           },
@@ -15089,7 +15097,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over\nTLS. An address with a port after it, or without one to default to 443. The rules of\n`listen` apply, the device included. An address and port in `listen`, `tls_listen` or\n`http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and\n`tls_private_key_file`.",
+            "description": "Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over\nTLS. An address with a port after it, or without one to default to 443. The rules of\n`listen` apply, the device included. An address and port in `listen`, `tls_listen` or\n`http_listen` cannot also be here. Empty by default. A non-empty list needs a certificate:\n`tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.",
             "default": [],
             "x-restart": true
           },
@@ -15193,7 +15201,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.\nAn address with a port after it, or without one to default to 853. The rules of `listen`\napply, the device included, and port 53 is refused as well. An address and port in\n`listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list\nneeds `tls_certificate_file` and `tls_private_key_file`.",
+            "description": "Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.\nAn address with a port after it, or without one to default to 853. The rules of `listen`\napply, the device included, and port 53 is refused as well. An address and port in\n`listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list\nneeds a certificate: `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.",
             "default": [],
             "x-restart": true
           },
@@ -15255,9 +15263,13 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or\nwithout one to default to 853. The rules of `listen` apply, the device included, and port\n53 is refused as well. An address and port in `listen` cannot also be here. Empty by\ndefault. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.",
+            "description": "Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or\nwithout one to default to 853. The rules of `listen` apply, the device included, and port\n53 is refused as well. An address and port in `listen` cannot also be here. Empty by\ndefault. A non-empty list needs a certificate: `tls_certificate_file` and\n`tls_private_key_file`, or `tls_pkcs12_file`.",
             "default": [],
             "x-restart": true
+          },
+          "tls_pkcs12_file": {
+            "type": ["string", "null"],
+            "description": "A PKCS #12 file that holds the certificate chain and its key, in place of the two PEM\nfiles: an absolute path. None by default. It cannot go with `tls_certificate_file`,\n`tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key\nfile: owned by root or the user that runs the server, with no bit for other users and no\ngroup write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the\nnode, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no\npassword is set, the server tries the empty one."
           },
           "tls_private_key_file": {
             "type": ["string", "null"],
@@ -15333,7 +15345,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The names on the certificate that the server gets and renews from an ACME authority, such\nas Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice\nare refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be\n`\"dns-01\"`. Empty by default, which turns ACME off. A non-empty list cannot go with\n`tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.",
+            "description": "The names on the certificate that the server gets and renews from an ACME authority, such\nas Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice\nare refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be\n`\"dns-01\"`. Empty by default, which turns ACME off. A non-empty list cannot go with\n`tls_certificate_file` or `tls_pkcs12_file`, and it needs `acme_terms_agreed` and a TLS\nlistener.",
             "maxItems": 100
           },
           "acme_terms_agreed": {
@@ -15403,7 +15415,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 5343. The rules of `listen` apply, but an\nentry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list."
+            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 5343. The rules of `listen` apply, but an\nentry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs a certificate: `tls_certificate_file` and `tls_private_key_file`,\n`tls_pkcs12_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -15433,7 +15445,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of\nDNS over TLS. An address with a port after it, or without one to default to 443. The rules\nof `listen` apply, the device included. An address and port in `listen` or `quic_listen`\ncannot also be here, and one in `https_listen` can, because that one is TCP. Empty by\ndefault. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.",
+            "description": "Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of\nDNS over TLS. An address with a port after it, or without one to default to 443. The rules\nof `listen` apply, the device included. An address and port in `listen` or `quic_listen`\ncannot also be here, and one in `https_listen` can, because that one is TCP. Empty by\ndefault. A non-empty list needs a certificate: `tls_certificate_file` and\n`tls_private_key_file`, or `tls_pkcs12_file`.",
             "x-restart": true
           },
           "http_client_header": {
@@ -15473,7 +15485,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over\nTLS. An address with a port after it, or without one to default to 443. The rules of\n`listen` apply, the device included. An address and port in `listen`, `tls_listen` or\n`http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and\n`tls_private_key_file`.",
+            "description": "Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over\nTLS. An address with a port after it, or without one to default to 443. The rules of\n`listen` apply, the device included. An address and port in `listen`, `tls_listen` or\n`http_listen` cannot also be here. Empty by default. A non-empty list needs a certificate:\n`tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.",
             "x-restart": true
           },
           "listen": {
@@ -15564,7 +15576,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.\nAn address with a port after it, or without one to default to 853. The rules of `listen`\napply, the device included, and port 53 is refused as well. An address and port in\n`listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list\nneeds `tls_certificate_file` and `tls_private_key_file`.",
+            "description": "Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.\nAn address with a port after it, or without one to default to 853. The rules of `listen`\napply, the device included, and port 53 is refused as well. An address and port in\n`listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list\nneeds a certificate: `tls_certificate_file` and `tls_private_key_file`, or `tls_pkcs12_file`.",
             "x-restart": true
           },
           "quic_max_streams": {
@@ -15619,8 +15631,12 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or\nwithout one to default to 853. The rules of `listen` apply, the device included, and port\n53 is refused as well. An address and port in `listen` cannot also be here. Empty by\ndefault. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.",
+            "description": "Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or\nwithout one to default to 853. The rules of `listen` apply, the device included, and port\n53 is refused as well. An address and port in `listen` cannot also be here. Empty by\ndefault. A non-empty list needs a certificate: `tls_certificate_file` and\n`tls_private_key_file`, or `tls_pkcs12_file`.",
             "x-restart": true
+          },
+          "tls_pkcs12_file": {
+            "type": ["string", "null"],
+            "description": "A PKCS #12 file that holds the certificate chain and its key, in place of the two PEM\nfiles: an absolute path. None by default. It cannot go with `tls_certificate_file`,\n`tls_private_key_file` or `acme_names`. The server reads it in place, as it reads a key\nfile: owned by root or the user that runs the server, with no bit for other users and no\ngroup write, and at most 64 KiB. Its password is the secret `tls_pkcs12_password` of the\nnode, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no\npassword is set, the server tries the empty one."
           },
           "tls_private_key_file": {
             "type": ["string", "null"],
@@ -16915,7 +16931,7 @@
       "SecretReloadReason": {
         "type": "string",
         "description": "Why the reload after a change failed.",
-        "enum": ["does_not_open", "moved"]
+        "enum": ["does_not_open", "refused", "moved"]
       },
       "SecretValue": {
         "type": "object",
