@@ -730,6 +730,39 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error(
+        "cannot read {what} from GitHub, the last answer was {answer}; the run read again until its time ran out, and a failed read never counts as missing. Re-run the failed jobs"
+    )]
+    ReadFailed { what: String, answer: String },
+
+    #[error(
+        "GitHub refused to read {what}: {answer}; another try gives the same answer. Check the permissions of the token of the publish job, then re-run the failed jobs"
+    )]
+    GithubRefused { what: String, answer: String },
+
+    #[error(
+        "GitHub has no {what} ({answer}); it was deleted, or it never existed. Check it on GitHub, then re-run the failed jobs"
+    )]
+    GithubNotFound { what: String, answer: String },
+
+    #[error(
+        "gh could not give {what}: {answer}; another try gives the same answer, so the run stops. Check that the job runs gh 2.104.0 or later, logged in through GH_TOKEN"
+    )]
+    GhUnusable { what: String, answer: String },
+
+    #[error(
+        "GitHub asks to wait {wait} s before the next request, while reading {what}, and the run has {left} s left for it; the run stops without another request. Re-run the failed jobs after the wait"
+    )]
+    RateLimited { what: String, wait: u64, left: u64 },
+
+    #[error(
+        "GitHub and the registry did not show what the run waits for within {seconds} s: {reason}. Re-run the failed jobs after a few minutes"
+    )]
+    Unsettled { reason: String, seconds: u64 },
+
+    #[error("GitHub gave {count} answers to {what}, and one was expected")]
+    GhCount { what: String, count: usize },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

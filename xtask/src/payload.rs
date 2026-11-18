@@ -249,10 +249,7 @@ fn check_archive(archive: &str, bytes: &[u8]) -> Result<Vec<Entry>, Error> {
 /// missing or extra file of the copy.
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "release publish of a later commit of task 18 calls it"
-    )
+    expect(dead_code, reason = "release publish of task 19 calls it")
 )]
 pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -286,10 +283,7 @@ pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
 /// from the build and none from a file read after the check.
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "release publish of a later commit of task 18 calls it"
-    )
+    expect(dead_code, reason = "release publish of task 19 calls it")
 )]
 pub fn expected(
     dir: &Path,
