@@ -40,8 +40,8 @@ function DnsClient() {
 
   // When an ask ends, the focus goes to the place of its end, so a keyboard and a screen reader go
   // on from it: the field of a refusal, the words of a refusal under the form, or the result. The
-  // effect runs after React shows the end, so the target is in the page. The time of the ask tells
-  // two asks that end in the same place apart.
+  // effect runs after React shows the end, so the target is in the page, and a field of Options
+  // is open. The time of the ask tells two asks that end in the same place apart.
   const settled = ask.isSuccess || ask.isError
   const target = !settled
     ? null

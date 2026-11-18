@@ -1,10 +1,12 @@
+import { RiArrowRightSLine } from "@remixicon/react"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import type { DnsClientQuery } from "@/lib/api/dns-client"
 import { textOf } from "@/lib/phrase"
 import {
@@ -12,6 +14,8 @@ import {
   type AskField,
   type AskFields,
   NEW_FIELDS,
+  opensOptions,
+  type QueryClass,
   queryOf,
   TRANSPORT_CHOICES,
   type TransportChoice,
@@ -35,16 +39,19 @@ export function fieldId(id: string, field: AskField): string {
 
 // The form of the DNS client (docs/07-parity/04-tools.md, "The form of the DNS client"). It keeps
 // its values in its own state, and nothing else does, so a move away loses them. "Ask" is never
-// disabled while a query runs, so it keeps the focus: it only waits.
+// disabled while a query runs, so it keeps the focus: it only waits. A refusal of a field of
+// Options opens Options.
 export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
   const { t } = useTranslation()
   const [fields, setFields] = useState<AskFields>(NEW_FIELDS)
   const [checked, setChecked] = useState<AskErrors | null>(null)
-  // A new refusal drops the errors of the last check of the form.
+  const [opened, setOpened] = useState(false)
+  // A refusal that names a field of Options opens Options once, as it lands.
   const [seen, setSeen] = useState(refusal)
   if (seen !== refusal) {
     setSeen(refusal)
     setChecked(null)
+    if (opensOptions(refusal)) setOpened(true)
   }
   const errors = checked ?? refusal
   const set = <K extends AskField>(key: K, value: AskFields[K]) => setFields((now) => ({ ...now, [key]: value }))
@@ -55,8 +62,12 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
     const check = queryOf(fields)
     if (!check.ok) {
       setChecked(check.errors)
+      if (opensOptions(check.errors)) setOpened(true)
       const first = Object.keys(check.errors)[0] as AskField | undefined
-      if (first !== undefined) document.getElementById(fieldId(id, first))?.focus()
+      if (first !== undefined) {
+        // The field may sit in Options, which opens in this render, so the focus waits for it.
+        window.setTimeout(() => document.getElementById(fieldId(id, first))?.focus(), 0)
+      }
       return
     }
     setChecked({})
@@ -67,6 +78,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
     value: choice,
     label: choice === "auto" ? t("dnsClient.transports.auto") : textOf(transportWord(choice), t),
   }))
+  const classes = (["IN", "CH"] as const).map((each) => ({ value: each, label: t(`dnsClient.classes.${each}`) }))
   // The help of a field, and its error while it shows, for a screen reader.
   const describedBy = (field: AskField, help: boolean) =>
     [help ? `${fieldId(id, field)}-help` : null, errors[field] === undefined ? null : `${fieldId(id, field)}-error`]
@@ -77,6 +89,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
     errors[field] === undefined ? null : (
       <FieldError id={`${fieldId(id, field)}-error`}>{textOf(errors[field], t)}</FieldError>
     )
+  const optionsId = `${id}-options`
   return (
     <form onSubmit={onSubmit} noValidate className="flex flex-col gap-5">
       <Field data-invalid={invalid("server")}>
@@ -145,6 +158,97 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           {error("type")}
         </Field>
       </div>
+      <div className="flex flex-col gap-4">
+        <Button
+          type="button"
+          variant="ghost"
+          className="-ml-3 self-start"
+          aria-expanded={opened}
+          aria-controls={optionsId}
+          onClick={() => setOpened((now) => !now)}
+        >
+          <RiArrowRightSLine
+            aria-hidden="true"
+            className={`transition-transform motion-reduce:transition-none ${opened ? "rotate-90" : ""}`}
+          />
+          {t("dnsClient.options.title")}
+        </Button>
+        <div id={optionsId} hidden={!opened} className="flex max-w-2xl flex-col gap-5 border-l pl-4">
+          <Field data-invalid={invalid("class")}>
+            <FieldLabel htmlFor={fieldId(id, "class")}>{t("dnsClient.options.class")}</FieldLabel>
+            <ChoiceBox
+              id={fieldId(id, "class")}
+              value={fields.class}
+              choices={classes}
+              onValueChange={(value) => set("class", value as QueryClass)}
+              className="w-full sm:w-80"
+              aria-invalid={invalid("class")}
+              aria-describedby={describedBy("class", true)}
+            />
+            <FieldDescription id={`${fieldId(id, "class")}-help`}>{t("dnsClient.classHelp")}</FieldDescription>
+            {error("class")}
+          </Field>
+          <Toggle
+            id={fieldId(id, "recursion")}
+            label={t("dnsClient.options.recursion")}
+            help={t("dnsClient.recursionHelp")}
+            checked={fields.recursion}
+            onChange={(on) => set("recursion", on)}
+          />
+          <Toggle
+            id={fieldId(id, "checkingDisabled")}
+            label={t("dnsClient.options.checkingDisabled")}
+            help={t("dnsClient.checkingDisabledHelp")}
+            checked={fields.checkingDisabled}
+            onChange={(on) => set("checkingDisabled", on)}
+          />
+          <Toggle
+            id={fieldId(id, "edns")}
+            label={t("dnsClient.options.edns")}
+            help={t("dnsClient.ednsHelp")}
+            checked={fields.edns}
+            onChange={(on) => set("edns", on)}
+          />
+          {/* The DO bit and the payload size live in the OPT record, so they hide without EDNS. */}
+          {fields.edns ? (
+            <>
+              <Toggle
+                id={fieldId(id, "dnssec")}
+                label={t("dnsClient.options.dnssec")}
+                help={t("dnsClient.dnssecHelp")}
+                checked={fields.dnssec}
+                onChange={(on) => set("dnssec", on)}
+                error={error("dnssec")}
+              />
+              <NumberField
+                id={fieldId(id, "payloadSize")}
+                label={t("dnsClient.options.payloadSize")}
+                help={t("dnsClient.payloadSizeHelp")}
+                value={fields.payloadSize}
+                placeholder="1232"
+                onChange={(text) => set("payloadSize", text)}
+                error={error("payloadSize")}
+              />
+            </>
+          ) : null}
+          <Toggle
+            id={fieldId(id, "tcpAfterTruncation")}
+            label={t("dnsClient.options.tcpAfterTruncation")}
+            help={t("dnsClient.tcpAfterTruncationHelp")}
+            checked={fields.tcpAfterTruncation}
+            onChange={(on) => set("tcpAfterTruncation", on)}
+          />
+          <NumberField
+            id={fieldId(id, "timeout")}
+            label={t("dnsClient.options.timeout")}
+            help={t("dnsClient.timeoutHelp")}
+            value={fields.timeout}
+            placeholder="3000"
+            onChange={(text) => set("timeout", text)}
+            error={error("timeout")}
+          />
+        </div>
+      </div>
       <Button
         type="submit"
         aria-disabled={busy || undefined}
@@ -153,5 +257,66 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
         {t(busy ? "dnsClient.asking" : "dnsClient.submit")}
       </Button>
     </form>
+  )
+}
+
+type ToggleProps = {
+  id: string
+  label: string
+  help: string
+  checked: boolean
+  onChange: (on: boolean) => void
+  error?: React.ReactNode
+}
+
+// A switch with its label and its help beside it.
+function Toggle({ id, label, help, checked, onChange, error = null }: ToggleProps) {
+  return (
+    <Field orientation="horizontal" data-invalid={error === null ? undefined : true}>
+      <Switch
+        id={id}
+        checked={checked}
+        onCheckedChange={onChange}
+        aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
+      />
+      <FieldContent>
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+        {error}
+      </FieldContent>
+    </Field>
+  )
+}
+
+type NumberFieldProps = {
+  id: string
+  label: string
+  help: string
+  value: string
+  placeholder: string
+  onChange: (text: string) => void
+  error: React.ReactNode
+}
+
+// A field of a whole number. Its placeholder is the default of the server, which an empty field
+// takes.
+function NumberField({ id, label, help, value, placeholder, onChange, error }: NumberFieldProps) {
+  return (
+    <Field data-invalid={error === null ? undefined : true}>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Input
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        inputMode="numeric"
+        placeholder={placeholder}
+        autoComplete="off"
+        className="w-full tabular-nums sm:w-40"
+        aria-invalid={error === null ? undefined : true}
+        aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
+      />
+      <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+      {error}
+    </Field>
   )
 }

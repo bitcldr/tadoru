@@ -38,6 +38,24 @@ as `xn--bcher-kva.example`. Any other name goes as you typed it, with its capita
 While the query runs, the button says "Asking", and the page says "Asking the server. A query ends
 within 15 seconds.".
 
+### Options
+
+Click "Options" to open the other fields. Each one starts at the value that the server takes when
+you leave it alone.
+
+| Field                                            | What it does                                                 | Start |
+| ------------------------------------------------ | ------------------------------------------------------------ | ----- |
+| Class                                            | IN for every usual question. CH asks a server about itself   | IN    |
+| Ask the server to resolve the name (RD)          | Off asks an authoritative server for its own records only    | On    |
+| Ask the server not to check signatures (CD)      | A server that checks signatures answers even where they fail | Off   |
+| Send EDNS (an OPT record)                        | Off asks as an old client does                               | On    |
+| Ask for DNSSEC records (DO)                      | The server sends the signatures of the answer. It needs EDNS | Off   |
+| Payload size                                     | The largest UDP reply, from 512 to 4096 bytes. It needs EDNS | 1232  |
+| Ask again over TCP when a UDP reply is cut short | A reply that is too large for UDP is asked again over TCP    | On    |
+| Time of one attempt                              | How long one attempt waits, from 100 to 5000 milliseconds    | 3000  |
+
+While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide.
+
 ## The answer
 
 The top line says how the query ended. "Answered in 23 ms" and the response code, such as
@@ -48,7 +66,7 @@ Every other outcome shows its title in red, and what to do under it:
 
 | Title                                       | What to do                                                                        |
 | ------------------------------------------- | --------------------------------------------------------------------------------- |
-| No answer in time                           | Make sure that the server listens on that port                                    |
+| No answer in time                           | Make sure that the server listens on that port, or give an attempt more time      |
 | The server cannot be reached                | Look at the address and the port                                                  |
 | The DNS client does not ask these addresses | The host name gave only addresses such as loopback. The words below name each     |
 | The TLS handshake failed                    | Look at the name before the parentheses in "Server"                               |
@@ -72,9 +90,11 @@ A red dot marks an attempt or a query that failed. A green dot on "Reply" marks 
 
 ## When the server refuses
 
-- An empty server or name sends nothing. The error shows under the field: "Type a server.",
-  "Type a name." or "This is not a DNS name. Type a name such as example.com.".
-- The server checks the rest. Its words show under the field that they name.
+- An empty server or name, or a payload size or time that is not a whole number, sends nothing.
+  The error shows under the field: "Type a server.", "Type a name.", "This is not a DNS name.
+  Type a name such as example.com." or "Type a whole number.".
+- The server checks the rest. Its words show under the field that they name. A refusal of a field
+  under "Options" opens "Options".
 - The DNS client of the server does not ask a loopback, link-local, multicast or broadcast
   address, apart from a DNS listener of the server itself. If you write such an address in
   "Server", its words show under "Server", and the query does not count in the limit.

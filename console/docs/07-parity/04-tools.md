@@ -779,8 +779,9 @@ The result has three parts: the outcome, the path and the message.
 
 - `lib/api/dns-client.ts`: `askDnsServer`, and the names of the types: `DnsClientQuery`,
   `DnsClientReply`, `DnsClientMessage`, `DnsClientRecord`, `DnsClientAttempt`.
-- `features/dns-client/ask.ts`: the fields, `queryOf(fields)`, and `fieldOf(problem)`, which
-  gives the field that a refusal names, or null.
+- `features/dns-client/ask.ts`: the fields, `queryOf(fields)`, `fieldOf(problem)`, which gives
+  the field that a refusal names, or null, and `opensOptions(errors)`, which says whether an error
+  names a field under "Options".
 - `features/dns-client/asking.ts`: `askWithRetry` and `isClientBusy`. `use-ask.ts`: the mutation.
 - `features/dns-client/states.ts`: `placeOf(problem)`, the place where a problem shows and where
   the focus goes, `refusalOf(problem)`, the error of the field that a refusal names, and
@@ -839,7 +840,7 @@ The result has three parts: the outcome, the path and the message.
 | `dnsClient.result`                      | The answer of the server                                                                                                                                                         |
 | `dnsClient.outcome.answered`            | Answered in {{time}}                                                                                                                                                             |
 | `dnsClient.outcome.timeout.title`       | No answer in time                                                                                                                                                                |
-| `dnsClient.outcome.timeout.help`        | Nothing that answers came back in time. Make sure that the server listens on that port.                                                                                          |
+| `dnsClient.outcome.timeout.help`        | Nothing that answers came back in time. Make sure that the server listens on that port, or give each attempt more time in Options.                                               |
 | `dnsClient.outcome.unreachable.title`   | The server cannot be reached                                                                                                                                                     |
 | `dnsClient.outcome.unreachable.help`    | The connection was refused, or the network has no route to the server. Look at the address and the port.                                                                         |
 | `dnsClient.outcome.refused.title`       | The DNS client does not ask these addresses                                                                                                                                      |
@@ -1037,7 +1038,7 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       from `server-requests.md`. The source scan also holds that the route has no
       `validateSearch`, and that "Server" has `autoComplete="off"` and `spellCheck={false}`. About
       580 lines.
-- [ ] 6a2. Add "Options" to the form: the button that opens it, Class, the four switches,
+- [x] 6a2. Add "Options" to the form: the button that opens it, Class, the four switches,
       Payload size and Time of one attempt, and the open of Options by a refusal of one of its
       fields. Add the section "Options" to `manual/dns-client.md`. About 150 lines. Task 6a was
       about 725 lines, so it is two commits (decision 623).
