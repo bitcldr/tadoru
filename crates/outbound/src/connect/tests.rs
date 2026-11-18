@@ -1018,3 +1018,5 @@ fn the_debug_of_a_credential_prints_no_password() {
     assert!(!printed.contains(PASSWORD), "{printed}");
     assert_eq!(printed, "Password(<redacted>)");
 }
+
+mod hook;

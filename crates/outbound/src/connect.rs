@@ -5,13 +5,21 @@
 //! to the proxy or to a direct address. Every check that needs no network runs before `open`, so a
 //! refusal of the credential or of the destination opens no socket at all (review OB-001). The
 //! deadline holds before each step, during it and after it (review OC-P-005).
+//!
+//! [`connect_gated`] takes a hook of the caller, which each step that sends something polls
+//! inside: the open of the socket on its first poll, and each write to the proxy on each of its
+//! polls. So once the hook stops running steps, no new write that `connect_gated` makes reaches
+//! the socket. What the caller writes on the returned [`Stream`] is not gated (review RC-A-001 of
+//! `09-update-check.md`).
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
+use std::task::Poll;
 
 use tadoru_core::{Destination, ProxyKind, Route, Secret};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
 
@@ -57,14 +65,49 @@ where
     Open: FnOnce(SocketAddr) -> Opening,
     Opening: Future<Output = io::Result<TcpStream>>,
 {
+    let always = |step: &mut dyn FnMut()| step();
+    connect_gated(destination, route, credential, open, deadline, &always).await
+}
+
+/// A stream as [`connect`] gives, where each step that sends something polls inside `hook`.
+///
+/// - `hook` calls the step that it gets once, under the lock of the caller, or does not call it.
+/// - The open of the socket polls inside `hook` on its first poll alone. That poll calls `open`,
+///   and `open` makes its `connect` call in it, as `TcpStream::connect` does. The later polls of
+///   the open, which wait for the end of the handshake of TCP, run outside `hook`.
+/// - Each write to the proxy polls inside `hook` on each poll, so the lock is let go each time a
+///   poll returns, and never held across a wait for the socket.
+/// - Where `hook` does not call a step, the refusal is [`Problem::Stopped`]. So once `hook` stops
+///   calling the steps, no new write that `connect_gated` makes reaches the socket. Bytes that an
+///   earlier poll gave to the system can still reach the proxy. What the caller writes on the
+///   returned [`Stream`] is not gated.
+/// - No step that only checks or reads polls inside `hook`.
+/// - No step that runs inside `hook` calls it again, so the lock of the caller need not be
+///   re-entrant. The caller never polls this future itself inside the same lock.
+pub async fn connect_gated<Open, Opening, Hook>(
+    destination: &Destination,
+    route: &Route,
+    credential: Option<&Credential>,
+    open: Open,
+    deadline: Instant,
+    hook: &Hook,
+) -> Result<Stream, Refusal>
+where
+    Open: FnOnce(SocketAddr) -> Opening,
+    Opening: Future<Output = io::Result<TcpStream>>,
+    Hook: Fn(&mut dyn FnMut()) + Sync,
+{
     let proxy = match route {
         Route::Direct => None,
         Route::Proxy { proxy, .. } => Some(*proxy),
     };
-    attempt(destination, route, credential, open, deadline)
+    attempt(destination, route, credential, open, deadline, hook)
         .await
         .map_err(|problem| Refusal::new(proxy, destination.clone(), problem))
 }
+
+/// The hook of [`connect_gated`], as each step takes it.
+type Hook<'a> = &'a (dyn Fn(&mut dyn FnMut()) + Sync);
 
 async fn attempt<Open, Opening>(
     destination: &Destination,
@@ -72,6 +115,7 @@ async fn attempt<Open, Opening>(
     credential: Option<&Credential>,
     open: Open,
     deadline: Instant,
+    hook: Hook<'_>,
 ) -> Result<Stream, Problem>
 where
     Open: FnOnce(SocketAddr) -> Opening,
@@ -83,20 +127,20 @@ where
             let Destination::Address(address) = destination else {
                 return Err(Problem::NameDirect);
             };
-            let socket = open_within(deadline, open, *address).await?;
+            let socket = open_gated(deadline, open, *address, hook).await?;
             Ok(Stream::new(socket))
         }
         Route::Proxy { proxy, user } => match proxy.kind() {
             ProxyKind::Socks5 => {
                 let request = socks_request(destination, user.as_deref(), credential)?;
-                let mut socket = open_within(deadline, open, proxy.address()).await?;
-                handshake(&mut socket, &request, deadline).await?;
+                let mut socket = open_gated(deadline, open, proxy.address(), hook).await?;
+                handshake(&mut socket, &request, deadline, hook).await?;
                 Ok(Stream::new(socket))
             }
             ProxyKind::Http => {
                 let request = http_request(destination, user.as_deref(), credential)?;
-                let mut socket = open_within(deadline, open, proxy.address()).await?;
-                let early = tunnel(&mut socket, &request, user.is_some(), deadline).await?;
+                let mut socket = open_gated(deadline, open, proxy.address(), hook).await?;
+                let early = tunnel(&mut socket, &request, user.is_some(), deadline, hook).await?;
                 Ok(Stream::with_early(socket, early))
             }
         },
@@ -147,9 +191,10 @@ async fn tunnel(
     request: &http::Request,
     user: bool,
     deadline: Instant,
+    hook: Hook<'_>,
 ) -> Result<Vec<u8>, Problem> {
     let stage = Stage::Connect;
-    within(deadline, stage, socket.write_all(request.expose())).await?;
+    send(socket, request.expose(), stage, deadline, hook).await?;
     let mut buffer = vec![0u8; http::LONGEST];
     let mut have = 0;
     loop {
@@ -194,8 +239,9 @@ async fn handshake(
     socket: &mut TcpStream,
     request: &Request,
     deadline: Instant,
+    hook: Hook<'_>,
 ) -> Result<(), Problem> {
-    within(deadline, Stage::Method, socket.write_all(&request.offer())).await?;
+    send(socket, &request.offer(), Stage::Method, deadline, hook).await?;
     reply(
         socket,
         Reply::Method(request.method()),
@@ -204,15 +250,10 @@ async fn handshake(
     )
     .await?;
     if let Some(login) = request.expose_login() {
-        within(deadline, Stage::Login, socket.write_all(login)).await?;
+        send(socket, login, Stage::Login, deadline, hook).await?;
         reply(socket, Reply::Login, Stage::Login, deadline).await?;
     }
-    within(
-        deadline,
-        Stage::Connect,
-        socket.write_all(request.connect()),
-    )
-    .await?;
+    send(socket, request.connect(), Stage::Connect, deadline, hook).await?;
     reply(socket, Reply::Connect, Stage::Connect, deadline).await
 }
 
@@ -263,6 +304,84 @@ where
 {
     in_time(deadline, Stage::Open)?;
     within(deadline, Stage::Open, open(address)).await
+}
+
+/// The socket of `open` to `address`, whose first poll runs inside `hook`. The later polls only
+/// wait for the end of the handshake of TCP, which writes nothing of this connection.
+async fn open_gated<Open, Opening>(
+    deadline: Instant,
+    open: Open,
+    address: SocketAddr,
+    hook: Hook<'_>,
+) -> Result<TcpStream, Problem>
+where
+    Open: FnOnce(SocketAddr) -> Opening,
+    Opening: Future<Output = io::Result<TcpStream>>,
+{
+    gated(
+        hook,
+        Stage::Open,
+        Hold::First,
+        open_within(deadline, open, address),
+    )
+    .await?
+}
+
+/// All of `bytes` to `writer` under `deadline`, with each poll inside `hook`. Where `hook`
+/// refuses a poll, the bytes of the polls before it can have gone, and no more go.
+async fn send(
+    writer: &mut (impl AsyncWrite + Unpin),
+    bytes: &[u8],
+    stage: Stage,
+    deadline: Instant,
+    hook: Hook<'_>,
+) -> Result<(), Problem> {
+    let write = within(deadline, stage, writer.write_all(bytes));
+    gated(hook, stage, Hold::Each, write).await?
+}
+
+/// Which polls of a step run inside the hook.
+#[derive(Debug, Clone, Copy)]
+enum Hold {
+    /// The first poll alone.
+    First,
+    /// Each poll.
+    Each,
+}
+
+/// `step`, whose polls of `hold` run inside `hook`, and the others outside it. Refused as
+/// [`Problem::Stopped`] at `stage` where `hook` does not run a poll.
+///
+/// A hook that calls the step twice still polls it once, so a step that ended is never polled
+/// again.
+async fn gated<F: Future>(
+    hook: Hook<'_>,
+    stage: Stage,
+    hold: Hold,
+    step: F,
+) -> Result<F::Output, Problem> {
+    let mut step = pin!(step);
+    let mut first = true;
+    poll_fn(|context| {
+        let inside = match hold {
+            Hold::First => std::mem::take(&mut first),
+            Hold::Each => true,
+        };
+        if !inside {
+            return step.as_mut().poll(context).map(Ok);
+        }
+        let mut polled = None;
+        hook(&mut || {
+            if polled.is_none() {
+                polled = Some(step.as_mut().poll(context));
+            }
+        });
+        match polled {
+            Some(polled) => polled.map(Ok),
+            None => Poll::Ready(Err(Problem::Stopped { stage })),
+        }
+    })
+    .await
 }
 
 /// `step` under `deadline`, with the clock checked before it and after it. tokio polls a step

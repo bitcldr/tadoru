@@ -11,14 +11,16 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tadoru_core::{Release, ReleaseFlags};
 use tokio::time::Instant;
 
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
@@ -59,6 +61,8 @@ pub(crate) struct Lookups {
     count: tokio::sync::watch::Sender<usize>,
     /// Where a lookup runs on the blocking pool and waits there for the test.
     held: Option<Held>,
+    /// A pause after each socket opens, at [`Point::Opened`].
+    pause: Option<Arc<Pause>>,
 }
 
 /// A lookup that runs on the blocking pool, as the one of the system does, and waits there until
@@ -84,6 +88,7 @@ impl Default for Lookups {
             stalled: tokio::sync::Notify::new(),
             count: tokio::sync::watch::Sender::new(0),
             held: None,
+            pause: None,
         }
     }
 }
@@ -154,6 +159,14 @@ impl Lookups {
         let held = self.held.as_ref().expect("a held fixture");
         let ordering = std::sync::atomic::Ordering::SeqCst;
         (held.finished.load(ordering), held.read.load(ordering))
+    }
+
+    /// A fixture with no host, whose sockets stop in `pause` once they open.
+    pub(crate) fn paused(pause: Arc<Pause>) -> Arc<Self> {
+        Arc::new(Self {
+            pause: Some(pause),
+            ..Self::default()
+        })
     }
 
     /// A fixture where each host of `table` has its addresses, and each socket to an address of
@@ -236,7 +249,14 @@ impl Lookups {
         if self.refusing.contains(&address.ip()) {
             return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
         }
-        TcpStream::connect(address).await
+        let socket = TcpStream::connect(address).await;
+        if let Some(pause) = &self.pause {
+            // One yield first, so the pause is never in the first poll of the open, which is the
+            // one that runs under the gate, whatever that poll of tokio does.
+            tokio::task::yield_now().await;
+            pause.here(Point::Opened);
+        }
+        socket
     }
 
     /// Each host that the check looked up, in order.
@@ -580,6 +600,49 @@ pub(crate) struct Sent {
     pub(crate) logins: Vec<(Vec<u8>, Vec<u8>)>,
     /// Each head of an HTTP `CONNECT`.
     pub(crate) heads: Vec<String>,
+    /// Each byte that it read from a client, in order, before any parse.
+    pub(crate) raw: Vec<u8>,
+}
+
+/// The socket of a client of a fake proxy, which adds each byte that it reads to `raw` of [`Sent`].
+struct Recorded {
+    socket: TcpStream,
+    sent: Arc<Mutex<Sent>>,
+}
+
+impl AsyncRead for Recorded {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buffer.filled().len();
+        let polled = Pin::new(&mut this.socket).poll_read(context, buffer);
+        if let Poll::Ready(Ok(())) = polled {
+            let read = &buffer.filled()[before..];
+            this.sent.lock().unwrap().raw.extend_from_slice(read);
+        }
+        polled
+    }
+}
+
+impl AsyncWrite for Recorded {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().socket).poll_write(context, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().socket).poll_flush(context)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().socket).poll_shutdown(context)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -595,6 +658,8 @@ pub(crate) struct Proxy {
     accepting: JoinHandle<()>,
     stalled: Arc<Semaphore>,
     closed: Arc<Semaphore>,
+    /// A permit for each connection whose service ended.
+    ended: Arc<Semaphore>,
 }
 
 #[derive(Clone)]
@@ -625,6 +690,7 @@ impl Proxy {
         let sent = Arc::new(Mutex::new(Sent::default()));
         let stalled = Arc::new(Semaphore::new(0));
         let closed = Arc::new(Semaphore::new(0));
+        let ended = Arc::new(Semaphore::new(0));
         let tunnels = Tunnels {
             kind,
             map: Arc::new(
@@ -637,12 +703,18 @@ impl Proxy {
             stalled: Arc::clone(&stalled),
             closed: Arc::clone(&closed),
         };
+        let served = Arc::clone(&ended);
         let accepting = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 tunnels.sent.lock().unwrap().accepted += 1;
-                let tunnels = tunnels.clone();
+                let (tunnels, served) = (tunnels.clone(), Arc::clone(&served));
                 tokio::spawn(async move {
+                    let socket = Recorded {
+                        socket,
+                        sent: Arc::clone(&tunnels.sent),
+                    };
                     let _ = tokio::time::timeout(LIFE, tunnels.serve(socket)).await;
+                    served.add_permits(1);
                 });
             }
         });
@@ -652,6 +724,7 @@ impl Proxy {
             accepting,
             stalled,
             closed,
+            ended,
         }
     }
 
@@ -679,6 +752,11 @@ impl Proxy {
     pub(crate) async fn closed(&self) {
         take(&self.closed, "the close of the peer").await;
     }
+
+    /// Wait until the service of a connection ended.
+    pub(crate) async fn ended(&self) {
+        take(&self.ended, "the end of a connection of the proxy").await;
+    }
 }
 
 impl Drop for Proxy {
@@ -688,21 +766,21 @@ impl Drop for Proxy {
 }
 
 impl Tunnels {
-    async fn serve(self, socket: TcpStream) -> io::Result<()> {
+    async fn serve(self, socket: Recorded) -> io::Result<()> {
         match self.kind {
             Kind::Socks5 => self.socks5(socket).await,
             Kind::Http => self.http(socket).await,
         }
     }
 
-    async fn stall(&self, socket: &mut TcpStream) {
+    async fn stall(&self, socket: &mut Recorded) {
         self.stalled.add_permits(1);
         let mut byte = [0u8; 1];
         while let Ok(1..) = socket.read(&mut byte).await {}
         self.closed.add_permits(1);
     }
 
-    async fn socks5(self, mut socket: TcpStream) -> io::Result<()> {
+    async fn socks5(self, mut socket: Recorded) -> io::Result<()> {
         let mut head = [0u8; 2];
         socket.read_exact(&mut head).await?;
         let mut methods = vec![0u8; usize::from(head[1])];
@@ -769,7 +847,7 @@ impl Tunnels {
         Ok(())
     }
 
-    async fn http(self, mut socket: TcpStream) -> io::Result<()> {
+    async fn http(self, mut socket: Recorded) -> io::Result<()> {
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
@@ -946,6 +1024,8 @@ impl Probe {
 /// Where a [`Pause`] stops the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
+    /// In the lookup fixture, after a socket opens and before the connect goes on with it.
+    Opened,
     /// In the feed, after TLS and before the hand-off of the request to hyper.
     Request,
     /// In the task, after the check and before the publish takes the lock.

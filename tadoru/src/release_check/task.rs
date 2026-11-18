@@ -5,8 +5,8 @@
 //! call it outside the runtime. Each run of the task has an epoch of the slot of `api`. The task
 //! publishes only under the epoch of now, and each step of its check starts only under it. So a
 //! task that a revision stopped can neither publish nor start a request of HTTP, even where it runs
-//! on past the abort to the end of its poll. Through a proxy, the tunnel request on a socket to the
-//! proxy that was already open can still go, and its result is refused (review RC-A-001).
+//! on past the abort to the end of its poll. Through a proxy, no new write of a tunnel request
+//! reaches the socket after the stop (review RC-A-001).
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -173,8 +173,9 @@ impl ReleaseCheck {
     /// the slot, and returns. No IO, no wait for the task and no join, and it never fails. It can
     /// wait for the mutex of the slot while a holder ends its step, and nobody holds it across a
     /// wait for IO. Once it returns with `None`, nothing of the old task is published, and no
-    /// lookup, connection, handshake or request of HTTP of it starts. Through a proxy, a tunnel
-    /// request on a socket to the proxy that was already open can still go (review RC-A-001).
+    /// lookup, connection, handshake or request of HTTP of it starts. Through a proxy, no new
+    /// write of a tunnel request reaches the socket after it returns, and bytes of the tunnel
+    /// request that the system already took can still reach the proxy (review RC-A-001).
     ///
     /// - Off to on: a new epoch, `waiting`, and a new task.
     /// - On to off: the epoch moves, the report goes, and the task is aborted.
