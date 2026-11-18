@@ -1765,6 +1765,12 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - the exit code of each outcome
       - `--transport h3`, and `tadoru dig @h3://...` and `@tcp://name`, in `manual/cli.md` (11.05
         task 21, decision 679)
+- [ ] 18a. `config` and `tadoru`: the read of the trust store has a bound (review DG-Y-001, Zeus
+      decision 737). Today `TrustStore::load` reads `SSL_CERT_FILE` and `SSL_CERT_DIR` with no size
+      limit and no check of the file kind. A FIFO there stops the start of the server and
+      `tadoru dig` over TLS. Each read takes only regular files, up to a cap. The error names a
+      refused file. Tests: a FIFO, a link to a FIFO, and a file over the cap each fail at once,
+      with their path in the words. [about 150]
 - [ ] 19. Tests and docs: the exit criterion of the phase. It changes no code that runs. Tests:
       - the route asks a test server over UDP, TCP, DoT, DoH, DoQ and DoH on HTTP/3, and answers
         each with the message and the time it took
