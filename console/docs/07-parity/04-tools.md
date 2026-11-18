@@ -1066,7 +1066,7 @@ The tasks of the DNS client follow. "DNS client" above gives the design.
       `message.tsx`. Tick the exit criterion of the DNS client in `00-phase.md`. Update
       `manual/dns-client.md`. The words test also holds each word of the message in the table to
       `message.tsx`, which shows it, or to `reply.ts`, which gives it. About 300 lines.
-- [ ] 7a. Move `canChangeZone` and `canChangeRecords` from `features/zones/view.ts` to
+- [x] 7a. Move `canChangeZone` and `canChangeRecords` from `features/zones/view.ts` to
       `lib/zone-rights.ts`, with their tests (ADR-048.3). The Zones page does not change. A
       `refactor` commit of about 80 lines.
 - [ ] 7b. Build "Add to a zone": the drawer, `zone-pick.ts`, `contexts/records-handoff.tsx` and its

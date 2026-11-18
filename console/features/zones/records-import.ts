@@ -17,7 +17,8 @@ import { withoutFinalDot } from "../../lib/record-line.ts"
 import type { Role } from "../../lib/session/store.ts"
 import type { FileBound } from "./import.ts"
 import { recordsPendingAfter } from "./records-outcome.ts"
-import { canChangeRecords, recordsOf } from "./view.ts"
+import { canChangeRecords } from "../../lib/zone-rights.ts"
+import { recordsOf } from "./view.ts"
 
 // The most bytes that the route takes in a file: 1 MiB.
 export const RECORDS_IMPORT_LIMIT = 1024 * 1024
