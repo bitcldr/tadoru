@@ -86,7 +86,7 @@ of main replaces a waiting older one, and that one is skipped.
 | `plan` | hosted | read | The gate, the version, the helper build |
 | `build` | self-hosted | read | Console once, both binaries, archives, image archive |
 | `test` | hosted amd64 and `ubuntu-24.04-arm` | read | `packaging.yml` on the payload |
-| `publish` | hosted | write, OIDC | Release, image, check, prune |
+| `publish` | hosted | write; OIDC once public | Release, image, check, prune |
 
 - **W1.** The jobs pass `release-plan` (`plan.json`), `release-helper` and `release-payload` by artifact ID,
   kept 30 days. Generated files stay in the temporary directory of the runner. `build` and `publish` check
@@ -219,6 +219,15 @@ index.
 
 `publish` logs in with `skopeo` before any registry read. Then: the draft and its missing assets, the image,
 attestations once public, publication, the check, and pruning.
+
+The job runs on a hosted runner, checks out nothing and builds nothing. It takes the image's gh where
+`gh --version` answers 2.104.0 or later. Otherwise it downloads `gh_2.104.0_linux_amd64.tar.gz` of the cli/cli
+release, requires its SHA-256 from that release's checksums file, and puts it first on the path. The hosted
+`ubuntu-24.04` image shipped gh 2.103.3 on 2026-11-18, so this install runs. It takes the image's skopeo where
+`skopeo --version` prints `skopeo version 1.13.3`. Otherwise it installs an Ubuntu revision of 1.13.3 from the
+Ubuntu 24.04 archive alone, through a source list of its own signed by the Ubuntu archive keyring. Each program
+must then answer with its version, or the job stops before any read. Every action of `release.yml` is pinned by
+its commit.
 
 The `release-publish` group (W3) is the one writer. Every write of publication and pruning runs in that group,
 one run at a time. A person or tool that writes releases, tags or images at the same time is outside this
@@ -368,11 +377,13 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       answer lost; stale reads after a lost publication and after a push; an image that reads missing after its
       push, then present; a resume to the end; `stop_after_upload` at each boundary, on attempt 1 and off on
       attempt 2, with the same payload; C0 and an image-only rerun that both reach the check. [about 2800, in five commits]
-- [ ] 20. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. The job
-      installs skopeo 1.13.3 and checks `skopeo --version`, sets `LC_ALL=C`, and keeps its login in
-      `$RUNNER_TEMP/registry-auth.json` through `REGISTRY_AUTH_FILE`, removed in a final step that always runs
-      and kept out of every cache and artifact. A failed login stops the job before any read. The job also checks that `gh --version` is 2.104.0
-      or later, and stops before any read where it is older or does not answer. [about 250]
+- [x] 20. `release.yml`: `publish` with W2 and W3, `.github/release.yml`, and `manual/install.md`. The job
+      takes skopeo 1.13.3 from the image or the Ubuntu archive and checks `skopeo --version`, sets `LC_ALL=C`,
+      and keeps its login in `$RUNNER_TEMP/registry-auth.json` through `REGISTRY_AUTH_FILE`, removed in a final
+      step that always runs and kept out of every cache and artifact. A failed login stops the job before any
+      read. It takes gh from the image where it answers 2.104.0 or later, or installs gh 2.104.0 with a pinned
+      SHA-256, and stops before any read where `gh --version` then answers otherwise. Every action is pinned by
+      commit. Tests run the real steps against fake `gh`, `skopeo` and helper. [about 1300, in three commits]
 - [ ] 21. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
       and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
       candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.

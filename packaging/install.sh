@@ -1,17 +1,17 @@
 #!/bin/sh
 #
-# A draft installer for Linux with systemd. It creates the service account, the two roots, and the
+# The installer for Linux with systemd. It creates the service account, the two roots, and the
 # unit. It does not start the service.
 #
-# This is a draft because there is no release to install from. Every step below is the step the real
-# installer takes, and the step that fetches and checks a tarball is the one that cannot be written
-# yet. Phase 18 owns the release, and until then you pass the binary you built.
+# A release archive holds this script next to the binary, so in the directory of the unpacked
+# archive it needs no argument. From a checkout, name the binary you built:
 #
-#   sudo ./install.sh --binary ./target/release/tadoru
+#   sudo ./install.sh
+#   sudo ./packaging/install.sh --binary ./target/release/tadoru
 #
-# There is no `curl | sh` form and there will not be one. A script piped from a URL runs whatever
-# answers that URL at that moment, with no checksum and no chance to read it first. manual/install.md
-# has the four steps that replace it.
+# It fetches nothing. There is no `curl | sh` form and there will not be one. A script piped from a
+# URL runs whatever answers that URL at that moment, with no checksum and no chance to read it
+# first. manual/install.md has the steps that download a release and check it against SHA256SUMS.
 #
 # Running it twice is safe, and it is not a no-op. It creates the account and the two roots only
 # where they are absent, and it keeps an existing root's own owner and mode. It always replaces

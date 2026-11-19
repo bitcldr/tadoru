@@ -2732,3 +2732,48 @@ esac
         assert!(runner.helper().is_empty());
     }
 }
+
+/// The notes of a release group the changes by the labels that each pull request carries: the
+/// types of "Tracking on GitHub" in AGENTS.md. A label that no pull request carries groups
+/// nothing, and the last group takes the rest.
+#[test]
+fn the_release_notes_group_by_the_labels_of_the_pull_requests() {
+    let path = root().join(".github/release.yml");
+    let text = std::fs::read_to_string(&path).expect(".github/release.yml");
+    let known = [
+        "feat",
+        "fix",
+        "perf",
+        "docs",
+        "test",
+        "build",
+        "ci",
+        "chore",
+        "refactor",
+        "dependencies",
+        "duplicate",
+        "invalid",
+        "wontfix",
+    ];
+    let lists: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("labels: ["))
+        .map(|rest| rest.strip_suffix(']').expect("a list on one line"))
+        .collect();
+    let (last, groups) = lists.split_last().expect("groups of labels");
+    assert_eq!(*last, "\"*\"", "the last group does not take the rest");
+    for label in groups.iter().flat_map(|list| list.split(", ")) {
+        assert!(
+            known.contains(&label),
+            "no pull request carries the label {label}"
+        );
+    }
+    for label in ["feat", "fix", "perf", "docs", "test", "chore"] {
+        assert!(
+            groups
+                .iter()
+                .any(|list| list.split(", ").any(|found| found == label)),
+            "the notes have no group for {label}"
+        );
+    }
+}

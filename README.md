@@ -20,7 +20,8 @@ runtime, TLS, QUIC and HTTP.
 - A Prometheus metrics endpoint is built in.
 - DHCP (Dynamic Host Configuration Protocol) is planned.
 
-Tadoru is early. There is no release binary and no package yet. You build it from source.
+Tadoru is early. A release is a Linux binary for amd64 and arm64, and an image, but no package yet.
+[Install and run](manual/install.md) says where a release is, or how to build it from source.
 
 The web console lives in the `console/` directory of this repository. [Tadoru Console](console/README.md) describes it.
 
