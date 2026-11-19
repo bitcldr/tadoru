@@ -20,6 +20,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use tokio::time::Instant;
 
+use crate::guard::DoorPeer;
 use crate::{ApiState, Door};
 
 /// The most connections of one door at once.
@@ -90,12 +91,6 @@ impl Default for Limits {
         }
     }
 }
-
-/// The address of the TCP peer of a request: the client, or a proxy in front of it. The accept
-/// loop inserts it into every request of the connection. It is never in the IPv4-mapped form,
-/// because the accept loop closes such a peer first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TcpPeer(pub tadoru_core::PeerAddress);
 
 /// A door that is bound and not yet serving, so a change binds before it publishes anything.
 #[derive(Debug)]
@@ -225,7 +220,7 @@ async fn serve_app(
                 connections.spawn(connection(
                     stream,
                     Peer {
-                        // The peer as the door counts it, so `TcpPeer` and `exempt` agree on it.
+                        // The peer as the door counts it, so `DoorPeer` and `exempt` agree on it.
                         address: peer,
                         exempt: trusted.then(|| Arc::clone(&exempt)),
                     },
@@ -422,7 +417,7 @@ async fn connection(
     }
 }
 
-/// The service of one connection: each request carries [`TcpPeer`] and counts as in flight. A
+/// The service of one connection: each request carries [`DoorPeer`] and counts as in flight. A
 /// request that arrives once the connection started to close is refused before the router, so a
 /// peer of HTTP/2 that withholds the acknowledgment of the shutdown cannot keep sending changes on
 /// new streams through the drain. hyper resets the stream of a refused request. Found by review.
@@ -446,7 +441,7 @@ fn handler(
     Future = impl std::future::Future<Output = io::Result<axum::response::Response>> + Send,
 > + Clone {
     hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
-        request.extensions_mut().insert(TcpPeer(peer));
+        request.extensions_mut().insert(DoorPeer::new(peer));
         request.extensions_mut().insert(watch.clone());
         let app = app.clone();
         let activity = Arc::clone(&activity);

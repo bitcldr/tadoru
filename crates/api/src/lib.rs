@@ -1000,7 +1000,7 @@ pub(crate) mod testing {
         .is_ok()
     }
 
-    /// [`crate::router`] for a test, with a TCP peer of `192.0.2.9` in every request of a TCP door
+    /// [`crate::router`] for a test, with a peer of `192.0.2.9` in every request of a TCP door
     /// that carries none, as the accept loop of the door gives one. A test of a missing peer builds
     /// the router itself.
     pub(crate) fn router(state: ApiState, door: Door) -> axum::Router {
@@ -1011,11 +1011,15 @@ pub(crate) mod testing {
         }
     }
 
-    /// `router` with a TCP peer of `192.0.2.9` in every request that carries none.
+    /// `router` with a peer of `192.0.2.9` in every request that carries none.
     pub(crate) fn with_peer(router: axum::Router) -> axum::Router {
         async fn insert_peer(mut request: axum::extract::Request) -> axum::extract::Request {
-            if request.extensions().get::<crate::tcp::TcpPeer>().is_none() {
-                request.extensions_mut().insert(crate::tcp::TcpPeer(
+            if request
+                .extensions()
+                .get::<crate::guard::DoorPeer>()
+                .is_none()
+            {
+                request.extensions_mut().insert(crate::guard::DoorPeer::new(
                     tadoru_core::PeerAddress::new(std::net::SocketAddr::from((
                         [192, 0, 2, 9],
                         40000,

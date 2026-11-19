@@ -242,23 +242,24 @@ handler without the door that it came through. The extractor `FromDoor` refuses 
 as the socket. A test that builds a request by hand goes through `router(Door::Socket)` or inserts
 the door itself.
 
-A TCP accept loop inserts one fact per connection: `TcpPeer`, the address of the TCP peer. The
+A TCP accept loop inserts one fact per connection: `DoorPeer`, the address of the TCP peer. The
+adapter of HTTP/3 inserts the address of the QUIC peer the same way (ADR-345). The
 client address is a fact of each request. A proxy carries the requests of many users on one
 connection, over HTTP/2 and over a kept HTTP/1.1 connection. So the second layer of a TCP
-router reads `TcpPeer`, `api_trust` and the client header of this request, and it inserts:
+router reads `DoorPeer`, `api_trust` and the client header of this request, and it inserts:
 
 ```rust
-/// The address that a request over TCP counts under. Made for each request.
+/// The address that a request of a door counts under. Made for each request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remote {
-    /// The TCP peer: the client, or a proxy in front of it.
+    /// The peer of the door: the client, or a proxy in front of it.
     pub peer: SocketAddr,
     /// The client. The peer, or the address that a proxy of `api_trust` named in this request.
     pub client: IpAddr,
 }
 ```
 
-A TCP router whose request holds no `TcpPeer` answers 500, for the same reason as `FromDoor`.
+A TCP router whose request holds no `DoorPeer` answers 500, for the same reason as `FromDoor`.
 
 The three routers share every route:
 
@@ -631,7 +632,7 @@ counts only from a trusted sender.
    IPv6 address reads as its IPv4 address. This is the rule of `02-doh.md`.
 3. A peer outside `api_trust` is the client. Its header changes nothing.
 4. The address goes into `Remote::client`, for this request alone. It keys the failed attempts,
-   and it is in the log line of a login. The per-peer connection cap reads `TcpPeer`, because a
+   and it is in the log line of a login. The per-peer connection cap reads `DoorPeer`, because a
    connection belongs to the proxy. A peer in `api_trust` is exempt from that cap, because it
    carries the connections of many users. The cap of the listener, 256, still bounds it. The
    connection keeps whether it was exempt. A request on an exempt connection whose peer is no
@@ -1347,7 +1348,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       empty certificate. The tests use a certificate from `rcgen`. A client with `h2` gets
       HTTP/2, and a client with no ALPN gets HTTP/1.1. A client with only `dot` or only
       `acme-tls/1` fails the handshake. Exit criterion 3 needs it.
-- [x] `api::tcp`: the accept loop with its caps and timeouts, `TcpPeer`, the bounded graceful
+- [x] `api::tcp`: the accept loop with its caps and timeouts, `DoorPeer`, the bounded graceful
       shutdown, and the copy of the rule of accept errors for the doors and for the socket. A test
       runs a door on loopback, and a rustls client with a bearer token reads `/api/server` over
       HTTP/2 and over HTTP/1.1. A test holds the cap of a peer and the cap of a door, with small

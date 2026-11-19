@@ -94,7 +94,7 @@ UDP answer goes to stays with the worker, which names it `reply_to`.
 The doors of the API and the console close such a peer at the accept as well, before the places
 of the door, the cap of a peer and `api_trust`, and count it in `dns_api_forged_peers_total` by
 `door`. Before, the door unmapped it, so with `192.0.2.10` a proxy of `api_trust`, a forged
-`::ffff:192.0.2.10` was that proxy, and named any client it liked in its header (review RM-001). `TcpPeer` and
+`::ffff:192.0.2.10` was that proxy, and named any client it liked in its header (review RM-001). `DoorPeer` and
 `Remote::peer` hold a `PeerAddress`, so a reader after the accept cannot meet the mapped form. The
 http-01 responder closes one with nothing read and no count, because its tokens are public.
 
@@ -426,7 +426,7 @@ content is keyed by the source and its settings rather than by a revision number
       the rate limits, ECS and the query log never read the mapped form.
 - [x] The doors of the API and the console close a peer in the mapped form at the accept, before
       their places, the cap of a peer and `api_trust`, and count it in
-      `dns_api_forged_peers_total`. `TcpPeer` and `Remote::peer` hold a `PeerAddress`. The http-01
+      `dns_api_forged_peers_total`. `DoorPeer` and `Remote::peer` hold a `PeerAddress`. The http-01
       responder closes one without a count. A test on a door of both families that trusts every
       peer and is full sees the connection closed and counted (review RM-001).
 - [x] A test drives UDP, the TCP accept and `serve_stream` with a peer in the mapped form, on a
