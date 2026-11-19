@@ -12,7 +12,7 @@
 # `packageManager` of console/package.json names, through the corepack that this image ships.
 # tadoru/tests/packaging.rs holds both to mise.toml. The stage runs on the platform of the build,
 # so a build for amd64 and arm64 builds the console once: its files are the same for both.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS console
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS console
 WORKDIR /src/console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
