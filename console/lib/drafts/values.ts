@@ -54,12 +54,14 @@ function transferKeys(transfer: unknown): Record<string, unknown> {
 // The input of a value. A list joins its entries with a line break. A null
 // gives an empty input, or an off switch. A table, a list of tables, keeps
 // its entries as JSON text, and the dialog of an entry writes it (C3). An
-// access list keeps its rows as JSON text too.
+// access list keeps its rows as JSON text too. A set joins its words in the
+// order of the schema.
 export function inputOf(field: Field, value: unknown): string | boolean {
   if (field.kind === "switch") return value === true
   if (field.kind === "table") return JSON.stringify(entriesOf(value))
   if (field.kind === "access") return accessInput(accessRows(value))
   if (value === null || value === undefined) return ""
+  if (field.kind === "set" && Array.isArray(value)) return setWords(field, value.map(String)).join("\n")
   if (Array.isArray(value)) return value.map(String).join("\n")
   return String(value)
 }
@@ -81,6 +83,8 @@ export function valueOf(field: Field, input: Input): Parsed {
     }
     case "list":
       return { ok: true, value: linesOf(text) }
+    case "set":
+      return { ok: true, value: setWords(field, linesOf(text)) }
     case "ports":
       return { ok: true, value: linesOf(text).map((line) => (DIGITS.test(line) ? Number(line) : line)) }
     case "table":
@@ -102,7 +106,45 @@ export function canReset(field: Field, value: unknown): boolean {
   if (field.ruled !== true || field.readOnly || field.kind === "table" || field.onIsDefault === true) return false
   if (value === null || value === undefined) return false
   if (field.initial === undefined) return value !== "" && !(Array.isArray(value) && value.length === 0)
-  return !sameValue(value, field.initial)
+  return !sameSetting(field, value, field.initial)
+}
+
+// The words of a set, each once: first the closed words of the schema that
+// it holds, in the order of the schema, then each word that the schema does
+// not list, in the order that it came. So two sets with the same words give
+// one list (docs/07-parity/01-new-settings.md, "The set").
+export function setWords(field: Pick<Field, "choices">, words: readonly string[]): string[] {
+  const closed = field.choices ?? []
+  const known = closed.filter((word) => words.includes(word))
+  const other = words.filter((word, index) => !closed.includes(word) && words.indexOf(word) === index)
+  return [...known, ...other]
+}
+
+// The check boxes of a set: each closed word of the schema, then each word
+// of the value of the server or of the input that the schema does not list,
+// so such a word keeps its box, as a choice of today keeps its word.
+export function setBoxes(field: Field, value: unknown, input: string): string[] {
+  const held = Array.isArray(value) ? value.map(String) : []
+  return setWords(field, [...(field.choices ?? []), ...held, ...linesOf(input)])
+}
+
+// The input of a set after a click on the box of one word: the word goes in
+// or out, and the words keep the order of the schema.
+export function toggleWord(field: Field, input: string, word: string, on: boolean): string {
+  const words = linesOf(input).filter((other) => other !== word)
+  return setWords(field, on ? [...words, word] : words).join("\n")
+}
+
+// Compares two values of one field. Two sets with the same words in another
+// order are one value, with or without the closed words of the schema. Every
+// other kind compares as sameValue does.
+export function sameSetting(field: Pick<Field, "kind">, a: unknown, b: unknown): boolean {
+  if (field.kind === "set" && Array.isArray(a) && Array.isArray(b)) {
+    const left = new Set(a.map(String))
+    const right = new Set(b.map(String))
+    return left.size === right.size && [...left].every((word) => right.has(word))
+  }
+  return sameValue(a, b)
 }
 
 // The input that a field shows: the input of the user, or for "Use the
@@ -214,6 +256,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+// The field whose words a value of the review takes: a list of tables, an
+// access list or a set, from the fields of the form with their rules. So the
+// entries show in the words of the field, such as "The rule from 192.0.2.53",
+// "Deny 10.1.0.0/16" or "Forwarders", and the words of a set, old and new,
+// in the order of the schema. Every other value shows as the server holds it,
+// with no unit, so it gives undefined.
+export function reviewField(fields: readonly Field[], key: string): Field | undefined {
+  return fields.find((field) => field.key === key && WORDED.includes(field.kind))
+}
+
+const WORDED: readonly Field["kind"][] = ["table", "access", "set"]
+
 // How the console shows one value: in the view of a viewer, the review list
 // and a field in conflict. A switch says "On" or "Off". No value, an empty
 // list and an empty text say "Not set": an empty address, such as
@@ -222,6 +276,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 // the networks of each rule, and no rule says "Nobody can transfer a zone."
 // An access list gives the line of each entry, "Allow 10.0.0.0/8", and an
 // empty one says what no entry means, such as "Nobody can use the resolver."
+// A set gives its words in the order of the schema, with the key of their
+// words in common.json, and an empty one says that it holds none.
 export type ValueShape =
   | { kind: "switch"; on: boolean }
   | { kind: "notSet" }
@@ -231,8 +287,9 @@ export type ValueShape =
   | { kind: "nobody" }
   | { kind: "access"; lines: Phrase[] }
   | { kind: "noEntry"; phrase: Phrase }
+  | { kind: "set"; words: string[]; names: string }
 
-export function valueShape(value: unknown, field?: Pick<Field, "key" | "kind">): ValueShape {
+export function valueShape(value: unknown, field?: Pick<Field, "key" | "kind" | "file" | "choices">): ValueShape {
   if (field?.key === "zones.transfer.allow" && Array.isArray(value)) {
     if (value.length === 0) return { kind: "nobody" }
     return { kind: "rules", networks: entriesOf(value).map((rule) => entryName("zones.transfer.allow", rule)) }
@@ -241,6 +298,10 @@ export function valueShape(value: unknown, field?: Pick<Field, "key" | "kind">):
     if (value.length === 0)
       return { kind: "noEntry", phrase: { key: `settings.access.nobody.${field.key}`, values: {} } }
     return { kind: "access", lines: value.map((entry) => accessLine(String(entry))) }
+  }
+  if (field?.kind === "set" && Array.isArray(value)) {
+    const names = `settingsFields.${field.file}.${field.key}.choices`
+    return { kind: "set", words: setWords(field, value.map(String)), names }
   }
   if (typeof value === "boolean") return { kind: "switch", on: value }
   if (value === null || value === undefined || value === "") return { kind: "notSet" }

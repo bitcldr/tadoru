@@ -15212,7 +15212,7 @@
           },
           "outbound_proxy": {
             "type": ["string", "null"],
-            "description": "The proxy that the requests of the server for itself go through: `http://` or\n`socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address\ngoes in brackets. No user part, path or name, and no default port. Empty by default, and\nthen every request connects direct. This version refuses a proxy that is not empty: a later\none serves it.",
+            "description": "The proxy that the requests of the server for itself go through: `http://` or\n`socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address\ngoes in brackets. No user part, path or name, and no default port. Empty by default, and\nthen every request connects direct. A request through the proxy never falls back to a\ndirect connection.",
             "default": ""
           },
           "outbound_proxy_bypass": {
@@ -15638,7 +15638,7 @@
           },
           "outbound_proxy": {
             "type": ["string", "null"],
-            "description": "The proxy that the requests of the server for itself go through: `http://` or\n`socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address\ngoes in brackets. No user part, path or name, and no default port. Empty by default, and\nthen every request connects direct. This version refuses a proxy that is not empty: a later\none serves it."
+            "description": "The proxy that the requests of the server for itself go through: `http://` or\n`socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address\ngoes in brackets. No user part, path or name, and no default port. Empty by default, and\nthen every request connects direct. A request through the proxy never falls back to a\ndirect connection."
           },
           "outbound_proxy_bypass": {
             "type": ["array", "null"],
@@ -16232,7 +16232,7 @@
           },
           "upstream": {
             "type": ["string", "null"],
-            "description": "Which upstream answered a forwarded or a recursed query: the address and port of the server\nwhose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed\nquery it is the server whose reply ended the walk, not one that referred the walk on. Absent\nwhere no upstream replied, for an answer this server gave from its cache or its zones, for\na failure that this server wrote, for a walk with more steps than its path keeps, for a row\nwritten with `store_names` off, and for a row an older build wrote.\nIt follows `store_names`, because the servers of a `[[forward]]` name the suffix that the\nname is under, and the redaction of `name` clears it."
+            "description": "Which upstream answered a forwarded or a recursed query: the address and port of the server\nwhose reply the client got, such as `9.9.9.9:853`, a failure code included, or its name and\nport, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy\nreaches by its name. For a recursed\nquery it is the server whose reply ended the walk, not one that referred the walk on. Absent\nwhere no upstream replied, for an answer this server gave from its cache or its zones, for\na failure that this server wrote, for a walk with more steps than its path keeps, for a row\nwritten with `store_names` off, and for a row an older build wrote.\nIt follows `store_names`, because the servers of a `[[forward]]` name the suffix that the\nname is under, and the redaction of `name` clears it."
           },
           "via": {
             "type": ["string", "null"],
@@ -16341,7 +16341,7 @@
           },
           "server": {
             "type": "string",
-            "description": "The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`."
+            "description": "The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its\nname and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5\nproxy reaches by its name."
           },
           "zone": {
             "type": ["string", "null"],

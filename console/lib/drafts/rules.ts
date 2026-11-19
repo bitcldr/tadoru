@@ -20,7 +20,11 @@ export type Rules = {
   // The same default as the server gives it, of any type, such as a list or
   // a switch. Absent where the setting has no default.
   initial?: unknown
-  // The closed words of a choice, in the order of the server.
+  // The length of a text counts bytes of UTF-8, not characters: the schema
+  // gives x-max-bytes, such as outbound_proxy_user, and `most` is that count.
+  bytes?: true
+  // The closed words of a choice, or of each entry of a set (items.enum of
+  // an array), in the order of the server.
   choices?: readonly string[]
   // Some changes of the setting wait for the next start of the server.
   restart: boolean
@@ -51,12 +55,16 @@ export function rulesOf(spec: OpenApiDocument, file: SettingsFile): RuleBook {
 }
 
 // The field with the rules of its setting. A choice with no closed words
-// becomes a text field, so the user can still type a value: with an older
-// server, and when the OpenAPI document did not load.
+// becomes a text field, and a set with none a list, one word on each line, so
+// the user can still type a value: with an older server, and when the
+// OpenAPI document did not load.
 export function withRules(field: Field, book: RuleBook): Field {
   const rules = book.get(field.key)
   const ruled: Field = rules === undefined ? field : { ...field, ...rules, ruled: true }
-  return field.kind === "choice" && rules?.choices === undefined ? { ...ruled, kind: "text" } : ruled
+  if (rules?.choices !== undefined) return ruled
+  if (field.kind === "choice") return { ...ruled, kind: "text" }
+  if (field.kind === "set") return { ...ruled, kind: "list" }
+  return ruled
 }
 
 function rulesOfProperty(property: Property, read: Property): Rules {
@@ -66,12 +74,25 @@ function rulesOfProperty(property: Property, read: Property): Rules {
   const most = property[high]
   if (typeof least === "number") rules.least = least
   if (typeof most === "number") rules.most = most
+  const bytes = property["x-max-bytes"]
+  if (typeof bytes === "number") {
+    rules.most = bytes
+    rules.bytes = true
+  }
   const fallback = read.default
   if (typeof fallback === "number" || (typeof fallback === "string" && fallback !== "")) rules.fallback = fallback
   if (Object.hasOwn(read, "default")) rules.initial = fallback
-  const words = Array.isArray(property.enum) ? property.enum.filter((word) => typeof word === "string") : []
+  const words = closedWords(property)
   if (words.length > 0) rules.choices = words
   return rules
+}
+
+// The closed words of a property: its enum, or the enum of its items for an
+// array, such as outbound_proxy_for. A null of a nullable enum is no word.
+function closedWords(property: Property): string[] {
+  const items = isObject(property.items) ? property.items : {}
+  const words = Array.isArray(property.enum) ? property.enum : Array.isArray(items.enum) ? items.enum : []
+  return words.filter((word): word is string => typeof word === "string")
 }
 
 function limitKeys(property: Property): [string, string] {

@@ -317,3 +317,24 @@ test("no secret is in the edits, changesOf or bodyOf, beside the field that it f
     assert.deepEqual(bodyOf(changes.changes), { [secret.after]: "/etc/tadoru/server.p12" })
   }
 })
+
+// 07.01 task 14: two sets with the same words are one value, so the words of
+// the read in another order are no change, and a save sends the picked words.
+test("a set with the words of the read in another order is no change, and a new pick is one", () => {
+  const base = newDraft({ outbound_proxy_for: ["acme", "blocklists"] }, serverTag(41))
+  assert.deepEqual(editDraft(base, "outbound_proxy_for", "blocklists\nacme").edits, {})
+  const draft = editDraft(base, "outbound_proxy_for", "blocklists\nacme\nforwarders")
+  const { changes, errors } = changesOf(draft, rulesOf(readFixture(), "node"))
+  assert.deepEqual(errors, {})
+  assert.deepEqual(changes, [
+    {
+      key: "outbound_proxy_for",
+      old: ["acme", "blocklists"],
+      new: ["blocklists", "acme", "forwarders"],
+      restart: false,
+    },
+  ])
+  assert.deepEqual(bodyOf(changes), { outbound_proxy_for: ["blocklists", "acme", "forwarders"] })
+  const none = changesOf(editDraft(base, "outbound_proxy_for", "")).changes
+  assert.deepEqual(none[0]?.new, [])
+})

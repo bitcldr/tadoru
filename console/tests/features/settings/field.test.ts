@@ -112,7 +112,7 @@ test("an access list gives a writer its rows, and a viewer the value as lines", 
   const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
   assert.match(form, /refusedAt=\{refusal\?\.field === field\.key \? refusal\.problem\.setting : undefined\}/)
   // The label names the group of rows, not one input.
-  assert.match(SOURCE, /const GROUPS: readonly SettingField\["kind"\]\[\] = \["table", "access"\]/)
+  assert.match(SOURCE, /const GROUPS: readonly SettingField\["kind"\]\[\] = \["table", "access", "set"\]/)
 })
 
 test("each part of a row takes its name from rowNames", () => {
@@ -130,6 +130,51 @@ test("Add an entry and Remove move the focus where addRow and removeRow say", ()
   assert.match(ACCESS, /target === "add" \? addId : entryId\(id, target\)/)
   assert.match(ACCESS, /<Button id=\{addId\}/)
   assert.match(ACCESS, /id=\{entryId\(id, index\)\}/)
+})
+
+// 07.01 task 14: a set gives a writer a check box for each word, in a group
+// that the label of the row names, as a legend names its fieldset: the label
+// sits in the other column of a wide row, so the group points to it. Each box
+// has the words of its choice, or the word as it is in the mono face, and a
+// click goes through toggleWord. The boxes are setBoxes, so a word that the
+// schema does not list keeps its box. A viewer sees ValueView, whose set
+// shows the words of each pick, or "None picked.".
+const SET = readFileSync(join(ROOT, "features/settings/set-field.tsx"), "utf8")
+const VALUE = readFileSync(join(ROOT, "features/settings/value.tsx"), "utf8")
+
+test("a set gives a writer a group of check boxes that the label of the row names", () => {
+  const writer = SOURCE.indexOf('editable && field.kind === "set" ? (')
+  const viewer = SOURCE.indexOf("<ValueView value={value} field={field} />")
+  assert.ok(writer > 0 && viewer > writer, "the boxes are for a writer, the words for the rest")
+  assert.match(
+    SOURCE,
+    /<SetField\s+id=\{id\}\s+field=\{field\}\s+value=\{value\}\s+input=\{String\(shownInput\(field, input\)\)\}/,
+  )
+  assert.match(SET, /role="group"\s+aria-labelledby=\{`\$\{id\}-label`\}\s+aria-describedby=\{`\$\{id\}-help`\}/)
+  assert.match(SET, /\{setBoxes\(field, value, input\)\.map\(\(word\) => \{/)
+  assert.match(SET, /<Checkbox\s+id=\{box\}\s+checked=\{picked\.has\(word\)\}/)
+  assert.match(
+    SET,
+    /onCheckedChange=\{\(on\) => onInput\(field\.key, toggleWord\(field, input, word, on === true\)\)\}/,
+  )
+  assert.match(SET, /<Label htmlFor=\{box\}>/)
+  // PX-A-001: a Field of shadcn adds a group with no name around each box.
+  assert.doesNotMatch(SET, /<Field\b/)
+  assert.match(SET, /const names = `settingsFields\.\$\{field\.file\}\.\$\{field\.key\}\.choices\.\$\{word\}`/)
+  assert.match(SET, /i18n\.exists\(names\) \? t\(names\) : <span className="font-mono">\{word\}<\/span>/)
+  // A field label keeps the weight of shadcn (03-design-system.md).
+  assert.doesNotMatch(SET, /font-(normal|medium|semibold)/)
+})
+
+test("a viewer and the review see the words of each pick, and an empty set says None picked", () => {
+  assert.match(VALUE, /case "set":/)
+  assert.match(
+    VALUE,
+    /if \(shape\.words\.length === 0\) return <span className="text-muted-foreground">\{t\("settings\.set\.none"\)\}<\/span>/,
+  )
+  assert.match(VALUE, /const names = `\$\{shape\.names\}\.\$\{word\}`/)
+  const values = readFileSync(join(ROOT, "lib/drafts/values.ts"), "utf8")
+  assert.match(values, /const WORDED: readonly Field\["kind"\]\[\] = \["table", "access", "set"\]/)
 })
 
 // CA-A2-002: the mark of a changed field reads changedKeys, as the save bar

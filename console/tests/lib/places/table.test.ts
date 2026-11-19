@@ -202,6 +202,9 @@ test("each secret has one place right after the field that it follows, on the ta
     const tab = TABS[secret.file].find((each) => each.sections.includes(secret.section))
     assert.equal(entry?.trail[1], tab?.label, secret.name)
     assert.equal(entry?.label, `settingsFields.${secret.file}.${secret.name}.label`)
-    assert.equal(entry?.href, `/settings/node/?tab=${tab?.id}&setting=${secret.name}`)
+    // The first tab opens with no ?tab=, so its address leaves the tab out.
+    const first = TABS[secret.file][0] === tab
+    const query = first ? `setting=${secret.name}` : `tab=${tab?.id}&setting=${secret.name}`
+    assert.equal(entry?.href, `/settings/node/?${query}`)
   }
 })

@@ -5,10 +5,17 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { missingValue, readsSecrets, secretRead, secretRow } from "../../../features/settings/secret-row.ts"
+import {
+  missingValue,
+  readsSecrets,
+  type SecretRead,
+  secretRead,
+  secretRow,
+} from "../../../features/settings/secret-row.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import type { NodeSecret } from "../../../lib/api/secrets.ts"
-import { ROOT } from "../../helpers.ts"
+import { SECRETS } from "../../../lib/drafts/fields.ts"
+import { english, ROOT } from "../../helpers.ts"
 
 const NAME = "tls_pkcs12_password" as const
 const SET: NodeSecret = { name: NAME, set: true, readable: true, changed_at: 1_762_524_120 }
@@ -124,4 +131,39 @@ test("an unreadable secret carries why: unsettled, the directory, or the file", 
   for (const reason of ["directory_link", "directory_wrong_mode", "directory_unread"])
     assert.equal(why(reason), "directory")
   for (const reason of ["wrong_mode", "empty", "a later word"]) assert.equal(why(reason), "file")
+})
+
+// 07.01 task 14: the proxy password is a second row of the same kind. Each row reads its own entry
+// of the one list, so an admin sets it where it is not set, and changes or clears it where it is,
+// whatever the state of the other secret. Its drawer and its question take the words of its name.
+test("each secret row reads its own entry: set where not set, change and clear where set", () => {
+  const PROXY = "outbound_proxy_password" as const
+  const pkcs12: NodeSecret = { name: NAME, set: true, readable: true, changed_at: 1_762_524_120 }
+  const both = { kind: "ready" as const, secrets: [pkcs12, { name: PROXY, set: false, readable: true }] }
+  const row = (name: typeof NAME | typeof PROXY, read: SecretRead) => {
+    const shown = secretRow(name, "admin", read)
+    return shown.kind === "state" ? [shown.state, shown.actions] : shown.kind
+  }
+  assert.deepEqual(row(PROXY, both), ["notSet", ["set"]])
+  assert.deepEqual(row(NAME, both), ["set", ["change", "clear"]])
+  const after = { kind: "ready" as const, secrets: [pkcs12, { name: PROXY, set: true, readable: true, changed_at: 1 }] }
+  assert.deepEqual(row(PROXY, after), ["set", ["change", "clear"]])
+  const operator = secretRow(PROXY, "operator", after)
+  assert.ok(operator.kind === "state" && operator.actions.length === 0 && operator.adminOnly)
+  assert.equal(secretRow(PROXY, "admin", ready(SET)).kind, "hidden")
+})
+
+test("each secret has the help of its drawer, the question of its clear and its description", () => {
+  assert.deepEqual(
+    SECRETS.map((secret) => secret.name),
+    ["outbound_proxy_password", "tls_pkcs12_password"],
+  )
+  for (const { name } of SECRETS) {
+    for (const part of ["formHelp", "clearAsk", "clearDescription"]) {
+      const text = english(`settings.secret.${part}.${name}`)
+      assert.equal(typeof text, "string", `${part}.${name}`)
+      assert.notEqual(String(text).trim(), "", `${part}.${name}`)
+    }
+  }
+  assert.equal(english("settings.secret.clearAsk.outbound_proxy_password"), "Clear the password of the proxy?")
 })

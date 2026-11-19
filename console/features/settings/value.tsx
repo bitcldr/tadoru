@@ -10,7 +10,8 @@ import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/v
 // value reads the same everywhere. With a field, a whole number shows its
 // unit, a rule of who can transfer a zone says "The rule from" and its
 // networks, and an entry of an access list says "Allow" or "Deny" before
-// it. Each part is a span, so it fits inside a label too. `sent` marks a
+// it. A set gives the words of each pick, one on each line, and an empty set
+// says "None picked.". Each part is a span, so it fits inside a label too. `sent` marks a
 // value that a save sends: there a null puts the setting back to its
 // default (C6), so it says "The default".
 // A shape that the caller made, such as the rows of "Your value" in a
@@ -24,7 +25,7 @@ export function ValueView(props: {
   entry?: string
 }) {
   const { value, field, sent = false, entry } = props
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   if (sent && value === null) return <span className="text-muted-foreground">{t("settings.defaultValue")}</span>
   const shape = props.shape ?? valueShape(value, field)
   switch (shape.kind) {
@@ -50,6 +51,20 @@ export function ValueView(props: {
               <Trans i18nKey={key} values={values} components={{ entry: <span className="font-mono break-all" /> }} />
             </span>
           ))}
+        </span>
+      )
+    case "set":
+      if (shape.words.length === 0) return <span className="text-muted-foreground">{t("settings.set.none")}</span>
+      return (
+        <span className="flex flex-col break-words">
+          {shape.words.map((word) => {
+            const names = `${shape.names}.${word}`
+            return (
+              <span key={word} className={entry}>
+                {i18n.exists(names) ? t(names) : <span className="font-mono break-all">{word}</span>}
+              </span>
+            )
+          })}
         </span>
       )
     case "noEntry":

@@ -133,6 +133,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
           review={
             <Review
               file={file}
+              fields={fields}
               changes={changes.changes}
               blocked={Object.keys(changes.errors).length > 0 || waiting.length > 0}
               tagged={draft.etag !== undefined}

@@ -8,7 +8,7 @@ import type { SettingsBody, SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
 import { FIELDS, type Field, type SettingsFile } from "./fields.ts"
 import { NO_RULES, type RuleBook } from "./rules.ts"
-import { type Input, inputOf, sameValue, valueOf } from "./values.ts"
+import { type Input, inputOf, sameSetting, sameValue, valueOf } from "./values.ts"
 
 // The save whose outcome is not known yet. A save of the same body sends the
 // same key again, so the change never applies twice (ADR-016). The body of a
@@ -115,7 +115,7 @@ export function changesOf(draft: Draft, rules: RuleBook = NO_RULES): Changes {
       continue
     }
     const old = draft.base[field.key] ?? null
-    if (sameValue(parsed.value, old)) continue
+    if (sameSetting(field, parsed.value, old)) continue
     changes.push({ key: field.key, old, new: parsed.value, restart: rules.get(field.key)?.restart ?? false })
   }
   return { changes, errors }
@@ -183,5 +183,5 @@ function isNoChange(field: Field, old: unknown, input: Input): boolean {
     return typeof input === "string" ? input.trim() === "" : input === inputOf(field, old)
   }
   const parsed = valueOf(field, input)
-  return parsed.ok && sameValue(parsed.value, old)
+  return parsed.ok && sameSetting(field, parsed.value, old)
 }

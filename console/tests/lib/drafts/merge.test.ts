@@ -122,3 +122,20 @@ test("an access edit of the layout alone stays where theirs did not change the l
     conflicts: [],
   })
 })
+
+// PX-A-002: two sets with the same words in another order are one value, so
+// a newer revision that only writes outbound_proxy_for in another order did
+// not change it. The edit stays, with no conflict.
+test("a set that theirs holds in another order gives no conflict and keeps the edit", () => {
+  const base = { outbound_proxy_for: ["blocklists", "acme"] }
+  const theirs = { outbound_proxy_for: ["acme", "blocklists"] }
+  const merged = mergeAfterConflict(base, theirs, { outbound_proxy_for: "blocklists\nacme\nforwarders" })
+  assert.deepEqual(merged.conflicts, [])
+  assert.deepEqual(merged.edits, { outbound_proxy_for: "blocklists\nacme\nforwarders" })
+  const other = mergeAfterConflict(
+    base,
+    { outbound_proxy_for: ["acme"] },
+    { outbound_proxy_for: "blocklists\nacme\nforwarders" },
+  )
+  assert.deepEqual(other.conflicts, ["outbound_proxy_for"])
+})

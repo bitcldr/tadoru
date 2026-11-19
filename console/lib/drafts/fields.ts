@@ -22,8 +22,10 @@ export type SettingsFile = "server" | "node" | "blocking"
 // 8000-8100 for a range. `table` is an array of tables, which the form shows
 // a list of entries, each edited in a dialog (C3). `access` is a list of
 // addresses and subnets with deny entries that start with `!`, which the
-// form shows as rows of "Allow" and "Deny" (lib/drafts/access.ts).
-export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table" | "access"
+// form shows as rows of "Allow" and "Deny" (lib/drafts/access.ts). `set` is
+// a list of the closed words of `items.enum`, which the form shows as a check
+// box for each word (setWords of lib/drafts/values.ts).
+export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table" | "access" | "set"
 
 export type FieldUnit = "bytes" | "KiB" | "MiB" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
 
@@ -42,6 +44,8 @@ export type Field = {
   fallback?: number | string
   initial?: unknown
   choices?: readonly string[]
+  // The length of the text counts bytes, not characters (x-max-bytes).
+  bytes?: true
   restart: boolean
   // The schema of the server gave rules for this field.
   ruled?: boolean
@@ -84,7 +88,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("server", "zones", ["zones", "transfers"]),
   ],
   node: [
-    tab("node", "listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy"]),
+    tab("node", "listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy", "outboundProxy"]),
     tab("node", "encryption", ["encrypted", "acme"]),
     tab("node", "loggingAndClock", ["logging", "logFile", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi", "store"]),
@@ -138,6 +142,10 @@ function table(key: string): Entry {
 
 function access(key: string): Entry {
   return { key, kind: "access" }
+}
+
+function set(key: string): Entry {
+  return { key, kind: "set" }
 }
 
 // The entries in the order of the page, so the review list keeps that order.
@@ -284,6 +292,16 @@ export const FIELDS: readonly Field[] = [
     text("http_client_header"),
     text("http_path"),
   ]),
+  // The proxy of the requests that the server makes for itself, which of
+  // them go through it, what goes direct, and its user (server 11.08 tasks 14
+  // and 15). The password of the user is the secret outbound_proxy_password,
+  // which SECRETS puts right after the user. A change applies with no restart.
+  ...section("node", "outboundProxy", [
+    text("outbound_proxy"),
+    set("outbound_proxy_for"),
+    list("outbound_proxy_bypass"),
+    text("outbound_proxy_user"),
+  ]),
   ...section("node", "encrypted", [
     list("tls_listen"),
     list("https_listen"),
@@ -385,6 +403,7 @@ export const FIELDS: readonly Field[] = [
 export type Secret = { name: SecretName; file: "node"; section: string; after: string }
 
 export const SECRETS: readonly Secret[] = [
+  { name: "outbound_proxy_password", file: "node", section: "outboundProxy", after: "outbound_proxy_user" },
   { name: "tls_pkcs12_password", file: "node", section: "encrypted", after: "tls_pkcs12_file" },
 ]
 
@@ -396,13 +415,16 @@ export function fieldsOf(file: SettingsFile, scope?: readonly string[]): Field[]
 
 // The line under the short text of a field, as parts: the range or the one limit,
 // then the default. "From 1 to 300 seconds." and "Default: 60." A list
-// counts its entries, "Up to 64 entries.", and a text field its characters.
-// A field with no limit and no default gives no part. The value `unit` is
+// counts its entries, "Up to 64 entries.", and a text field its characters,
+// or its bytes where the schema counts bytes, "From 1 to 255 bytes.".
+// A field with no limit and no default gives no part, and so does a set: its
+// check boxes show each word that it can hold. The value `unit` is
 // the id of the unit, such as `seconds`, and the component puts the words of
 // settings.unit.<unit> there.
 export function limitsPhrase(field: Field): Phrase[] {
   const parts: Phrase[] = []
-  const counted = COUNTED[field.kind]
+  if (field.kind === "set") return parts
+  const counted = field.kind === "text" && field.bytes === true ? "bytes" : COUNTED[field.kind]
   if (counted !== undefined) {
     const limit = countedPhrase(counted, field)
     if (limit !== null) parts.push(limit)
