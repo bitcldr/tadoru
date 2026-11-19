@@ -11802,6 +11802,9 @@ PC-X-009 and PC-A-001 to PC-A-012. The landing fixes the number.
     open task of the feature file binds the id to its state root. Until then the manual tells a
     person to check the path before they delete.
 
+**The last consequence is amended by ADR-371**: the id of a store in memory is bound to its state root, so a copy of
+a state root takes an id of its own, and the manual drops its warning on the path.
+
 ## ADR-364: The prune by size counts the pages in use of the query log, and the writer spends a budget of time on its upkeep in each pass (supersedes on the disk the first sentence of ADR-325 point 8 and ADR-325 point 9)
 
 Decided 2026-11-17 by the maintainer (decisions 731 and 733), with Zeus decisions 732 and 734, for
@@ -12142,3 +12145,73 @@ reviews SR-P-001 to SR-P-009, SR-X-101 and SR-A-101. The maintainer confirms it 
   - A backup that runs at a change of names makes the old names serve for its length, and one that runs at each try
     of the task delays the new certificate each time.
   - `manual/encrypted-dns.md` and `manual/troubleshooting.md` say so.
+
+## ADR-371: The record of a store in memory is bound to its state root by the identity of the state root (carries out ADR-340 point 5, amends the last consequence of ADR-363, and amends points 1 and 2 of ADR-368)
+
+Decided 2026-11-19 by Zeus (decisions 703, 820 and 821), for task 19a of
+`11-console-parity/04-logs-and-stats.md`, and waiting for the confirmation of the maintainer. The review is the
+plan pass SB-P-001 to SB-P-005. The landing fixes the number.
+
+- **Context:**
+  - `telemetry.place` names `telemetry-<id>` of the runtime root, and a copy of a state root carries the file. So
+    two servers that share a runtime root share one store, and a copy on the disk reports the store of its
+    original as its own old copy (ADR-363, Consequences). That breaks ADR-340 point 5.
+  - Nothing in the bytes of a state root tells a copy from its original, so a random token goes with the copy
+    (PC-Q-001). What differs is the directory: two directories that both exist never have one device and inode.
+  - That identity proves nothing across a reboot, where a disk can take another device number (decision 701). But
+    a store in memory lives one boot at most.
+- **Decision:**
+  1. A record whose place is the runtime root also holds the device and the inode of the state root that wrote it,
+     links followed: version 3 of `telemetry.place`. A record whose place is the state root holds them already, as
+     the identity of its directory.
+  2. A start and a restore compare that identity with the state root of now. Where it differs, or where a record of
+     the runtime root holds none, the record is of another state root. Only a development build wrote a record in
+     memory with none (versions 1 and 2), since no release kept the query log in memory before this rule (review
+     SB-P-001). The start reads such a record as a missing file. It keeps no id, no store and no pending record of
+     the runtime root, and writes a new id at once, in a record of the state root, before any directory is made. It
+     deletes, renames or writes nothing in the directory of the store that the record names; a start in memory then
+     makes its own directory under the new id. Its warning names the directory that it leaves, says that its owner
+     is not known, and says to check that no server uses it before a deletion. Where that write fails, memory is
+     off, and the disk is off too where the file named the runtime root, since the store of the state root is then
+     not the log that the durable file names (ADR-365 point 2, review SB-A-101). Before the rename the visible file
+     still names the runtime place. After a rename whose sync of the directory failed, the visible file names the
+     state root, but the durable one can still name the runtime place, which a loss of power brings back, so the
+     disk stays off then too (review SB-Y-003). A missing file, and a record of the
+     state root, still run on the disk. A state root whose device and inode do not read writes nothing: the disk
+     runs in the state root with the old copy not known, and memory is off (review SB-A-102).
+  3. A restore applies the binding to a record of the runtime root alone. A record of the state root, bound or
+     not, it leaves as it is, as before, and the next start reads it. For a record of the runtime root that is not
+     bound, the restore keeps the refusals of ADR-368 point 2 over a file of the query log or an aside of a rewrite
+     in the state root, so it never writes over rows on the disk (review SB-P-002). It then writes the record of
+     the state root with a new id, with no pending record and no old copy, and it does not refuse where that store
+     in memory is, holds or sits inside the state root, since that store is never reported. So ADR-368 point 1,
+     where the store in memory becomes the pending record, and the refusal of point 2 by where that store sits,
+     now hold for a record of the runtime root that is bound to the state root.
+  4. The judgment of an old copy in the state root keeps decision 701: it is by the state root of the start, apart
+     from this binding.
+- **Rejected:**
+  - A random token in the file or in a marker in the directory of the store: a copy carries it (PC-Q-001).
+  - A token that changes at each start: a copy taken after that start carries the token of now.
+  - A lock of the store that a running server holds: it misses an original that is stopped.
+  - The path of the original in a marker, to follow a move: more state, and one more race, for a rare case.
+  - A mismatch that keeps the id and drops only the pending record: a later change of the copy to memory takes the
+    store of its original by that id.
+  - Trust in a record in memory of version 1 or 2: a copy of one takes the store of its original, and then binds
+    it to itself (SB-P-001).
+- **Consequences:**
+  - While the state root of the original exists in that boot, with the identity that it recorded, a copy never
+    takes, reports or touches the store in memory of the original, and a restore into the copy records none of it.
+  - A state root whose identity changes in one boot starts its store in memory empty, under a new id: a move to
+    another file system, a mount again, or OverlayFS, whose inodes of directories can change between two mounts
+    (review SB-P-004). So does a store in memory of a development build, once, at the upgrade. The old directory
+    keeps its rows and its room until a reboot, or until a person deletes it after a check, and on a mount sized
+    for one store the new one finds too little room until then. A reboot that gives the disk another device
+    number draws a new id too, at no cost, since the store in memory went with the reboot.
+  - Accepted cost, not a failure that is safe (review SB-P-003): the system can give the identity of a removed
+    state root to a later directory, and two file systems can take turns at one device number in one boot. A copy
+    whose state root gets the identity of its original that way takes the store in memory of the original. It then
+    writes into that store, so the two histories mix, and its retention and its prune delete rows of the original.
+    No byte of a state root can tell the two apart. Before this rule, every copy took that store, so the rule only
+    narrows the case (decision 821).
+  - An older build reads version 3 as a later version. A downgrade needs a fresh state root, as before.
+  - The manual drops its warning to check the path of an old copy against a copied state root.

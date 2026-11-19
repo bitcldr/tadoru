@@ -87,8 +87,8 @@ fn swap_back(roots: &Roots) {
     std::fs::rename(roots._dir.path().join("run-aside"), &roots.runtime).unwrap();
 }
 
-/// A start in memory records the runtime root that it held, in a text of version 2, and a restart
-/// on the same root writes nothing. Break: record the identity of the directory of the store as the
+/// A start in memory records the runtime root that it held, in a text of version 3 since it also
+/// records its state root (task 19a), and a restart on the same root writes nothing. Break: record the identity of the directory of the store as the
 /// root, or write the file at each start.
 #[test]
 fn a_start_in_memory_records_its_runtime_root() {
@@ -99,7 +99,7 @@ fn a_start_in_memory_records_its_runtime_root() {
     assert_eq!(first.runtime_root, Some(identity(&roots.runtime)));
     assert_ne!(first.runtime_root, Some(identity(&copy)));
     let text = std::fs::read_to_string(roots.state.join(PLACE_FILE)).unwrap();
-    assert!(text.contains("version = 2\n"), "{text}");
+    assert!(text.contains("version = 3\n"), "{text}");
     let inode = identity(&roots.state.join(PLACE_FILE));
     drop(started(asked(&roots, Storage::Memory)));
     assert_eq!(identity(&roots.state.join(PLACE_FILE)), inode);
@@ -258,35 +258,34 @@ fn another_runtime_root_keeps_the_record_and_a_link_to_the_old_one_is_the_same()
     assert_eq!(bytes_under(&copy), kept);
 }
 
-/// The limit of a record of version 1, which holds no runtime root (decision 815): a store in memory
-/// whose file a build before task 17d wrote, changed to the disk at the first start of this build,
-/// and the runtime root swapped after. The look keeps the rule of before, by the device alone, so
-/// the record ends while the copy stays aside, until a reboot. Break: read a missing runtime root
-/// as another one, and the record never ends.
+/// A record in memory of version 1, which a build before task 17d wrote, holds no runtime root and
+/// no state root. Task 19a replaces the limit of decision 815: such a record is bound to no state
+/// root, so a change to the disk at the first start of this build takes a new id, keeps no pending
+/// record and reports no old copy, and the copy stays byte for byte (review SB-P-001, decision
+/// 820). Break: read a missing state root as bound, and the start reports the copy and keeps its
+/// record.
 #[test]
-fn a_record_of_version_one_keeps_the_rule_of_before() {
+fn a_record_of_version_one_is_bound_to_no_state_root() {
     let roots = roots();
     let _fake = tmpfs(&roots);
     let copy = in_memory_with_a_row(&roots);
     let older = Recorded {
         runtime_root: None,
+        state_root: None,
         ..recorded(&roots)
     };
     place_file::write(&roots.state, &older).unwrap();
     let text = std::fs::read_to_string(roots.state.join(PLACE_FILE)).unwrap();
     assert!(text.contains("version = 1\n"), "{text}");
+    let kept = bytes_under(&copy);
     let telemetry = started(asked(&roots, Storage::Disk));
-    assert!(is_left(&telemetry));
-    assert_eq!(recorded(&roots).cleanup.unwrap().runtime_root, None);
-    drop(telemetry);
-    let aside = swap_the_runtime_root(&roots, &copy);
-    let kept = bytes_under(&aside);
-
-    let telemetry = started(asked(&roots, Storage::Disk));
+    assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
     assert_eq!(telemetry.store.old_copy(), None);
-    assert_eq!(recorded(&roots).cleanup, None);
+    let after = recorded(&roots);
+    assert_eq!(after.cleanup, None);
+    assert_ne!(after.place.id(), older.place.id());
     drop(telemetry);
-    assert_eq!(bytes_under(&aside), kept);
+    assert_eq!(bytes_under(&copy), kept);
 }
 
 /// The record after a reboot ends, whatever the runtime root is: a reboot took the copy in memory.
@@ -307,10 +306,11 @@ fn a_reboot_ends_the_record_of_a_swapped_root() {
     assert_eq!(bytes_under(&aside), kept);
 }
 
-/// The upgrade of a file of version 1 in memory whose write fails (review PI-P-002). Where the file
-/// names the store that runs, by its place, the identity of its directory and its boot, and lacks
-/// only the runtime root, the store runs: before the rename the file stays of version 1, and after
-/// it, where the sync fails, the file holds version 2. Where the file names another boot or another
+/// A write in memory that only adds the runtime root, and fails (review PI-P-002). Since task 19a a
+/// file of version 1 in memory is bound to no state root, so this is a bound file that lacks only
+/// its runtime root. Where the file names the store that runs, by its place, the identity of its
+/// directory and its boot, the store runs: before the rename the file stays as it was, and after
+/// it, where the sync fails, the file holds the runtime root. Where the file names another boot or another
 /// directory, the log is off at that start, before and after the rename. Break: let a write that
 /// fails run the store whatever the file names, or keep the log off for a missing runtime root.
 #[test]

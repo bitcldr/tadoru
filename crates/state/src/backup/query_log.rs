@@ -47,7 +47,9 @@ pub enum QueryLogPlan {
 ///    state root must hold no file of the query log, which would be an old copy (decision 717).
 ///    And the store in memory must not be, hold or sit inside the state root, by the identities of
 ///    the directories on both canonical paths, since its old copy could then never be reported
-///    (ADR-363 point 2, reviews PB-R-006 and PB-X-202).
+///    (ADR-363 point 2, reviews PB-R-006 and PB-X-202). A record of the runtime root that is not
+///    bound to this state root keeps the first refusal, and then takes a new id with no pending
+///    record and no old copy, since that store is of another state root (task 19a, ADR-371).
 /// 6. Where the run writes `telemetry.place`, a `telemetry.place.new` that is no file would stop
 ///    that write after the mark at each run, so it refuses now (review PB-X-201).
 pub fn plan_query_log(
@@ -114,17 +116,19 @@ fn plan_for(
     }
     let identity = identity_of(state_root)?;
     let boot = boot_at(state_root);
+    let anew = || QueryLogPlan::StateRoot {
+        place: Some(Recorded {
+            place: Place::new(Root::State, StoreId::random()),
+            identity,
+            boot,
+            cleanup: None,
+            runtime_root: None,
+            state_root: None,
+        }),
+        old_copy: None,
+    };
     let plan = match found {
-        None => QueryLogPlan::StateRoot {
-            place: Some(Recorded {
-                place: Place::new(Root::State, StoreId::random()),
-                identity,
-                boot,
-                cleanup: None,
-                runtime_root: None,
-            }),
-            old_copy: None,
-        },
+        None => anew(),
         Some(found) if found.place.root() == Root::State => QueryLogPlan::StateRoot {
             place: None,
             old_copy: None,
@@ -145,6 +149,15 @@ fn plan_for(
                     state_root.display(),
                     files.join(", ")
                 )));
+            }
+            // A record of the runtime root that is not bound to this state root names the store of
+            // another state root, such as the original of a copy, or one of a development build
+            // (task 19a, ADR-371). The refusal above stays for it, so no restore writes over rows
+            // on the disk (review SB-P-002). The state root then takes a new id, with no pending
+            // record and no old copy: that store is never reported, so where it sits does not
+            // matter.
+            if !found.is_bound_to(identity) {
+                return checked(anew(), state_root);
             }
             let memory = found.place.directory(state_root, runtime_root);
             if sits_with(&memory, state_root)? {
@@ -169,11 +182,18 @@ fn plan_for(
                     boot,
                     cleanup: pending_record(Some(&found), Root::State),
                     runtime_root: None,
+                    state_root: None,
                 }),
                 old_copy,
             }
         }
     };
+    checked(plan, state_root)
+}
+
+/// The plan, or a refusal where it writes `telemetry.place` and a `telemetry.place.new` stands as
+/// no file, which would stop that write after the mark at each run (review PB-X-201).
+fn checked(plan: QueryLogPlan, state_root: &Path) -> Result<QueryLogPlan, StoreError> {
     if let QueryLogPlan::StateRoot { place: Some(_), .. } = &plan {
         match std::fs::symlink_metadata(state_root.join(PLACE_FILE_NEW)) {
             Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => {}

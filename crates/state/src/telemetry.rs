@@ -161,6 +161,8 @@ mod share;
 mod stall_tests;
 #[cfg(test)]
 mod start_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod state_root_binding_tests;
 #[cfg(test)]
 mod tallies_tests;
 #[cfg(all(test, target_os = "linux"))]

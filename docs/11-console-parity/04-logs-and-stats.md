@@ -1330,9 +1330,9 @@ As built (task 17b):
   takes the same change.
 - The start sweeps the leftovers of a rewrite of the query log only where `telemetry.place` names
   the state root or is missing, so it never changes an old copy (review PC-X-008).
-- The case that stays: a state root copied while its store ran in memory names the directory of its
-  original (task 16). With the original stopped, its report can name the store of the original.
-  Task 19a binds the id to its state root.
+- The case that stayed: a state root copied while its store ran in memory named the directory of
+  its original (task 16), so its report could name the store of the original. Task 19a binds the
+  id to its state root: see "As built (task 19a)".
 
 As built (task 17c):
 
@@ -1389,7 +1389,60 @@ As built (task 17d, plan pass PI-P, decisions 714 and 815):
   store moved to the disk is judged by the device alone, so a swap of its root ends the record.
   That covers a start whose write of the upgrade failed, and a restore over a record of version 1
   in memory, which carries none into its cleanup. A root removed with its copy and made again in
-  one boot keeps the record until a reboot, which fails safe.
+  one boot keeps the record until a reboot, which fails safe. Task 19a narrows the limit: a record
+  of version 1 in memory is bound to no state root, so a start or a restore gives it a new id and
+  takes or reports nothing of it. The limit stays for the pending record of a copy in memory that
+  an older build moved to the disk.
+
+As built (task 19a, plan pass SB-P, decisions 703, 820 and 821, ADR-371):
+
+- `telemetry.place` has a version 3. It adds `state_root_device` and `state_root_inode` after
+  `runtime_root_inode`, for a place in the runtime root: the device and the inode of the state
+  root that wrote it, links followed. A place in the state root holds them already, as the identity
+  of its directory, so its text keeps version 1 or 2. Every place in memory that this build writes
+  is of version 3, and the parse takes versions 1 to 3 in the one form.
+- `Recorded::is_bound_to` tells whether a record was written for the state root of now. A start
+  that reads a record that is not bound reads it as a missing file (`placing::anew`): a new id,
+  written at once in a record of the state root before any directory is made, and nothing kept of
+  the runtime root that the record names, neither its id, its store, nor its pending record. A
+  record in memory of version 1 or 2 holds no state root, so it is bound to none (review SB-P-001).
+  Where the write fails, memory is off as for a missing file, and so is the disk where the file
+  named the runtime root: off with `place_unwritten` before the rename, where the visible file still
+  names the runtime place, and `place_unrecorded` after a rename whose sync failed, where the
+  visible file names the state root and the durable one can still name the runtime place. The store
+  of the state root is then not the log that the durable file names (ADR-365 point 2, reviews
+  SB-A-101 and SB-Y-003). A missing file and a record of the state root still run on the
+  disk, with no record found and no watch, so no later look can report the store of another. A
+  state root whose device and inode do not read writes nothing: memory is off with
+  `place_unrecorded`, and the disk runs in the state root with the old copy not known, each with a
+  reason that names the read and asks for no deletion of the file (review SB-A-102). The warning names the directory
+  that it leaves, where it is a directory of the runtime root of this start in a boot that can be
+  that of the record, and says that its owner is not known (Q3). Otherwise an info line.
+- A restore applies the binding to a record of the runtime root alone, and leaves a record of the
+  state root as it is, for the next start. Its refusals of the files of the query log in the state
+  root, and of the asides of a rewrite, come first and stay for any record of the runtime root
+  (review SB-P-002). A record of the runtime root that is not bound then takes a new id, with no
+  pending record and no old copy, and the check of where that store sits is skipped. ADR-371 states
+  this change to points 1 and 2 of ADR-368 (review SB-A-103).
+- `query_log_root` is unchanged: a copy that has not started reads its query log as in memory, so a
+  backup leaves it out and a rewrite refuses it, under a record of another state root and under one
+  of version 1 or 2, and every file stays (Q7, review SB-A-104).
+- A start in memory records the state root from the record that it found bound, or from the record
+  of the state root that it wrote, so a restart writes nothing.
+- The cost that the maintainer is asked to accept (review SB-P-003): a copy whose state root gets
+  the identity of its original, by a removed directory whose numbers the system gives again, or by
+  two file systems at one device number in one boot, takes the store of the original, mixes its rows
+  into it, and prunes them. A test gives a copy that identity and holds the behavior. The limits of
+  the identity (review SB-P-004): a move to another file system, a mount again, or OverlayFS in one
+  boot starts the store in memory anew, and the old directory keeps its room until a reboot or a
+  deletion by hand.
+- Tests: `state_root_binding_tests.rs`, the version 3 cases of `place_file_tests.rs`, the restore
+  cases of `backup/query_log_tests.rs`, and `tadoru/tests/state_root_copy.rs`, which is `#[ignore]`
+  on `TADORU_TEST_TMPFS`. It ran on 2026-11-19, on 0e2b3e94c with this change, as
+  `TADORU_TEST_TMPFS=/dev/shm/f174 cargo test -p tadoru --test state_root_copy -- --ignored`: 1
+  passed. With the binding left out it fails, since the copy reports the store of its original as
+  `left`. The tests of version 1 in `root_identity_tests.rs` follow the new rule: a record of
+  version 1 in memory is bound to no state root, which replaces the limit of decision 815.
 
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365 and ADR-368).**
 The three plan passes of task 18 found the memory case of these commands too wide to hold, so the
@@ -1841,6 +1894,10 @@ A339-002). It amends points 1, 2 and 8 of ADR-330, because the rewrite works at 
 9. In a container, memory mode needs a `tmpfs` at `/run/tadoru` that is private to the container:
    `--tmpfs`, or a `tmpfs:` entry of compose, and never a named volume. The mount must be writable
    by uid 65532.
+
+Task 19a adds ADR-371, which binds the store in memory to its state root by the identity of the
+state root, carries out point 5, and amends the last consequence of ADR-363. It waits for the
+confirmation of the maintainer.
 
 ### Decisions
 
@@ -2402,10 +2459,10 @@ top. The estimate of each is in brackets.
         (Zeus decision 796): no read of the API grows the process past a quarter of the room on
         demand, and the child-process test of task 16c in `state` holds it with a limit that the
         test sets
-- [ ] 19a. `state`: bind the id of the store to its state root, so a copied state root cannot
+- [x] 19a. `state`: bind the id of the store to its state root, so a copied state root cannot
       report the live store of its original as an old copy, nor share it (decision 703, Q1 of the
-      plan of task 17). Until then `manual/troubleshooting.md` tells a person to check the path
-      before they delete.
+      plan of task 17, ADR-371). `manual/troubleshooting.md` no longer tells a person to check the
+      path against a copied state root.
 - [ ] 20. Tests and docs: the exit criterion of the phase, and the checks of a release. It changes
       no code that runs. Tests (three of them wait for a run with root by the maintainer):
       - a server writes lines at each level, `GET /api/logs` gives them by level and by time, and a

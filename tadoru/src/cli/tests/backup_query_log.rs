@@ -23,6 +23,8 @@ fn a_backup_of_a_query_log_in_memory_says_why_it_carries_none() {
                 identity: (metadata.dev(), metadata.ino()),
                 boot: None,
                 runtime_root: None,
+                state_root: (root == state::telemetry::Root::Runtime)
+                    .then_some((metadata.dev(), metadata.ino())),
                 cleanup: None,
             },
         )

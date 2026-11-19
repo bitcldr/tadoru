@@ -10,11 +10,14 @@
 //! another valid id, and the server trusts the state root to its own account (review SR-P-008,
 //! PI-P-005).
 //!
-//! Two versions read. Version 2 adds the device and the inode of the runtime root that holds a
-//! store in memory, for the place and for the cleanup (task 17d). A text has the lowest version
-//! that holds its values: version 1 where no identity of a runtime root is written, so a file of
-//! version 1 reads and writes byte for byte as before, and version 2 where one is. A build that
-//! reads only version 1 names a file of version 2 as a later version.
+//! Three versions read. Version 2 adds the device and the inode of the runtime root that holds a
+//! store in memory, for the place and for the cleanup (task 17d). Version 3 adds, to a place in the
+//! runtime root, the device and the inode of the state root that wrote it, which binds the store in
+//! memory to its state root (task 19a): a place in the state root holds them already, as the
+//! identity of its directory. A text has the lowest version that holds its values: version 1 where
+//! no identity of a root is written, so a file of version 1 reads and writes byte for byte as
+//! before, version 2 where only one of a runtime root is, and version 3 where the state root's is.
+//! A build that reads fewer versions names a later one as a later version.
 //!
 //! The write is that of `aging.clock`: `telemetry.place.new`, a sync, a rename over the file and a
 //! sync of the state root. A loss of power then leaves the old file or the new one, never a torn
@@ -34,11 +37,11 @@ pub const PLACE_FILE: &str = "telemetry.place";
 /// The name of a write that has not reached its rename yet.
 pub const PLACE_FILE_NEW: &str = "telemetry.place.new";
 
-/// The versions that this build reads and writes: the first, and the one with the identity of the
-/// runtime root (task 17d).
-const VERSIONS: [i64; 2] = [1, 2];
+/// The versions that this build reads and writes: the first, the one with the identity of the
+/// runtime root (task 17d), and the one with the identity of the state root (task 19a).
+const VERSIONS: [i64; 3] = [1, 2, 3];
 
-/// The longest file that reads. A file of version 2 takes about 560 octets.
+/// The longest file that reads. A file of version 3 takes about 620 octets.
 const LONGEST: u64 = 4096;
 
 /// The lines above the values, which say what the file is to a person who opens it.
@@ -115,6 +118,10 @@ pub struct Recorded {
     /// has another. Two names of one directory, by a link or a bind mount, have the same. A device
     /// and an inode that the system gives again to a later directory make the two look the same.
     pub runtime_root: Option<Identity>,
+    /// The device and the inode of the state root that wrote a place in the runtime root, links
+    /// followed. `None` in a file of version 1 or 2. Only a place in the runtime root writes it: a
+    /// place in the state root holds that identity in [`Recorded::identity`] (task 19a).
+    pub state_root: Option<Identity>,
     pub cleanup: Option<Cleanup>,
 }
 
@@ -150,7 +157,7 @@ pub enum PlaceUnread {
     #[error("telemetry.place is damaged: {0}")]
     Damaged(&'static str),
     /// It names a version that this build does not read.
-    #[error("telemetry.place has version {0}, and this build reads versions 1 and 2")]
+    #[error("telemetry.place has version {0}, and this build reads versions 1, 2 and 3")]
     Version(i64),
     /// The system refused the read.
     #[error("telemetry.place cannot be read: {0}")]
@@ -174,9 +181,11 @@ impl Recorded {
         let cleanup_root = self
             .cleanup
             .and_then(|cleanup| written_root(cleanup.place, cleanup.runtime_root));
-        let version = match runtime_root.or(cleanup_root) {
-            Some(_) => VERSIONS[1],
-            None => VERSIONS[0],
+        let state_root = written_root(self.place, self.state_root);
+        let version = match (state_root, runtime_root.or(cleanup_root)) {
+            (Some(_), _) => VERSIONS[2],
+            (None, Some(_)) => VERSIONS[1],
+            (None, None) => VERSIONS[0],
         };
         let mut text = String::from(HEADER);
         let _ = write!(
@@ -193,6 +202,12 @@ impl Recorded {
             let _ = write!(
                 text,
                 "runtime_root_device = {device}\nruntime_root_inode = {inode}\n"
+            );
+        }
+        if let Some((device, inode)) = state_root {
+            let _ = write!(
+                text,
+                "state_root_device = {device}\nstate_root_inode = {inode}\n"
             );
         }
         if let Some(cleanup) = &self.cleanup {
@@ -216,10 +231,32 @@ impl Recorded {
         text.push_str("complete = true\n");
         text
     }
+
+    /// Whether this record was written for the state root of identity `state_root`, links followed
+    /// (task 19a). A place in the state root holds that identity as the identity of its directory,
+    /// and a place in the runtime root in [`Recorded::state_root`]. A place in the runtime root of
+    /// a file of version 1 or 2 holds none, so it is not bound to any state root (review SB-P-001).
+    ///
+    /// Two directories that both exist never have one identity, so a copy of a state root is not
+    /// bound to the record of its original while the original is there. The identity is no proof
+    /// of a state root across a reboot (decision 701), but a store in memory lives one boot at
+    /// most. The system can give the identity of a removed directory to a later one, which is then
+    /// bound to its record (review SB-P-003).
+    pub fn is_bound_to(&self, state_root: Identity) -> bool {
+        self.state_root_identity() == Some(state_root)
+    }
+
+    /// The identity of the state root that wrote this record: the identity of its directory for a
+    /// place in the state root, and [`Recorded::state_root`] for one in the runtime root.
+    pub fn state_root_identity(&self) -> Option<Identity> {
+        match self.place.root() {
+            Root::State => Some(self.identity),
+            Root::Runtime => self.state_root,
+        }
+    }
 }
 
-/// The identity of the runtime root that a text writes for `place`: only for a place in the
-/// runtime root.
+/// The identity of a root that a text writes for `place`: only for a place in the runtime root.
 fn written_root(place: Place, runtime_root: Option<Identity>) -> Option<Identity> {
     match place.root() {
         Root::Runtime => runtime_root,
@@ -323,7 +360,7 @@ pub fn parse(bytes: &[u8]) -> Result<Recorded, PlaceUnread> {
     }
 }
 
-/// The values of the keys of versions 1 and 2, each at most once. Which keys a version holds is
+/// The values of the keys of versions 1 to 3, each at most once. Which keys a version holds is
 /// left to the check of the one form after it.
 #[derive(Default)]
 struct Keys<'a> {
@@ -342,6 +379,8 @@ struct Keys<'a> {
     runtime_root_inode: Option<&'a str>,
     cleanup_runtime_root_device: Option<&'a str>,
     cleanup_runtime_root_inode: Option<&'a str>,
+    state_root_device: Option<&'a str>,
+    state_root_inode: Option<&'a str>,
     complete: Option<&'a str>,
 }
 
@@ -363,6 +402,8 @@ impl<'a> Keys<'a> {
             "runtime_root_inode" => &mut self.runtime_root_inode,
             "cleanup_runtime_root_device" => &mut self.cleanup_runtime_root_device,
             "cleanup_runtime_root_inode" => &mut self.cleanup_runtime_root_inode,
+            "state_root_device" => &mut self.state_root_device,
+            "state_root_inode" => &mut self.state_root_inode,
             "complete" => &mut self.complete,
             _ => return Err(PlaceUnread::Damaged("a key is unknown")),
         };
@@ -384,10 +425,20 @@ impl<'a> Keys<'a> {
         let place = place_of(self.root.ok_or(missing.clone())?, self.id.ok_or(missing)?)?;
         let identity = identity_of(self.device, self.inode)?;
         let boot = boot_of(self.boot.ok_or(PlaceUnread::Damaged("a key is missing"))?)?;
-        let runtime_root = root_of(self.runtime_root_device, self.runtime_root_inode)?;
+        let runtime_root = root_of(
+            self.runtime_root_device,
+            self.runtime_root_inode,
+            RUNTIME_HALF,
+        )?;
+        let state_root = root_of(
+            self.state_root_device,
+            self.state_root_inode,
+            "a state root is not whole",
+        )?;
         let cleanup_root = root_of(
             self.cleanup_runtime_root_device,
             self.cleanup_runtime_root_inode,
+            RUNTIME_HALF,
         )?;
         let cleanup = match (
             self.cleanup_root,
@@ -413,6 +464,7 @@ impl<'a> Keys<'a> {
             identity,
             boot,
             runtime_root,
+            state_root,
             cleanup,
         })
     }
@@ -444,12 +496,20 @@ fn place_of(root: &str, id: &str) -> Result<Place, PlaceUnread> {
     Ok(Place::new(root, id))
 }
 
-/// The identity of a runtime root, where both of its keys are there, or neither.
-fn root_of(device: Option<&str>, inode: Option<&str>) -> Result<Option<Identity>, PlaceUnread> {
+/// The reason of half the identity of a runtime root.
+const RUNTIME_HALF: &str = "a runtime root is not whole";
+
+/// The identity of a root, the runtime root or the state root, where both of its keys are there,
+/// or neither. `half` is the reason where one is missing.
+fn root_of(
+    device: Option<&str>,
+    inode: Option<&str>,
+    half: &'static str,
+) -> Result<Option<Identity>, PlaceUnread> {
     match (device, inode) {
         (None, None) => Ok(None),
         (Some(_), Some(_)) => identity_of(device, inode).map(Some),
-        _ => Err(PlaceUnread::Damaged("a runtime root is not whole")),
+        _ => Err(PlaceUnread::Damaged(half)),
     }
 }
 

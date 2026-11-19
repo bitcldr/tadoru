@@ -23,7 +23,8 @@ pub(crate) struct Keeping {
     runtime_root: PathBuf,
     storage: Storage,
     id: StoreId,
-    /// What the file holds now, or `None` where it is missing and could not be written.
+    /// What the file holds now, or `None` where it is missing, or not bound to this state root, and
+    /// could not be written. Never a record of another state root (task 19a).
     found: Option<Recorded>,
 }
 
@@ -48,6 +49,17 @@ pub(crate) struct Prepared {
 ///   records is left behind at each start.
 /// - A file that does not read deletes nothing and is not written over. The disk runs in the state
 ///   root, and memory is off, since it has no id (decision 662).
+/// - A file that is not bound to this state root, by the identity of the state root
+///   ([`Recorded::is_bound_to`]), is read as a missing file: it was written for another state root,
+///   such as the original of a copy, or by a development build before the binding (task 19a,
+///   ADR-371). Nothing of the runtime root that it names is kept, neither its id, nor its store,
+///   nor the pending record of a copy there, so this state root never takes or reports the store
+///   in memory of another, and nothing of that store is touched. Only the new record of the state
+///   root goes on. Where its write fails, memory is off, and so is the disk where the file named
+///   the runtime root, before the rename and after a rename whose sync failed, since the durable
+///   file can still name it (reviews SB-A-101 and SB-Y-003).
+/// - A state root whose device and inode do not read writes nothing: the disk runs in the state
+///   root with the old copy not known, and memory is off (review SB-A-102).
 pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
     if asked.id != IdFrom::PlaceFile {
         return Ok(Prepared {
@@ -79,45 +91,19 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
                     ),
                 });
             }
-            (recorded.place.id(), Some(recorded))
-        }
-        PlaceFile::Missing => {
-            let id = StoreId::random();
-            let written = identity_of(state_root).and_then(|identity| {
-                let recorded = Recorded {
-                    place: Place::new(Root::State, id),
-                    identity,
-                    boot: boot_at(state_root),
-                    runtime_root: None,
-                    cleanup: None,
-                };
-                place_file::write(state_root, &recorded).map(|()| recorded)
-            });
-            match written {
-                Ok(recorded) => (id, Some(recorded)),
-                Err(unwritten) => {
-                    warn_unwritten(&unwritten);
-                    // On the disk a missing file names the state root, which runs, so the disk
-                    // runs whatever the write left. In memory the id of the directory must be
-                    // durable first: a rename whose sync failed can go with a loss of power, and a
-                    // start after it would make a new id (task 18b, review PB-R-001).
-                    match (unwritten.renamed, asked.storage) {
-                        (true, Storage::Disk) => (id, place_file::read(state_root).into_read()),
-                        (false, Storage::Disk) => (id, None),
-                        (true, Storage::Memory) => {
-                            return Err(Off::PlaceUnrecorded {
-                                problem: unwritten.problem,
-                            });
-                        }
-                        (false, Storage::Memory) => {
-                            return Err(Off::PlaceUnwritten {
-                                problem: unwritten.problem,
-                            });
-                        }
-                    }
+            let now = match identity_of(state_root) {
+                Ok(now) => now,
+                Err(unwritten) => return identity_unread(asked, &unwritten.problem),
+            };
+            match recorded.is_bound_to(now) {
+                true => (recorded.place.id(), Some(recorded)),
+                false => {
+                    say_foreign(&recorded, asked);
+                    anew(asked, Some(recorded.place.root()))?
                 }
             }
         }
+        PlaceFile::Missing => anew(asked, None)?,
         PlaceFile::Unread(unread) => {
             let problem = unread.to_string();
             tracing::warn!(
@@ -127,18 +113,7 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
                  be known, and nothing is deleted. The directories are those of this user in the \
                  runtime root"
             );
-            return match asked.storage {
-                Storage::Disk => Ok(Prepared {
-                    asked: Asked {
-                        id: IdFrom::None,
-                        ..asked.clone()
-                    },
-                    keeping: None,
-                    old_copy: Some(OldCopy::Unknown { problem }),
-                    watch: None,
-                }),
-                Storage::Memory => Err(Off::PlaceUnread { problem }),
-            };
+            return not_known(asked, problem);
         }
     };
     // A pending record of the root that is asked is dropped by the record after the open, since
@@ -172,6 +147,129 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
     })
 }
 
+/// A start whose place is not known: the disk runs in the state root, with the old copy not known,
+/// and memory is off, since it has no id (decision 662).
+fn not_known(asked: &Asked, problem: String) -> Result<Prepared, Off> {
+    match asked.storage {
+        Storage::Disk => Ok(Prepared {
+            asked: Asked {
+                id: IdFrom::None,
+                ..asked.clone()
+            },
+            keeping: None,
+            old_copy: Some(OldCopy::Unknown { problem }),
+            watch: None,
+        }),
+        Storage::Memory => Err(Off::PlaceUnread { problem }),
+    }
+}
+
+/// A start whose state root gives no identity, so it cannot tell whether `telemetry.place` is its
+/// own (review SB-A-102). Nothing is written. The disk runs in the state root, with the old copy
+/// not known, and memory is off, as where the place is not recorded: the next start tries again.
+/// The reason names the failure, and never asks a person to delete the file, which is not damaged.
+fn identity_unread(asked: &Asked, failure: &str) -> Result<Prepared, Off> {
+    let problem = format!(
+        "the device and the inode of the state root, which bind telemetry.place to it, could not \
+         be read: {failure}"
+    );
+    tracing::warn!(
+        reason = %problem,
+        "this start cannot tell whether telemetry.place is the record of this state root, so it \
+         writes nothing. The query log on the disk runs in the state root, and one in memory is off"
+    );
+    match asked.storage {
+        Storage::Disk => not_known(asked, problem),
+        Storage::Memory => Err(Off::PlaceUnrecorded { problem }),
+    }
+}
+
+/// The line of a file that is not bound to this state root. A warning names the directory of the
+/// store in memory that it leaves, where that is a directory in the runtime root of this start, in
+/// a boot that can be the one of the record: its owner is not known, so a person checks it before a
+/// deletion (Q3 of the plan of task 19a). Otherwise an info line.
+fn say_foreign(recorded: &Recorded, asked: &Asked) {
+    let boot = boot_at(&asked.state_root);
+    let left = [
+        Some((recorded.place, recorded.boot)),
+        recorded
+            .cleanup
+            .map(|cleanup| (cleanup.place, cleanup.boot)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|(place, at)| {
+        place.root() == Root::Runtime && !(at.is_some() && boot.is_some() && *at != boot)
+    })
+    .map(|(place, _)| place.directory(&asked.state_root, &asked.runtime_root))
+    .find(|directory| std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()));
+    match left {
+        Some(directory) => tracing::warn!(
+            directory = %directory.display(),
+            "telemetry.place was written for another state root, or by a development build, so \
+             this start leaves the query log in memory that it names as it is, and gives this \
+             state root its own with a new id. The directory can be the store of another server, \
+             such as the one whose state root this one was copied from: check that no server uses \
+             it before you delete it"
+        ),
+        None => tracing::info!(
+            "telemetry.place was written for another state root, so this state root takes a new id. \
+             Nothing is deleted"
+        ),
+    }
+}
+
+/// A new id for a start with no file, or with one that is not bound to this state root, written at
+/// once in a record of the state root, before any directory is made, so the id of a directory in
+/// memory is on the disk first. `found` is the root that the file named, `None` where it is missing.
+/// Where the write fails, memory is off, and the disk runs only where the file as it stays names
+/// the state root or is missing.
+fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>), Off> {
+    let state_root = &asked.state_root;
+    let id = StoreId::random();
+    let written = identity_of(state_root).and_then(|identity| {
+        let recorded = Recorded {
+            place: Place::new(Root::State, id),
+            identity,
+            boot: boot_at(state_root),
+            runtime_root: None,
+            state_root: None,
+            cleanup: None,
+        };
+        place_file::write(state_root, &recorded).map(|()| recorded)
+    });
+    match written {
+        Ok(recorded) => Ok((id, Some(recorded))),
+        Err(unwritten) => {
+            warn_unwritten(&unwritten);
+            // On the disk a missing file, or one that names the state root, names the store that
+            // runs, so the disk runs whatever the write left, and keeps no record that it did not
+            // write. A file that still names the runtime root of another state root, or could
+            // come back with a loss of power, does not, so the log is off as in memory and no
+            // command reads the store of the state root as the log (ADR-365 point 2, review
+            // SB-A-101). In memory the id of the directory must be durable first: a rename whose
+            // sync failed can go with a loss of power, and a start after it would make a new id
+            // (task 18b, review PB-R-001).
+            let disk_runs = asked.storage == Storage::Disk && found != Some(Root::Runtime);
+            match (unwritten.renamed, disk_runs) {
+                (true, true) => Ok((
+                    id,
+                    place_file::read(state_root)
+                        .into_read()
+                        .filter(|recorded| recorded.place.id() == id),
+                )),
+                (false, true) => Ok((id, None)),
+                (true, false) => Err(Off::PlaceUnrecorded {
+                    problem: unwritten.problem,
+                }),
+                (false, false) => Err(Off::PlaceUnwritten {
+                    problem: unwritten.problem,
+                }),
+            }
+        }
+    }
+}
+
 /// Write the place where the store opened, once it opened and its directory passed its last
 /// check, and before the log is ready (step 5 of "A change of the place"). Gives the pending
 /// record of the old copy that a change leaves, for the look of step 6, whether or not the write
@@ -190,9 +288,11 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
 ///   the new record in the file, with its pending record, so its look still reports the old copy
 ///   while the log is off (review PB-X-102).
 /// - A write that changes no more than the file as found names, such as the pending record alone,
-///   or the identity of the runtime root that a file of version 1 lacks, and fails, is a warning,
-///   and the store runs: the file still names it. A file of version 1 that names another directory
-///   or boot keeps the log off as above (review PI-P-002).
+///   and fails, is a warning, and the store runs: the file still names it (review PI-P-002). A
+///   file of version 1 or 2 that names the runtime root never comes here: it is not bound to the
+///   state root, so the start read it as a missing file (task 19a).
+/// - A place in the runtime root records the identity of the state root that the file as found was
+///   bound to, which is the state root of this start (task 19a).
 pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let root = Root::of(keeping.storage);
     let identity = match placed.file.held() {
@@ -239,6 +339,10 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
         identity,
         boot,
         runtime_root,
+        state_root: match root {
+            Root::Runtime => found.and_then(Recorded::state_root_identity),
+            Root::State => None,
+        },
         cleanup,
     };
     let watch = |recorded: Recorded| {
@@ -354,8 +458,16 @@ pub(crate) mod sync_fails_for_tests {
     }
 }
 
-/// The device and the inode of `directory`, links followed, as a root is.
+/// The device and the inode of `directory`, links followed, as a root is, or the one that a test
+/// gives it.
 fn identity_of(directory: &Path) -> Result<Identity, PlaceUnwritten> {
+    #[cfg(test)]
+    if let Some(given) = identity_for_tests::get(directory) {
+        return given.ok_or_else(|| PlaceUnwritten {
+            renamed: false,
+            problem: format!("reading {}: a test fails this read", directory.display()),
+        });
+    }
     std::fs::metadata(directory)
         .map(|metadata| (metadata.dev(), metadata.ino()))
         .map_err(|error| PlaceUnwritten {
@@ -402,6 +514,38 @@ impl PlaceFile {
             Self::Read(recorded) => Some(recorded),
             Self::Missing | Self::Unread(_) => None,
         }
+    }
+}
+
+/// The identity that a test gives a state root in place of the file system's, for the whole
+/// process, as the system can give the identity of a removed directory to a later one (review
+/// SB-P-003).
+#[cfg(test)]
+pub(crate) mod identity_for_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use super::Identity;
+
+    /// The identity of each path, or `None` where its read fails.
+    static GIVEN: Mutex<Vec<(PathBuf, Option<Identity>)>> = Mutex::new(Vec::new());
+
+    /// Give `directory` the identity `identity`, or a read that fails where it is `None`.
+    pub(crate) fn set(directory: &Path, identity: Option<Identity>) {
+        let mut given = GIVEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        given.retain(|(at, _)| at != directory);
+        given.push((directory.to_path_buf(), identity));
+    }
+
+    pub(super) fn get(directory: &Path) -> Option<Option<Identity>> {
+        GIVEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(at, _)| at == directory)
+            .map(|(_, identity)| *identity)
     }
 }
 

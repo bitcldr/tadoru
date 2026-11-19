@@ -118,6 +118,7 @@ fn nested(below: Option<&str>) -> (Roots, PathBuf) {
             identity: identity(&old),
             boot: Some(BOOT),
             runtime_root: None,
+            state_root: Some(identity(&roots.state)),
             cleanup: None,
         },
     )
@@ -352,6 +353,7 @@ fn the_report_names_an_absolute_directory() {
             identity: (1, 1),
             boot: Some(BOOT),
             runtime_root: None,
+            state_root: None,
             cleanup: Some(Cleanup {
                 place: Place::new(Root::State, StoreId::from_bytes([1; 16])),
                 identity: (1, 2),

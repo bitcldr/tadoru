@@ -47,6 +47,7 @@ fn in_memory(state_root: &Path, runtime: &Path) -> Recorded {
         identity: identity(&directory),
         boot: None,
         runtime_root: None,
+        state_root: Some(identity(state_root)),
         cleanup: None,
     };
     place_file::write(state_root, &recorded).unwrap();
@@ -93,6 +94,7 @@ fn the_plan_into_the_state_root_names_the_place_to_write() {
             identity: identity(root),
             boot: None,
             runtime_root: None,
+            state_root: None,
             cleanup: None,
         },
     )
@@ -242,6 +244,7 @@ fn an_aside_of_a_rewrite_in_the_state_root_refuses_the_restore() {
             identity: identity(root),
             boot: None,
             runtime_root: None,
+            state_root: None,
             cleanup: None,
         },
     )
@@ -264,6 +267,7 @@ fn an_aside_of_a_rewrite_in_the_state_root_refuses_the_restore() {
             identity: identity(root),
             boot: None,
             runtime_root: None,
+            state_root: None,
             cleanup: None,
         },
     )
@@ -330,6 +334,7 @@ fn a_directory_at_the_new_place_file_refuses_before_the_mark() {
             identity: identity(root),
             boot: None,
             runtime_root: None,
+            state_root: None,
             cleanup: None,
         },
     )
@@ -475,6 +480,7 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
             identity: identity(&directory),
             boot: Some(boot),
             runtime_root: Some(held),
+            state_root: Some(identity(root)),
             cleanup: None,
         },
     )
@@ -538,4 +544,120 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
         std::fs::read(&copy).unwrap(),
         b"rows of the store in memory"
     );
+}
+
+/// `telemetry.place` naming the store in memory at `runtime/telemetry-<ID>`, with files, that was
+/// written for another state root, as in a copy of a state root (task 19a), or by a development
+/// build before the binding, with no state root at all.
+fn foreign(state_root: &Path, runtime: &Path, state_root_of_the_record: Option<(u64, u64)>) {
+    let directory = runtime.join(ID.directory_name());
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join(crate::telemetry::FILE),
+        b"rows of another server",
+    )
+    .unwrap();
+    place_file::write(
+        state_root,
+        &Recorded {
+            place: Place::new(Root::Runtime, ID),
+            identity: identity(&directory),
+            boot: None,
+            runtime_root: None,
+            state_root: state_root_of_the_record,
+            cleanup: None,
+        },
+    )
+    .unwrap();
+}
+
+/// A restore into a state root whose `telemetry.place` names a store in memory of another state
+/// root: the state root takes a new id, with no pending record and no old copy, so the store of the
+/// other is never reported. The same for a record of version 2 with no state root. Break: take the
+/// pending record of a record that is not bound, and the plan names the store of the other as an
+/// old copy.
+#[test]
+fn a_restore_under_a_record_of_another_state_root_names_no_old_copy() {
+    for other in [Some((1, 1)), None] {
+        let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
+        let root = &what.state_root;
+        foreign(root, &runtime, other);
+        let QueryLogPlan::StateRoot {
+            place: Some(place),
+            old_copy,
+        } = plan(&mut staged, root, &runtime, Storage::Disk).unwrap()
+        else {
+            panic!("a place to write");
+        };
+        assert_eq!(old_copy, None, "{other:?}");
+        assert_eq!(place.place.root(), Root::State, "{other:?}");
+        assert_ne!(place.place.id(), ID, "{other:?}");
+        assert_eq!(place.identity, identity(root), "{other:?}");
+        assert_eq!(place.cleanup, None, "{other:?}");
+    }
+}
+
+/// A restore under a record of another state root keeps its refusal where the state root holds
+/// files of the query log, so it never writes over rows on the disk (review SB-P-002): the main
+/// file, a side file alone, the copy of a rewrite with its side file, and an aside of a rewrite.
+/// Each file stays. Break: drop a record that is not bound before the refusals, and the plan goes
+/// on.
+#[test]
+fn a_restore_under_a_record_of_another_state_root_refuses_over_files_of_the_query_log() {
+    let cases: [(&[&str], &str); 4] = [
+        (&["telemetry.sqlite"], "holds an old copy of the query log"),
+        (
+            &["telemetry.sqlite-wal"],
+            "holds an old copy of the query log",
+        ),
+        (
+            &["telemetry.sqlite.rewrite", "telemetry.sqlite.rewrite-wal"],
+            "holds an old copy of the query log",
+        ),
+        (
+            &["telemetry.sqlite.rewrite-aside-1-2-3-0000"],
+            "which a rewrite of the query log left",
+        ),
+    ];
+    for (names, words) in cases {
+        let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
+        let root = &what.state_root;
+        foreign(root, &runtime, Some((1, 1)));
+        for name in names {
+            std::fs::write(root.join(name), name.as_bytes()).unwrap();
+        }
+        let error = plan(&mut staged, root, &runtime, Storage::Disk).expect_err(names[0]);
+        assert!(error.to_string().contains(words), "{names:?}: {error}");
+        for name in names {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), name.as_bytes());
+        }
+    }
+}
+
+/// A store in memory inside the state root refuses the move where its record is bound, since its
+/// old copy could then never be reported. Under a record of another state root nothing of that
+/// store is reported, so the restore goes on. Break: drop the record that is not bound after the
+/// check of where its store sits, and the restore refuses.
+#[test]
+fn a_store_of_another_state_root_inside_the_state_root_does_not_refuse() {
+    let (_dir, what, mut staged, _) = an_archive_with_a_query_log();
+    let root = &what.state_root;
+    in_memory(root, root);
+    let error = plan(&mut staged, root, root, Storage::Disk).expect_err("a bound store inside");
+    assert!(
+        error
+            .to_string()
+            .contains("is, holds or sits inside the state root"),
+        "{error}"
+    );
+    let (_dir, what, mut staged, _) = an_archive_with_a_query_log();
+    let root = &what.state_root;
+    foreign(root, root, Some((1, 1)));
+    assert!(matches!(
+        plan(&mut staged, root, root, Storage::Disk).unwrap(),
+        QueryLogPlan::StateRoot {
+            place: Some(_),
+            old_copy: None
+        }
+    ));
 }
