@@ -99,9 +99,12 @@ a change of the certificate that the node makes holds /var/lib/tadoru/pki/self-s
 backup waits for it to finish
 ```
 
-The wait is short, because a change writes a few small files. A change waits for a backup in the
-same way, so a backup that is stopped part way, as with Ctrl-Z, holds the change off until it goes
-on or ends. Beside a running server, a store with no `lock` is refused, because nothing then holds
+The wait is short, because a change writes a few small files. A change waits for a backup at most
+30 seconds. A revision that writes a new certificate in that time is refused as busy, and applies
+once you send it again. The commit of a revision never waits for a backup: it leaves its new
+certificate for the renewal task, which tries every minute, and the old one serves meanwhile. So a
+backup that is stopped part way, as with Ctrl-Z, holds new certificates off until it goes on or
+ends, and holds nothing else of the server. Beside a running server, a store with no `lock` is refused, because nothing then holds
 it still. The server makes the file when it changes the store. A backup that finds a file of the
 store, a directory in it, the store, `pki/` or `lock` replaced or moved while it copies, writes
 nothing and says to run it again. No archive carries `lock`. A name in `pki/` that spells

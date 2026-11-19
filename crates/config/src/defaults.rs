@@ -142,6 +142,16 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # tls_listen = []
 
+#: On a node with no other source of a certificate, such as one on a private
+#: network with no name in public DNS, the server can make a certificate of its
+#: own and keep it under the state root. It names tls_server_name, localhost and
+#: the addresses of the encrypted listeners and of the doors, and is made again
+#: with the same key before it ends. A browser warns at the first visit: compare
+#: the fingerprint that tadoru health gives. It cannot go with the files above
+#: or with acme_names below.
+
+# tls_self_signed = false
+
 #: The names on a certificate that the server gets and renews by itself from
 #: an ACME authority, such as Let's Encrypt, in place of the two files above.
 #: A host name per entry, up to 100. An IP address and a name written twice
@@ -1964,9 +1974,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
-        // buffers are not among the 54, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 55, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 54);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 55);
         // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

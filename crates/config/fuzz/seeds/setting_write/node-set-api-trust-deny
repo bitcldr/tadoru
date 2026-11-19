@@ -62,6 +62,16 @@
 
 # tls_listen = []
 
+#: On a node with no other source of a certificate, such as one on a private
+#: network with no name in public DNS, the server can make a certificate of its
+#: own and keep it under the state root. It names tls_server_name, localhost and
+#: the addresses of the encrypted listeners and of the doors, and is made again
+#: with the same key before it ends. A browser warns at the first visit: compare
+#: the fingerprint that tadoru health gives. It cannot go with the files above
+#: or with acme_names below.
+
+# tls_self_signed = false
+
 #: The names on a certificate that the server gets and renews by itself from
 #: an ACME authority, such as Let's Encrypt, in place of the two files above.
 #: A host name per entry, up to 100. An IP address and a name written twice

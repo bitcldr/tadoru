@@ -1011,6 +1011,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         roots.runtime.path.clone(),
         Arc::clone(&secret_book),
     );
+    listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
     let trust = trust_store::TrustStore::load();
     // One line for each file of the store that was refused or did not read, with or without a
     // root left. The read bounds their count and adds one line for the rest
@@ -1423,6 +1424,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // files every 30 seconds, and their content where it moved and every hour
     // (`11-console-parity/07-web-service.md`).
     listeners::watch_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
+    listeners::watch_self_signed(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
 
     // A socket keeps the index of the device of its bind, so a device made again under its name
     // leaves the listener on the old one. The watch reads each socket every 10 seconds, and warns

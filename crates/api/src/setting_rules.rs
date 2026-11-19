@@ -647,6 +647,24 @@ mod tests {
         assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
     }
 
+    /// `tls_self_signed` is a boolean of `GET` and `PATCH /api/node`, `false` by default in the
+    /// read and with no default in a body, and it waits for no restart (11.07 task 18). Break: a
+    /// default of `true` in the rules of `config`, or the setting left out of the schema.
+    #[test]
+    fn the_schema_of_the_self_signed_setting() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "tls_self_signed")
+                .get(keyword)
+                .cloned()
+        };
+        assert_eq!(at("Node", "type"), Some(json!(["boolean", "null"])));
+        assert_eq!(at("Node", "default"), Some(json!(false)));
+        assert_eq!(at("Node", "x-restart"), None);
+        assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
+        assert_eq!(at("NodePatch", "default"), None);
+    }
+
     /// `http_help_page` is a boolean of `GET` and `PATCH /api/node`, `true` by default in the
     /// read and with no default in a body, and it waits for no restart (11.07 task 4, as
     /// console-lead agreed). Break: a default of `false` in the rules of `config`.

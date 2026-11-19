@@ -1613,6 +1613,18 @@ The exit code stays zero, because DNS answers all the same.
 [A record past its expiry time is still there](troubleshooting.md#a-record-past-its-expiry-time-is-still-there)
 says what to do for each reason.
 
+With `tls_self_signed = true`, the line gives the state of the certificate that the server made
+and its two fingerprints, which you compare with what a browser or a client shows. Before its first
+certificate serves, the line gives the state alone:
+
+```
+ok, revision 12, self-signed certificate ok, SHA-256 3F:9A:...:C1, key SHA-256 mN2v...Ps8=
+ok, revision 12, self-signed certificate renewal_failing, and none serves yet
+```
+
+The `certificates` list of `--json` holds the `problem` and the `fingerprints`. The exit code stays
+zero. [Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) says what to compare.
+
 So this answers "is it running", and the endpoint answers "is it doing its job". Read
 `blocking.ok` from `--json`, or the health route over the API, for the second question. A
 supervisor that restarts a server over an empty blocklist restarts it for ever. The list comes

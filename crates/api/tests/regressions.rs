@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 50] = [
+const SEEDS: [Seed; 51] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed(
         "denial-without-soa-ttl",
@@ -149,6 +149,7 @@ const SEEDS: [Seed; 50] = [
         r#"{"tls_pkcs12_file": "/etc/tadoru/tls/server.p12"}"#,
         None,
     ),
+    seed("self-signed", NODE, r#"{"tls_self_signed": true}"#, None),
     seed(
         "recursion-deny",
         NODE,

@@ -77,34 +77,23 @@ fn node(root: &std::path::Path, gate: &Arc<tadoru_core::ClockGate>) -> Node {
     }
 }
 
-/// A revision with a plain address, these TLS addresses and the source on, and `more`. No file
-/// turns the source on before task 18.6, so the node names two PEM files that nothing reads, and
-/// the hook of `config` makes the certificate that the server makes its one source.
+/// A revision with a plain address, these TLS addresses and the source on, and `more`.
 fn signed(revision: u64, plain: SocketAddr, tls: &[SocketAddr], more: &str) -> config::Snapshot {
     let tls = tls
         .iter()
         .map(|address| format!("\"{address}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let text = format!(
-        "listen = [\"{plain}\"]\ntls_listen = [{tls}]\n\
-         tls_certificate_file = \"/nowhere/chain.pem\"\n\
-         tls_private_key_file = \"/nowhere/key.pem\"\n{more}"
-    );
-    snapshot_of(revision, node_of(&text).self_signed_for_tests())
-}
-
-fn node_of(text: &str) -> config::Node {
-    let raw: config::raw::Node =
-        toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{text}")).unwrap();
-    config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+    snapshot(
+        revision,
+        &format!("listen = [\"{plain}\"]\ntls_listen = [{tls}]\ntls_self_signed = true\n{more}"),
+    )
 }
 
 fn snapshot(revision: u64, text: &str) -> config::Snapshot {
-    snapshot_of(revision, node_of(text))
-}
-
-fn snapshot_of(revision: u64, node: config::Node) -> config::Snapshot {
+    let raw: config::raw::Node =
+        toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{text}")).unwrap();
+    let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     config::Snapshot::new(
         revision,
         node,
