@@ -4575,6 +4575,18 @@ What a known list is for.
 
 One of `ads`, `privacy`, `security`, `adult`, `gambling`, `social`, `fixes`.
 
+<a id="schema-certificatefingerprints"></a>
+
+### CertificateFingerprints
+
+The two SHA-256 fingerprints of a certificate that the server made. A renewal keeps the key, so
+`public_key_sha256` stays and `certificate_sha256` changes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `certificate_sha256` | string | yes | SHA-256 over the DER of the leaf, as pairs of uppercase hexadecimal digits split by colons, the form in which a browser shows it. |
+| `public_key_sha256` | string | yes | SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64, the form of a pin of the key (RFC 7469 section 2.4). |
+
 <a id="schema-certificatehealth"></a>
 
 ### CertificateHealth
@@ -4583,16 +4595,18 @@ One certificate that the encrypted listeners serve, or wait for.
 
 The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
 a certificate that certbot renews reaches the listeners within about a minute, without a
-revision. A certificate from ACME is ordered and renewed by the server. A
-dashboard alerts on `ok` going false.
+revision. A certificate from ACME is ordered and renewed by the server, and so is one that the
+server makes with `tls_self_signed`, which carries its fingerprints. A dashboard alerts on `ok`
+going false.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `expires_at` | integer | no | When the certificate that serves now expires, in seconds since the Unix epoch. Absent while the server waits for its first certificate, from ACME or from a PKCS #12 file. |
-| `file` | string | yes | The certificate file that `node.toml` names, or `pki/acme/current` for ACME. |
+| `file` | string | yes | The certificate file that `node.toml` names, `pki/acme/current` for ACME, or `pki/self-signed/current` for the certificate that the server makes. |
+| `fingerprints` | [`CertificateFingerprints`](#schema-certificatefingerprints) | no | The fingerprints of the certificate that the server makes with `tls_self_signed`, once one serves. Absent for the other sources. Compare them with what a browser or a client shows. |
 | `ok` | boolean | yes | Whether `state` is `ok`. |
 | `problem` | string | no | Why the last read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step and a category: the problem type where RFC 8555 names it, the HTTP status where the answer held no problem document, or "a problem that this server does not know". It never holds the detail text of the authority. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving, where one served. Absent where the last attempt worked. |
-| `state` | [`CertificateHealthState`](#schema-certificatehealthstate) | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused yet, a problem like `waiting_for_acme`, because every handshake fails until then; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads `reload_failed` and a failed order `renewal_failing`, with no `expires_at`. |
+| `state` | [`CertificateHealthState`](#schema-certificatehealthstate) | yes | `ok`; `expires_soon`, inside 14 days for files and for a certificate that the server made, and inside a sixth of the lifetime for ACME; `reload_failed` where the last read of the files was refused; `renewal_failing` where the last ACME order failed, or where the server could not make, store or serve the certificate of `tls_self_signed`, or cannot renew it before the clock is trusted, before or after its first certificate; `waiting_for_acme` before the first ACME certificate; `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused yet, a problem like `waiting_for_acme`, because every handshake fails until then; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads `reload_failed` and a failed order `renewal_failing`, with no `expires_at`. |
 
 <a id="schema-certificatehealthstate"></a>
 

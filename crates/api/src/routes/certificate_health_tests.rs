@@ -32,6 +32,7 @@ async fn a_files_slot_that_waits_answers_the_states_of_files() {
         file: std::path::PathBuf::from("/etc/tadoru/dns.p12"),
         validity: None,
         problem: None,
+        fingerprints: None,
     };
     assert_eq!(
         certificates_of(vec![waiting.clone()]).await,

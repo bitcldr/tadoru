@@ -5642,6 +5642,7 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
     if let Some(expiry) = health.get("expiry") {
         said.push_str(&expiry_part(expiry));
     }
+    said.push_str(&self_signed_part(health));
     if health.get("last_failure").is_some() {
         said.push_str(", and a past change was refused");
     }
@@ -5649,6 +5650,44 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
         said.push_str(", with blocking off");
     }
     said
+}
+
+/// The part of the line for a certificate that the server made, with its state and its two
+/// fingerprints, which the operator compares with what a browser or a client shows (ADR-344 point
+/// 6). The state comes with them, so a renewal that waits or failed shows beside the fingerprints of
+/// the certificate that still serves. Before the first certificate serves, the part gives the state
+/// alone, so a first activation that waits or failed shows on the line (review SR-X-103). Such a
+/// certificate is the one whose file is `pki/self-signed/current`. Empty where there is none.
+fn self_signed_part(health: &serde_json::Value) -> String {
+    let Some(certificates) = health
+        .get("certificates")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return String::new();
+    };
+    certificates
+        .iter()
+        .filter_map(|certificate| {
+            let text = |value: Option<&serde_json::Value>| {
+                value.and_then(serde_json::Value::as_str).map(str::to_owned)
+            };
+            let fingerprints = certificate.get("fingerprints");
+            if fingerprints.is_none()
+                && text(certificate.get("file")).as_deref() != Some(tadoru_core::SELF_SIGNED_FILE)
+            {
+                return None;
+            }
+            let state = text(certificate.get("state")).unwrap_or_else(|| String::from("unknown"));
+            let leaf = fingerprints.and_then(|found| text(found.get("certificate_sha256")));
+            let key = fingerprints.and_then(|found| text(found.get("public_key_sha256")));
+            Some(match (leaf, key) {
+                (Some(leaf), Some(key)) => {
+                    format!(", self-signed certificate {state}, SHA-256 {leaf}, key SHA-256 {key}")
+                }
+                _ => format!(", self-signed certificate {state}, and none serves yet"),
+            })
+        })
+        .collect()
 }
 
 /// The parts of the line for `expiry` of the health report: the zone clock, the gate, and the
@@ -9058,6 +9097,47 @@ mod tests {
             super::health_line(12, &serde_json::json!({})),
             "ok, revision 12"
         );
+    }
+
+    /// The line gives a certificate that the server made with its state and its two
+    /// fingerprints, as the health route writes them, its state alone before its first
+    /// certificate, and nothing for a certificate of files. Break: a wrong key of the object, the
+    /// part dropped, or the part only where fingerprints are.
+    #[test]
+    fn the_health_line_names_a_self_signed_certificate() {
+        let entry = |fingerprints: Option<api::routes::CertificateFingerprints>| {
+            serde_json::to_value(api::routes::CertificateHealth {
+                ok: false,
+                state: api::routes::CertificateHealthState::from(
+                    tadoru_core::CertificateState::RenewalFailing,
+                ),
+                file: String::from("pki/self-signed/current"),
+                expires_at: Some(1_800_000_000),
+                problem: Some(String::from("the store is busy")),
+                fingerprints,
+            })
+            .unwrap()
+        };
+        let fingerprints = api::routes::CertificateFingerprints {
+            certificate_sha256: String::from("AB:CD"),
+            public_key_sha256: String::from("q83vEjRWeJA="),
+        };
+        let health = serde_json::json!({ "certificates": [entry(Some(fingerprints))] });
+        assert_eq!(
+            super::health_line(12, &health),
+            "ok, revision 12, self-signed certificate renewal_failing, SHA-256 AB:CD, key SHA-256 \
+             q83vEjRWeJA="
+        );
+        // Before the first certificate serves: the state alone (review SR-X-103).
+        let first = serde_json::json!({ "certificates": [entry(None)] });
+        assert_eq!(
+            super::health_line(12, &first),
+            "ok, revision 12, self-signed certificate renewal_failing, and none serves yet"
+        );
+        let mut files = entry(None);
+        files["file"] = serde_json::json!("/etc/tadoru/tls/chain.pem");
+        let files = serde_json::json!({ "certificates": [files] });
+        assert_eq!(super::health_line(12, &files), "ok, revision 12");
     }
 
     /// The line reads the zones as the health route writes them: a `Health` of the route,

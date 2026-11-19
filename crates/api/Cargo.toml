@@ -17,6 +17,9 @@ console = ["dep:console-files", "console-files/embed"]
 test-support = []
 
 [dependencies]
+# The fingerprint of the public key of a certificate that the server made, in the base64 form of a
+# pin (RFC 7469 section 2.4), in the health.
+base64.workspace = true
 # The table of console files and the lookup of a path. A pure crate, so this adds no IO.
 console-files = { workspace = true, optional = true }
 axum.workspace = true
