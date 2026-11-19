@@ -51,6 +51,20 @@ Where the log fills its room with counts and lists and has no row left to remove
 `the query log is over its size limit and has no row left to remove` once, and it tries again
 each minute. Raise `retention_mib`, or lower `stats_retention_days`.
 
+### A proxy that this version does not serve yet
+
+```
+tadoru: ./data/config/node.toml, setting outbound_proxy: is not served yet. This version reads and checks the settings of the proxy, and sends no request through one, so outbound_proxy stays empty for now
+```
+
+This version reads `outbound_proxy` and checks it, and then refuses every value that is not
+empty. A later version sends requests through it. Leave `outbound_proxy` empty, or write `""`.
+With it empty, `outbound_proxy_for`, `outbound_proxy_bypass` and `outbound_proxy_user` are still
+checked, so a mistake in them is refused now. A value of `outbound_proxy` that is not an address
+and a port is refused with its own reason first, and the message never repeats the value, which
+can hold a password. [Configuration](configuration.md#requests-through-a-proxy) gives the form of
+each setting.
+
 ## A file or a value that does not read as TOML
 
 A change of one setting reads the file and the value as TOML before it edits them. This covers a

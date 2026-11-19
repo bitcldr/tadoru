@@ -125,7 +125,8 @@ fn take(table: &mut toml::Table, keys: &[String]) -> Option<toml::Value> {
 
 /// The read of `text` as a `node.toml`, or `None` where it is not one in its shape. Panics where
 /// a node that reads breaks a rule of the six DNS listen lists: one that its writer gives reads
-/// back as other entries, or an entry names a device on a system that is not Linux.
+/// back as other entries, or an entry names a device on a system that is not Linux. Panics too
+/// where the routes of the four settings of the proxy written back read as other routes.
 pub fn read_node(text: &str) -> Option<Result<config::Node, config::ConfigError>> {
     let raw: config::raw::Node = toml::from_str(text).ok()?;
     let file = std::path::Path::new("node.toml");
@@ -135,6 +136,11 @@ pub fn read_node(text: &str) -> Option<Result<config::Node, config::ConfigError>
             config::Node::validate(config::raw::Node::from(node), file).unwrap_or_else(|error| {
                 panic!("the node written does not read again: {error}\n{text}")
             });
+        assert_eq!(
+            node.routes(),
+            again.routes(),
+            "the routes written read back as others\n{text}"
+        );
         for (setting, entries, read_again) in [
             ("listen", node.listen(), again.listen()),
             ("tls_listen", node.tls_listen(), again.tls_listen()),

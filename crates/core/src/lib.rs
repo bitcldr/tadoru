@@ -82,8 +82,8 @@ pub use release::{
     VersionProblem, dev_version, effective_version,
 };
 pub use route::{
-    Bypass, BypassProblem, Destination, PasswordMisfit, Proxy, ProxyKind, RequestKind, Route,
-    RouteProblem, Routes, Target,
+    Bypass, BypassProblem, Destination, PasswordMisfit, Proxy, ProxyKind, ProxyProblem,
+    RequestKind, Route, RouteProblem, Routes, Target, UserMisfit,
 };
 pub use secret::Secret;
 pub use serving::Serving;

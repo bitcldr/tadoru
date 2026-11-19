@@ -56,6 +56,8 @@ keywords of
 | `pattern`   | 6.3.3   | The string matches this regular expression            |
 | `maxItems`  | 6.4.1   | The array holds at most this many entries             |
 | `minItems`  | 6.4.2   | The array holds at least this many entries            |
+| `uniqueItems` | 6.4.3 | The array holds no entry twice                        |
+| `items`     | Core 10.3.1.2 | The schema that each entry of the array matches, here with an `enum` of its own |
 | `default`   | 9.2     | An annotation: the value that applies with no value   |
 
 `default` checks nothing. It tells a reader what the server uses for a key that the file leaves out.
@@ -278,6 +280,10 @@ property of a component from its rule:
 - `Length` gives `minLength` and `maxLength`, `Pattern` gives `pattern`, and `Bytes` gives
   `x-max-bytes`.
 - `LeastItems` gives `minItems`. `MostItems` and `Tables` give `maxItems`.
+- `ItemChoices` gives `items.enum`, the closed words of each entry of a list, and
+  `"uniqueItems": true`, because each word goes once. `Choices` would hold the whole list, so a
+  list of words takes this one. `outbound_proxy_for` of `node.toml` is the first
+  (`11-console-parity/08-outbound-proxy.md`, task 14).
 - `SometimesAfterRestart` gives `"x-restart": true`, on the read and on the body alike. A setting
   that always applies at once has no `x-restart`.
 

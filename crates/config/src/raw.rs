@@ -265,6 +265,24 @@ pub struct Node {
     /// operating system. An address this machine does not hold is refused where the revision
     /// becomes active.
     pub outbound_addresses: Option<Vec<String>>,
+    /// The proxy that the requests of the server for itself go through: `http://` or
+    /// `socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address
+    /// goes in brackets. No user part, path or name, and no default port. Empty by default, and
+    /// then every request connects direct. This version refuses a proxy that is not empty: a later
+    /// one serves it.
+    pub outbound_proxy: Option<String>,
+    /// Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
+    /// once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is
+    /// refused.
+    pub outbound_proxy_for: Option<Vec<String>>,
+    /// The hosts and networks that go direct, not through the proxy: a host suffix such as `lan`,
+    /// which holds every name under it, an address, or a subnet. Up to 64 entries, each once after
+    /// its normal form. Empty by default. A suffix with a leading dot or under `onion` is refused.
+    pub outbound_proxy_bypass: Option<Vec<String>>,
+    /// The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds
+    /// no colon and no control character. Not set by default. The node secret
+    /// `outbound_proxy_password` holds its password.
+    pub outbound_proxy_user: Option<String>,
     /// How often the answer cache is written to disk, in minutes, so a restart starts warm.
     /// 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file.
     pub cache_snapshot_minutes: Option<u32>,

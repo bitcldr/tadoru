@@ -16,6 +16,8 @@ use crate::error::ConfigError;
 use crate::raw;
 use crate::rules::{Applies, Limit, Rule, between};
 
+pub(crate) mod proxy;
+
 /// The name of this file inside the config root.
 pub const FILE: &str = "node.toml";
 
@@ -175,6 +177,7 @@ pub struct Node {
     udp_workers: Workers,
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
     outbound_addresses: Vec<IpAddr>,
+    routes: tadoru_core::Routes,
     cache_snapshot_minutes: u32,
     clock_grace_names: Vec<dns_proto::Name<'static>>,
     clock_grace_minutes: u32,
@@ -297,6 +300,14 @@ impl Node {
     /// machine at the moment a generation becomes active, so the server asks it there.
     pub fn outbound_addresses(&self) -> &[IpAddr] {
         &self.outbound_addresses
+    }
+
+    /// The routes of the requests of the server for itself: `outbound_proxy`,
+    /// `outbound_proxy_for`, `outbound_proxy_bypass` and `outbound_proxy_user`
+    /// (`11-console-parity/08-outbound-proxy.md`). The read of a set gives the forwarders of
+    /// `server.toml` their routes by these (`cross_file::routed`). No proxy is set before task 15.
+    pub fn routes(&self) -> &tadoru_core::Routes {
+        &self.routes
     }
 
     /// Where to answer DNS. Both UDP and TCP are served on every one of them,
@@ -771,6 +782,28 @@ impl Node {
         Rule::of(
             "outbound_addresses",
             &[Limit::MostItems(MAX_ALLOW_RECURSION)],
+        ),
+        Rule::of("outbound_proxy", &[]),
+        Rule::of(
+            "outbound_proxy_for",
+            &[
+                Limit::MostItems(tadoru_core::RequestKind::WORDS.len()),
+                Limit::ItemChoices(&tadoru_core::RequestKind::WORDS),
+            ],
+        ),
+        Rule::of(
+            "outbound_proxy_bypass",
+            &[Limit::MostItems(proxy::MOST_BYPASS)],
+        ),
+        Rule::of(
+            "outbound_proxy_user",
+            &[
+                Limit::Length {
+                    least: 1,
+                    most: 255,
+                },
+                Limit::Bytes(255),
+            ],
         ),
         Rule::of("cache_snapshot_minutes", &[between(Self::SNAPSHOT_MINUTES)]),
         Rule::of(
@@ -1301,6 +1334,15 @@ impl Node {
             None => defaults.outbound_addresses,
             Some(entries) => source_addresses(file, &entries)?,
         };
+        let routes = proxy::routes(
+            file,
+            proxy::Written {
+                proxy: raw.outbound_proxy,
+                kinds: raw.outbound_proxy_for,
+                bypass: raw.outbound_proxy_bypass,
+                user: raw.outbound_proxy_user,
+            },
+        )?;
         let cache_snapshot_minutes = match raw.cache_snapshot_minutes {
             None => defaults.cache_snapshot_minutes,
             Some(minutes) => check::in_range(
@@ -1408,6 +1450,7 @@ impl Node {
             udp_workers,
             exclude_ports,
             outbound_addresses,
+            routes,
             cache_snapshot_minutes,
             clock_grace_names,
             clock_grace_minutes,
@@ -1506,6 +1549,8 @@ impl Default for Node {
             // The kernel chooses, by the rules of RFC 6724, which is right on a machine with one
             // address of each family.
             outbound_addresses: Vec::new(),
+            // No proxy, and the kinds that one would carry, the forwarders left out (decision 337).
+            routes: proxy::default_routes(),
             // A crash loses at most this much of the cache, and a homelab cache of a few
             // mebibytes costs some hundreds of mebibytes a day written at this interval.
             cache_snapshot_minutes: 15,
@@ -2587,6 +2632,28 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            outbound_proxy: Some(
+                node.routes
+                    .proxy()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            ),
+            outbound_proxy_for: Some(
+                node.routes
+                    .kinds()
+                    .iter()
+                    .map(|kind| kind.word().to_owned())
+                    .collect(),
+            ),
+            outbound_proxy_bypass: Some(
+                node.routes
+                    .bypass()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            // No default, so the default file names it in prose and writes no key.
+            outbound_proxy_user: node.routes.user().map(str::to_owned),
             cache_snapshot_minutes: Some(node.cache_snapshot_minutes),
             clock_grace_names: Some(
                 node.clock_grace_names
@@ -5152,6 +5219,10 @@ mod tests {
         "udp_workers = 3",
         "exclude_ports = [8080]",
         "outbound_addresses = [\"192.0.2.1\"]",
+        "outbound_proxy = \"socks5://127.0.0.1:9050\"",
+        "outbound_proxy_for = [\"acme\"]",
+        "outbound_proxy_bypass = [\"lan\"]",
+        "outbound_proxy_user = \"dns\"",
         "cache_snapshot_minutes = 7",
         "clock_grace_names = [\"time.example\"]",
         "clock_grace_minutes = 20",
@@ -5200,6 +5271,10 @@ mod tests {
         }
     }
 
+    /// The settings whose every change this build refuses, until the task that serves them: the
+    /// proxy, until task 15 of `11-console-parity/08-outbound-proxy.md`.
+    const GATED: &[&str] = &["outbound_proxy"];
+
     /// The key of a line of `node.toml`.
     fn key(line: &str) -> &str {
         line.split(" = ").next().unwrap_or(line)
@@ -5241,7 +5316,17 @@ mod tests {
                 .collect();
             after.push_str(line);
             let old = parse(before).unwrap_or_else(|error| panic!("{before:?}: {error}"));
-            let new = parse(&after).unwrap_or_else(|error| panic!("{after:?}: {error}"));
+            // The exception of a setting that this build refuses until it serves it: its change
+            // is read with the gate open, and the gate closed refuses it. Task 15 deletes both.
+            let new = match GATED.contains(&setting) {
+                true => {
+                    let refused = parse(&after).expect_err("a gated setting is refused");
+                    assert_eq!(refused.setting.as_deref(), Some(setting), "{refused}");
+                    proxy::gate::open(|| parse(&after))
+                }
+                false => parse(&after),
+            };
+            let new = new.unwrap_or_else(|error| panic!("{after:?}: {error}"));
             assert_ne!(old, new, "{setting}: the change changes nothing");
             let expected: &[&str] = match rule.applies {
                 Applies::SometimesAfterRestart => &[setting],
