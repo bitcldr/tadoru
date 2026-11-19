@@ -2038,6 +2038,33 @@ narrower recursion list, an encrypted listener, a `[[forward]]` or a stub zone o
 dynamic update that adds such a delegation clears them too. That name answers Not Ready until its
 next lookup, which starts at once.
 
+## A forwarder under onion with addresses
+
+```
+tadoru: ./data/config/server.toml, setting forwarders[0]: tls://resolver.onion is a name under onion with addresses, and a name under onion is reached through Tor alone, so the addresses would go past Tor. Take the entry out: only the form with no addresses goes through Tor, by a SOCKS5 proxy, which a later version serves
+```
+
+A name under `onion` is an onion service, which only a Tor client reaches (RFC 7686). An entry of
+`forwarders`, or of the `to` of a `[[forward]]`, that names such a name with a list of addresses
+would connect to the addresses, past Tor, so it is refused on every route. The same holds for the
+check of one file. This version serves no proxy yet, so it has no way to reach such a name: take
+the entry out. A later version reaches it through the SOCKS5 port of Tor, in the form with no
+addresses.
+
+An older version took such an entry. A server whose running configuration holds one still starts,
+and serves the entry as before, with this warning in the log:
+
+```
+WARN config::cross_file::routes: a forwarder under onion with addresses is served as before, and its addresses go past Tor. The next change of the configuration is refused until the entry is taken out, so take it out file=./data/config/server.toml setting=forwarders[0] entry=tls://resolver.onion
+```
+
+Its addresses go past Tor, so take the entry out. Until then, every change of the configuration
+is refused with the refusal above, because the change would keep the entry. The change that takes
+it out passes. A backup whose active configuration holds one still restores: the restore prints
+the same warning as a line of its report, beginning with `warning:`, and the server starts with
+it and logs the warning at each start. A generation of the history that holds one is not
+refused either, and a rollback to that generation refuses it ([Backup and restore](backup.md)).
+
 ## A `[[forward]]` the server will not take
 
 Each refusal names the entry by its place in the file, counting from zero, and the key inside it.

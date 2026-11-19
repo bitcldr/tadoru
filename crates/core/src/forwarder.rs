@@ -16,6 +16,12 @@ use crate::Transport;
 /// DNS over TLS and DNS over QUIC.
 pub(crate) const PLAIN_PORT: u16 = 53;
 
+/// The port of DNS over TLS and over QUIC where an entry names none (RFC 7858, RFC 9250).
+const ENCRYPTED_PORT: u16 = 853;
+
+/// The port of DNS over HTTPS, on HTTP/2 or HTTP/3, where an entry names none.
+const HTTPS_PORT: u16 = 443;
+
 /// One destination of `forwarders` or of the `to` of a `[[forward]]`.
 ///
 /// An encrypted entry holds its own rules, through its two constructors:
@@ -93,8 +99,8 @@ impl Encryption {
     #[must_use]
     pub fn default_port(&self) -> u16 {
         match self {
-            Self::Tls | Self::Quic => 853,
-            Self::Https { .. } | Self::Http3 { .. } => 443,
+            Self::Tls | Self::Quic => ENCRYPTED_PORT,
+            Self::Https { .. } | Self::Http3 { .. } => HTTPS_PORT,
         }
     }
 
@@ -510,6 +516,32 @@ impl Forwarder {
             Some((scheme, rest)) => encrypted(scheme, rest).map(Self::Encrypted),
         }
     }
+
+    /// Read an entry of the named form, `scheme://name[:port][/path]` with no list, as
+    /// [`Addresses::ByProxy`] (ADR-346 point 7). Only the check across the files calls it, once it
+    /// knows that the route of the entry is a SOCKS5 proxy, which resolves the name.
+    ///
+    /// Any text that [`Forwarder::parse`] does not refuse for [`ForwarderError::NoAddressList`]
+    /// gives what [`Forwarder::parse`] gives. A host that is an address keeps that refusal, because
+    /// an address is written in the parentheses. Every other part is read by the rules of an
+    /// encrypted entry with a list, through `encrypted_head` and [`EncryptedForwarder::by_proxy`].
+    /// [`Forwarder::parse`] itself keeps refusing the form, so the DNS client still reads such a
+    /// target as a name to look up.
+    pub fn parse_by_proxy(text: &str) -> Result<Self, ForwarderError> {
+        match Self::parse(text) {
+            Err(ForwarderError::NoAddressList) => {}
+            read => return read,
+        }
+        let Some((scheme, rest)) = text.split_once("://") else {
+            return Err(ForwarderError::NoAddressList);
+        };
+        match encrypted_head(scheme, rest)? {
+            (protocol, PeerName::Host(name), port) => {
+                EncryptedForwarder::by_proxy(protocol, name, port).map(Self::Encrypted)
+            }
+            (_, PeerName::Address(_), _) => Err(ForwarderError::NoAddressList),
+        }
+    }
 }
 
 /// A plain entry: an address with an optional port, which is 53 where it is left out.
@@ -655,6 +687,30 @@ pub(crate) fn encrypted_head(
     head_text: &str,
 ) -> Result<(Encryption, PeerName, Option<u16>), ForwarderError> {
     head(Scheme::read(scheme)?, head_text)
+}
+
+/// The name and the port of an entry of the named form, `scheme://name[:port][/path]`, with no
+/// check of its path: the port of its transport where it names none (`route::Target::of_named`).
+/// The refusal of a scheme, a name or a port that does not read.
+pub(crate) fn named_place(text: &str) -> Result<(PeerName, u16), ForwarderError> {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return Err(ForwarderError::NoAddressList);
+    };
+    let default = match Scheme::read(scheme)? {
+        Scheme::Tls | Scheme::Quic => ENCRYPTED_PORT,
+        Scheme::Https | Scheme::Http3 => HTTPS_PORT,
+    };
+    let rest = rest.trim_end();
+    let authority = rest.find('/').map_or(rest, |at| &rest[..at]);
+    if authority.is_empty() || authority.contains(char::is_whitespace) {
+        return Err(ForwarderError::NoName);
+    }
+    let (name, port) =
+        split_port(authority).ok_or_else(|| ForwarderError::BadPort(authority.into()))?;
+    let Some(name) = PeerName::parse(name) else {
+        return Err(ForwarderError::BadName(name.into()));
+    };
+    Ok((name, port.unwrap_or(default)))
 }
 
 /// [`encrypted_head`] with the scheme read. An `h3` part is read by the rules of an `https` part.
@@ -1607,5 +1663,61 @@ mod tests {
         let plain = Forwarder::parse("192.0.2.4").unwrap();
         assert_eq!(Forwarder::addresses_in(&[tcp.clone(), listed, plain]), 4);
         assert_eq!(Forwarder::addresses_in(&[tcp.clone(), tcp]), 2);
+    }
+
+    /// The named form is read by [`Forwarder::parse_by_proxy`] alone: [`Forwarder::parse`] keeps
+    /// refusing it, so the DNS client still reads `tls://dns.google` as a name to look up, and
+    /// refuses a target under `onion`. An address with no list keeps the refusal of today, and
+    /// every text with a list reads as [`Forwarder::parse`] reads it. Break: make the named form
+    /// in [`Forwarder::parse`], or take an address where the name goes.
+    #[test]
+    fn the_named_form_is_read_apart_from_an_entry() {
+        assert_eq!(
+            Forwarder::parse("tls://dns.google"),
+            Err(ForwarderError::NoAddressList)
+        );
+        assert!(matches!(
+            crate::ClientTarget::parse("tls://dns.google", None),
+            Ok(crate::ClientTarget::Named(_))
+        ));
+        assert!(matches!(
+            crate::ClientTarget::parse("tls://resolver.onion", None),
+            Err(crate::ClientTargetError::UnderOnion(_))
+        ));
+        let Ok(Forwarder::Encrypted(named)) = Forwarder::parse_by_proxy("tls://dns.google") else {
+            panic!("tls://dns.google is not the named form");
+        };
+        assert_eq!(named.addresses(), &Addresses::ByProxy);
+        assert_eq!(named.port(), 853);
+        let Ok(Forwarder::Encrypted(named)) =
+            Forwarder::parse_by_proxy("https://dns.example:8443/dns-query{?dns}")
+        else {
+            panic!("an https entry is not the named form");
+        };
+        assert_eq!(named.to_string(), "https://dns.example:8443/dns-query");
+        for (text, error) in [
+            ("tls://192.0.2.1", ForwarderError::NoAddressList),
+            ("tls://[2001:db8::1]:853", ForwarderError::NoAddressList),
+            ("tls://dns.example:53", ForwarderError::DnsPort("TLS")),
+            (
+                "tls://dns.example/path",
+                ForwarderError::PathOnNonHttps("tls".to_owned()),
+            ),
+            ("ftp://dns.example", ForwarderError::BadScheme("ftp".into())),
+        ] {
+            assert_eq!(Forwarder::parse_by_proxy(text), Err(error), "{text}");
+        }
+        for text in [
+            "192.0.2.1",
+            "tcp://192.0.2.1",
+            "tls://dns.example (192.0.2.1)",
+            "dns.example",
+        ] {
+            assert_eq!(
+                Forwarder::parse_by_proxy(text),
+                Forwarder::parse(text),
+                "{text}"
+            );
+        }
     }
 }

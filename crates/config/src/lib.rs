@@ -85,6 +85,9 @@ pub use command::{
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
+pub use cross_file::KeptOnion;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use cross_file::take_onion_as_an_older_build_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -245,7 +248,11 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     // Read before the rest, because the zones this server answers itself are part of the set and
     // `local_zones` is what says whether the reverse ones are in it. The four special names
     // are in it whatever the setting says.
-    let server = Server::read(&roots.config.path.join(server::FILE))?;
+    let server = Server::read_unrouted(&roots.config.path.join(server::FILE))?;
+    // The node next, because the forwarders take the routes of its proxy settings, and the zones
+    // need `local_zones` of the `Server` that they make (ADR-346 point 7).
+    let node = Node::read(&roots.config.path.join(node::FILE))?;
+    let server = cross_file::routed(server, node.routes(), cross_file::Judged::New)?;
     let parts = zones::parts_under(&roots.config.path)?;
     let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
     let zones = zones::assemble(&roots.config.path, parts, server.local_zones())?;
@@ -254,7 +261,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         .map_err(|error| zones::stub_set_refused(&roots.config.path, &error))?;
     cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     let config = Config {
-        node: Node::read(&roots.config.path.join(node::FILE))?,
+        node,
         server,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
@@ -336,19 +343,34 @@ pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
 /// nothing (ADR-173). The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
 /// of no change, so the same text again is refused too.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
-    check_file_as(path, text, Held::Active)
+    check_file_as(path, text, Held::Active, cross_file::Judged::New)
+}
+
+/// [`check_file`] for a file of the generation that a restore makes active, which is read as the
+/// generation that runs (decision 776). A forwarder of `server.toml` under `onion` with addresses,
+/// which a build before task 14 of `11-console-parity/08-outbound-proxy.md` took, is not refused,
+/// and logs the warning that a start logs for it. Every other check of the file runs, as in
+/// [`check_file`].
+pub fn check_file_of_running(path: &Path, text: &str) -> Result<(), ConfigError> {
+    check_file_as(path, text, Held::Active, cross_file::Judged::Running)
 }
 
 /// [`check_file`] for a file of a generation of the history, which a rollback can make active
 /// again. A list of proxies whose allow entries hold a whole family, every public address of it
 /// (ADR-349), is not refused, in `api_trust`, `http_trust` or `proxy_protocol_from`: an older build
-/// took such a list, and a rollback to that generation refuses it. Every other check of the file
-/// runs.
+/// took such a list, and a rollback to that generation refuses it. A forwarder of `server.toml`
+/// under `onion` with addresses is not refused either, for the same reason (review PS-A-001).
+/// Every other check of the file runs.
 pub fn check_file_of_history(path: &Path, text: &str) -> Result<(), ConfigError> {
-    check_file_as(path, text, Held::History)
+    check_file_as(path, text, Held::History, cross_file::Judged::History)
 }
 
-fn check_file_as(path: &Path, text: &str, held: Held) -> Result<(), ConfigError> {
+fn check_file_as(
+    path: &Path,
+    text: &str,
+    held: Held,
+    judged: cross_file::Judged,
+) -> Result<(), ConfigError> {
     if let Ok(zones::Placement::Part(id, part)) = zones::placement_of(path) {
         let file = match part {
             zones::Part::Records => Some(zones::RECORDS.to_owned()),
@@ -372,7 +394,7 @@ fn check_file_as(path: &Path, text: &str, held: Held) -> Result<(), ConfigError>
         server::FILE => {
             let raw: raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            Server::validate(raw, path)?;
+            Server::validate_judged(raw, path, judged)?;
         }
         blocking::FILE => {
             let raw: raw::Blocking = toml::from_str(text)
@@ -420,7 +442,21 @@ fn check_file_as(path: &Path, text: &str, held: Held) -> Result<(), ConfigError>
 /// set does not carry stands in as the default, the same as an absent file in [`load`].
 /// `root` is only what a refusal names.
 pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
-    check_set_as(root, files, Held::Active)
+    check_set_as(root, files, Held::Active, cross_file::Judged::New).map(|_| ())
+}
+
+/// [`check_set`] for the generation that a restore makes active, which is read as the generation
+/// that runs (decision 776). A forwarder under `onion` with addresses, which a build before task 14
+/// of `11-console-parity/08-outbound-proxy.md` took, passes with the warning that a start logs for
+/// it, and the next change that keeps it is refused. Every other check runs, as in [`check_set`].
+///
+/// It gives each such entry, so the restore, which runs before any log is open, prints the
+/// warning in its report (review PS-Y-002).
+pub fn check_set_of_running(
+    root: &Path,
+    files: &[(&str, &str)],
+) -> Result<Vec<cross_file::KeptOnion>, ConfigError> {
+    check_set_as(root, files, Held::Active, cross_file::Judged::Running)
 }
 
 /// [`check_set`] for a generation of the history, which a rollback can make active again. The
@@ -438,8 +474,13 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 ///
 /// A list of proxies whose allow entries hold a whole family passes too, as in
 /// [`check_file_of_history`], and a rollback refuses it (ADR-349).
+///
+/// The forwarders of its `server.toml` take their routes from the `node.toml` of the same set,
+/// so a generation whose two files disagree is refused, as an active one is (review PS-P-004).
+/// A forwarder under `onion` with addresses passes, which a build before task 14 of
+/// `11-console-parity/08-outbound-proxy.md` took, and a rollback refuses it (review PS-A-001).
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
-    check_set_as(root, files, Held::History)
+    check_set_as(root, files, Held::History, cross_file::Judged::History).map(|_| ())
 }
 
 /// Check that each `path` source of the `blocking.toml` of `files`, the whole set of the generation
@@ -471,10 +512,16 @@ pub(crate) enum Held {
     History,
 }
 
-fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), ConfigError> {
+fn check_set_as(
+    root: &Path,
+    files: &[(&str, &str)],
+    held: Held,
+    judged: cross_file::Judged,
+) -> Result<Vec<cross_file::KeptOnion>, ConfigError> {
+    let mut kept = Vec::new();
     let mut blocking = Blocking::default();
     let mut clients = clients::Checked::default();
-    let mut server = Server::default();
+    let mut server = None;
     let mut node = Node::default();
     let mut zone_parts = std::collections::BTreeMap::new();
     for (name, text) in files {
@@ -486,13 +533,14 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
                 blocking = Blocking::validate_held(raw, &path, held)?;
             }
             clients::FILE => clients = clients::from_text(text, &root.join(name))?,
-            // For `local_zones` alone, which decides which zones the set holds. Every other
-            // setting in this file is checked by `check_file`, one file at a time.
+            // For `local_zones`, which decides which zones the set holds, and for the routes of
+            // its forwarders below. Every other setting in this file is checked by `check_file`,
+            // one file at a time.
             server::FILE => {
                 let path = root.join(name);
                 let raw: raw::Server = toml::from_str(text)
                     .map_err(|error| ConfigError::unparsable(&path, &error, text))?;
-                server = Server::validate(raw, &path)?;
+                server = Some(Server::validate_unrouted(raw, &path)?);
             }
             // For its recursion lists and its listeners, which the check of an ANAME behind a
             // forward reads (`09-authoritative-zones/03-aname.md`).
@@ -508,6 +556,12 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
             _ => zones::collect(Path::new(name), text, &mut zone_parts)?,
         }
     }
+    // The forwarders on the routes of the `node.toml` of this set, a generation of the history
+    // too: its two files must agree with each other, as they did at its time (review PS-P-004).
+    let server = match server {
+        Some(server) => cross_file::routed_noting(server, node.routes(), judged, &mut kept)?,
+        None => Server::default(),
+    };
     // The zones of the set, built and dropped. A restore checks a staged copy rather than
     // publishing it, and what this is here for is the refusal: a master file that does not
     // read, or two zones with one name, must stop the restore rather than the start after it.
@@ -520,9 +574,10 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
     let stubs =
         zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;
     cross_file::check_stubs(root, &server, &stubs)?;
-    // A generation of the history is judged at its time, so the rule that reads `node.toml` is
-    // left out for it, as its stubs are, and a forward below the name of a zone passes without a
-    // cut at its files (`cross_file::check_history`).
+    // A generation of the history is judged at its time, so the rule of the ANAMEs that reads
+    // `node.toml` is left out for it, as its stubs are, and a forward below the name of a zone
+    // passes without a cut at its files (`cross_file::check_history`). The routes of its
+    // forwarders were read above, with its own `node.toml`.
     match held {
         Held::Active => {
             cross_file::check(
@@ -540,7 +595,7 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
     // the restore rather than the start that follows it.
-    patterns::compile(root, &blocking, &clients).map(|_| ())
+    patterns::compile(root, &blocking, &clients).map(|_| kept)
 }
 
 /// One setting's value, as the text a person or a script reads.

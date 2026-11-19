@@ -676,7 +676,8 @@ outbound_proxy_user = "dns"
   and the password with no encryption on the network to the proxy.
 
 An encrypted forwarder that names no addresses, such as `tls://dns.example`, is still refused with
-"names no addresses". The forwarders go through a proxy only in a later version.
+"names no addresses", because no proxy is served yet. The forwarders go through a proxy only in a
+later version.
 
 ### Who gets recursion
 
@@ -1165,6 +1166,10 @@ These entries are refused. The refusal names the entry by its place, such as `fo
 7. A `tls` or `quic` entry on port 53, which carries plain DNS.
 8. An entry aimed at this machine: at `listen`, or at the listener of its own kind, such as
    `tls_listen` for a `tls` entry and `http3_listen` for an `h3` entry.
+9. A name under `onion` with addresses, such as `tls://resolver.onion (192.0.2.1)`. A name under
+   `onion` is reached through Tor alone, and a list of addresses would go past Tor. A server whose
+   running configuration holds one, from an older version, still starts with a warning
+   ([Troubleshooting](troubleshooting.md#a-forwarder-under-onion-with-addresses)).
 
 A list is refused where it mixes plain and encrypted entries. A plain entry answers whenever the
 encrypted ones fail, so anybody on the path can block port 853 and read every name. Make every

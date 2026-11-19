@@ -67,6 +67,21 @@ revision 2 is in the archive with its history, and a rollback to it is refused, 
 restore too: generations/2/.notes, setting generation: has a name that starts with `.`, ...
 ```
 
+An older build could also take a forwarder under `onion` with addresses, such as
+`tls://resolver.onion (192.0.2.1)`, which this build refuses in a new configuration. A restore of
+an archive whose active configuration holds one goes on. That configuration is read as the one
+that runs. The restore prints a line for each such entry, in its preview and in its run, before
+it replaces anything:
+
+```
+warning: generations/7/server.toml, setting forwarders[0], entry tls://resolver.onion: a forwarder under onion with addresses is served as before, and its addresses go past Tor. The next change of the configuration is refused until the entry is taken out, so take it out
+```
+
+The server then starts with it, and logs the same warning at each start
+([Troubleshooting](troubleshooting.md#a-forwarder-under-onion-with-addresses)). The next change
+that keeps the entry is refused, so take the entry out. A generation of the history that holds
+one restores too, and a rollback to it is refused.
+
 A backup beside a running server holds `prune.lock` in the state root while it copies. That
 lock keeps the prune of a journal out of the copy. Where the server prunes a journal
 at that moment, the backup waits for the prune to end. The server makes the file at its start,

@@ -3449,7 +3449,11 @@ fn restore_reporting(
             writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
         }
     }
-    usable(&staged)?;
+    // A warning of the archive goes in the report, because no log is open while a restore runs
+    // (review PS-Y-002). The preview prints it too.
+    for warning in usable(&staged)? {
+        writeln!(report, "{warning}").map_err(|error| format!("the report failed: {error}"))?;
+    }
     if !staged.sealed.is_empty() {
         println!(
             "{} secrets stay in the archive, because no passphrase opened them",
@@ -4189,7 +4193,11 @@ fn carries_ledger(manifest: &state::backup::Manifest) -> bool {
 /// database is opened, which is what runs its migrations and refuses a schema from a
 /// newer build. Both happen on the staged copies, so nothing has been replaced when
 /// this refuses.
-fn usable(staged: &state::backup::Staged) -> Result<(), String> {
+/// The warnings of the archive, which the restore prints in its report: a forwarder under onion
+/// with addresses that the active generation holds (decision 776). Each check runs before anything
+/// is replaced.
+fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, String> {
+    let mut kept = Vec::new();
     // An archive with no active generation cannot be restored, and finding that out
     // afterwards is the worst way: the restore replaces the databases, then has no
     // configuration to serve, and the mark it wrote stays. A backup taken before a
@@ -4317,13 +4325,18 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             // family, which a build before decision 321 took in `http_trust`. A rollback to it
             // refuses it (ADR-349). The refusal names the generation, so an operator knows
             // which of the history it is.
+            //
+            // The generation that the restore makes active is read as the one that runs, which the
+            // start after the restore reads it as. So a forwarder under onion with addresses, which
+            // a build before 11.08 task 14 took, is not refused, and logs its warning (decision
+            // 776).
             if config::ConfigFile::ALL
                 .iter()
                 .any(|file| file.name() == key)
             {
                 let checked = match history {
                     true => config::check_file_of_history(inside, text),
-                    false => config::check_file(inside, text),
+                    false => config::check_file_of_running(inside, text),
                 };
                 checked.map_err(|mut error| {
                     error.file = generation.name.join(&error.file);
@@ -4346,11 +4359,14 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
                 )));
             }
         }
-        let checked = match history {
-            false => config::check_set(&generation.name, &pairs),
-            true => config::check_set_of_history(&generation.name, &pairs),
-        };
-        checked.map_err(|error| refuse(error.to_string()))?;
+        match history {
+            false => kept.extend(
+                config::check_set_of_running(&generation.name, &pairs)
+                    .map_err(|error| refuse(error.to_string()))?,
+            ),
+            true => config::check_set_of_history(&generation.name, &pairs)
+                .map_err(|error| refuse(error.to_string()))?,
+        }
         // The paths of the list files of the generation that the restore makes active, against the
         // whole set: a path that names a file of the set in another case is refused by the check of
         // a generation, which runs only after the restore replaced the state root (review
@@ -4420,7 +4436,7 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     {
         println!("{note}");
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// What a restore says of the query log in the staged `state_root`, where it does not open.
@@ -10344,6 +10360,9 @@ mod tests {
     mod restore_ledger;
     /// The notes of records and the zone clock over a backup and a restore (11.01 task 25).
     mod restore_notes;
+    /// The restore of an archive with a forwarder under onion that an older build took (11.08
+    /// task 14, decision 776).
+    mod restore_onion;
     /// The record of the lists that a pass owes, which a restore deletes, and its way out (task
     /// 10d of `11-console-parity/02-allow-and-block-lists.md`).
     mod restore_pending;
