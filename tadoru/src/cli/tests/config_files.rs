@@ -684,3 +684,51 @@ fn apply_and_edit_refuse_a_name_the_walk_skips_before_the_socket() {
         seen.lock().unwrap()
     );
 }
+
+/// A `server.toml` that goes to a running server meets the routes of the forwarders there, under
+/// the lock of its write, and not in the command: the route can change between the read of the
+/// command and its write (`11-console-parity/08-outbound-proxy.md`, task 15, review PW-P-003). So
+/// an apply of a named forwarder is sent, and the answer of the server stands: a revision where
+/// its route is SOCKS5 now, and its refusal where it is not, with an edit that keeps the copy.
+/// Break: check the file against the routes of a `node.toml` that the command read, which refuse
+/// the named entry before any write.
+#[test]
+fn a_server_file_to_a_running_server_leaves_the_routes_to_its_write() {
+    let named = "forwarders = [\"tls://dns.example\"]\n";
+    let dir = tempfile::tempdir().unwrap();
+    let seen = fake_server(dir.path(), |method| match method {
+        "GET" => text_read("\"4.ab\"", ""),
+        _ => applied_as(5),
+    });
+    let file = dir.path().join("server.toml");
+    std::fs::write(&file, named).unwrap();
+    apply_online(&server_in(dir.path()), file.to_str().unwrap(), None).expect("the write took it");
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(body_of(&requests[1]), named);
+
+    let refusal = "server.toml, setting forwarders[0]: tls://dns.example names no addresses";
+    let dir = tempfile::tempdir().unwrap();
+    let _seen = fake_server_of(dir.path(), move |request| {
+        if request.starts_with("GET ") {
+            text_read("\"7.cd\"", "")
+        } else {
+            problem("422 Unprocessable Entity", "invalid-config", refusal)
+        }
+    });
+    let editor = editor_writing(dir.path(), named);
+    let outcome = Outcome::from(edit_online_with(
+        &fake_roots(dir.path()),
+        &server_in(dir.path()),
+        "server.toml",
+        editor.to_str().unwrap(),
+    ));
+    let problem = outcome.problem().expect("the refusal of the write");
+    assert!(problem.contains(refusal), "{problem}");
+    let kept = problem
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("what you typed is at "))
+        .expect("the last line names the copy");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), named);
+}

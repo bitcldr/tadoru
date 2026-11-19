@@ -7687,7 +7687,50 @@ fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> Outcome {
             Err(problem) => Alone::Unasked(problem),
         },
     };
-    report(&name, json, &why, config::check_file(&file, &text))
+    let deferred = deferred_check(&file, &why);
+    report_deferring(
+        &name,
+        json,
+        &why,
+        config::check_file(&file, &text),
+        deferred,
+    )
+}
+
+/// The check of one file that `tadoru config apply` and `edit` make with the server stopped,
+/// under the claim: `server.toml` against the routes of the `node.toml` that the write pairs it
+/// with, that of the generation in force (`11-console-parity/08-outbound-proxy.md`, task 15).
+/// `tadoru config check` takes no lock and opens no store, so it checks the file alone, as the
+/// commands that send a file to a running server do, and the write judges the routes under its
+/// lock (reviews PW-P-003 and PW-X-103).
+fn check_file_stopped(
+    manager: &ConfigManager,
+    roots: &Roots,
+    file: &Path,
+    text: &str,
+) -> Result<(), String> {
+    if file.file_name().and_then(std::ffi::OsStr::to_str) != Some(config::server::FILE) {
+        return config::check_file(file, text).map_err(|error| error.to_string());
+    }
+    let node = node_in_force(manager, &roots.config.path)?;
+    config::check_file_routed(file, text, node.routes()).map_err(|error| error.to_string())
+}
+
+/// The node settings in force under `manager`: the `node.toml` of the active generation, read as
+/// its manifest records it, or the one of the config root where no generation is active, or the
+/// defaults where neither is. An active generation whose `node.toml` is gone, or whose bytes are
+/// not the recorded ones, is refused, never read as the defaults (reviews PW-X-102 and
+/// PW-A-104).
+fn node_in_force(manager: &ConfigManager, config_root: &Path) -> Result<config::Node, String> {
+    let current = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?;
+    let file = config_root.join(config::node::FILE);
+    match (current, file.exists()) {
+        (None, false) => Ok(config::Node::default()),
+        _ => node_of(running_bytes(manager, config::node::FILE)?, current, &file),
+    }
 }
 
 /// The dry run that checks a file of this name, where a running server serves one.
@@ -7946,14 +7989,22 @@ fn report(
     alone: &Alone,
     checked: Result<(), config::ConfigError>,
 ) -> Outcome {
+    report_deferring(name, json, alone, checked, None)
+}
+
+/// [`report`], with `deferred`, what the check left to the write, said beside "valid": on the
+/// line after it, and in the field `deferred` of `--json` (review PW-V-004).
+fn report_deferring(
+    name: &str,
+    json: bool,
+    alone: &Alone,
+    checked: Result<(), config::ConfigError>,
+    deferred: Option<&str>,
+) -> Outcome {
     let reason = alone.reason();
     match checked {
         Ok(()) => {
-            if json {
-                println!("{}", alone_json(name, &reason, None));
-            } else {
-                println!("{name}: valid. Read alone, because {reason}");
-            }
+            print!("{}", valid_text(name, json, &reason, deferred));
             Outcome::Done
         }
         Err(problem) if json => {
@@ -7963,6 +8014,35 @@ fn report(
         Err(problem) => Outcome::Failed(format!(
             "{problem}\n{name} was read alone, because {reason}"
         )),
+    }
+}
+
+/// What a check of `file` with no server to ask leaves to the write, said beside "valid": the
+/// routes of the forwarders of `server.toml` through the outbound proxy, which the write holds to
+/// the `node.toml` that it pairs the file with. `None` for `--alone`, which asks for the file
+/// alone, and for every other file (review PW-Z-003).
+fn deferred_check(file: &Path, alone: &Alone) -> Option<&'static str> {
+    let server = file.file_name().and_then(std::ffi::OsStr::to_str) == Some(config::server::FILE);
+    (server && !matches!(alone, Alone::Asked)).then_some(
+        "the routes of the forwarders through the outbound proxy were not checked. The write \
+         checks them, against the node.toml of the configuration that it changes",
+    )
+}
+
+/// What a check of a file read alone prints where it is valid, with `deferred` where the check
+/// left something to the write.
+fn valid_text(name: &str, json: bool, reason: &str, deferred: Option<&str>) -> String {
+    match (json, deferred) {
+        (true, None) => format!("{}\n", alone_json(name, reason, None)),
+        (true, Some(note)) => {
+            let document = alone_json(name, reason, None);
+            let fields = document.trim_end_matches('}');
+            format!("{fields},{}}}\n", json_field("deferred", note))
+        }
+        (false, None) => format!("{name}: valid. Read alone, because {reason}\n"),
+        (false, Some(note)) => {
+            format!("{name}: valid. Read alone, because {reason}\n{name}: {note}\n")
+        }
     }
 }
 
@@ -8135,10 +8215,10 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
 
     // Checked here as well as by the write path. The write path refuses a bad
     // change and records the refusal; saying so before a revision number is spent
-    // is what makes this pleasant to use.
-    config::check_file(Path::new(&name), &text).map_err(|error| error.to_string())?;
-
+    // is what makes this pleasant to use. Under the claim, so the routes of the active
+    // generation are those that the write pairs the file with.
     let manager = open(roots)?;
+    check_file_stopped(&manager, roots, Path::new(&name), &text)?;
 
     // The same text as what is running is not a change. Submitting it anyway
     // spends a revision number and writes an audit row about nothing, and a
@@ -8305,7 +8385,7 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
             println!("{name} is unchanged");
             return Ok(());
         }
-        match config::check_file(Path::new(name), &text) {
+        match check_file_stopped(&manager, roots, Path::new(name), &text) {
             Ok(()) => break text,
             Err(problem) if attempt < 2 => {
                 eprintln!("{problem}");
@@ -10567,6 +10647,8 @@ mod tests {
     mod import_serial;
     /// `zone import --merge` (11.01 task 26b).
     mod merge_run;
+    /// The routes of `server.toml` in `config check`, `apply` and `edit` (11.08 task 15).
+    mod proxy_routes;
     /// A restore against the commands that can run beside it (ADR-176).
     mod restore_accounts;
     /// What a restore leaves of the sessions of its archive (ADR-328).

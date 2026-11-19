@@ -48,7 +48,7 @@ mod routes;
 pub use routes::KeptOnion;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use routes::take_onion_as_an_older_build_for_tests;
-pub(crate) use routes::{Judged, routed, routed_noting};
+pub(crate) use routes::{Judged, Routing, routed, routed_by, routed_noting};
 
 /// How many source ids a refusal names before it counts the rest.
 ///

@@ -52,6 +52,8 @@ mod peak;
 
 use std::path::Path;
 
+use tadoru_core::Routes;
+
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use blocking::without_list_path_refusals;
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -342,17 +344,63 @@ pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
 /// CRLF or an LF, at its first such line (ADR-174), and a backslash at the very end that escapes
 /// nothing (ADR-173). The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
 /// of no change, so the same text again is refused too.
+///
+/// The routes of the forwarders of `server.toml` need `node.toml`, so they are left to the check
+/// of the set too: an encrypted entry with no list of addresses reads as the named form, which
+/// the set holds to a SOCKS5 route (`11-console-parity/08-outbound-proxy.md`, task 15, review
+/// PW-P-003). [`check_file_routed`] judges them against the routes of a `node.toml`.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
-    check_file_as(path, text, Held::Active, cross_file::Judged::New)
+    check_file_as(
+        path,
+        text,
+        Held::Active,
+        cross_file::Routing::Deferred,
+        cross_file::Judged::New,
+    )
+}
+
+/// [`check_file`], with the forwarders of `server.toml` held to `routes`, the routes of the
+/// `node.toml` that the file pairs with, such as that of the active generation where
+/// `tadoru config apply` runs with the server stopped. [`routes_of_node`] reads them.
+pub fn check_file_routed(path: &Path, text: &str, routes: &Routes) -> Result<(), ConfigError> {
+    check_file_as(
+        path,
+        text,
+        Held::Active,
+        cross_file::Routing::Node(routes),
+        cross_file::Judged::New,
+    )
+}
+
+/// The routes of the outbound proxy in `text`, the text of a `node.toml` at `path`, or those of
+/// the defaults where `text` is `None`, for a set with no `node.toml`. A text that does not read,
+/// or that its check refuses, is an error, and never the routes of the defaults: a direct route
+/// takes a QUIC forwarder and a split that a proxy refuses (review PW-P-001).
+pub fn routes_of_node(text: Option<&str>, path: &Path) -> Result<Routes, ConfigError> {
+    let Some(text) = text else {
+        return Ok(Node::default().routes().clone());
+    };
+    let raw: raw::Node =
+        toml::from_str(text).map_err(|error| ConfigError::unparsable(path, &error, text))?;
+    Ok(Node::validate_held(raw, path, Held::Active)?
+        .routes()
+        .clone())
 }
 
 /// [`check_file`] for a file of the generation that a restore makes active, which is read as the
 /// generation that runs (decision 776). A forwarder of `server.toml` under `onion` with addresses,
 /// which a build before task 14 of `11-console-parity/08-outbound-proxy.md` took, is not refused,
 /// and logs the warning that a start logs for it. Every other check of the file runs, as in
-/// [`check_file`].
+/// [`check_file`], and the routes of the forwarders are left to [`check_set_of_running`], which
+/// holds them to the `node.toml` of the same generation.
 pub fn check_file_of_running(path: &Path, text: &str) -> Result<(), ConfigError> {
-    check_file_as(path, text, Held::Active, cross_file::Judged::Running)
+    check_file_as(
+        path,
+        text,
+        Held::Active,
+        cross_file::Routing::Deferred,
+        cross_file::Judged::Running,
+    )
 }
 
 /// [`check_file`] for a file of a generation of the history, which a rollback can make active
@@ -360,15 +408,23 @@ pub fn check_file_of_running(path: &Path, text: &str) -> Result<(), ConfigError>
 /// (ADR-349), is not refused, in `api_trust`, `http_trust` or `proxy_protocol_from`: an older build
 /// took such a list, and a rollback to that generation refuses it. A forwarder of `server.toml`
 /// under `onion` with addresses is not refused either, for the same reason (review PS-A-001).
-/// Every other check of the file runs.
+/// Every other check of the file runs, and the routes of the forwarders are left to
+/// [`check_set_of_history`], which holds them to the `node.toml` of the same generation.
 pub fn check_file_of_history(path: &Path, text: &str) -> Result<(), ConfigError> {
-    check_file_as(path, text, Held::History, cross_file::Judged::History)
+    check_file_as(
+        path,
+        text,
+        Held::History,
+        cross_file::Routing::Deferred,
+        cross_file::Judged::History,
+    )
 }
 
 fn check_file_as(
     path: &Path,
     text: &str,
     held: Held,
+    routing: cross_file::Routing<'_>,
     judged: cross_file::Judged,
 ) -> Result<(), ConfigError> {
     if let Ok(zones::Placement::Part(id, part)) = zones::placement_of(path) {
@@ -394,7 +450,7 @@ fn check_file_as(
         server::FILE => {
             let raw: raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            Server::validate_judged(raw, path, judged)?;
+            Server::validate_routed(raw, path, routing, judged)?;
         }
         blocking::FILE => {
             let raw: raw::Blocking = toml::from_str(text)
@@ -655,7 +711,11 @@ pub fn setting_value_of(
         server::FILE => {
             let raw: raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            let checked = Server::validate(raw, path)?;
+            // A text of a generation that a write took with its `node.toml`: the value of a
+            // setting depends on no route, and a forwarder under `onion` with addresses that an
+            // older build took still shows. Judged as the history is, which passes that entry
+            // with no warning, because this reads a value and serves nothing (review PW-P-007).
+            let checked = Server::validate_deferred(raw, path, cross_file::Judged::History)?;
             let table = as_table(path, &raw::Server::from(&checked))?;
             server = Some(checked);
             table

@@ -876,22 +876,37 @@ impl Server {
     /// refused. The reader of a set gives the forwarders the routes of its `node.toml` in place of
     /// the direct ones (`Server::validate_unrouted`, `cross_file::routed`).
     pub fn validate(raw: raw::Server, file: &Path) -> Result<Self, ConfigError> {
-        Self::validate_judged(raw, file, crate::cross_file::Judged::New)
+        let direct = tadoru_core::Routes::direct();
+        Self::validate_routed(
+            raw,
+            file,
+            crate::cross_file::Routing::Node(&direct),
+            crate::cross_file::Judged::New,
+        )
     }
 
-    /// [`Server::validate`] for the generation that `judged` names. A generation of the history,
-    /// and the one that a restore makes active, are not refused for a forwarder under `onion` with
-    /// addresses, which a build before this one took (review PS-A-001, decision 776).
-    pub(crate) fn validate_judged(
+    /// [`Server::validate`] with the routes of `routing`, for the generation that `judged` names.
+    /// A generation of the history, and the one that a restore makes active, are not refused for a
+    /// forwarder under `onion` with addresses, which a build before this one took (review
+    /// PS-A-001, decision 776).
+    pub(crate) fn validate_routed(
+        raw: raw::Server,
+        file: &Path,
+        routing: crate::cross_file::Routing<'_>,
+        judged: crate::cross_file::Judged,
+    ) -> Result<Self, ConfigError> {
+        crate::cross_file::routed_by(Self::validate_unrouted(raw, file)?, routing, judged)
+    }
+
+    /// [`Server::validate`] with the routes of the forwarders left to the check of the set
+    /// (`cross_file::Routing::Deferred`): for a reader that takes a value out of a text, which no
+    /// route changes.
+    pub(crate) fn validate_deferred(
         raw: raw::Server,
         file: &Path,
         judged: crate::cross_file::Judged,
     ) -> Result<Self, ConfigError> {
-        crate::cross_file::routed(
-            Self::validate_unrouted(raw, file)?,
-            &tadoru_core::Routes::direct(),
-            judged,
-        )
+        Self::validate_routed(raw, file, crate::cross_file::Routing::Deferred, judged)
     }
 
     /// Apply the defaults and check every value but the routes of the forwarders, which need
