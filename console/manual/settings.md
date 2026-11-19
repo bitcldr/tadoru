@@ -857,8 +857,8 @@ The sections hold these settings:
 - "Outbound proxy": the proxy that the server sends its own requests through, which requests go
   through it, the hosts that go direct, and the user and the password of the proxy.
 - "Encrypted DNS": the addresses of DNS over TLS, HTTPS, QUIC and HTTP/3, the certificate and its
-  key or a PKCS #12 file with its password, the name of this node, and the page that a browser
-  gets at the DoH address.
+  key, a PKCS #12 file with its password, or a certificate that the server makes, the name of this
+  node, and the page that a browser gets at the DoH address.
 - "Certificates (ACME)": the server gets and renews its certificate by itself from a certificate
   authority such as Let's Encrypt. ACME is the protocol for this. It works only after you turn on
   "Agree to the terms".
@@ -962,7 +962,7 @@ list shows them the same way.
 "Encrypted DNS" can take the certificate of this node from one PKCS #12 file, a `.p12` or `.pfx`
 file that holds the certificate chain and its key. Write its full path in "PKCS #12 file", after
 "Private key file". It is one source of the certificate at a time, so it cannot go with
-"Certificate file", "Private key file" or the ACME names. The file belongs to root or to the
+"Certificate file", "Private key file", the ACME names or "Make a certificate". The file belongs to root or to the
 server account, with no permission for other users and no group write.
 
 The password of the file is in the row "Password of the PKCS #12 file", right under it. The
@@ -1013,6 +1013,36 @@ the file that serves now, and a new file with the password that is set now. Two 
 
 A node with no PKCS #12 file yet starts at the second step of the second way: set the password,
 then save the file.
+
+### A certificate that the server makes
+
+"Make a certificate" is in "Encrypted DNS", after "Password of the PKCS #12 file". It is off by
+default, and a change needs no restart. While it is on, the server makes a certificate of its own
+and signs it. This is for a node with no other source of a certificate, such as a node on a
+private network with no name in public DNS.
+
+- It is one source of the certificate at a time. The server refuses a save that turns it on beside
+  "Certificate file", "Private key file", "PKCS #12 file" or "Certificate names", and its words
+  show in the review.
+- The certificate names "Server name" where it is set, `localhost`, and each address of the four
+  lists of encrypted DNS, "Console address" and "API address".
+- It lasts 397 days. The server makes a new one with the same key 30 days before its end, after a
+  save that changes those names, and once it trusts the clock after a start that did not trust it.
+
+No browser or device trusts this certificate by itself. A browser warns at the first visit and
+after each new certificate. Each client of DNS over TLS or DNS over HTTPS needs the certificate, or
+a pin of its key, set by hand. The console does not show the fingerprints of the certificate,
+because a page that somebody else serves can show any fingerprint. Before you accept the warning
+of the browser, run `tadoru health` on the machine of this node. Then compare the SHA-256
+fingerprint that it gives with the one that the browser shows. A fingerprint that changed with no
+renewal, no change of the names and no first trusted clock is the sign of an attack.
+
+"Server name" is the host name of this node, such as `dns.example.net`, with at least one dot
+inside it and none at the end. The server gives it to a
+client that asks for the encrypted addresses of this node, and it is a name of the certificate
+that the server makes. A name needs an address in one of the four lists of encrypted DNS, in
+"Console address" or in "API address". So a node that serves the console alone can hold a name.
+Without an address in the four lists of encrypted DNS, the server gives no encrypted address.
 
 ### The DoH help page
 

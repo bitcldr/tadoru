@@ -312,6 +312,9 @@ export const FIELDS: readonly Field[] = [
     // A PKCS #12 file in place of the two PEM files (server 11.07 task 15). Its password is the
     // secret tls_pkcs12_password, which SECRETS puts right after it.
     text("tls_pkcs12_file"),
+    // A certificate that the server makes and signs itself, the last source of the certificate
+    // (server 11.07 task 18). It follows the PKCS #12 file and its password.
+    flag("tls_self_signed"),
     text("tls_server_name"),
     flag("advertise_encrypted"),
     // The page that a browser gets at the DoH path (server 11.07 task 4). It

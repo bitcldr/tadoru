@@ -98,7 +98,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 62, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 63, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -293,6 +293,7 @@ const LANDED_FIELDS = [
   "node.http_help_page",
   "node.tls_pkcs12_file",
   "node.tls_pkcs12_password",
+  "node.tls_self_signed",
   "node.log_resolution_errors",
   "node.log_local_time",
   "node.log_file_days",
@@ -401,6 +402,63 @@ test("the help of http_help_page quotes the labels of the settings that it uses"
   for (const key of ["https_listen", "http3_listen", "http_listen", "http_socket", "tls_server_name", "http_path"]) {
     assert.ok(help.includes(`"${english(`settingsFields.node.${key}.label`)}"`), key)
   }
+})
+
+// 07.01 task 13a: since server 11.07 task 18, the server can make its own certificate, one source
+// of the certificate at a time. The console never shows its fingerprints (decision 362), so the
+// help sends the user to tadoru health on the machine. Since tasks 17 and 18, the server name is
+// also a name of that certificate, and an address of the console or the API counts for its check.
+test("the help of tls_self_signed names the other sources and tadoru health", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const help = String(english("settingsFields.node.tls_self_signed.help"))
+  for (const key of [
+    "tls_certificate_file",
+    "tls_private_key_file",
+    "tls_pkcs12_file",
+    "acme_names",
+    "tls_server_name",
+  ]) {
+    assert.ok(help.includes(label(key)), key)
+  }
+  assert.ok(help.includes("tadoru health"))
+  assert.ok(help.includes("397 days"))
+  // SS-A-005: the compare comes before the warning is accepted, and a new fingerprint with no
+  // cause that the server gives is the sign of an attack.
+  assert.ok(help.includes("Before you accept the warning"))
+  assert.ok(help.includes("is the sign of an attack"))
+  assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_self_signed")))
+})
+
+// SS-A-002: each encrypted listener needs one of the sources of the certificate, and the ACME
+// names cannot go with the others. So each help names every source that it needs or refuses.
+test("the help of each encrypted listener and of acme_names names each other source of the certificate", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const sources = ["tls_certificate_file", "tls_private_key_file", "tls_pkcs12_file", "acme_names", "tls_self_signed"]
+  for (const key of ["tls_listen", "https_listen", "quic_listen", "http3_listen", "acme_names"]) {
+    const help = String(english(`settingsFields.node.${key}.help`))
+    for (const source of sources.filter((each) => each !== key)) {
+      assert.ok(help.includes(label(source)), `${key} names ${source}`)
+    }
+  }
+})
+
+test("the help of tls_server_name names the certificate that the server makes and each list of its check", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const help = String(english("settingsFields.node.tls_server_name.help"))
+  for (const key of [
+    "tls_self_signed",
+    "http_help_page",
+    "tls_listen",
+    "https_listen",
+    "quic_listen",
+    "http3_listen",
+    "console_listen",
+    "api_listen",
+  ]) {
+    assert.ok(help.includes(label(key)), key)
+  }
+  assert.ok(help.includes("resolver.arpa"))
+  assert.ok(help.includes("none at the end"))
 })
 
 // 07.01 task 11b: since server 11.07 task 5, one address can be in http_listen
