@@ -11,9 +11,12 @@ import {
   opensOptions,
   PAYLOAD_SIZE_DEFAULT,
   queryOf,
+  schemeTransport,
   SETTING_FIELDS,
+  shownTransport,
   TIMEOUT_DEFAULT_MS,
   TRANSPORT_CHOICES,
+  transportAfterPick,
 } from "../../../features/dns-client/ask.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import { readFixture } from "../../helpers.ts"
@@ -254,4 +257,135 @@ test("the first error is the first field of the form on the screen", () => {
 
 test("the order of the form holds each field once", () => {
   assert.deepEqual([...FORM_ORDER].sort(), Object.keys(NEW_FIELDS).sort())
+})
+
+// Task 8f: "Transport" follows the scheme at the start of "Server" (ADR-084). The server reads five
+// schemes, in lower case alone (Forwarder::parse of crates/core/src/forwarder.rs).
+const SCHEMES = [
+  ["tcp://1.1.1.1", "tcp"],
+  ["tls://dns.quad9.net (9.9.9.9)", "tls"],
+  ["https://cloudflare-dns.com/dns-query (1.1.1.1)", "https"],
+  ["quic://dns.example (192.0.2.53)", "quic"],
+  ["h3://dns.example/dns-query (192.0.2.53)", "h3"],
+] as const
+
+test("schemeTransport gives the transport of each scheme that the server reads", () => {
+  for (const [server, transport] of SCHEMES) {
+    assert.equal(schemeTransport(server), transport, server)
+    // The body is the text after a trim, so a space before the scheme does not hide it.
+    assert.equal(schemeTransport(`  ${server}`), transport, server)
+    // A scheme alone, as the user types it, already names its transport.
+    assert.equal(schemeTransport(`${transport}://`), transport, transport)
+  }
+})
+
+test("schemeTransport gives null for text with no scheme that the server reads", () => {
+  const texts = [
+    "",
+    "1.1.1.1",
+    "192.0.2.53:5353",
+    "2606:4700:4700::1111",
+    "[2606:4700:4700::1111]:53",
+    "dns.google",
+    "dns.google:5353",
+    // The server refuses these schemes as schemes that it does not know.
+    "udp://1.1.1.1",
+    "http://dns.example/dns-query (192.0.2.53)",
+    "doh://dns.example",
+    // One slash, no slash, and a scheme that is not at the start.
+    "tcp:/1.1.1.1",
+    "tcp:1.1.1.1",
+    "tcp//1.1.1.1",
+    "x tcp://1.1.1.1",
+    "dns.example (tls://192.0.2.53)",
+  ]
+  for (const text of texts) assert.equal(schemeTransport(text), null, text)
+})
+
+test("schemeTransport reads a scheme in lower case alone, as the server does", () => {
+  for (const [server] of SCHEMES) {
+    const [scheme = "", rest = ""] = server.split("://")
+    for (const cased of [scheme.toUpperCase(), scheme.charAt(0).toUpperCase() + scheme.slice(1)]) {
+      assert.equal(schemeTransport(`${cased}://${rest}`), null, `${cased}://`)
+    }
+  }
+})
+
+test("queryOf sends no transport beside a scheme, whatever the choice", () => {
+  for (const [server] of SCHEMES) {
+    for (const transport of TRANSPORT_CHOICES) {
+      const check = queryOf(fields({ server, transport }))
+      assert.ok(check.ok)
+      assert.equal("transport" in check.query, false, `${server} with ${transport}`)
+      assert.equal(check.query.server, server)
+    }
+  }
+})
+
+test("a choice comes back in the body when the scheme goes", () => {
+  // The user picks TCP for a plain address, then types a scheme, then deletes it again. The fields
+  // keep the choice the whole time, and only the body beside the scheme leaves it out.
+  const picked = fields({ server: "1.1.1.1", transport: "tcp" })
+  const withScheme = { ...picked, server: "tls://one.one.one.one (1.1.1.1)" }
+  const withoutScheme = { ...withScheme, server: "1.1.1.1" }
+  const sent = (each: AskFields) => {
+    const check = queryOf(each)
+    assert.ok(check.ok)
+    return check.query.transport
+  }
+  assert.equal(sent(picked), "tcp")
+  assert.equal(sent(withScheme), undefined)
+  assert.equal(withScheme.transport, "tcp")
+  assert.equal(sent(withoutScheme), "tcp")
+})
+
+test("queryOf sends the choice beside text whose scheme the server does not read", () => {
+  // The server then refuses the scheme under Server, and the choice goes as the user made it.
+  for (const server of ["TCP://1.1.1.1", "udp://1.1.1.1", "dns.google"]) {
+    const check = queryOf(fields({ server, transport: "tcp" }))
+    assert.ok(check.ok)
+    assert.equal(check.query.transport, "tcp", server)
+  }
+})
+
+test("each transport of a scheme is a choice of the field", () => {
+  for (const [, transport] of SCHEMES) assert.ok(TRANSPORT_CHOICES.includes(transport), transport)
+})
+
+test("shownTransport gives the transport of the scheme over each choice, and else the choice", () => {
+  for (const [server, transport] of SCHEMES) {
+    for (const choice of TRANSPORT_CHOICES) assert.equal(shownTransport({ server, transport: choice }), transport)
+  }
+  for (const server of ["1.1.1.1", "dns.google", "TCP://1.1.1.1", "udp://1.1.1.1", ""]) {
+    for (const choice of TRANSPORT_CHOICES) assert.equal(shownTransport({ server, transport: choice }), choice)
+  }
+})
+
+test("a pick keeps the choice for an entry with a scheme, and sets From the server for one with none", () => {
+  for (const [server] of SCHEMES) {
+    for (const choice of TRANSPORT_CHOICES) assert.equal(transportAfterPick(choice, server), choice, server)
+  }
+  for (const server of ["1.1.1.1", "2606:4700:4700::1111", "127.0.0.1:5300"]) {
+    for (const choice of TRANSPORT_CHOICES) assert.equal(transportAfterPick(choice, server), "auto", server)
+  }
+})
+
+test("the choice survives a pick of an entry with a scheme, and shows again after an edit to an address", () => {
+  // As the form runs it: the input gives the text of the pick, and the pick then sets the choice.
+  const pick = (now: AskFields, text: string): AskFields => ({
+    ...now,
+    server: text,
+    transport: transportAfterPick(now.transport, text),
+  })
+  const typed = fields({ server: "1.1.1.1", transport: "tcp" })
+  assert.equal(shownTransport(typed), "tcp")
+  const picked = pick(typed, "tls://one.one.one.one (1.1.1.1)")
+  assert.equal(shownTransport(picked), "tls")
+  const edited = { ...picked, server: "1.1.1.1" }
+  assert.equal(shownTransport(edited), "tcp")
+  const sent = queryOf(edited)
+  assert.ok(sent.ok)
+  assert.equal(sent.query.transport, "tcp")
+  // A pick of the UDP entry, an address alone, sets From the server.
+  assert.equal(shownTransport(pick(edited, "1.1.1.1")), "auto")
 })

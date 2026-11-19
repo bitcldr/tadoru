@@ -65,6 +65,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | The sessions of every account, and a token for another account (16.02)                                                                   | E11    | The Accounts page                                   |
 | 2FA, OIDC and LDAP login (16.03, 16.04, 16.07)                                                                                           | none   | Log in, Your account, Sign-in                       |
 | A query of the audit log (16.05)                                                                                                         | none   | The History page                                    |
+| The forwarders and the DNS client read a scheme in any case, such as `TCP://` (`Forwarder::parse`, decision 794)                         | none   | The DNS client, the lock of Transport               |
 
 ## The cache of the console files
 

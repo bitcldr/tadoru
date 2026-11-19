@@ -658,12 +658,37 @@ the text of "Server" and these three fields as it treats a password that the use
   click on the name still focuses the input.
 - "Server", required, in the second column of the first row. It is a field of free text with a
   list of known servers under it ("The known servers"). The console does not read the text,
-  because the server owns the syntax of a target. An empty field gives "Type a server." and sends
-  nothing. The field has `autoComplete="off"` and `spellCheck={false}`.
+  because the server owns the syntax of a target. It reads one part alone: the scheme at its
+  start, for "Transport" (ADR-084). An empty field gives "Type a server." and sends nothing. The
+  field has `autoComplete="off"` and `spellCheck={false}`.
 - "Transport", a `ChoiceBox` (ADR-076). "From the server" is the default, and sends no
   `transport`: a plain address then goes over UDP, and a form with a scheme over its own
-  transport. The other choices are UDP, TCP, DoT, DoH, DoH3 and DoQ, each by its full name. A
-  choice that does not agree with "Server" gets the refusal of the server under "Transport".
+  transport. The other choices are UDP, TCP, DoT, DoH, DoH3 and DoQ, each by its full name.
+- While the text of "Server" starts with a scheme that the server reads, `tcp://`, `tls://`,
+  `https://`, `quic://` or `h3://`, "Transport" follows it (task 8f, decisions 792 and 794,
+  ADR-084). The box shows the transport of the scheme, such as "TCP" for `tcp://1.1.1.1`, and it
+  is disabled, so neither a click nor the keyboard opens it. The line under it names the scheme
+  and its transport at full contrast, such as "Set by the scheme tcp:// of Server: TCP.", in place
+  of its short help. The body sends no `transport`, so a choice can never disagree with the
+  scheme. `schemeTransport(server)` of `ask.ts` gives the transport, or null. It reads the scheme
+  alone, after the trim of `queryOf`, and never the rest of the text. `shownTransport(fields)`
+  gives what the box shows.
+  - The box is the `ChoiceBox` with `disabled`, and a disabled button leaves the order of the Tab
+    key. So Tab goes from "Server" to the info button of "Transport", then to "Type". `ChoiceBox`
+    takes no `aria-disabled`, and the `readOnly` of the Combobox of Base UI still opens the list,
+    so the box cannot stay in the order with the parts of today. A screen reader in browse mode
+    still reads the box, its value and the line under it.
+  - The server reads a scheme in lower case alone. So `TCP://1.1.1.1` and `udp://1.1.1.1` keep
+    the choices, and the server refuses their scheme under "Server". A row of
+    `docs/99-reference/server-requests.md` asks the server to read a scheme in any case.
+  - The choice of the user stays in the form. When the scheme goes, such as when the user
+    deletes `tcp://`, "Transport" shows that choice again. A pick of a known server with a scheme
+    keeps the choice too (`transportAfterPick`).
+  - With a scheme, a refusal of "Transport" can only come from an ask before it, so it does not
+    show under the disabled box. It shows again when the scheme goes, until the next ask.
+  - A plain address, a host name with no scheme, and any other text keep the choices. A choice
+    that does not agree with them, such as DoT for a plain address, gets the refusal of the server
+    under "Transport".
 - "Name", required. An ASCII name goes trimmed and in the case that the user typed, because the
   server keeps that case in the question and checks the name itself. Its refusal shows under
   "Name". A name with a character outside ASCII goes as its A-label, which `toAsciiName` of
@@ -728,8 +753,12 @@ user can pick or ignore (decision 740). The ARIA role of the input is `combobox`
   the text that the entry puts in "Server", in the mono face. The second line, in gray, gives its
   transport, its port and what it does, such as "DoT on port 853. Blocks malware, checks
   DNSSEC.". An entry has no check mark, because the field keeps text, not a choice.
-- A pick puts the text of the entry in "Server" and sets "Transport" to "From the server", because
-  the text of the entry names its transport. The user can then change any part of the text.
+- A pick puts the text of the entry in "Server", and the text of the entry names its transport.
+  An entry with a scheme locks "Transport" to it, and the choice of the user stays under the lock,
+  so an edit of the text back to an address shows that choice again. An entry of UDP, an address
+  alone, sets "Transport" to "From the server", so an older choice such as TCP does not change
+  the transport of the entry. `transportAfterPick(choice, picked)` of `ask.ts` gives the choice
+  after a pick. The user can then change any part of the text.
 - `serverMatches(groups, typed, wordsOf)` of `features/dns-client/servers.ts` gives the entries to
   show. An empty text gives the whole list. The text of an entry gives the whole list too, so a
   user who picked an entry can still pick another. Every other text gives each entry whose text,
@@ -978,7 +1007,9 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
   names a field under "Options". `firstError(errors)` gives the field of the first error in
   `FORM_ORDER`, the order of the screen. That field takes the focus after a refusal of the form,
   so Name comes before Server. `changedOptions(fields)` counts the options that differ from
-  the defaults, for the words of the button "Options".
+  the defaults, for the words of the button "Options". `schemeTransport(server)` gives the
+  transport of the scheme at the start of "Server", or null. `shownTransport(fields)` gives what
+  "Transport" shows, and `transportAfterPick(choice, picked)` the choice after a pick.
 - `features/dns-client/servers.ts`: `PUBLIC_SERVERS`, `localServers(node)`, `serverGroups(node)`
   and `serverMatches(groups, typed, wordsOf)` ("The known servers"). `server-box.tsx`: the field
   "Server" and its list. `components/forms/help-tip.tsx`: `HelpTip`, the info button and its
@@ -1195,7 +1226,7 @@ well. It ends with an example where that helps (decision 241).
 | Key                                 | Text                                                                                                                                                                                                                                                                                                                            |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dnsClient.serverHelp`              | The server to ask, as in the forwarders of the DNS page. Pick one from the list, or type your own. 192.0.2.53 asks over UDP, and tcp://192.0.2.53 over TCP. tls://dns.quad9.net (9.9.9.9) asks over DNS over TLS, and https://, h3:// and quic:// work the same way. A host name alone, such as dns.google, is looked up first. |
-| `dnsClient.transportHelp`           | A server with a scheme, such as tls://, asks over that transport. A plain address asks over UDP. Pick TCP to ask it over TCP.                                                                                                                                                                                                   |
+| `dnsClient.transportHelp`           | A server with a scheme, such as tls://, asks over that transport, and this field then shows it and cannot change. A plain address asks over UDP. Pick TCP to ask it over TCP.                                                                                                                                                   |
 | `dnsClient.classHelp`               | IN for every usual question. CH asks a server about itself, such as the name id.server with the type TXT.                                                                                                                                                                                                                       |
 | `dnsClient.recursionHelp`           | Turn this off to ask an authoritative server for its own records only, with the TTLs of the source.                                                                                                                                                                                                                             |
 | `dnsClient.dnssecHelp`              | The server sends the signatures of the answer, where it has them.                                                                                                                                                                                                                                                               |
@@ -1206,6 +1237,7 @@ well. It ends with an example where that helps (decision 241).
 | `dnsClient.timeoutHelp`             | How long one attempt waits, in milliseconds, from 100 to 5000. Empty means 3000.                                                                                                                                                                                                                                                |
 | `dnsClient.serverShort`             | Pick a known server, or type an address or a form with a scheme.                                                                                                                                                                                                                                                                |
 | `dnsClient.transportShort`          | How the query reaches the server.                                                                                                                                                                                                                                                                                               |
+| `dnsClient.transportSet`            | Set by the scheme {{scheme}} of Server: {{transport}}.                                                                                                                                                                                                                                                                          |
 | `dnsClient.nameShort`               | The name to ask, such as example.com.                                                                                                                                                                                                                                                                                           |
 | `dnsClient.nameHelp`                | The name to ask about, such as example.com. A name with letters outside ASCII, such as bücher.example, goes as its A-label, xn--bcher-kva.example. The server keeps the case that you typed.                                                                                                                                    |
 | `dnsClient.typeShort`               | A type such as AAAA, or empty for A.                                                                                                                                                                                                                                                                                            |
@@ -1357,6 +1389,29 @@ build it. "The form of the DNS client" and "The known servers" give the design.
     of its point 1 in place of an edit. The button of each info tip sits at the top of its line
     (`align-top`), so "Ask" and the input of "Type" start on one line. No field, word or help
     changed.
+- [x] 8f. Make "Transport" follow the scheme of "Server" (the maintainer, 2026-11-18: UDP could be
+      picked beside `tcp://1.1.1.1`). Where the text of "Server" starts with a scheme that the
+      server reads (`tcp://`, `tls://`, `https://`, `quic://`, `h3://`), "Transport" shows
+      that transport, cannot be changed, and says that the scheme of "Server" sets it. A plain
+      address keeps the choices. The request sends no `transport` beside a scheme. The console
+      reads only the scheme, never the rest of the text (a new ADR). Tests of each scheme, a
+      plain address, a scheme typed after a choice, and a pick. About 150 lines.
+  - As built: the server reads five schemes, in lower case alone, and refuses `udp://` and
+    `TCP://` as a scheme that it does not know (`Forwarder::parse` and `Scheme::read` of
+    `crates/core/src/forwarder.rs`). The task first named `udp://` too, and decision 794 dropped
+    it. So `schemeTransport(server)` of `ask.ts` reads `tcp://`, `tls://`, `https://`, `quic://`
+    and `h3://`, in lower case, and every other text keeps the choices. A row of
+    `server-requests.md` asks the server to read a scheme in any case. The box of "Transport" is
+    the `ChoiceBox` with `disabled`, so the field keeps its place and its size. The line under it
+    names the scheme and the transport, because the word in a disabled box is dim. The form keeps
+    the choice of the user in its fields, and shows the transport of the scheme over it
+    (`shownTransport`), so the choice comes back when the scheme goes. A pick of an entry with a
+    scheme keeps the choice too, and a pick of an entry with no scheme sets "From the server"
+    (`transportAfterPick`). A refusal of "Transport" does not show while the box is disabled,
+    because the body then sends no transport. The disabled box leaves the order of the Tab key,
+    because `ChoiceBox` takes no `aria-disabled`, and the manual says so. ADR-084 records the
+    exception to "the console does not read the text". The review (decision 795) asked for the
+    pick that keeps the choice, the transport in the line, and the words of the Tab key.
 
 ## Testing
 
@@ -1461,6 +1516,21 @@ The tests of the DNS client:
 - `tests/features/dns-client/ask.test.ts` (task 8e): `FORM_ORDER` starts with Name, Server,
   Transport and Type, so an error of Server comes before one of Transport, and one of Transport
   before one of Type.
+- `tests/features/dns-client/ask.test.ts` (task 8f): `schemeTransport` gives the transport of
+  each of the five schemes, also after a space, and null for a plain address, a host name, an
+  empty text, `udp://`, each scheme in capitals or in mixed case, a scheme with one slash, and a
+  scheme that is not at the start. `queryOf` sends no `transport` beside each scheme, whatever the
+  choice, and sends the choice beside a plain address and beside `TCP://`.
+- `tests/features/dns-client/ask.test.ts` (task 8f): `shownTransport` gives the transport of the
+  scheme over each choice, and the choice where the text has no scheme. `transportAfterPick` keeps
+  the choice for an entry with a scheme, and gives "From the server" for an entry with none. The
+  path of a pick: 1.1.1.1 with TCP, a pick of `tls://one.one.one.one (1.1.1.1)` shows DoT, and an
+  edit back to 1.1.1.1 shows TCP again.
+- `tests/features/dns-client/form.test.ts` (task 8f), a scan of `form.tsx`: the box of
+  "Transport" shows `shownTransport(fields)`, is disabled while a scheme shows, and its short help
+  gives way to the line of the scheme and its transport. The form sets the transport in two
+  places alone: a choice in the box and `transportAfterPick` on a pick. No `setFields` call names
+  the transport, and the input of "Server" sets the server alone.
 - `tests/features/dns-client/servers.test.ts` (task 8c): each public entry against its form, its
   port and the table of the sources, and no text twice.
 - `localServers` in the same file: each list of listeners, a device, and a wildcard of each
@@ -1484,6 +1554,9 @@ The tests of the DNS client:
     (`429 dns-client-rate`).
   - Each public entry of the list once, and each entry of the group This server on a node with
     listeners of each kind (task 8c).
+  - Pick UDP, then type `tcp://1.1.1.1`: "Transport" shows TCP and is disabled, and Ask sends no
+    `transport`. Delete the scheme: UDP shows again. `TCP://1.1.1.1` keeps the choices and gets
+    the refusal of its scheme under "Server" (task 8f).
 - Then add the records of an answer to a zone, save them on the zone page, and make a refusal of
   a line, such as `outside-zone`.
 - Look at the page with the keyboard, in both themes and at 360 px. Open Options with Enter and
@@ -1563,3 +1636,13 @@ the place of Ask (decision 787).
 22. The main fields take two rows of two columns where the form is wide: Name and Server, then
     Transport and Type, with Ask at the end of the second row, so the keyboard reaches Ask last
     (ADR-083).
+
+The maintainer found on 2026-11-18 that UDP could be picked beside `tcp://1.1.1.1`, with task 8f.
+Zeus decided it (decisions 792 and 794).
+
+23. "Transport" follows the scheme of "Server": it shows the transport of the scheme and cannot
+    change, and the body sends no transport beside it. The other options were a refusal of the
+    form before "Ask", and a rewrite of the scheme when a transport is picked (ADR-084).
+24. The scheme locks "Transport" only where the server reads it: `tcp://`, `tls://`, `https://`,
+    `quic://` and `h3://`, in lower case. The console never says that a scheme sets the transport
+    where the server refuses that scheme.

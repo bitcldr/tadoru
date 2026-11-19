@@ -2672,3 +2672,41 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     and the pick sets "Transport" to "From the server". Escape or a click outside the list closes
     it first. The manual says so.
   - A new main field goes in the order of the source, and fills the next cell of the grid.
+
+## ADR-084: "Transport" of the DNS client follows the scheme of "Server" (an exception to "the console does not read the text" of a target)
+
+- **Context:** The server owns the syntax of a target, so the form of the DNS client sends the text
+  of "Server" as the user typed it, and does not read it (`docs/07-parity/04-tools.md`). On
+  2026-11-18 the maintainer found that "Transport" offered UDP beside `tcp://1.1.1.1`. The server
+  refuses such a pair under "Transport", but only after "Ask". A form with a scheme takes that
+  transport, so `transport` must be absent or the same word (`manual/dns-client.md` of the server).
+  The server reads five schemes, `tcp`, `tls`, `https`, `quic` and `h3`, in lower case alone
+  (`Forwarder::parse` of `crates/core/src/forwarder.rs`). Decisions 792 and 794 chose this design.
+- **Decision:**
+  1. The form reads one part of the text of "Server": the scheme at its start, after the trim that
+     the body takes. `schemeTransport(server)` of `features/dns-client/ask.ts` gives the transport
+     of `tcp://`, `tls://`, `https://`, `quic://` or `h3://`, in lower case, or null. It reads no
+     other part of the text.
+  2. While a scheme gives a transport, "Transport" shows that transport and is disabled. The line
+     under it says that the scheme of "Server" sets it, and names the transport, in place of its
+     short help. The body sends no `transport`.
+  3. The choice of the user stays in the form, and shows again when the scheme goes. A pick of a
+     known server with a scheme keeps it too. A pick of a known server with no scheme sets "From
+     the server".
+  4. Text with no such scheme keeps the choices: a plain address, a host name, a scheme in
+     capitals and `udp://`. The server still reads the whole text, and still refuses a bad target
+     and a transport that does not agree with it, under the field that its refusal names.
+- **Options rejected:**
+  - A refusal of the form before "Ask" where the choice does not agree with the scheme. The user
+    can still make the conflict, and must undo it by hand.
+  - A rewrite of the scheme of "Server" when the user picks a transport. The form then changes
+    text that the user typed, and must know how each form of the text takes each scheme.
+  - Every scheme in any case, and `udp://`, as the first brief asked. The form then says that a
+    scheme sets the transport where the server refuses that scheme.
+- **Consequences:**
+  - The form holds a list of the schemes that the server reads. A new scheme of the server, or a
+    scheme that the server reads in any case, needs a change of the list, with its test. A row of
+    `docs/99-reference/server-requests.md` asks: "The forwarders and the DNS client read a scheme
+    in any case, such as `TCP://` (`Forwarder::parse`, decision 794)".
+  - No other part of the console reads the text of a target. A later need to read more of it
+    needs its own ADR.

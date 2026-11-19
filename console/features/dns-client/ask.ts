@@ -14,6 +14,34 @@ export type TransportChoice = "auto" | DnsClientTransport
 // The transports that the field offers, in this order.
 export const TRANSPORT_CHOICES: readonly TransportChoice[] = ["auto", "udp", "tcp", "tls", "https", "h3", "quic"]
 
+// The transports whose scheme the server reads at the start of "Server". Each scheme is the word of
+// its transport and `://`, such as `tcp://`. The server reads a scheme in lower case alone, and it
+// refuses `udp://` and `TCP://` as schemes that it does not know, so neither locks the field
+// (decision 794).
+const SCHEME_TRANSPORTS: readonly DnsClientTransport[] = ["tcp", "tls", "https", "quic", "h3"]
+
+// The transport that the scheme at the start of the text of "Server" names, or null where the
+// text starts with no such scheme. This reads the scheme alone, never the rest of the text, which
+// the server reads and judges (ADR-084). It reads the text as queryOf sends it, after a trim.
+export function schemeTransport(server: string): DnsClientTransport | null {
+  const text = server.trimStart()
+  return SCHEME_TRANSPORTS.find((transport) => text.startsWith(`${transport}://`)) ?? null
+}
+
+// The transport that "Transport" shows: the transport of the scheme of "Server" where it has one,
+// and else the choice of the user, which the fields keep under the scheme.
+export function shownTransport(fields: Pick<AskFields, "server" | "transport">): TransportChoice {
+  return schemeTransport(fields.server) ?? fields.transport
+}
+
+// The choice of "Transport" after a pick of a known server. The text of an entry names its
+// transport. An entry with a scheme locks the field to it, so the choice of the user stays under
+// it and comes back when the scheme goes. An entry with no scheme, an address of UDP, sets "From
+// the server", so an older choice such as TCP does not change the transport of the entry.
+export function transportAfterPick(choice: TransportChoice, picked: string): TransportChoice {
+  return schemeTransport(picked) === null ? "auto" : choice
+}
+
 export type QueryClass = "IN" | "CH"
 
 export type AskFields = {
@@ -159,7 +187,8 @@ export function queryOf(fields: AskFields): AskCheck {
     edns: fields.edns,
     tcp_after_truncation: fields.tcpAfterTruncation,
   }
-  if (fields.transport !== "auto") query.transport = fields.transport
+  // A scheme names the transport, so the choice of the field does not go beside it.
+  if (fields.transport !== "auto" && schemeTransport(server) === null) query.transport = fields.transport
   const type = fields.type.trim()
   if (type !== "") query.type = type
   if (fields.class !== "IN") query.class = fields.class
