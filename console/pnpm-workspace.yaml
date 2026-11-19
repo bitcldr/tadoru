@@ -3,3 +3,10 @@
 # refuse. So the script does not run (08-feature-folders.md).
 allowBuilds:
   unrs-resolver: false
+
+# Fixes of security alerts in build tools, where a parent still asks for an old version.
+# js-yaml before 4.3.2 spends quadratic CPU on some merge keys (GHSA-2883-xcg3-v3hh), and
+# minimatch before 11.0.1 can be made to spend CPU by a pattern (GHSA-g3hv-75wg-m249).
+overrides:
+  js-yaml@>=4.0.0 <4.3.2: 4.3.2
+  minimatch@>=7.0.0 <11.0.1: ^11.0.1
