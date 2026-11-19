@@ -525,6 +525,15 @@ jobs:
       # in the config root changed, and the only writer of that file is the running service.
       - name: A change through the socket writes the config root
         run: |
+          # The step before restarts the service and waits for DNS alone. The socket can come up
+          # later, and `config apply` with no answer on it takes the state root itself, which the
+          # running server holds. Release run 44563280007 lost that race on arm64.
+          for _ in $(seq 1 30); do
+            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
           sudo cp /etc/tadoru/server.toml /tmp/server.toml
           sudo sed -i 's/^# max_retries = 2$/max_retries = 3/' /tmp/server.toml
           sudo grep -q '^max_retries = 3$' /tmp/server.toml || {
