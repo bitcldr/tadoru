@@ -1234,7 +1234,8 @@ As built (task 16e2, reviews LG-A-004, SR-P-004, SR-P-005 and SR-P-009, decision
      telemetry off for that start (`Off::StoreFile`), so the store never reaches `Ready` with it
      (reviews SR-X-001 and SR-A-006). The next start finishes the reset.
 - A start that finds a marker finishes the reset first, and gives its reason: so a crash at any
-  point of it leaves the intent and the reason (review SR-P-005). A marker that does not read is an
+  point of it leaves the intent and the reason (review SR-P-005). Task 19c narrows this to a reset
+  whose removals began: a marker beside the whole store goes, and the store opens. A marker that does not read is an
   intent too, with `Emptied::MarkerUnread`. A store that reached `Ready` never has a marker, so no
   row that a running store took is removed by a reset.
 - A crash between two removals can leave side files with no main file. SQLite deletes a
@@ -2269,6 +2270,17 @@ top. The estimate of each is in brackets.
       - [ ] 19c. `state`: a marker of a reset that tells the store from its replacement, so a
         start that finds the marker beside the store measures the step again and keeps the rows
         where they fit (reviews SR-A-019 and QP-P-001) [about 200]
+        As built: the marker has a version 2, with `removed = false` from `reset::begin` and
+        `removed = true` from `reset::mark_removed`, which the reset writes after its last removal
+        and before it makes the empty file, under the lock of the stage. `reset::found` gives the
+        reason and `Removal`: `NotBegun` for a main file beside `false`, `Begun` for a main file
+        gone or `true`, and `NotKnown` for a main file beside a marker of version 1 or one that
+        does not read. A start removes the marker of `NotBegun`, with its line, and opens the store,
+        whose migration is measured again; a marker that does not go keeps telemetry off with
+        every row. It finishes the reset of the two others, with a warning for `NotKnown`. A check
+        of the main file that fails with another error than a missing name keeps the marker and
+        every file, and the log is off with `Off::StoreFile` and the cause (review QP-X-001). Tests:
+        `reset_found_tests.rs`. Break: each test names one
       - [ ] 19d. `core`, `config`, `api` and `tadoru`: the two settings, both waiting for a
         restart, with the request of the start kept across every reload (review QP-P-004), the
         template, the seeds and `manual/configuration.md` [about 450]

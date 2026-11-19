@@ -19,13 +19,13 @@ const MIB: u64 = 1024 * 1024;
 const TMPFS: u64 = 0x0102_1994;
 const ID: StoreId = StoreId::from_bytes([8; 16]);
 
-struct Roots {
+pub(super) struct Roots {
     _dir: tempfile::TempDir,
-    state: PathBuf,
-    runtime: PathBuf,
+    pub(super) state: PathBuf,
+    pub(super) runtime: PathBuf,
 }
 
-fn roots() -> Roots {
+pub(super) fn roots() -> Roots {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let runtime = dir.path().join("run");
@@ -39,7 +39,7 @@ fn roots() -> Roots {
     }
 }
 
-fn retention() -> Retention {
+pub(super) fn retention() -> Retention {
     Retention {
         max_age: Duration::from_secs(30 * 86_400),
         max_bytes: 512 * MIB,
@@ -47,7 +47,7 @@ fn retention() -> Retention {
     }
 }
 
-fn tmpfs(roots: &Roots) -> fake::Given {
+pub(super) fn tmpfs(roots: &Roots) -> fake::Given {
     fake::give(
         &roots.runtime,
         Some(TMPFS),
@@ -59,7 +59,7 @@ fn tmpfs(roots: &Roots) -> fake::Given {
     )
 }
 
-fn asked(roots: &Roots, storage: Storage) -> Asked {
+pub(super) fn asked(roots: &Roots, storage: Storage) -> Asked {
     Asked {
         storage,
         room: Room::new(16).unwrap(),
@@ -71,7 +71,7 @@ fn asked(roots: &Roots, storage: Storage) -> Asked {
 }
 
 /// The directory of the store in memory, made as a start makes it.
-fn directory(roots: &Roots) -> PathBuf {
+pub(super) fn directory(roots: &Roots) -> PathBuf {
     let directory = roots.runtime.join(ID.directory_name());
     if !directory.exists() {
         std::fs::create_dir(&directory).unwrap();
@@ -81,7 +81,7 @@ fn directory(roots: &Roots) -> PathBuf {
 }
 
 /// A query log of the schema before migration 10, the copy, with `rows` rows, in `directory`.
-fn old_log(directory: &Path, rows: i64) {
+pub(super) fn old_log(directory: &Path, rows: i64) {
     let connection =
         crate::open::open(&directory.join(FILE), Durability::Relaxed, &MIGRATIONS[..9]).unwrap();
     connection.execute_batch("BEGIN").unwrap();
@@ -97,7 +97,7 @@ fn old_log(directory: &Path, rows: i64) {
     connection.execute_batch("COMMIT").unwrap();
 }
 
-fn rows_in(path: &Path) -> i64 {
+pub(super) fn rows_in(path: &Path) -> i64 {
     let connection =
         Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     connection
@@ -105,7 +105,7 @@ fn rows_in(path: &Path) -> i64 {
         .unwrap()
 }
 
-fn started(asked: Asked) -> Telemetry {
+pub(super) fn started(asked: Asked) -> Telemetry {
     let mut telemetry = TelemetryStore::start_unplaced(retention());
     telemetry.store.reload(retention(), true, true);
     telemetry.writer.place(asked);
@@ -113,7 +113,7 @@ fn started(asked: Asked) -> Telemetry {
     telemetry
 }
 
-fn version_of(store: &TelemetryStore) -> u32 {
+pub(super) fn version_of(store: &TelemetryStore) -> u32 {
     store
         .reader()
         .unwrap()
@@ -234,9 +234,10 @@ fn the_main_file_goes_first() {
     );
 }
 
-/// SR-P-005: the state that a crash leaves at each point of a reset, and the next start. Each one
-/// finishes the reset: the store opens empty and sound, the reason comes from the marker, and the
-/// marker goes. Break: read a marker as nothing to do.
+/// SR-P-005: the state that a crash leaves at each point of a reset after its first removal, and
+/// the next start. Each one finishes the reset: the store opens empty and sound, the reason comes
+/// from the marker, and the marker goes. A marker beside the whole store is in
+/// `reset_found_tests.rs` (task 19c). Break: read a marker as nothing to do.
 #[test]
 fn a_crash_at_each_point_of_a_reset_is_finished_by_the_next_start() {
     let reason = Emptied::Room {
@@ -253,7 +254,6 @@ fn a_crash_at_each_point_of_a_reset_is_finished_by_the_next_start() {
         reset::begin(placed.file.held().unwrap(), reason).unwrap();
         drop(placed);
         match state {
-            "the marker and the store" => {}
             "the side files" => {
                 std::fs::remove_file(dir.join(FILE)).unwrap();
                 std::fs::write(dir.join("telemetry.sqlite-shm"), b"left").unwrap();
@@ -264,11 +264,7 @@ fn a_crash_at_each_point_of_a_reset_is_finished_by_the_next_start() {
         }
         (roots, fake)
     };
-    for state in [
-        "the marker and the store",
-        "the side files",
-        "the marker alone",
-    ] {
+    for state in ["the side files", "the marker alone"] {
         let (roots, _fake) = leave(state);
         let telemetry = started(asked(&roots, Storage::Memory));
         assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{state}");
@@ -435,6 +431,19 @@ fn a_marker_that_does_not_go_keeps_telemetry_off_and_a_later_start_keeps_its_row
 
         let telemetry = started(asked(&roots, Storage::Memory));
         assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{step}");
+        // A marker that did not go says that the removals were done, so this start finishes the
+        // reset with its reason (review QP-A-001). A sync that failed came after the marker went.
+        match step {
+            "unlink" => assert!(
+                matches!(
+                    telemetry.store.emptied(),
+                    Some(Emptied::Room { migration: 10, .. })
+                ),
+                "{step}: {:?}",
+                telemetry.store.emptied()
+            ),
+            _ => assert_eq!(telemetry.store.emptied(), None, "{step}"),
+        }
         assert!(!dir.join(MARKER).exists(), "{step}");
         telemetry
             .log
