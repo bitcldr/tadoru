@@ -66,6 +66,83 @@ pub(crate) fn of(socket: &socket2::Socket) -> io::Result<Option<String>> {
     }
 }
 
+/// What the kernel shows now of the device that a socket holds, against the device that its entry
+/// names (`11-console-parity/06-transport-settings.md`, task 18).
+///
+/// A socket keeps the index of the device of its bind, and the kernel never changes it. A device
+/// that is deleted and made again under its name has another index. Each state says what the
+/// kernel shows at the read, not what happened before it. A device moved to another network
+/// namespace reads as `Gone`. A device can also take the old index: a device moved in from another
+/// namespace keeps its index where no device here has it, and a person can give an old index by
+/// hand. Such a device reads as `Same` or `Renamed`, though it is not the device of the bind
+/// (review DG-A-101).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    /// The index of the socket is the index of the device of that name.
+    Same,
+    /// No device has `index`, the index of the socket, and no device has the name.
+    Gone { index: u32 },
+    /// No device has `index`, the index of the socket, and the device of the name has the index
+    /// `named`.
+    MadeAgain { index: u32, named: u32 },
+    /// The device of `index`, the index of the socket, is named `name` now. `named` is the index
+    /// of the device of the name of the entry, where a device has it.
+    Renamed {
+        index: u32,
+        name: String,
+        named: Option<u32>,
+    },
+}
+
+/// What the kernel shows now of the device of `socket` against `device`, the device of its entry.
+/// Each read runs on `socket`, so each reads its network namespace. An error where the socket
+/// holds no device.
+#[cfg(target_os = "linux")]
+pub(crate) fn held(socket: &socket2::Socket, device: &Device) -> io::Result<Held> {
+    // On Linux both forms read `SO_BINDTOIFINDEX` at `SOL_SOCKET`, for a socket of either family.
+    let index = socket.device_index_v4()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the socket holds no device, so it cannot hold \"{device}\""),
+        )
+    })?;
+    let named = match rustix::net::netdevice::name_to_index(socket, device.as_str()) {
+        Ok(named) => Some(named),
+        Err(Errno::NODEV) => None,
+        Err(error) => return Err(error.into()),
+    };
+    if named == Some(index.get()) {
+        return Ok(Held::Same);
+    }
+    let index = index.get();
+    match socket.device() {
+        // The index got its name back between the two reads.
+        Ok(Some(name)) if name == device.as_str().as_bytes() => Ok(Held::Same),
+        Ok(Some(name)) => Ok(Held::Renamed {
+            index,
+            name: String::from_utf8_lossy(&name).into_owned(),
+            named,
+        }),
+        Ok(None) => Err(io::Error::other(
+            "the socket lost its device between two reads",
+        )),
+        Err(error) if Errno::from_io_error(&error) == Some(Errno::NODEV) => Ok(match named {
+            Some(named) => Held::MadeAgain { index, named },
+            None => Held::Gone { index },
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+/// A socket holds no device on a system that is not Linux.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn held(_: &socket2::Socket, _: &Device) -> io::Result<Held> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a listener binds to a device on Linux alone",
+    ))
+}
+
 /// Check over UDP that the address of `entry` binds with its device, or with none where it names
 /// none, on port 0 so that no served port is touched. The socket closes before this returns, and
 /// the answer is the address that it was bound to.
