@@ -466,6 +466,7 @@ fn a_backup_beside_a_server_leaves_out_a_query_log_in_memory_and_says_why() {
             place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
             identity: (directory.dev(), directory.ino()),
             boot: state::telemetry::place_file::BootId::current(),
+            runtime_root: None,
             cleanup: None,
         },
     )

@@ -26,6 +26,7 @@ fn place_naming(roots: &Roots, root: state::telemetry::Root) {
             place: state::telemetry::Place::new(root, id),
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
+            runtime_root: None,
             cleanup: None,
         },
     )

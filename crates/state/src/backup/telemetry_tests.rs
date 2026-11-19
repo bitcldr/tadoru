@@ -63,6 +63,7 @@ fn place_naming(state_root: &Path, root: Root) {
             place: Place::new(root, StoreId::from_bytes([0x42; 16])),
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
+            runtime_root: None,
             cleanup: None,
         },
     )

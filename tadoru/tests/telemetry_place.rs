@@ -388,6 +388,7 @@ fn plant_a_store_in_memory(roots: &Roots) -> PathBuf {
             place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
             identity: (directory.dev(), directory.ino()),
             boot: state::telemetry::place_file::BootId::current(),
+            runtime_root: None,
             cleanup: None,
         },
     )
@@ -704,6 +705,7 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
                 place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
                 identity: (directory.dev(), directory.ino()),
                 boot: state::telemetry::place_file::BootId::current(),
+                runtime_root: None,
                 cleanup: None,
             },
         )

@@ -4,9 +4,17 @@
 //!
 //! The text is a subset of TOML, so a person can read it, in one form only. A text reads only
 //! where it is the text that [`Recorded::to_text`] writes for the values it holds, and it ends with
-//! `complete = true`. So a torn file, or one edited into another form, reads as damage. The form
-//! proves no author: a person can still write another valid id, and the server trusts the state
-//! root to its own account (review SR-P-008).
+//! `complete = true`. So a torn file, or one edited into another form, reads as damage. The check
+//! is one of the form, and finds no damage of a value: an edit of a digit that gives another
+//! number in the same form still reads. The form proves no author either: a person can still write
+//! another valid id, and the server trusts the state root to its own account (review SR-P-008,
+//! PI-P-005).
+//!
+//! Two versions read. Version 2 adds the device and the inode of the runtime root that holds a
+//! store in memory, for the place and for the cleanup (task 17d). A text has the lowest version
+//! that holds its values: version 1 where no identity of a runtime root is written, so a file of
+//! version 1 reads and writes byte for byte as before, and version 2 where one is. A build that
+//! reads only version 1 names a file of version 2 as a later version.
 //!
 //! The write is that of `aging.clock`: `telemetry.place.new`, a sync, a rename over the file and a
 //! sync of the state root. A loss of power then leaves the old file or the new one, never a torn
@@ -26,10 +34,11 @@ pub const PLACE_FILE: &str = "telemetry.place";
 /// The name of a write that has not reached its rename yet.
 pub const PLACE_FILE_NEW: &str = "telemetry.place.new";
 
-/// The version that this build reads and writes.
-const VERSION: i64 = 1;
+/// The versions that this build reads and writes: the first, and the one with the identity of the
+/// runtime root (task 17d).
+const VERSIONS: [i64; 2] = [1, 2];
 
-/// The longest file that reads. A file of version 1 takes about 400 octets.
+/// The longest file that reads. A file of version 2 takes about 560 octets.
 const LONGEST: u64 = 4096;
 
 /// The lines above the values, which say what the file is to a person who opens it.
@@ -97,6 +106,15 @@ pub struct Recorded {
     pub identity: Identity,
     /// The boot in which the identity was taken, `None` where the kernel gave none.
     pub boot: Option<BootId>,
+    /// The device and the inode of the runtime root that holds the directory of a store in memory,
+    /// as the start held it. `None` in a file of version 1. Only a place in the runtime root writes
+    /// it: [`Recorded::to_text`] leaves it out for the state root.
+    ///
+    /// It is evidence that a directory was replaced, not a token of its life (review PI-P-003). In
+    /// one boot a directory renamed keeps it, and another directory at the path, or another path,
+    /// has another. Two names of one directory, by a link or a bind mount, have the same. A device
+    /// and an inode that the system gives again to a later directory make the two look the same.
+    pub runtime_root: Option<Identity>,
     pub cleanup: Option<Cleanup>,
 }
 
@@ -108,6 +126,10 @@ pub struct Cleanup {
     pub place: Place,
     pub identity: Identity,
     pub boot: Option<BootId>,
+    /// The runtime root that held the old copy in memory, as [`Recorded::runtime_root`] kept it
+    /// while the store ran there, so the look tells that root from another directory at its path
+    /// (task 17d). `None` from a file of version 1, and for a cleanup in the state root.
+    pub runtime_root: Option<Identity>,
 }
 
 /// What a read of the file found.
@@ -123,11 +145,12 @@ pub enum PlaceFile {
 /// Why the file does not read. The text of the file stays out of the reason.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlaceUnread {
-    /// It is no file of version 1. The reason names the part that does not read.
+    /// It is no file of a version that this build reads. The reason names the part that does not
+    /// read.
     #[error("telemetry.place is damaged: {0}")]
     Damaged(&'static str),
     /// It names a version that this build does not read.
-    #[error("telemetry.place has version {0}, and this build reads version 1")]
+    #[error("telemetry.place has version {0}, and this build reads versions 1 and 2")]
     Version(i64),
     /// The system refused the read.
     #[error("telemetry.place cannot be read: {0}")]
@@ -145,12 +168,20 @@ pub struct PlaceUnwritten {
 }
 
 impl Recorded {
-    /// The one text of these values.
+    /// The one text of these values, in the lowest version that holds them.
     pub fn to_text(&self) -> String {
+        let runtime_root = written_root(self.place, self.runtime_root);
+        let cleanup_root = self
+            .cleanup
+            .and_then(|cleanup| written_root(cleanup.place, cleanup.runtime_root));
+        let version = match runtime_root.or(cleanup_root) {
+            Some(_) => VERSIONS[1],
+            None => VERSIONS[0],
+        };
         let mut text = String::from(HEADER);
         let _ = write!(
             text,
-            "version = {VERSION}\nroot = \"{}\"\nid = \"{}\"\ndevice = {}\ninode = {}\n\
+            "version = {version}\nroot = \"{}\"\nid = \"{}\"\ndevice = {}\ninode = {}\n\
              boot = \"{}\"\n",
             self.place.root().word(),
             self.place.id(),
@@ -158,6 +189,12 @@ impl Recorded {
             self.identity.1,
             boot_text(self.boot)
         );
+        if let Some((device, inode)) = runtime_root {
+            let _ = write!(
+                text,
+                "runtime_root_device = {device}\nruntime_root_inode = {inode}\n"
+            );
+        }
         if let Some(cleanup) = &self.cleanup {
             let _ = write!(
                 text,
@@ -170,8 +207,23 @@ impl Recorded {
                 boot_text(cleanup.boot)
             );
         }
+        if let Some((device, inode)) = cleanup_root {
+            let _ = write!(
+                text,
+                "cleanup_runtime_root_device = {device}\ncleanup_runtime_root_inode = {inode}\n"
+            );
+        }
         text.push_str("complete = true\n");
         text
+    }
+}
+
+/// The identity of the runtime root that a text writes for `place`: only for a place in the
+/// runtime root.
+fn written_root(place: Place, runtime_root: Option<Identity>) -> Option<Identity> {
+    match place.root() {
+        Root::Runtime => runtime_root,
+        Root::State => None,
     }
 }
 
@@ -247,7 +299,7 @@ pub fn read(state_root: &Path) -> PlaceFile {
 /// that names it, so a later version is named as one and not as damage.
 pub fn parse(bytes: &[u8]) -> Result<Recorded, PlaceUnread> {
     if let Some(other) = version_line(bytes)
-        && other != VERSION
+        && !VERSIONS.contains(&other)
     {
         return Err(PlaceUnread::Version(other));
     }
@@ -271,7 +323,8 @@ pub fn parse(bytes: &[u8]) -> Result<Recorded, PlaceUnread> {
     }
 }
 
-/// The values of the keys of version 1, each at most once.
+/// The values of the keys of versions 1 and 2, each at most once. Which keys a version holds is
+/// left to the check of the one form after it.
 #[derive(Default)]
 struct Keys<'a> {
     version: Option<&'a str>,
@@ -285,6 +338,10 @@ struct Keys<'a> {
     cleanup_inode: Option<&'a str>,
     boot: Option<&'a str>,
     cleanup_boot: Option<&'a str>,
+    runtime_root_device: Option<&'a str>,
+    runtime_root_inode: Option<&'a str>,
+    cleanup_runtime_root_device: Option<&'a str>,
+    cleanup_runtime_root_inode: Option<&'a str>,
     complete: Option<&'a str>,
 }
 
@@ -302,6 +359,10 @@ impl<'a> Keys<'a> {
             "cleanup_inode" => &mut self.cleanup_inode,
             "boot" => &mut self.boot,
             "cleanup_boot" => &mut self.cleanup_boot,
+            "runtime_root_device" => &mut self.runtime_root_device,
+            "runtime_root_inode" => &mut self.runtime_root_inode,
+            "cleanup_runtime_root_device" => &mut self.cleanup_runtime_root_device,
+            "cleanup_runtime_root_inode" => &mut self.cleanup_runtime_root_inode,
             "complete" => &mut self.complete,
             _ => return Err(PlaceUnread::Damaged("a key is unknown")),
         };
@@ -316,13 +377,18 @@ impl<'a> Keys<'a> {
             return Err(PlaceUnread::Damaged("it is cut short"));
         }
         match self.version {
-            Some(version) if version == VERSION.to_string() => {}
+            Some(version) if VERSIONS.iter().any(|known| version == known.to_string()) => {}
             _ => return Err(PlaceUnread::Damaged("it has no version")),
         }
         let missing = PlaceUnread::Damaged("a key is missing");
         let place = place_of(self.root.ok_or(missing.clone())?, self.id.ok_or(missing)?)?;
         let identity = identity_of(self.device, self.inode)?;
         let boot = boot_of(self.boot.ok_or(PlaceUnread::Damaged("a key is missing"))?)?;
+        let runtime_root = root_of(self.runtime_root_device, self.runtime_root_inode)?;
+        let cleanup_root = root_of(
+            self.cleanup_runtime_root_device,
+            self.cleanup_runtime_root_inode,
+        )?;
         let cleanup = match (
             self.cleanup_root,
             self.cleanup_id,
@@ -335,13 +401,18 @@ impl<'a> Keys<'a> {
                 place: place_of(root, id)?,
                 identity: identity_of(self.cleanup_device, self.cleanup_inode)?,
                 boot: boot_of(cleanup_boot)?,
+                runtime_root: cleanup_root,
             }),
             _ => return Err(PlaceUnread::Damaged("the cleanup is not whole")),
         };
+        if cleanup.is_none() && cleanup_root.is_some() {
+            return Err(PlaceUnread::Damaged("the cleanup is not whole"));
+        }
         Ok(Recorded {
             place,
             identity,
             boot,
+            runtime_root,
             cleanup,
         })
     }
@@ -371,6 +442,15 @@ fn place_of(root: &str, id: &str) -> Result<Place, PlaceUnread> {
         .and_then(|id| id.parse::<StoreId>().ok())
         .ok_or(PlaceUnread::Damaged("an id does not read"))?;
     Ok(Place::new(root, id))
+}
+
+/// The identity of a runtime root, where both of its keys are there, or neither.
+fn root_of(device: Option<&str>, inode: Option<&str>) -> Result<Option<Identity>, PlaceUnread> {
+    match (device, inode) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => identity_of(device, inode).map(Some),
+        _ => Err(PlaceUnread::Damaged("a runtime root is not whole")),
+    }
 }
 
 fn identity_of(device: Option<&str>, inode: Option<&str>) -> Result<Identity, PlaceUnread> {

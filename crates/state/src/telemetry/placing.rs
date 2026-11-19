@@ -88,6 +88,7 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
                     place: Place::new(Root::State, id),
                     identity,
                     boot: boot_at(state_root),
+                    runtime_root: None,
                     cleanup: None,
                 };
                 place_file::write(state_root, &recorded).map(|()| recorded)
@@ -189,7 +190,9 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
 ///   the new record in the file, with its pending record, so its look still reports the old copy
 ///   while the log is off (review PB-X-102).
 /// - A write that changes no more than the file as found names, such as the pending record alone,
-///   and fails, is a warning, and the store runs: the file still names it.
+///   or the identity of the runtime root that a file of version 1 lacks, and fails, is a warning,
+///   and the store runs: the file still names it. A file of version 1 that names another directory
+///   or boot keeps the log off as above (review PI-P-002).
 pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let root = Root::of(keeping.storage);
     let identity = match placed.file.held() {
@@ -228,10 +231,14 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
         }
     }
     let cleanup = pending_record(found, root);
+    // The runtime root as the checks held it, so a later change carries it into the cleanup, and
+    // the look tells it from another directory at its path (task 17d).
+    let runtime_root = placed.file.held().map(super::mount::Held::runtime_root);
     let recorded = Recorded {
         place: Place::new(root, keeping.id),
         identity,
         boot,
+        runtime_root,
         cleanup,
     };
     let watch = |recorded: Recorded| {
@@ -275,15 +282,17 @@ pub(crate) struct Record {
 }
 
 /// The pending record that a record of the place in `root` keeps, from the file as it was found:
-/// the place of before where the root changes, with the identity and the boot that the file held
-/// for it, or else the pending record of before, unless it names the root that now runs, which
-/// holds the store. One rule for a start and for a restore (task 18c).
+/// the place of before where the root changes, with the identity, the boot and the runtime root
+/// that the file held for it, or else the pending record of before, unless it names the root that
+/// now runs, which holds the store. One rule for a start and for a restore (task 18c). The runtime
+/// root is the one that held the store while it ran, never the one of this start (task 17d).
 pub(crate) fn pending_record(found: Option<&Recorded>, root: Root) -> Option<Cleanup> {
     match found {
         Some(found) if found.place.root() != root => Some(Cleanup {
             place: found.place,
             identity: found.identity,
             boot: found.boot,
+            runtime_root: found.runtime_root,
         }),
         Some(found) => found.cleanup.filter(|cleanup| cleanup.place.root() != root),
         None => None,
@@ -294,7 +303,8 @@ pub(crate) fn pending_record(found: Option<&Recorded>, root: Root) -> Option<Cle
 /// disk the root alone counts: a command finds the store by the state root that it is given, and the
 /// identity and the boot of the state root prove nothing (decision 701, review PB-X-101). In memory
 /// the place, the identity of the directory and the boot count, since a command finds the store by
-/// them (ADR-365). A missing file names the state root.
+/// them (ADR-365). The runtime root does not count: a command finds the store by its path, and the
+/// root only serves the look at an old copy (task 17d). A missing file names the state root.
 fn names_the_store(found: Option<&Recorded>, recorded: &Recorded) -> bool {
     match (found, recorded.place.root()) {
         (None, root) => root == Root::State,

@@ -10,7 +10,11 @@
 //! - An old copy in the state root is judged by the state root of this start. Its boot proves
 //!   nothing about a disk directory, and its device number can change at a reboot (decision 701).
 //! - An old copy in the runtime root is judged by the identity and the boot that the record keeps.
-//!   It was on a tmpfs that the start checked before it ran there, so a reboot took it.
+//!   It was on a tmpfs that the start checked before it ran there, so a reboot took it. In the same
+//!   boot, a runtime root that is another directory than the one that held the copy keeps the
+//!   record, so a root renamed aside or swapped on the same mount is not taken for the old one
+//!   (task 17d, review PC-Y-002). A record of version 1 holds no such root, and keeps the rule of
+//!   before: the device alone.
 //! - The look never reports an old place that is, holds, or sits inside the state root or the
 //!   directory of the store that runs (reviews PC-X-001 and PC-A-005).
 //! - Only a name that is not found is absent. Any other refusal of the system is a place that does
@@ -59,7 +63,10 @@ pub enum OldCopy {
     /// pending record stays.
     Unread {
         place: Place,
-        directory: PathBuf,
+        /// The old directory, or `None` where the runtime root is not the one that held the copy:
+        /// the path under it is then known not to be the copy, and could even sit inside the state
+        /// root, so no report names it for a person to delete (task 17d, review PI-A-102).
+        directory: Option<PathBuf>,
         problem: String,
     },
 }
@@ -95,10 +102,11 @@ pub(crate) enum Looked {
     /// runs, so the look reports nothing there. The record ends.
     Overlaps,
     Left(Left),
-    /// The old place does not read. The record stays.
+    /// The old place does not read. The record stays. No directory where the runtime root is not
+    /// the one that held the copy ([`OldCopy::Unread`]).
     Unread {
         place: Place,
-        directory: PathBuf,
+        directory: Option<PathBuf>,
         problem: String,
     },
 }
@@ -131,8 +139,8 @@ impl std::fmt::Display for Gone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeRoot {
     Missing,
-    /// It is there, on this device.
-    On(u64),
+    /// It is there, with this device and inode.
+    On(Identity),
 }
 
 /// What a look at the runtime root found at the name of the old directory.
@@ -162,6 +170,8 @@ pub(crate) enum Facts {
         root: RuntimeRoot,
         at_name: AtName,
         recorded: Identity,
+        /// The runtime root that held the copy, where the record keeps it (version 2).
+        recorded_root: Option<Identity>,
         recorded_boot: Option<BootId>,
         boot: Option<BootId>,
     },
@@ -176,11 +186,37 @@ pub(crate) enum Verdict {
     Left {
         boot_unknown: bool,
     },
-    /// The runtime root is missing, or is another mount than at the change, in the same boot: the
+    /// The runtime root is missing, or is not the one that held the copy, in the same boot: the
     /// copy can still be at the old path, which the server no longer finds (review PC-A-008).
-    RootMoved {
-        missing: bool,
-    },
+    RootMoved(Moved),
+}
+
+/// How the runtime root is not the one that held the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Moved {
+    Missing,
+    /// It is on another device than the directory of the copy.
+    OtherMount,
+    /// It is another directory on the same device (task 17d).
+    OtherDirectory,
+}
+
+impl Moved {
+    fn problem(self) -> &'static str {
+        match self {
+            Self::Missing => {
+                "the runtime root is missing, so the copy can still be at its old path"
+            }
+            Self::OtherMount => {
+                "the runtime root is another mount than at the change, so the copy can still be \
+                 at its old path"
+            }
+            Self::OtherDirectory => {
+                "the runtime root is another directory than the one that held the copy, so the \
+                 copy can still be at its old path"
+            }
+        }
+    }
 }
 
 pub(crate) fn judge(facts: &Facts) -> Verdict {
@@ -194,6 +230,7 @@ pub(crate) fn judge(facts: &Facts) -> Verdict {
             root,
             at_name,
             recorded,
+            recorded_root,
             recorded_boot,
             boot,
         } => {
@@ -202,23 +239,44 @@ pub(crate) fn judge(facts: &Facts) -> Verdict {
             if boots_known && recorded_boot != boot {
                 return Verdict::Gone(Gone::Rebooted);
             }
-            match (root, at_name) {
-                (RuntimeRoot::Missing, _) => Verdict::RootMoved { missing: true },
-                // The runtime root is the tmpfs that held the directory, so in the same boot its
-                // device is the one that the record keeps.
-                (RuntimeRoot::On(device), _) if boots_known && *device != recorded.0 => {
-                    Verdict::RootMoved { missing: false }
-                }
-                (_, AtName::Missing) => Verdict::Gone(Gone::Missing),
-                (_, AtName::NotDirectory) => Verdict::Gone(Gone::NotDirectory),
-                (_, AtName::Directory { overlaps: true, .. }) => Verdict::Overlaps,
-                (_, AtName::Directory { identity, .. }) if identity != recorded => {
-                    Verdict::Gone(Gone::OtherIdentity)
-                }
-                (_, AtName::Directory { empty: true, .. }) => Verdict::Gone(Gone::Missing),
-                (_, AtName::Directory { empty: false, .. }) => Verdict::Left {
-                    boot_unknown: !boots_known,
-                },
+            let RuntimeRoot::On(root) = root else {
+                return Verdict::RootMoved(Moved::Missing);
+            };
+            // The runtime root is the tmpfs that held the directory, so in the same boot its
+            // device is the one that the record keeps.
+            if boots_known && root.0 != recorded.0 {
+                return Verdict::RootMoved(Moved::OtherMount);
+            }
+            // The directory that the record keeps is judged where it is found, whatever root
+            // holds it now: it can be moved there by hand.
+            if let AtName::Directory {
+                identity,
+                empty,
+                overlaps,
+            } = at_name
+                && identity == recorded
+            {
+                return match (overlaps, empty) {
+                    (true, _) => Verdict::Overlaps,
+                    (false, true) => Verdict::Gone(Gone::Missing),
+                    (false, false) => Verdict::Left {
+                        boot_unknown: !boots_known,
+                    },
+                };
+            }
+            // Anything else at the name says nothing of a copy under another root, so a root that
+            // is another directory than the one that held the copy keeps the record, before an
+            // overlap of what is at the name ends it (task 17d, review PI-P-001). Where a boot is
+            // not known, the root is not compared, as the device is not: no reboot could end the
+            // record then.
+            if boots_known && recorded_root.is_some_and(|held| held != *root) {
+                return Verdict::RootMoved(Moved::OtherDirectory);
+            }
+            match at_name {
+                AtName::Missing => Verdict::Gone(Gone::Missing),
+                AtName::NotDirectory => Verdict::Gone(Gone::NotDirectory),
+                AtName::Directory { overlaps: true, .. } => Verdict::Overlaps,
+                AtName::Directory { .. } => Verdict::Gone(Gone::OtherIdentity),
             }
         }
     }
@@ -260,7 +318,7 @@ impl Watch {
             Err(problem) => {
                 return Looked::Unread {
                     place: cleanup.place,
-                    directory,
+                    directory: Some(directory),
                     problem,
                 };
             }
@@ -268,16 +326,12 @@ impl Watch {
         match judge(&facts) {
             Verdict::Gone(gone) => Looked::Gone(gone),
             Verdict::Overlaps => Looked::Overlaps,
-            Verdict::RootMoved { missing } => Looked::Unread {
+            // The path under the runtime root of now is not where the copy was, so the report
+            // names none (review PI-A-102).
+            Verdict::RootMoved(moved) => Looked::Unread {
                 place: cleanup.place,
-                directory,
-                problem: String::from(match missing {
-                    true => "the runtime root is missing, so the copy can still be at its old path",
-                    false => {
-                        "the runtime root is another mount than at the change, so the copy can \
-                         still be at its old path"
-                    }
-                }),
+                directory: None,
+                problem: String::from(moved.problem()),
             },
             Verdict::Left { boot_unknown } => Looked::Left(Left {
                 place: cleanup.place,
@@ -337,6 +391,7 @@ impl Watch {
             root,
             at_name,
             recorded: cleanup.identity,
+            recorded_root: cleanup.runtime_root,
             recorded_boot: cleanup.boot,
             boot: super::placing::boot_at(&self.state_root),
         };
@@ -352,7 +407,7 @@ impl Watch {
             Err(error) => return Err(format!("{}: {}", self.runtime_root.display(), shown(error))),
         };
         let root = rustix::fs::fstat(&runtime)
-            .map(|stat| RuntimeRoot::On(super::mount::identity_of(&stat).0))
+            .map(|stat| RuntimeRoot::On(super::mount::identity_of(&stat)))
             .map_err(|error| format!("{}: {}", self.runtime_root.display(), shown(error)))?;
         let held = match rustix::fs::openat(
             &runtime,
@@ -520,6 +575,13 @@ fn identity_of(directory: &Path) -> std::io::Result<Identity> {
     std::fs::metadata(directory).map(|metadata| (metadata.dev(), metadata.ino()))
 }
 
+/// The words of the warning of an old place that does not read.
+const UNREAD: &str = "the old place of the query log does not read, so the server cannot tell \
+                      whether its old copy is there, and keeps the record of it";
+
+/// The words of the line of an old copy that is gone.
+const GONE: &str = "the old copy of the query log is gone";
+
 /// Say what changed between two reports: the warning of a copy that is there, or of an old place
 /// that does not read, where it changed, and the end once it is gone. Each value is given for
 /// display, so no path is escaped (reviews PC-X-003 and PC-A-001).
@@ -548,25 +610,33 @@ pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
         Looked::Unread {
             directory, problem, ..
         } if !matches!(before, Some(OldCopy::Unread { problem: told, .. }) if told == problem) => {
-            tracing::warn!(
-                directory = %directory.display(),
-                reason = %problem,
-                "the old place of the query log does not read, so the server cannot tell whether \
-                 its old copy is there, and keeps the record of it"
-            );
-        }
-        Looked::Left(_) | Looked::Unread { .. } => {}
-        Looked::Gone(gone) => {
-            if let Some(OldCopy::Left(Left { directory, .. }) | OldCopy::Unread { directory, .. }) =
-                before
-            {
-                tracing::info!(
+            match directory {
+                Some(directory) => tracing::warn!(
                     directory = %directory.display(),
-                    reason = %gone,
-                    "the old copy of the query log is gone"
-                );
+                    reason = %problem,
+                    "{UNREAD}"
+                ),
+                None => tracing::warn!(reason = %problem, "{UNREAD}"),
             }
         }
+        Looked::Left(_) | Looked::Unread { .. } => {}
+        Looked::Gone(gone) => match before {
+            Some(
+                OldCopy::Left(Left { directory, .. })
+                | OldCopy::Unread {
+                    directory: Some(directory),
+                    ..
+                },
+            ) => tracing::info!(
+                directory = %directory.display(),
+                reason = %gone,
+                "{GONE}"
+            ),
+            Some(OldCopy::Unread {
+                directory: None, ..
+            }) => tracing::info!(reason = %gone, "{GONE}"),
+            Some(OldCopy::Unknown { .. }) | None => {}
+        },
         Looked::Overlaps => tracing::warn!(
             "the old place of the query log is, holds or sits inside the state root or the \
              directory of the store that runs, so the server reports nothing there, and the record \
