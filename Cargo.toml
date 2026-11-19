@@ -214,6 +214,7 @@ state = { path = "crates/state" }
 server = { path = "crates/server" }
 api = { path = "crates/api" }
 console-files = { path = "crates/console-files" }
+http3-quic = { path = "crates/http3-quic" }
 zone = { path = "crates/zone" }
 
 [workspace.lints.rust]
