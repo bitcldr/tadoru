@@ -45,6 +45,9 @@ tracing-subscriber.workspace = true
 tempfile.workspace = true
 # The certificate of the canned authority in the tests of the client, so the handshake is real.
 rcgen.workspace = true
+# The reader of X.509 that the server serves with (ADR-061), which reads back each field of the
+# certificate of the node in the tests.
+x509-parser.workspace = true
 
 [lints]
 workspace = true
