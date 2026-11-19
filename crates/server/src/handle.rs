@@ -275,6 +275,12 @@ impl Udp {
         crate::device::of(&self.socket)
     }
 
+    /// What the kernel shows now of the device of the socket against `device`, the device of its
+    /// entry ([`crate::device::Held`]).
+    pub fn held(&self, device: &tadoru_core::Device) -> io::Result<crate::device::Held> {
+        crate::device::held(&self.socket, device)
+    }
+
     /// The size of the buffer now, as the kernel reports it.
     pub fn buffer(&self, direction: Direction) -> io::Result<usize> {
         Ok(from_kernel(self.raw_buffer(direction)?))
@@ -428,6 +434,12 @@ impl Tcp {
     /// `None` on a system that is not Linux.
     pub fn device(&self) -> io::Result<Option<String>> {
         crate::device::of(&self.socket)
+    }
+
+    /// What the kernel shows now of the device of the socket against `device`, the device of its
+    /// entry ([`crate::device::Held`]).
+    pub fn held(&self, device: &tadoru_core::Device) -> io::Result<crate::device::Held> {
+        crate::device::held(&self.socket, device)
     }
 
     /// The backlog that the last `listen` of the socket asked for. The kernel can cut it with no

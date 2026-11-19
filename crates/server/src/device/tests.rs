@@ -3,6 +3,8 @@
 //! VRF device are in the binary, in a network namespace of their own
 //! (`tadoru/src/listeners/device.rs`).
 
+use std::io::Write as _;
+
 use super::*;
 use crate::handle::Buffers;
 
@@ -28,7 +30,9 @@ fn devices_bind(test: &str) -> bool {
                 std::env::var_os(REQUIRE).is_none(),
                 "{test}: {error}, and {REQUIRE} is set"
             );
-            eprintln!("{test} skipped: {error}");
+            // Past the capture of the test harness, which takes `eprintln!` alone, so a run that
+            // skips says so (review DG-P-007).
+            let _ = writeln!(std::io::stderr(), "{test} skipped: {error}");
             false
         }
         Err(error) => panic!("{test}: a probe of lo failed: {error}"),
@@ -245,4 +249,43 @@ fn the_words_of_a_refused_address_say_where_the_kernel_looked() {
         address_refused(taken, &entry("10.20.0.1:853", Some("eth0"))).to_string(),
         words
     );
+}
+
+/// The sockets of a listener on `lo` hold the device of that name: each of two UDP workers and a
+/// TCP listener read `Same`, over IPv4 and over IPv6. Asked about another name, the same sockets
+/// read the name of the device that they hold, with the index 1 of `lo`, which the kernel gives the
+/// loopback device of each namespace. So the check compares the index of the socket and not the existence of a name.
+/// A socket with no device cannot hold one, and the read says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_reads_the_device_that_it_holds_against_its_entry() {
+    if !devices_bind("a_socket_reads_the_device_that_it_holds_against_its_entry") {
+        return;
+    }
+    let lo = Device::new("lo").unwrap();
+    let absent = Device::new("tdr-none0").unwrap();
+    let renamed = Held::Renamed {
+        index: 1,
+        name: String::from("lo"),
+        named: None,
+    };
+    // IPv4 and IPv6: the read takes the socket option of either family (review DG-A-105).
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let on_lo = entry(address, Some("lo"));
+        let udp = crate::udp::bind_all_with(&on_lo, 2, Buffers::KERNEL).unwrap();
+        let tcp = crate::tcp::bind_with(&on_lo, 16).unwrap();
+        let mut held = Vec::new();
+        for handle in udp.handles() {
+            held.push((handle.held(&lo).unwrap(), handle.held(&absent).unwrap()));
+        }
+        held.push((
+            tcp.handle().held(&lo).unwrap(),
+            tcp.handle().held(&absent).unwrap(),
+        ));
+        assert_eq!(held, vec![(Held::Same, renamed.clone()); 3], "{address}");
+    }
+
+    let none = crate::udp::bind_all_with(&entry("127.0.0.1:0", None), 1, Buffers::KERNEL).unwrap();
+    let error = none.handles()[0].held(&lo).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
 }
