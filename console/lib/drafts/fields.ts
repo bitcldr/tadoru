@@ -87,7 +87,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("node", "listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy"]),
     tab("node", "encryption", ["encrypted", "acme"]),
     tab("node", "loggingAndClock", ["logging", "logFile", "clock"]),
-    tab("node", "diskAndApi", ["diskAndApi"]),
+    tab("node", "diskAndApi", ["diskAndApi", "store"]),
   ],
   blocking: [
     tab("blocking", "answers", ["enabled", "answer", "alsoBlocks", "never"]),
@@ -340,6 +340,10 @@ export const FIELDS: readonly Field[] = [
     access("api_trust"),
     text("api_client_header"),
   ]),
+  // Where the query log and the statistics live, and their room in memory
+  // (server 11.04 task 19). Both wait for a restart, so their schema carries
+  // x-restart (decision 361 places them here, beside the cache on the disk).
+  ...section("node", "store", [choice("telemetry_storage"), whole("telemetry_memory_mib", "MiB")]),
   // Off turns blocking off for every device, as a revision that a restart
   // keeps. The switch of the top bar is the other state, in memory
   // (docs/07-parity/03-blocklists.md, "The setting Blocking and the top bar").

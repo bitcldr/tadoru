@@ -86,6 +86,8 @@ test("rulesOf marks x-restart, and keeps no list as a default", () => {
     "listen",
     "metrics_listen",
     "quic_listen",
+    "telemetry_memory_mib",
+    "telemetry_storage",
     "tls_listen",
     "udp_workers",
   ])
@@ -98,6 +100,26 @@ test("rulesOf marks x-restart, and keeps no list as a default", () => {
     [...SERVER].filter(([, rules]) => rules.restart),
     [],
   )
+})
+
+// Server 11.04 task 19 marks both settings of the query log store for a
+// restart (decision 785). The check names telemetry_memory_mib in
+// waits_for_restart only where the start and the revision both ask for
+// memory, so the mark of the schema is the most that the form can say.
+test("from the fixture, the place and the room of the query log both have the restart mark", () => {
+  assert.deepEqual(NODE.get("telemetry_storage"), {
+    restart: true,
+    choices: ["disk", "memory"],
+    fallback: "disk",
+    initial: "disk",
+  })
+  assert.deepEqual(NODE.get("telemetry_memory_mib"), {
+    restart: true,
+    least: 16,
+    most: 4096,
+    fallback: 64,
+    initial: 64,
+  })
 })
 
 test("each choice field of the table has closed words in the schema", () => {

@@ -188,8 +188,10 @@ The settings, in the order of the page:
   the log of the server. The tab holds the other setting about the disk, the cache save interval.
 - `forwarder_concurrency` is a whole number, from 1 to 2, as its schema says (decision 363). So the
   form needs no new rule, and a later server can allow 3.
-- Only `telemetry_storage` has `x-restart`. `telemetry_memory_mib` applies at the next prune, with
-  no restart (11.04). The form marks a change of a setting with `x-restart` already.
+- `telemetry_storage` and `telemetry_memory_mib` both have `x-restart` (decision 785). The check
+  names `telemetry_storage` in `waits_for_restart` where the place differs from the place of the
+  start, and `telemetry_memory_mib` only where the start and the revision both ask for memory. The
+  form marks a change of a setting with `x-restart` already.
 - `FieldUnit` gains `KiB`, with `settings.unit.KiB` "KiB".
 - A setting that the server marks for a restart only sometimes, such as `listen` after 11.06 task
   14, has `x-restart`. The check in the review then names it in `waits_for_restart` only where it
@@ -708,8 +710,8 @@ the setting in `tadoru/manual/configuration.md`. Each help holds at least these 
   server account alone. The journal or the container keeps the log where it is 0.
 - `console_http3`: the API addresses keep HTTP/2. A browser behind a proxy gets no HTTP/3.
 - `telemetry_storage`, `telemetry_memory_mib`: memory needs a `tmpfs` mount at the runtime root,
-  with room. Where none is there, DNS runs and the query log is off. A reboot empties it. A change
-  of the place waits for a restart.
+  with room. Where none is there, DNS runs and the query log is off. A reboot empties it. The
+  kernel can still move its pages to a swap device. A change of the place waits for a restart.
 - `update_check`, `update_prereleases`: off by default. The server never downloads or installs a
   release. A node that runs a pre-release counts pre-releases anyway.
 
@@ -784,12 +786,24 @@ Server feature 11.04:
     `log_file_mib` from 16 to 65536 MiB with the default 256, from the schema. `WAITING` of
     `tests/lib/drafts/fields.test.ts` is empty again, and `tests/lib/drafts/tabs.test.ts` holds the
     new section of the tab Logging and clock.
-- [ ] 2. The query log store, after 11.04 task 19: the section "Query log store" on Disk and API
+- [x] 2. The query log store, after 11.04 task 19: the section "Query log store" on Disk and API
       with `telemetry_storage` and `telemetry_memory_mib` (decision 361), and the new help of
       `stats_retention_days`. About 100 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
-  - `tests/lib/drafts/rules.test.ts`: from the fixture, `telemetry_storage` has the restart mark,
-    and `telemetry_memory_mib` has none
+  - `tests/lib/drafts/rules.test.ts`: from the fixture, `telemetry_storage` and
+    `telemetry_memory_mib` both have the restart mark (decision 785)
+  - `tests/lib/drafts/store.test.ts`: the section on a node on the disk and on a node in memory,
+    with the mark of each change before the check and after it
+  - `tests/features/settings/words.test.ts`: the facts of each help
+  - As built: the fixture and `lib/api/gen/` come from server c867f45e2, whose document also holds
+    `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass` and `outbound_proxy_user`.
+    `WAITING` of `tests/lib/drafts/fields.test.ts` lists those four with task 14. The place is a
+    choice of `disk` and `memory`, and the room runs from 16 to 4096 MiB with the default 64, from
+    the schema. The help of the room and of `stats_retention_days` both say that 64 MiB holds 204
+    days of counts and that the 1826 days by default need 571 MiB. The help of
+    `stats_retention_days` keeps "or the server refuses the change" for "Room for the query log",
+    because the server still refuses days that do not fit a quarter of it. It adds that the server
+    refuses no change of the days for the memory of a node, which turns its query log off instead.
 
 Server feature 11.05:
 
@@ -1157,8 +1171,9 @@ Server feature 11.09:
     the disk. Read the toasts of each `reload`. Make sure that the password is in no request but
     the `PUT`, in no address and in no storage of the browser.
   - The proxy: the check boxes, an empty set with a proxy (refused), and a proxy password.
-  - The restart mark of `telemetry_storage`, none on `telemetry_memory_mib`, and the mark of a
-    device change in `listen`.
+  - The restart mark of `telemetry_storage` and of `telemetry_memory_mib`, and the mark of a
+    device change in `listen`. On a node that starts on the disk, a new room loses its mark once
+    the check answers.
 - Look at both pages in both themes, at 360 px and wide, and with the keyboard alone. Open each new
   section, add and remove rows of an access list with the keyboard, and open the drawer of a
   secret and close it with Escape. Look at a secret row at 360 px, under 56rem and wide.

@@ -186,6 +186,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     logFile: ["log_file_days", "log_file_mib"],
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
+    store: ["telemetry_storage", "telemetry_memory_mib"],
   },
   blocking: {
     enabled: ["enabled"],
@@ -211,7 +212,12 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: {},
+  node: {
+    outbound_proxy: "07.01 task 14",
+    outbound_proxy_for: "07.01 task 14",
+    outbound_proxy_bypass: "07.01 task 14",
+    outbound_proxy_user: "07.01 task 14",
+  },
   blocking: {},
 }
 
@@ -673,6 +679,28 @@ test("limitsPhrase gives the days of log files 0 to 365, and their room 16 to 65
   assert.deepEqual(limitsPhrase(fieldOf("log_file_mib")), [
     { key: "settings.limits.rangeUnit", values: { least: 16, most: 65536, unit: "MiB" } },
     { key: "settings.limits.fallback", values: { value: 256 } },
+  ])
+})
+
+// 07.01 task 2: the section "Query log store" follows "Disk and API" on its
+// tab (decision 361). The place is a choice of the two closed words of the
+// schema, and the room is a whole number in MiB. Both carry the restart mark,
+// because a change of either waits for a restart (decision 785).
+test("the section store follows diskAndApi, with the place and the room of the query log, both marked for a restart", () => {
+  const disk = TABS.node.find((group) => group.id === "diskAndApi")
+  assert.deepEqual(disk?.sections, ["diskAndApi", "store"])
+  const fields = ["telemetry_storage", "telemetry_memory_mib"].map(fieldOf)
+  assert.deepEqual(
+    fields.map((field) => [field.key, field.section, field.kind, field.unit, field.restart, field.initial]),
+    [
+      ["telemetry_storage", "store", "choice", undefined, true, "disk"],
+      ["telemetry_memory_mib", "store", "whole", "MiB", true, 64],
+    ],
+  )
+  assert.deepEqual(fieldOf("telemetry_storage").choices, ["disk", "memory"])
+  assert.deepEqual(limitsPhrase(fieldOf("telemetry_memory_mib")), [
+    { key: "settings.limits.rangeUnit", values: { least: 16, most: 4096, unit: "MiB" } },
+    { key: "settings.limits.fallback", values: { value: 64 } },
   ])
 })
 

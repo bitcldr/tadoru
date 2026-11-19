@@ -5441,6 +5441,11 @@
                       "name": "tls_pkcs12_password",
                       "readable": true,
                       "set": true
+                    },
+                    {
+                      "name": "outbound_proxy_password",
+                      "readable": true,
+                      "set": false
                     }
                   ]
                 }
@@ -5458,7 +5463,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5556,7 +5561,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5616,7 +5621,7 @@
             }
           },
           "422": {
-            "description": "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays",
+            "description": "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, or the kind of the running proxy cannot carry it (more than 255 bytes for SOCKS5, or a control character for HTTP Basic), and the value of before stays",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5687,7 +5692,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13323,6 +13328,31 @@
           }
         }
       },
+      "EffectivePlace": {
+        "type": "object",
+        "description": "Where the store runs.",
+        "required": ["storage", "directory"],
+        "properties": {
+          "directory": {
+            "type": "string",
+            "description": "The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a\nprogram to parse."
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The room of a store in memory, which only a restart changes. Absent on the disk.",
+            "minimum": 0
+          },
+          "storage": {
+            "$ref": "#/components/schemas/TelemetryStorage"
+          }
+        }
+      },
+      "EmptiedReason": {
+        "type": "string",
+        "description": "Why a store in memory started empty. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["room", "marker_unread"]
+      },
       "EmptySource": {
         "type": "object",
         "description": "One source that is serving nothing, and why.",
@@ -13685,6 +13715,11 @@
           }
         }
       },
+      "FullReason": {
+        "type": "string",
+        "description": "Why a store in memory is full. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["allowance", "mount", "sqlite", "checkpoint"]
+      },
       "GateWord": {
         "type": "string",
         "description": "The verdict of the clock gate.",
@@ -13747,7 +13782,7 @@
               },
               {
                 "$ref": "#/components/schemas/DiscoveryHealth",
-                "description": "The encrypted endpoints this node names to a client that asks plain DNS for\n`_dns.resolver.arpa`, and why it names none where it does not\n(`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where\n`node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off."
+                "description": "The encrypted endpoints this node names to a client that asks plain DNS for\n`_dns.resolver.arpa`, and why it names none where it does not\n(`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where\n`node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no\naddress in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
               }
             ]
           },
@@ -13804,6 +13839,10 @@
               "$ref": "#/components/schemas/SecretHealth"
             },
             "description": "Each secret of the node that is unreadable, not absent, with the word of why. No setting reads\na secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where\nevery secret is set or not set, and on the answer that needs no credential."
+          },
+          "telemetry": {
+            "$ref": "#/components/schemas/TelemetryHealth",
+            "description": "Where the query log is asked to run and where it runs, and why it is off, full,\nunmeasured, started empty or beside an old copy (`11-console-parity/04-logs-and-stats.md`).\nAbsent on the answer that needs no credential, and where this build has no query log."
           },
           "upstreams": {
             "type": "integer",
@@ -15171,6 +15210,38 @@
             "default": [],
             "maxItems": 64
           },
+          "outbound_proxy": {
+            "type": ["string", "null"],
+            "description": "The proxy that the requests of the server for itself go through: `http://` or\n`socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address\ngoes in brackets. No user part, path or name, and no default port. Empty by default, and\nthen every request connects direct. This version refuses a proxy that is not empty: a later\none serves it.",
+            "default": ""
+          },
+          "outbound_proxy_bypass": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The hosts and networks that go direct, not through the proxy: a host suffix such as `lan`,\nwhich holds every name under it, an address, or a subnet. Up to 64 entries, each once after\nits normal form. Empty by default. A suffix with a leading dot or under `onion` is refused.",
+            "default": [],
+            "maxItems": 64
+          },
+          "outbound_proxy_for": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string",
+              "enum": ["blocklists", "acme", "updates", "forwarders"]
+            },
+            "description": "Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each\nonce. `[\"blocklists\", \"acme\", \"updates\"]` by default. An empty list beside a proxy is\nrefused.",
+            "default": ["blocklists", "acme", "updates"],
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "outbound_proxy_user": {
+            "type": ["string", "null"],
+            "description": "The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds\nno colon and no control character. Not set by default. The node secret\n`outbound_proxy_password` holds its password.",
+            "maxLength": 255,
+            "minLength": 1,
+            "x-max-bytes": 255
+          },
           "proxy_protocol_from": {
             "type": ["array", "null"],
             "items": {
@@ -15254,6 +15325,22 @@
             "maximum": 60,
             "minimum": 1
           },
+          "telemetry_memory_mib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64\nby default. Its data takes three quarters of it, and the hourly counts of\n`stats_retention_days` must fit a quarter of that. A change waits for a restart. With\n`telemetry_storage = \"disk\"` it does nothing.",
+            "default": 64,
+            "maximum": 4096,
+            "minimum": 16,
+            "x-restart": true
+          },
+          "telemetry_storage": {
+            "type": ["string", "null"],
+            "description": "Where the query log and the statistics live: `\"disk\"`, in the state root, or `\"memory\"`, in\nthe runtime root on a tmpfs with a size, which a reboot empties. The default is `\"disk\"`.\nWhere memory is asked for and the runtime root is not such a tmpfs, or has too little room,\nDNS answers and the query log is off, with the reason in the health. A change waits for a\nrestart, and the copy at the old place stays until a person deletes it.",
+            "default": "disk",
+            "enum": ["disk", "memory", null],
+            "x-restart": true
+          },
           "tls_certificate_file": {
             "type": ["string", "null"],
             "description": "The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An\nabsolute path. None by default. It goes with `tls_private_key_file`, and one without the\nother is refused."
@@ -15277,7 +15364,7 @@
           },
           "tls_server_name": {
             "type": ["string", "null"],
-            "description": "The host name that this node names when a client asks for its encrypted endpoints, at\n`_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.\nAn IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by\ndefault, which answers that question with no endpoint. A name here needs an address in\n`tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
+            "description": "The host name that this node names when a client asks for its encrypted endpoints, at\n`_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.\nAn IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by\ndefault, which answers that question with no endpoint. A name here needs an address in\n`tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or\n`api_listen`. A node with none in the first four answers with no endpoint, whatever the\nname."
           },
           "udp_receive_buffer_kib": {
             "type": ["integer", "null"],
@@ -15549,6 +15636,35 @@
             "description": "The addresses of this machine that queries go out from, chosen at random for each query\namong those of the destination's family. One address per entry, up to 64. Empty by\ndefault, and then the operating system picks. A family with no entry is left to the\noperating system. An address this machine does not hold is refused where the revision\nbecomes active.",
             "maxItems": 64
           },
+          "outbound_proxy": {
+            "type": ["string", "null"],
+            "description": "The proxy that the requests of the server for itself go through: `http://` or\n`socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address\ngoes in brackets. No user part, path or name, and no default port. Empty by default, and\nthen every request connects direct. This version refuses a proxy that is not empty: a later\none serves it."
+          },
+          "outbound_proxy_bypass": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The hosts and networks that go direct, not through the proxy: a host suffix such as `lan`,\nwhich holds every name under it, an address, or a subnet. Up to 64 entries, each once after\nits normal form. Empty by default. A suffix with a leading dot or under `onion` is refused.",
+            "maxItems": 64
+          },
+          "outbound_proxy_for": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string",
+              "enum": ["blocklists", "acme", "updates", "forwarders"]
+            },
+            "description": "Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each\nonce. `[\"blocklists\", \"acme\", \"updates\"]` by default. An empty list beside a proxy is\nrefused.",
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "outbound_proxy_user": {
+            "type": ["string", "null"],
+            "description": "The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds\nno colon and no control character. Not set by default. The node secret\n`outbound_proxy_password` holds its password.",
+            "maxLength": 255,
+            "minLength": 1,
+            "x-max-bytes": 255
+          },
           "proxy_protocol_from": {
             "type": ["array", "null"],
             "items": {
@@ -15622,6 +15738,20 @@
             "maximum": 60,
             "minimum": 1
           },
+          "telemetry_memory_mib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64\nby default. Its data takes three quarters of it, and the hourly counts of\n`stats_retention_days` must fit a quarter of that. A change waits for a restart. With\n`telemetry_storage = \"disk\"` it does nothing.",
+            "maximum": 4096,
+            "minimum": 16,
+            "x-restart": true
+          },
+          "telemetry_storage": {
+            "type": ["string", "null"],
+            "description": "Where the query log and the statistics live: `\"disk\"`, in the state root, or `\"memory\"`, in\nthe runtime root on a tmpfs with a size, which a reboot empties. The default is `\"disk\"`.\nWhere memory is asked for and the runtime root is not such a tmpfs, or has too little room,\nDNS answers and the query log is off, with the reason in the health. A change waits for a\nrestart, and the copy at the old place stays until a person deletes it.",
+            "enum": ["disk", "memory", null],
+            "x-restart": true
+          },
           "tls_certificate_file": {
             "type": ["string", "null"],
             "description": "The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An\nabsolute path. None by default. It goes with `tls_private_key_file`, and one without the\nother is refused."
@@ -15644,7 +15774,7 @@
           },
           "tls_server_name": {
             "type": ["string", "null"],
-            "description": "The host name that this node names when a client asks for its encrypted endpoints, at\n`_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.\nAn IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by\ndefault, which answers that question with no endpoint. A name here needs an address in\n`tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
+            "description": "The host name that this node names when a client asks for its encrypted endpoints, at\n`_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.\nAn IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by\ndefault, which answers that question with no endpoint. A name here needs an address in\n`tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or\n`api_listen`. A node with none in the first four answers with no endpoint, whatever the\nname."
           },
           "udp_receive_buffer_kib": {
             "type": ["integer", "null"],
@@ -15763,6 +15893,74 @@
             "minimum": 0
           }
         }
+      },
+      "OffReason": {
+        "type": "string",
+        "description": "Why telemetry is off. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": [
+          "not_linux",
+          "no_store_id",
+          "place_unread",
+          "place_unwritten",
+          "place_unrecorded",
+          "unfit",
+          "unreachable",
+          "not_memory",
+          "ramfs",
+          "unbounded",
+          "one_directory",
+          "open_path",
+          "directory",
+          "store_file",
+          "no_room",
+          "moved",
+          "unopenable",
+          "unmeasured",
+          "no_thread",
+          "panicked"
+        ]
+      },
+      "OldCopyHealth": {
+        "type": "object",
+        "description": "A copy of the store at another place.",
+        "required": ["state"],
+        "properties": {
+          "boot_unknown": {
+            "type": "boolean",
+            "description": "Where the state is `left`: a boot is not known, so the server cannot show that this is\nthe copy that it left. Check the directory before you delete it."
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where the state is `left`: the octets that its regular files take.",
+            "minimum": 0
+          },
+          "directory": {
+            "type": "string",
+            "description": "The absolute directory of the old place: a path of this server for a person to read, not\nfor a program to parse. Absent where it is not known."
+          },
+          "files": {
+            "type": "integer",
+            "description": "Where the state is `left`: how many names are there. The log names each file.",
+            "minimum": 0
+          },
+          "problem": {
+            "type": "string",
+            "description": "Where the state is `unknown` or `unread`: what went wrong, for a person."
+          },
+          "state": {
+            "$ref": "#/components/schemas/OldCopyState"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/TelemetryStorage",
+            "description": "Where the old place is: the disk or memory. Absent where it is not known."
+          }
+        }
+      },
+      "OldCopyState": {
+        "type": "string",
+        "description": "What is known of an old copy. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["unknown", "left", "unread"]
       },
       "PassedState": {
         "type": "string",
@@ -16675,6 +16873,23 @@
           }
         }
       },
+      "RequestedPlace": {
+        "type": "object",
+        "description": "What `node.toml` asks for.",
+        "required": ["storage", "memory_mib"],
+        "properties": {
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`telemetry_memory_mib`.",
+            "minimum": 0
+          },
+          "storage": {
+            "$ref": "#/components/schemas/TelemetryStorage",
+            "description": "`telemetry_storage`."
+          }
+        }
+      },
       "Revision": {
         "type": "object",
         "description": "One revision, as the history shows it.",
@@ -16921,7 +17136,7 @@
       "SecretName": {
         "type": "string",
         "description": "A secret of the node, by its name. The set is closed.",
-        "enum": ["tls_pkcs12_password"]
+        "enum": ["tls_pkcs12_password", "outbound_proxy_password"]
       },
       "SecretReload": {
         "type": "string",
@@ -18330,6 +18545,107 @@
           }
         }
       },
+      "TelemetryEmptied": {
+        "type": "object",
+        "description": "Why a store in memory started empty.",
+        "required": ["reason", "problem"],
+        "properties": {
+          "problem": {
+            "type": "string",
+            "description": "The figures of the upgrade that did not fit, for a person."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/EmptiedReason"
+          }
+        }
+      },
+      "TelemetryFull": {
+        "type": "object",
+        "description": "Why a store in memory writes no row now.",
+        "required": ["reason", "problem"],
+        "properties": {
+          "problem": {
+            "type": "string",
+            "description": "What the store measured, for a person."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/FullReason"
+          }
+        }
+      },
+      "TelemetryHealth": {
+        "type": "object",
+        "description": "The state of the telemetry store.",
+        "required": ["requested"],
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/EffectivePlace",
+            "description": "Where the store runs, once it was ready at this start. It stays after the store turns off\nat a pass. Absent while it opens, and where it never got ready."
+          },
+          "emptied": {
+            "$ref": "#/components/schemas/TelemetryEmptied",
+            "description": "Why a store in memory started empty at this start."
+          },
+          "full": {
+            "$ref": "#/components/schemas/TelemetryFull",
+            "description": "Why a store in memory writes no row now, for want of room. It ends once a checkpoint\ngives the room back."
+          },
+          "off": {
+            "$ref": "#/components/schemas/TelemetryOff",
+            "description": "Why no query and no statistic is recorded. Absent while the store runs or opens."
+          },
+          "old_copy": {
+            "$ref": "#/components/schemas/OldCopyHealth",
+            "description": "A copy of the store at another place than the one that runs, which the server never\ndeletes, or the reason why where one is cannot be known."
+          },
+          "requested": {
+            "$ref": "#/components/schemas/RequestedPlace",
+            "description": "What `node.toml` of the running revision asks for. A change waits for a restart, so it can\ndiffer from `effective`."
+          },
+          "unmeasured": {
+            "$ref": "#/components/schemas/TelemetryUnmeasured",
+            "description": "Why a store in memory could not measure its room, and so writes no row now."
+          }
+        }
+      },
+      "TelemetryOff": {
+        "type": "object",
+        "description": "Why telemetry is off.",
+        "required": ["reason", "problem"],
+        "properties": {
+          "problem": {
+            "type": "string",
+            "description": "What went wrong, for a person."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/OffReason"
+          },
+          "unfit": {
+            "$ref": "#/components/schemas/UnfitHealth",
+            "description": "Where the reason is `unfit`: the days of counts that are asked for, the most that fit, and\nthe room in MiB that the days need."
+          }
+        }
+      },
+      "TelemetryStorage": {
+        "type": "string",
+        "description": "Where a store lives. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
+        "enum": ["disk", "memory"]
+      },
+      "TelemetryUnmeasured": {
+        "type": "object",
+        "description": "A measure of the room that failed.",
+        "required": ["call", "problem"],
+        "properties": {
+          "call": {
+            "type": "string",
+            "description": "The call that failed."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Its error, for a person."
+          }
+        }
+      },
       "ThawAsked": {
         "type": "object",
         "description": "What a thaw asks. The body is optional: no body is a thaw at the serial of the files.",
@@ -18487,6 +18803,31 @@
               "type": "string"
             },
             "description": "The networks that a client comes from, in the order of the file: 1 to 64, each an address\nalone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`."
+          }
+        }
+      },
+      "UnfitHealth": {
+        "type": "object",
+        "description": "The figures of counts that do not fit the room of a store in memory.",
+        "required": ["days", "days_that_fit", "room_needed_mib"],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The days of hourly counts that `stats_retention_days` asks for.",
+            "minimum": 0
+          },
+          "days_that_fit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most whole days of counts that the room holds.",
+            "minimum": 0
+          },
+          "room_needed_mib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The room in MiB whose data holds the counts of `days`. It can pass 4096.",
+            "minimum": 0
           }
         }
       },

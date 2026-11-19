@@ -54,6 +54,7 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | Log file                | `log_file_days`, `log_file_mib`                                                                                                                                                                                                          |
 | Clock                   | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                                    |
 | Disk and API            | `cache_snapshot_minutes`, `console_listen` and `api_listen` (read-only), `api_trust`, `api_client_header`                                                                                                                                |
+| Query log store         | `telemetry_storage`, `telemetry_memory_mib`                                                                                                                                                                                              |
 
 The sections are in the order of the page. "Behind a proxy" comes before "Encrypted DNS", so
 that each tab holds its sections in that order (ADR-024).
@@ -68,7 +69,7 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
 | Listening         | Name, Listeners, Connections and buffers, Who can ask, Behind a proxy |
 | Encryption        | Encrypted DNS, Certificates (ACME)                                    |
 | Logging and clock | Logging and metrics, Log file, Clock                                  |
-| Disk and API      | Disk and API                                                          |
+| Disk and API      | Disk and API, Query log store                                         |
 
 ### Notes on the settings
 

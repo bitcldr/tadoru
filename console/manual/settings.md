@@ -815,7 +815,11 @@ The privacy settings are on the DNS page, because `server.toml` holds them. They
 - "Keep the hourly counts for": how long the server keeps the counts of each hour, which the
   overview shows. The counts take about 60 KiB a day, and they must fit a quarter of "Room for the
   query log". If they do not fit, the server refuses the change and says which two numbers to
-  change.
+  change. A node that keeps its query log in memory has less room
+  ([The query log store](#the-query-log-store)): 64 MiB of memory holds 204 days of counts. The
+  server refuses no change of the days for the memory of a node. Where the days outgrow it, the
+  query log and the statistics of that node turn off until a restart with days that fit, and its
+  health says why. So raise the memory of such a node first.
 
 If you turn off "Store the names" or "Store the clients", new rows do not hold that data. The old
 rows keep it until the query log removes them.
@@ -835,7 +839,7 @@ The page has four tabs. Each tab holds these sections:
   proxy".
 - "Encryption": "Encrypted DNS" and "Certificates (ACME)".
 - "Logging and clock": "Logging and metrics", "Log file" and "Clock".
-- "Disk and API": "Disk and API".
+- "Disk and API": "Disk and API" and "Query log store".
 
 The sections hold these settings:
 
@@ -861,6 +865,8 @@ The sections hold these settings:
 - "Clock": how the server behaves after a start, while it does not trust the clock of the machine.
 - "Disk and API": how often the server writes its cache to disk, the addresses of the console and
   of the API, and the proxies in front of them.
+- "Query log store": whether the query log and the statistics live on the disk or in memory, and
+  how much memory they can take.
 
 "Ports not to send from" takes one entry on each line. Write a number for one port, such as 5353,
 or a range, such as 8000-8100.
@@ -1022,6 +1028,34 @@ The section "Log file" comes after "Logging and metrics". A change of each setti
   the file of the day alone fills the room, it takes no more lines that day.
 
 Each line still goes to the journal or the container, with the file on or off.
+
+### The query log store
+
+The section "Query log store" comes after "Disk and API". Both settings apply only after a restart
+of the server.
+
+- "Where the query log lives", `disk` by default: where the query log and the statistics live.
+  With `disk`, they are files in the state root, the directory where the server keeps its data.
+  With `memory`, they live on a tmpfs, a file system in memory, at the runtime root, such as
+  `/run/tadoru`, and never in a file on a disk. A reboot empties them. A stop and a start of the
+  packaged service keep them. The kernel can still move their pages to a swap device.
+- "Memory for the query log", from 16 to 4096 MiB, 64 by default: the room that a query log in
+  memory can take on its tmpfs. With `disk`, it does nothing.
+
+Memory works on Linux alone. It needs a tmpfs with a size at the runtime root, such as the shared
+`/run` of the machine, or a tmpfs of its own for room of its own. Its free room, with the store that
+it holds already, must hold "Memory for the query log". Where that is not so, DNS still answers,
+the query log and the statistics are off, and the health says why. Nothing goes to the disk in
+their place.
+
+The rows and the counts take three quarters of the memory, or "Room for the query log" where that
+is smaller. The hourly counts of "Keep the hourly counts for" take a quarter of that, at about
+60 KiB a day. So 64 MiB holds 204 days of counts, and the 1826 days by default need 571 MiB. The
+server refuses a move to memory, or a new room, where the days do not fit. The refusal names the
+room that the days need and the days that fit. Lower the days on the DNS page, or raise the room.
+
+After a change of "Where the query log lives", the copy at the old place stays until you delete
+it, and the health reports it. A backup carries no query log in memory.
 
 ### The waits of a TCP connection
 
@@ -1204,7 +1238,7 @@ names a client in a header." or "The console and the API trust no proxy.".
 
 ### The settings that apply after a restart
 
-Nine settings on this page can apply only after a restart of the server:
+Eleven settings on this page can apply only after a restart of the server:
 
 - "UDP workers": a new count of workers.
 - "Metrics address": a new address, or an empty address that turns the metrics off. If the
@@ -1213,8 +1247,11 @@ Nine settings on this page can apply only after a restart of the server:
 - The six DNS address lists: a new device, another device or no device for an address that the
   server already serves ([A listener on a device](#a-listener-on-a-device)). A new address and
   the removal of an entry apply at once.
+- "Where the query log lives": a move to the disk or to memory.
+- "Memory for the query log": a new room, where the server started in memory and stays in memory.
+  On a node that started on the disk, the room waits for nothing, because it does nothing there.
 
-The review list marks these nine settings with "Applies after a restart". When the check of the
+The review list marks these eleven settings with "Applies after a restart". When the check of the
 server answers, the marks follow its list, so a change that applies at once loses its mark. The server saves the new
 value at once, but it uses the value only after the next restart.
 

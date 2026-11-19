@@ -30,7 +30,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | The keys of the read schema `Blocking` marked `required`                                                                                 | none   | The blocking screens                                |
 | The defaults of the gates in the schema, with 1 for `min_rules` of a path                                                                | none   | The Blocking page, the source dialog                |
 | A filter by text and a filter by source, the part of the server that wrote a line, on `GET /api/logs` (11.04)                            | none   | The Server log page                                 |
-| Statistics in memory and their room, in `node.toml`, with `waits_for_restart` (11.04)                                                    | none   | This node, Logging and clock tab                    |
 | The state of telemetry in the full health: the two places, `off`, `full` and `old_copy` (11.04)                                          | none   | The status icon, This node                          |
 | A mark on each profile of `GET /api/forwarders/catalog` that this node can reach now, such as `usable` (decision 360)                    | none   | DNS, the forwarders field, the picker               |
 | Catalog profiles that offer `tcp://`, `quic://` or `h3://` (11.05)                                                                       | none   | The forwarders exit criterion of phase 07           |
