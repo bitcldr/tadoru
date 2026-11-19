@@ -3372,7 +3372,11 @@ impl ConfigManager {
     ///
     /// Only `server.toml` is read. A revision this build cannot read counts as no entry, so each
     /// entry of the new file is tested: that refuses more, and never less. With no revision
-    /// running there is nothing to compare, and each entry is new.
+    /// running there is nothing to compare, and each entry is new. The routes of its forwarders
+    /// are left to the check of its set, which no anchor depends on, and it is judged as the
+    /// history is, which passes a listed forwarder under `onion` that an older build took with no
+    /// warning: this reads the anchors and serves nothing. So a named forwarder under a SOCKS5
+    /// proxy, and such an entry, keep the anchors of the generation (review PW-P-007).
     fn running_anchors(&self, current: Option<u64>) -> tadoru_core::NegativeAnchors {
         let Some(revision) = current else {
             return tadoru_core::NegativeAnchors::default();
@@ -3384,7 +3388,14 @@ impl ConfigManager {
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| toml::from_str::<crate::raw::Server>(&text).ok())
-            .and_then(|raw| crate::server::Server::validate(raw, &path).ok())
+            .and_then(|raw| {
+                crate::server::Server::validate_deferred(
+                    raw,
+                    &path,
+                    crate::cross_file::Judged::History,
+                )
+                .ok()
+            })
             .map(|server| server.negative_anchors().clone())
             .unwrap_or_default()
     }

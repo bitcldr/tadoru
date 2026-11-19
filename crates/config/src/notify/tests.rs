@@ -566,3 +566,22 @@ mod warnings {
         assert!(!thirty_two.contains("more warnings"), "{thirty_two}");
     }
 }
+
+/// The text of `zones.notify` stays where both texts check to the same list, also beside a named
+/// forwarder, whose route is the set's to judge (`11-console-parity/08-outbound-proxy.md`, task
+/// 15). Break: check the text with `Server::validate`, whose direct routes refuse the named entry,
+/// so the changed text is written.
+#[test]
+fn the_same_list_keeps_its_text_beside_a_named_forwarder() {
+    let file = Path::new("/c/server.toml");
+    let path = Path::new("server.toml");
+    for forwarders in ["", "forwarders = [\"tls://dns.example\"]\n"] {
+        let text = format!("{forwarders}[zones]\nnotify = [\"192.0.2.53\"]\n");
+        let changed = format!("{forwarders}[zones]\nnotify = [\"192.0.2.53:53\"]\n");
+        assert_eq!(
+            super::kept(file, path, "zones.notify", &text, changed),
+            text,
+            "{forwarders}"
+        );
+    }
+}

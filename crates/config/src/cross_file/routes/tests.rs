@@ -567,3 +567,179 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
         "{back}"
     );
 }
+
+/// The server of `text` with its routes left to the check of the set, judged as `judged`.
+fn deferred(text: &str, judged: Judged) -> Result<Server, ConfigError> {
+    routed_by(unrouted(text), Routing::Deferred, judged)
+}
+
+/// With the routes deferred, an entry with no list is the named form, in `forwarders` and in a
+/// `to`, and no route is judged: a listed QUIC entry and a split pass, which a SOCKS5 route for
+/// the forwarders refuses. Break: read `Routing::Deferred` as the direct routes, or select a
+/// route.
+#[test]
+fn deferred_routes_make_the_named_form_and_judge_no_route() {
+    for text in [
+        forwarders(&["tls://dns.example"]),
+        forward(&["tls://dns.example"]),
+    ] {
+        let server = deferred(&text, Judged::New).unwrap();
+        let entry = match server.forwarders().first() {
+            Some(entry) => entry.clone(),
+            None => server.forwards().iter().next().unwrap().first().clone(),
+        };
+        let Forwarder::Encrypted(entry) = entry else {
+            panic!("{text}: a plain destination");
+        };
+        assert_eq!(entry.addresses(), &Addresses::ByProxy, "{text}");
+        // The control: on the direct routes the same text keeps the refusal of today.
+        assert!(read(&text, &Routes::direct()).is_err(), "{text}");
+    }
+    let quic = forwarders(&["quic://dns.example (192.0.2.1)"]);
+    assert!(read(&quic, &socks()).is_err());
+    assert!(deferred(&quic, Judged::New).is_ok());
+    let split = forwarders(&["tls://dns.example (192.0.2.1, 10.0.0.1)"]);
+    let routes = through(
+        ProxyKind::Socks5,
+        &[RequestKind::Forwarders],
+        &["10.0.0.0/8"],
+    );
+    assert!(read(&split, &routes).is_err());
+    assert!(deferred(&split, Judged::New).is_ok());
+}
+
+/// With the routes deferred, every check of an entry that needs no route still runs: the text of
+/// the named form, QUIC and HTTP/3 with no list, which no route carries, and a listed entry under
+/// `onion` by its judgment. Break: take any text with no list, or drop the judgment.
+#[test]
+fn deferred_routes_keep_the_checks_that_need_no_route() {
+    let (_, words) = {
+        let error = deferred(&forwarders(&["tls://dns.example:53"]), Judged::New).unwrap_err();
+        (error.setting.clone(), error.to_string())
+    };
+    assert!(words.contains("names port 53"), "{words}");
+    for text in ["quic://dns.example", "h3://dns.example/dns-query"] {
+        let error = deferred(&forwarders(&[text]), Judged::New).unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("forwarders[0]"), "{text}");
+        let words = error.to_string();
+        assert!(words.contains("which only a SOCKS5 proxy takes"), "{words}");
+        assert!(words.contains("a proxy carries TCP alone"), "{words}");
+    }
+    let listed = forwarders(&["tls://resolver.onion (192.0.2.1)"]);
+    assert!(deferred(&listed, Judged::New).is_err());
+    assert!(deferred(&listed, Judged::History).is_ok());
+}
+
+/// The check of one file defers the routes, and the check of one file with routes holds them:
+/// `check_file` takes a named entry, `check_file_routed` takes it on a SOCKS5 route for the
+/// forwarders and refuses it on the direct routes, and refuses a listed QUIC entry on SOCKS5.
+/// Break: pass the direct routes in `check_file`, or drop the routes in `check_file_routed`.
+#[test]
+fn the_check_of_one_file_defers_or_holds_the_routes() {
+    let file = Path::new(FILE);
+    let named = forwarders(&["tls://dns.example"]);
+    crate::check_file(file, &named).expect("deferred");
+    crate::check_file_routed(file, &named, &socks()).expect("on SOCKS5");
+    let error = crate::check_file_routed(file, &named, &Routes::direct()).unwrap_err();
+    assert!(error.to_string().contains(NO_LIST), "{error}");
+    let quic = forwarders(&["quic://dns.example (192.0.2.1)"]);
+    crate::check_file(file, &quic).expect("no route is judged");
+    let error = crate::check_file_routed(file, &quic, &socks()).unwrap_err();
+    assert!(
+        error.to_string().contains("a proxy carries TCP alone"),
+        "{error}"
+    );
+    // The history and the running generation of a restore defer the routes to their sets.
+    crate::check_file_of_history(file, &named).expect("the history");
+    crate::check_file_of_running(file, &named).expect("the running generation");
+}
+
+/// The routes of a `node.toml`: those of the defaults where the set holds none, those of its text,
+/// and an error where the text does not read or its check refuses it, never the direct routes
+/// (review PW-P-001). The error matters: the direct routes take the listed QUIC entry and the
+/// split above, which the routes of the node refuse. Break: answer `Routes::direct()` or the
+/// defaults for a text that does not read.
+#[test]
+fn the_routes_of_a_node_are_an_error_where_its_text_does_not_read() {
+    let path = Path::new("node.toml");
+    let defaults = crate::routes_of_node(None, path).unwrap();
+    assert_eq!(defaults, crate::Node::default().routes().clone());
+    assert!(defaults.proxy().is_none());
+    for text in [
+        "outbound_proxy = [",
+        "outbound_proxy_for = [\"blocklists\", \"blocklists\"]\n",
+        "outbound_proxy_for = 7\n",
+    ] {
+        let error = crate::routes_of_node(Some(text), path).expect_err(text);
+        assert_eq!(error.file, path, "{text}");
+    }
+    let text = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n\
+                outbound_proxy_for = [\"forwarders\"]\n\
+                outbound_proxy_bypass = [\"10.0.0.0/8\"]\n";
+    let routes = gate::open(|| crate::routes_of_node(Some(text), path)).unwrap();
+    assert_eq!(routes.proxy().map(Proxy::kind), Some(ProxyKind::Socks5));
+    let file = Path::new(FILE);
+    let quic = forwarders(&["quic://dns.example (192.0.2.1)"]);
+    let split = forwarders(&["tls://dns.example (192.0.2.1, 10.0.0.1)"]);
+    for text in [&quic, &split] {
+        assert!(
+            crate::check_file_routed(file, text, &routes).is_err(),
+            "{text}"
+        );
+        assert!(
+            crate::check_file_routed(file, text, &Routes::direct()).is_ok(),
+            "{text}"
+        );
+    }
+}
+
+/// The value of a setting is read from a text that a write took, with its routes deferred: a
+/// named forwarder shows, and so does a listed one under `onion` that an older build took, with
+/// no refusal (review PW-P-007). Break: read the text with `Server::validate`.
+#[test]
+fn the_value_of_a_setting_shows_a_named_and_a_kept_entry() {
+    for entry in ["tls://dns.example", "tls://resolver.onion (192.0.2.1)"] {
+        let text = forwarders(&[entry]);
+        let value = crate::setting_value_of(FILE, &text, "forwarders")
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_array().unwrap()[0].as_str(), Some(entry), "{text}");
+    }
+}
+
+/// The negative trust anchors of the generation that runs are read with its routes deferred and
+/// judged as a text that a write took: a named forwarder under SOCKS5, and a listed one under
+/// `onion` that an older build left, keep its anchors. So a change that keeps an entry that ended
+/// passes, as it does with no forwarder. Break: read the running `server.toml` with
+/// `Server::validate`, whose direct routes refuse the named entry, or judge it as new, which
+/// refuses the listed onion entry: each makes the entry that ended look new, and refused.
+#[test]
+fn the_running_anchors_keep_a_named_and_a_kept_entry() {
+    let now: i64 = 1_790_877_600;
+    let ended = "[[negative_trust_anchor]]\nsuffix = \"old.example\"\n\
+                 until = 2026-09-30T18:00:00Z\n";
+    for (name, node, server) in [
+        ("named", NODE_SOCKS, SERVER_NAMED),
+        ("onion", "", LISTED_ONION),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        crate::prepare(&roots).unwrap();
+        std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
+        std::fs::write(
+            roots.config.path.join("server.toml"),
+            format!("{server}{ended}"),
+        )
+        .unwrap();
+        let manager = crate::ConfigManager::open(&roots).unwrap();
+        let adopted = gate::open(|| older_build::with(|| manager.adopt(now)));
+        assert!(adopted.unwrap().is_some(), "{name}: a start takes it");
+        // The named entry stays, and the listed onion entry is taken out, which a change must do.
+        let kept = match name {
+            "named" => format!("max_retries = 7\n{server}{ended}"),
+            _ => format!("max_retries = 7\n{ended}"),
+        };
+        gate::open(|| manager.submit(command(name, replace("server.toml", &kept)), now))
+            .unwrap_or_else(|error| panic!("{name}: an entry that ended and stays: {error}"));
+    }
+}

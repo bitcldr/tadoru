@@ -61,7 +61,7 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
             let checked = |text: &str| {
                 toml::from_str::<crate::raw::Server>(text)
                     .ok()
-                    .and_then(|raw| crate::Server::validate(raw, file).ok())
+                    .and_then(|raw| server_of(raw, file).ok())
             };
             match (checked(old), checked(new)) {
                 (Some(old), Some(new)) => same(&old, &new),
@@ -104,13 +104,21 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
     }
 }
 
+/// The checked `server.toml` of `raw`, with the routes of its forwarders left to the check of the
+/// set, which the write runs after this with the `node.toml` of its set: an entry of `[[forward]]`
+/// reads the same on every route, and the refusal of a route is the same for the text as sent and
+/// as changed (`11-console-parity/08-outbound-proxy.md`, task 15).
+fn server_of(raw: crate::raw::Server, file: &Path) -> Result<crate::Server, ConfigError> {
+    crate::Server::validate_deferred(raw, file, crate::cross_file::Judged::New)
+}
+
 /// What the check of the file says of `text`, where it refuses it. A text that is not TOML is
 /// left to the write path, which refuses it with its line.
 fn refusal_of(file: &Path, text: &str, array: &ArrayOfTables) -> Option<ConfigError> {
     match array.same {
         Same::Server(_) => toml::from_str::<crate::raw::Server>(text)
             .ok()
-            .and_then(|raw| crate::Server::validate(raw, file).err()),
+            .and_then(|raw| server_of(raw, file).err()),
         Same::Blocking(_) => toml::from_str::<crate::raw::Blocking>(text)
             .ok()
             .and_then(|raw| crate::Blocking::validate(raw, file).err()),
@@ -614,6 +622,24 @@ mod tests {
     fn write(text: &str, value: Option<&str>) -> String {
         let file = Path::new("/c/server.toml");
         replace_blocks(file, text, forward(), value).unwrap()
+    }
+
+    /// Two texts of `[[forward]]` that check to the same entries are the same, and neither is
+    /// refused, beside a named forwarder, whose route is the set's to judge
+    /// (`11-console-parity/08-outbound-proxy.md`, task 15). Break: check the texts with
+    /// `Server::validate`, whose direct routes refuse the named entry.
+    #[test]
+    fn the_same_entries_beside_a_named_forwarder_are_the_same() {
+        let file = Path::new("/c/server.toml");
+        for forwarders in ["", "forwarders = [\"tls://dns.example\"]\n"] {
+            let old =
+                format!("{forwarders}[[forward]]\nsuffix = \"lab.example\"\nto = [\"10.0.0.1\"]\n");
+            let new = format!(
+                "{forwarders}[[forward]]\nsuffix = \"lab.example\"\nto = [\"10.0.0.1:53\"]\n"
+            );
+            assert!(same_tables(file, &old, &new, forward()), "{forwarders}");
+            assert!(refusal_of(file, &new, forward()).is_none(), "{forwarders}");
+        }
     }
 
     /// The text of `blocking.toml` after a `Set` of `setting` to `value`, or an `Unset` of it.

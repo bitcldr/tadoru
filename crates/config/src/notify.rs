@@ -105,7 +105,10 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
     let list = |text: &str| -> Option<Option<NotifyTargets>> {
         if named(crate::server::FILE, &["zones", "notify"]) {
             let raw = toml::from_str::<crate::raw::Server>(text).ok()?;
-            let server = crate::Server::validate(raw, file).ok()?;
+            // The routes of the forwarders are left to the check of the set: no route changes a
+            // notify list (`11-console-parity/08-outbound-proxy.md`, task 15).
+            let server =
+                crate::Server::validate_deferred(raw, file, crate::cross_file::Judged::New).ok()?;
             return Some(Some(server.zone_defaults().notify().clone()));
         }
         if named(crate::zones::META, &["notify"]) {

@@ -672,13 +672,19 @@ fn next_inside(next: u32, last: u32, row: Option<(u32, u32)>) -> u32 {
 }
 
 /// The serial scheme of `[zones]` in the `server.toml` of `files`, or `None` where it does not
-/// read. `root` is only what a refusal names.
+/// read. `root` is only what a refusal names. A generation of the history, with the routes of its
+/// forwarders left to the check of its set: no route changes a serial scheme
+/// (`11-console-parity/08-outbound-proxy.md`, task 15).
 fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
     let (bytes, _) = files.get(Path::new(crate::server::FILE))?;
     let raw: crate::raw::Server = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
-    crate::server::Server::validate(raw, &root.join(crate::server::FILE))
-        .ok()
-        .map(|server| server.zone_defaults().serial())
+    crate::server::Server::validate_deferred(
+        raw,
+        &root.join(crate::server::FILE),
+        crate::cross_file::Judged::History,
+    )
+    .ok()
+    .map(|server| server.zone_defaults().serial())
 }
 
 /// The `records.zone` of zone `id`, whose files are `parts`, with its serial moved to `serial`:
@@ -732,6 +738,26 @@ mod tests {
              @  IN NS  ns.static.test.\n\
              ns IN A   192.0.2.1\n{extra}"
         )
+    }
+
+    /// The serial scheme of a generation is read beside a named forwarder, whose route is the
+    /// set's to judge (`11-console-parity/08-outbound-proxy.md`, task 15). Break: read the
+    /// `server.toml` with `Server::validate`, whose direct routes refuse the named entry.
+    #[test]
+    fn the_scheme_reads_beside_a_named_forwarder() {
+        for forwarders in ["", "forwarders = [\"tls://dns.example\"]\n"] {
+            let text = format!("{forwarders}[zones]\nserial = \"date\"\n");
+            let mut files = crate::generation::FileSet::new();
+            files.insert(
+                PathBuf::from("server.toml"),
+                (text.into_bytes(), crate::generation::Scope::Shared),
+            );
+            assert_eq!(
+                super::scheme_of(Path::new("/c"), &files),
+                Some(zone::SerialScheme::Date),
+                "{forwarders}"
+            );
+        }
     }
 
     fn zone_file(name: &str) -> PathBuf {

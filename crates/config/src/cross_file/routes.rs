@@ -39,6 +39,31 @@ pub(crate) fn routed(
     routed_noting(server, routes, judged, &mut Vec::new())
 }
 
+/// The `Server` of `server` where `routing` holds the routes of its forwarders, or defers them.
+pub(crate) fn routed_by(
+    server: Unrouted,
+    routing: Routing<'_>,
+    judged: Judged,
+) -> Result<Server, ConfigError> {
+    server.finish(|file, entry| entry_routed(file, routing, judged, entry, &mut Vec::new()))
+}
+
+/// What the check of one `server.toml` holds the routes of its forwarders to
+/// (`11-console-parity/08-outbound-proxy.md`, task 15).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Routing<'a> {
+    /// The routes of the `node.toml` that the file pairs with.
+    Node(&'a Routes),
+    /// No route is judged here, because the check of the set judges them, with its own
+    /// `node.toml` and under the lock of the write: a reader that takes a value out of a text that
+    /// a write judged or will judge, such as the anchors of the running generation, and the check
+    /// of one file whose set is not known yet, such as `tadoru config apply` to a running server
+    /// (review PW-P-003). An entry with no list of addresses reads as the named form, and every
+    /// check of an entry that needs no route still runs: the text of the named form, QUIC or
+    /// HTTP/3 with no list, and a listed entry under `onion` by `judged`.
+    Deferred,
+}
+
 /// [`routed`], with each listed entry under `onion` that a generation judged as running serves
 /// put in `kept`, for a caller that prints the warning itself: the restore, which runs before
 /// any log is open (review PS-Y-002).
@@ -48,7 +73,7 @@ pub(crate) fn routed_noting(
     judged: Judged,
     kept: &mut Vec<KeptOnion>,
 ) -> Result<Server, ConfigError> {
-    server.finish(|file, entry| entry_routed(file, routes, judged, entry, kept))
+    server.finish(|file, entry| entry_routed(file, Routing::Node(routes), judged, entry, kept))
 }
 
 /// The words of the warning of a listed entry under `onion` that a running generation serves
@@ -92,7 +117,9 @@ pub(crate) enum Judged {
     /// server of an older build that holds one still starts. A change that keeps it is refused.
     Running,
     /// A generation of the history, which a backup carries: the entry passes, and a rollback to
-    /// it refuses it, as for the lists of proxies of ADR-349 (review PS-A-001).
+    /// it refuses it, as for the lists of proxies of ADR-349 (review PS-A-001). A reader that takes
+    /// one value out of a text that a write took, such as the anchors of the generation that runs,
+    /// judges it so too: it serves nothing, so it warns of nothing (review PW-P-007).
     History,
 }
 
@@ -100,7 +127,7 @@ pub(crate) enum Judged {
 /// shows the entry by its scheme and host alone, because a path can hold a token.
 fn entry_routed(
     file: &Path,
-    routes: &Routes,
+    routing: Routing<'_>,
     judged: Judged,
     entry: Entry,
     kept: &mut Vec<KeptOnion>,
@@ -113,7 +140,11 @@ fn entry_routed(
     let refuse = |problem: String| ConfigError::invalid(file, &setting, problem);
     let shown = shown_forwarder(&text);
     let Some(read) = read else {
-        return named(routes, &text).map_err(|why| match why {
+        let named = match routing {
+            Routing::Node(routes) => named(routes, &text),
+            Routing::Deferred => named_deferred(&text),
+        };
+        return named.map_err(|why| match why {
             Why::Today => entry_refused(file, &setting, &text, &ForwarderError::NoAddressList),
             Why::Entry(error) => entry_refused(file, &setting, &text, &error),
             Why::Said(problem) => refuse(problem),
@@ -144,6 +175,9 @@ fn entry_routed(
         }
         (true, Judged::New | Judged::History) | (false, _) => {}
     }
+    let Routing::Node(routes) = routing else {
+        return Ok(read);
+    };
     match routes.select(RequestKind::Forwarders, &Target::forwarder(&read)) {
         // A listed entry under `onion` that the refusal above lets through, on a direct route: a
         // split or QUIC through a proxy is still refused.
@@ -196,6 +230,22 @@ fn named(routes: &Routes, text: &str) -> Result<Forwarder, Why> {
              with forwarders in outbound_proxy_for"
         ))),
         Ok(_) => Err(Why::Today),
+    }
+}
+
+/// The named form of `text` where the routes are left to the check of the set: its text is read
+/// as the named form, and QUIC and HTTP/3 are refused, because no route can carry them with no
+/// list of addresses. A direct route never takes the named form, and a proxy carries TCP alone.
+fn named_deferred(text: &str) -> Result<Forwarder, Why> {
+    let entry = Forwarder::parse_by_proxy(text).map_err(Why::Entry)?;
+    match over_udp(&entry) {
+        true => Err(Why::Said(format!(
+            "{} names no addresses, which only a SOCKS5 proxy takes, and a proxy carries TCP \
+             alone. Write it as tls:// or https://, or write its addresses in parentheses after \
+             the name",
+            shown_forwarder(text)
+        ))),
+        false => Ok(entry),
     }
 }
 
