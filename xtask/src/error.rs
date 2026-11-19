@@ -594,6 +594,16 @@ pub enum Error {
     PruneList { detail: String },
 
     #[error(
+        "pruning cannot delete images of this repository: {detail}. Link the package to this repository and give the repository the admin role on it; until then no deletion runs"
+    )]
+    PrunePackage { detail: String },
+
+    #[error(
+        "pruning stops before it deletes more of {tag}: {detail}. Its lists no longer show GitHub as it is; check the version on GitHub, then re-run the failed jobs"
+    )]
+    PruneStale { tag: String, detail: String },
+
+    #[error(
         "the list of tags names {tag} twice, so it does not say which commit the tag names; re-run the failed jobs, and if this stays, check the tags of the repository on GitHub"
     )]
     TagTwice { tag: String },
