@@ -157,6 +157,8 @@ where `telemetry.place` names the runtime root, the query log is in memory, and 
 none, and the backup says so. The files of the query log in the state root are then an old copy,
 which no archive carries as the log. Where `telemetry.place` does not read, the place is not known:
 on the disk the log still runs in the state root, and no backup carries it until the file is reset.
+A query log in memory is the one of `telemetry_storage = "memory"`: a restart of the packaged service keeps it, a reboot
+empties it, and no archive ever holds it.
 
 An archive holds the query log as the backup's copy of it ended, which is before the backup writes
 the archive. The copy starts again when the log changes under it, so a copy that a redaction

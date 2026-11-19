@@ -203,6 +203,32 @@ declares its own health check, so `docker ps` says healthy or unhealthy without 
 docker exec tadoru /usr/bin/tadoru health
 ```
 
+For a query log in memory (`telemetry_storage = "memory"`), give the container a tmpfs of its own
+at `/run/tadoru`, writable by uid 65532. The room of 64 MiB, the default of `telemetry_memory_mib`,
+holds 204 days of hourly counts, so set `stats_retention_days = 204` or fewer in `server.toml`, or
+raise the room and the mount with it ([Configuration](configuration.md#the-query-log-in-memory)).
+The default of 1826 days needs a room of 571 MiB. Without either, the query log is off with the
+reason `unfit`:
+
+```bash
+docker run -d --name tadoru --restart unless-stopped --network host \
+  --tmpfs /run/tadoru:rw,size=80m,uid=65532,gid=65532,mode=0750,nosuid,nodev,noexec \
+  -v ./data:/data tadoru:local
+```
+
+In `compose.yaml`, the same mount is a `tmpfs:` entry of the service:
+
+```yaml
+    tmpfs:
+      - /run/tadoru:size=80m,uid=65532,gid=65532,mode=0750
+```
+
+The mount must be private to the container: `--tmpfs`, or a `tmpfs:` entry of compose, and never a
+named volume. A named volume can be mounted by a second container, which then reaches the socket of
+the API. Without such a mount, `/run/tadoru` is on the layer of the image, which is no tmpfs, and
+the query log is off with the reason `not_memory`. Docker empties a tmpfs when the container
+stops, so a restart of the container, and a new container, start with an empty query log.
+
 The first start also writes a one-time setup token, because nobody can use the management API
 yet. It is in the directory you mounted, and "The first start" below says what it is for.
 
@@ -226,8 +252,8 @@ sudo tadoru health
 The service runs as the `tadoru` account and never as root. It gets one capability,
 `CAP_NET_BIND_SERVICE`, which is the right to bind port 53. The rest of the filesystem is
 read-only to it. It writes three places: `/etc/tadoru`, `/var/lib/tadoru`, and its own
-`/run/tadoru`. That last one holds the management socket and goes away with the service. It also
-gets a private `/tmp` that no other process sees.
+`/run/tadoru`. That last one holds the management socket, stays from a stop to the next start,
+and goes with a reboot. It also gets a private `/tmp` that no other process sees.
 
 The unit allows the service 16384 open files (`LimitNOFILE`), and a unit that you write by hand
 needs as many. With the default of 1024, one busy listener runs out. With 8192, the number of
@@ -249,6 +275,39 @@ finishes it at its start.
 `journalctl -u tadoru` is the log. `systemctl status tadoru` says whether it is running, and
 `tadoru health` says whether it is serving. The two answer different questions: a process that
 is up and a server that answers are not the same thing.
+
+### The query log in memory
+
+With `telemetry_storage = "memory"` in `node.toml`, the query log and the statistics live on a
+tmpfs at the runtime root, `/run/tadoru`, and a reboot empties them ([Configuration](configuration.md#the-query-log-in-memory)).
+The unit keeps `/run/tadoru` from a stop to the next start (`RuntimeDirectoryPreserve=yes`), so a
+restart, or a stop and a start, keeps the store. A start takes over the socket that a stopped
+server left there.
+
+The shared `/run` of the machine is a tmpfs with a size, so the store runs there with no mount of
+its own. But every service of the machine shares its room, which is often a small part of the
+memory. A tmpfs of its own gives the store its room alone. Mount it at `/run/tadoru` itself, the
+runtime root. A mount below it is refused, because the directory of the store must be on the
+mount of the runtime root. Size it past `telemetry_memory_mib`, with a few MiB for the sockets:
+80 MiB for the default 64. That room holds 204 days of hourly counts, so set
+`stats_retention_days = 204` or fewer in `server.toml`, or give the default 1826 days a room of 571
+MiB and a tmpfs of about 600 MiB ([Configuration](configuration.md#the-query-log-in-memory)).
+Where the days do not fit, the query log is off with the reason `unfit`.
+
+```text
+# /etc/fstab
+tmpfs /run/tadoru tmpfs size=80m,mode=0750,uid=tadoru,gid=tadoru,nosuid,nodev,noexec,x-systemd.before=tadoru.service 0 0
+```
+
+```bash
+sudo mkdir -p /run/tadoru
+sudo systemctl daemon-reload
+sudo mount /run/tadoru
+sudo systemctl restart tadoru
+```
+
+The kernel can still write the pages of a tmpfs to a swap device. A store in memory means no file
+of the query log on a disk, not that no page of it ever reaches one.
 
 ### The buffers of the kernel
 

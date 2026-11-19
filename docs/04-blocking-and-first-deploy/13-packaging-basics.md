@@ -123,8 +123,9 @@ service, so it breaks the write path the paragraph above is about. The unit says
 and a test refuses the directive. A comment alone is a thing somebody deletes with the line.
 
 `RuntimeDirectory` creates `/run/tadoru` with the mode the management socket needs, which
-`03-config-store-and-api/01-storage-roots.md` sets. systemd removes it when the service
-stops.
+`03-config-store-and-api/01-storage-roots.md` sets. systemd removed it when the service stopped,
+until task 19f of `11-console-parity/04-logs-and-stats.md` added `RuntimeDirectoryPreserve=yes`:
+the directory now stays from a stop to the next start, and a reboot empties it.
 
 `LimitNOFILE=16384`, because this server's own budgets pass systemd's default of 1024. It holds
 up to 1000 TCP connections per listening address, at one descriptor each (`server/src/tcp.rs`).

@@ -139,11 +139,12 @@ fn the_unit_asks_for_one_capability_and_no_root() {
 
 /// The runtime directory comes from systemd, and the command line names no root.
 ///
-/// `RuntimeDirectory` makes /run/tadoru at every start and systemd removes it at every stop,
-/// which is what keeps a stale socket from outliving a stopped server. `ExecStart` passes no
-/// root, because the compiled-in defaults are already the three the unit creates and allows.
-/// An earlier draft passed `--data-dir /var/lib/tadoru`, which puts the config root inside the
-/// state root.
+/// `RuntimeDirectory` makes /run/tadoru, and `RuntimeDirectoryPreserve=yes` keeps it from a stop
+/// to the next start, so a query log in memory survives a restart and a reboot empties it
+/// (`11-console-parity/04-logs-and-stats.md`, task 19f). A start takes over the socket that a
+/// stopped server left, and the workflow shows it. `ExecStart` passes no root, because the
+/// compiled-in defaults are already the three the unit creates and allows. An earlier draft passed
+/// `--data-dir /var/lib/tadoru`, which puts the config root inside the state root.
 #[test]
 fn the_unit_names_no_root_on_the_command_line() {
     let unit = packaged("tadoru.service");
@@ -154,6 +155,11 @@ fn the_unit_names_no_root_on_the_command_line() {
     assert_eq!(
         setting(&unit, "RuntimeDirectoryMode").as_deref(),
         Some("0750")
+    );
+    assert_eq!(
+        setting(&unit, "RuntimeDirectoryPreserve").as_deref(),
+        Some("yes"),
+        "a stop keeps /run/tadoru, and a query log in memory with it"
     );
 
     let start = setting(&unit, "ExecStart").expect("the unit has an ExecStart");

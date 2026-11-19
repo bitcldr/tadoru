@@ -951,12 +951,15 @@ it covers every client.
 
 With `telemetry_storage = "memory"`, the query log and the statistics live in
 `RUNTIME_ROOT/telemetry-<id>/`, on a tmpfs, and never in a file on a disk. A reboot empties them.
-The kernel can still write the pages of a tmpfs to a swap device, which the server cannot stop.
+A stop and a start of the packaged service keep them, because the unit keeps `/run/tadoru` until a
+reboot. The kernel can still write the pages of a tmpfs to a swap device, which the server cannot
+stop.
 
 The start checks the runtime root first. It must be a tmpfs with a size, not `ramfs`, and not the
 state root, and its free room with the store that it holds already must hold
 `telemetry_memory_mib`. Where a check fails, DNS answers and the query log is off. The health and
-the log say why, and nothing is written to the disk in its place.
+the log say why, and nothing is written to the disk in its place. [Install](install.md#the-query-log-in-memory)
+says how to mount a tmpfs of its own at `/run/tadoru`, and how to give a container one.
 
 `telemetry_memory_mib` is the room that the store takes: its file, its write-ahead log, its
 shared memory and its free pages. The data that the prune keeps takes three quarters of it, the

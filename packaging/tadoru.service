@@ -75,10 +75,13 @@ ReadWritePaths=/etc/tadoru /var/lib/tadoru
 # bootstrap.toml at all.
 ReadOnlyPaths=-/etc/tadoru/bootstrap.toml
 
-# /run/tadoru, made at every start and removed at every stop. The management socket lives here
-# at mode 0660, and the group that reaches it is this unit's group.
+# /run/tadoru, made at a start where it is missing, and kept from a stop to the next start: a
+# reboot empties it. The management socket lives here at mode 0660, and the group that reaches it
+# is this unit's group. A start takes over the socket that a stopped server left. A query log in
+# memory (telemetry_storage = "memory") lives here too, so a restart keeps it.
 RuntimeDirectory=tadoru
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 
 [Install]
 WantedBy=multi-user.target

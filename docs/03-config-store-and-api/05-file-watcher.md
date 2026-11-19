@@ -485,8 +485,10 @@ timing, and a failure in one file would reject the other.
       `overwritten` directory puts the copy outside the runtime root, and `unique_name` picks a
       name before the write, so two writers can take one name. Found by the review of the walk
       through held directories. What it built: the copies are in `overwritten/` of the state
-      root now, because the packaged unit removes the runtime root at every stop, and a restart
-      lost every copy (the maintainer chose it, R-RSC-002). No backup carries the directory, and
+      root now, because the packaged unit removed the runtime root at every stop then, and a
+      restart lost every copy (the maintainer chose it, R-RSC-002). Since task 19f of
+      `11-console-parity/04-logs-and-stats.md` the unit keeps the runtime root until a reboot, and
+      the copies stay in the state root, which a reboot keeps too. No backup carries the directory, and
       no restore replaces or sweeps it. A restore refuses an archive that names `overwritten` or
       `projected.toml` at its root, in any case, so a crafted archive cannot replace a copy or
       the record (R-RSC2-001). Both names live in `state::backup`. `keep_copy` opens the state root once, with no link at

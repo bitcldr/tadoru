@@ -111,9 +111,10 @@ for root in "$CONFIG_ROOT" "$STATE_ROOT"; do
 	fi
 done
 
-# The runtime directory is not made here. The unit's RuntimeDirectory= makes /run/tadoru at every
-# start and systemd removes it at every stop, which is what keeps a stale socket from outliving a
-# stopped server.
+# The runtime directory is not made here. The unit's RuntimeDirectory= makes /run/tadoru at a
+# start, and RuntimeDirectoryPreserve=yes keeps it from a stop to the next start, so a query log in
+# memory survives a restart. A start takes over the socket that a stopped server left, and a reboot
+# empties the directory.
 
 # Beside the target and then renamed onto it, rather than written in place. A running kernel refuses
 # a write to the file of a running process with `Text file busy`, so installing over a live service

@@ -1249,9 +1249,9 @@ As built (task 16e2, reviews LG-A-004, SR-P-004, SR-P-005 and SR-P-009, decision
   `dns_querylog_dropped_total` in `manual/observability.md`, and the binary tests of memory mode,
   since no key asks for memory before it.
 
-**What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
-every start, and removes it at every stop. `packaging/tadoru.service` says
-`RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
+**What a restart keeps (reviews LG-P-009 and LG-A-011).** Before task 19f, the packaged unit made
+`/run/tadoru` at every start, and removed it at every stop: `packaging/tadoru.service` said
+`RuntimeDirectory=tadoru` alone. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
 directory then stays from a stop to the next start, and goes with a reboot. A stale socket in it is
 taken over at the start, as `api::bind` does today.
 
@@ -2320,6 +2320,16 @@ top. The estimate of each is in brackets.
         Tests: `api/src/routes/telemetry_health_tests.rs`, and the words of `tadoru health`
       - [ ] 19f. `packaging` and docs: `RuntimeDirectoryPreserve=yes` and the five places, with
         `manual/install.md`, `manual/backup.md` and `manual/query-log.md` [about 300]
+        As built: the unit has `RuntimeDirectoryPreserve=yes`, which `tadoru/tests/packaging.rs`
+        reads. The step of `packaging.yml` stops the service, finds `/run/tadoru` and the socket
+        of the stopped server there, sees `tadoru health` fail, starts the service, and waits 30
+        seconds at most for `tadoru health` through that socket. The comments of the unit and of
+        `packaging/install.sh`, the note of `03-config-store-and-api/05-file-watcher.md` and the
+        storage layout say that a stop keeps the runtime root and a reboot empties it.
+        `manual/install.md` mounts a tmpfs of its own at `/run/tadoru` itself, with a line of
+        `/etc/fstab` ordered before the service, and gives a container `--tmpfs` or a `tmpfs:`
+        entry of compose, writable by uid 65532, never a named volume, and says that Docker empties
+        it at a stop
       - [ ] 19g. Tests: DNS through the binary at each start in memory mode that turns telemetry
         off, while the store is `full`, and while a read meets the guard of its memory. A test that
         needs a mount is `#[ignore]` and fails where its variable is missing (review QP-P-007)

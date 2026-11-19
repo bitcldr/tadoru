@@ -327,8 +327,9 @@ steps.
 
 The copies in `STATE_ROOT/overwritten/` are the text of edits that a command wrote over. They are
 not secret, because a configuration holds no secret (ADR-012). They are in the state root so that a
-stop, an upgrade and a reboot keep them. A reboot empties the runtime root. Until task 19 of
-`11-console-parity/04-logs-and-stats.md`, the packaged unit also removes it at every stop (ADR-340).
+stop, an upgrade and a reboot keep them. A reboot empties the runtime root. The packaged unit keeps
+it from a stop to the next start (`RuntimeDirectoryPreserve=yes`, task 19f of
+`11-console-parity/04-logs-and-stats.md`, ADR-340 point 6).
 A copy is made through a hard link and two flushes of directories, so the filesystem of the state
 root has to keep hard links and flush durably. A volatile overlay of a container does not.
 
