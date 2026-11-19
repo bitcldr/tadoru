@@ -426,6 +426,7 @@ mod through_the_listeners {
                 stop: None,
                 udp_workers: Some(1),
                 device: None,
+                seen: crate::listeners::device::Seen::default(),
                 handles: Handles::default(),
                 leases: vec![id],
             },

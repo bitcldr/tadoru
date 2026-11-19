@@ -37,6 +37,7 @@ mod watch;
 
 use dns_leases::{DnsLeases, Hold, Lease, Leased};
 
+pub(crate) use device::watch_devices;
 pub(crate) use watch::watch_certificates;
 
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
@@ -453,6 +454,9 @@ struct Running {
     /// The device that the sockets were bound to, as the bind took it, `None` for none. A
     /// revision with another device leaves it, so this is what `Serving` reads too.
     device: Option<tadoru_core::Device>,
+    /// What the watch of the devices last saw of the sockets of this bind, which a new bind of the
+    /// same address starts again (`11-console-parity/06-transport-settings.md`, task 18).
+    seen: device::Seen,
     /// The handles on the sockets of a listener of DNS, which a revision sets options on. Weak,
     /// because a handle keeps its socket open: the task that serves holds the strong one, so the
     /// sockets close when it ends, however it ends.
@@ -651,8 +655,9 @@ pub struct Listeners {
     /// its own to know what it changes on the sockets that serve. `None` before the first commit.
     options: Mutex<Option<SocketOptions>>,
     /// The device that the revision in force asks for each entry of the six DNS listen lists, which
-    /// each commit writes. Its probe passed, so a later revision does not probe it again
-    /// (`11-console-parity/06-transport-settings.md`, review LD-A-004).
+    /// each commit writes under the lock of `running`. Its probe passed, so a later revision does
+    /// not probe it again (`11-console-parity/06-transport-settings.md`, review LD-A-004). Never
+    /// lock `running` while this is locked.
     asked: Mutex<
         std::collections::BTreeMap<
             (tadoru_core::ListenList, SocketAddr),
@@ -708,6 +713,17 @@ pub struct Listeners {
     /// How many times a PKCS #12 file was read, for a test of the watch.
     #[cfg(test)]
     pkcs12_reads: std::sync::atomic::AtomicUsize,
+    /// Told the tick and the changes of each pass of the watch of the devices, for a test of the
+    /// watch.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    device_passes: Mutex<
+        Option<tokio::sync::mpsc::UnboundedSender<(tokio::time::Instant, Vec<device::Change>)>>,
+    >,
+    /// What a test runs in a pass of the watch of the devices, between its read of the sockets and
+    /// its write of what it saw.
+    #[cfg(test)]
+    device_between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Listeners {
@@ -758,6 +774,10 @@ impl Listeners {
                 before_wait: Mutex::new(None),
                 #[cfg(test)]
                 pkcs12_reads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                device_passes: Mutex::new(None),
+                #[cfg(test)]
+                device_between: Mutex::new(None),
             }),
             stopping,
         )
@@ -1131,12 +1151,14 @@ impl Listeners {
             backlog: snapshot.node.quic_backlog(),
         };
         self.retune(tuning);
-        self.note_asked(&snapshot.node);
-
         let mut running = match self.running.lock() {
             Ok(running) => running,
             Err(poisoned) => poisoned.into_inner(),
         };
+        // Under the lock of `running`, where the watch of the devices reads it, so a pass sees the
+        // asks and the listeners of one commit (review DG-Z-001). The lock of `asked` is only ever
+        // taken inside that of `running`, or alone.
+        self.note_asked(&snapshot.node);
 
         // The addresses bound for this revision, which took its options at their bind, with what
         // the bind set on their buffers. Reported once they serve, so a candidate that never
@@ -1235,6 +1257,7 @@ impl Listeners {
                             stop: None,
                             udp_workers: None,
                             device,
+                            seen: device::Seen::default(),
                             handles,
                             leases,
                         },
@@ -1257,6 +1280,7 @@ impl Listeners {
                             stop: Some(stop),
                             udp_workers: None,
                             device,
+                            seen: device::Seen::default(),
                             handles,
                             leases: Vec::new(),
                         },
@@ -1272,6 +1296,7 @@ impl Listeners {
                     stop: None,
                     udp_workers,
                     device,
+                    seen: device::Seen::default(),
                     handles,
                     leases,
                 },

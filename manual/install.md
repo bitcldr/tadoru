@@ -353,9 +353,11 @@ After=wg-quick@wg0.service
 Wants=wg-quick@wg0.service
 ```
 
-A socket keeps the device of its bind. A device that is deleted and made again under its name, as
-`wg-quick down` and `wg-quick up` do, is a new device, and the listener takes no query until the
-server restarts ([Troubleshooting](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)).
+A socket keeps the index of the device of its bind. A device that is deleted and made again under
+its name, as `wg-quick down` and `wg-quick up` do, is a new device with another index. A socket
+that keeps the old index takes no packet until the server restarts. The server reads the sockets
+every 10 seconds. The log warns where they hold an index that no device has, or a device of another
+name ([Troubleshooting](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)).
 
 A container sees the devices of its own network namespace. With `network_mode: host`, as in
 `packaging/compose.yaml`, those are the devices of the host.

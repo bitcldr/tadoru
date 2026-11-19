@@ -1412,6 +1412,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // (`11-console-parity/07-web-service.md`).
     listeners::watch_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
 
+    // A socket keeps the index of the device of its bind, so a device made again under its name
+    // leaves the listener on the old one. The watch reads each socket every 10 seconds, and warns
+    // (`11-console-parity/06-transport-settings.md`, task 18).
+    listeners::watch_devices(runtime.handle(), Arc::clone(&listeners));
+
     // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
     // the source is ACME and no certificate serves, and renews before the end of the one that does
     // (`08-encrypted-transports/06-acme.md`).
