@@ -20158,21 +20158,27 @@ mod tests {
     async fn a_timed_disable_expires_on_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
-            std::time::Instant::now() + Duration::from_millis(300),
-        )));
+        let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On));
         let service = blocking(&["ads.example.com"], &[], &[], &[])
             .with_switch(Arc::clone(&switch))
             .with_query_log(telemetry.log.clone());
         let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
 
+        // The deadline starts after the setup, which a loaded runner can stretch past a short
+        // window, so the first query reads a deadline that has not passed.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        switch.store(Arc::new(tadoru_core::Switch::OffUntil(deadline)));
         let before = answer_from(&service, &query).await;
         assert_eq!(before.rcode(), Rcode::NXDOMAIN, "still inside the deadline");
         // A read inside the deadline leaves the pointer alone, so the deadline is still there to
         // pass. Without this a switch that normalized eagerly would pass the rest of the test.
         assert!(matches!(**switch.load(), tadoru_core::Switch::OffUntil(_)));
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(
+            deadline.saturating_duration_since(std::time::Instant::now())
+                + Duration::from_millis(100),
+        )
+        .await;
         let after = answer_from(&service, &query).await;
         assert_eq!(
             after.answers[0].rdata,
