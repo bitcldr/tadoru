@@ -42,8 +42,6 @@ struct Strike {
 pub(super) struct Faults {
     failing: Mutex<Vec<Strike>>,
     dead: AtomicBool,
-    /// Told when a call finds the mutex of the store held.
-    busy: Mutex<Option<mpsc::Sender<()>>>,
     /// Told when a change finds the flock of `lock` held, before it waits for it.
     locked: Mutex<Option<mpsc::Sender<()>>>,
     /// A step that tells the test it was reached, and waits until the test lets it go.
@@ -131,12 +129,6 @@ impl Faults {
         !self.dead.load(Ordering::SeqCst)
     }
 
-    pub(super) fn found_busy(&self) {
-        if let Some(busy) = self.busy.lock().unwrap().take() {
-            let _ = busy.send(());
-        }
-    }
-
     pub(super) fn found_locked(&self) {
         if let Some(locked) = self.locked.lock().unwrap().take() {
             let _ = locked.send(());
@@ -158,12 +150,20 @@ impl Faults {
         *self.paused.lock().unwrap() = Some((step, reached, held));
         (told, release)
     }
+}
 
-    fn tell_busy(&self) -> mpsc::Receiver<()> {
-        let (busy, told) = mpsc::channel();
-        *self.busy.lock().unwrap() = Some(busy);
-        told
+/// The result of `handle` once its thread ends, within [`AT_MOST`], or a failed test: a store that
+/// waits where it must not fails rather than hangs (review SR-X-105).
+fn joined<T>(handle: std::thread::JoinHandle<T>) -> T {
+    let deadline = std::time::Instant::now() + AT_MOST;
+    while !handle.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the thread ends within its deadline"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
+    handle.join().unwrap()
 }
 
 /// A key and a certificate of `serial` for it, both PEM.
@@ -426,8 +426,14 @@ fn a_stale_renewal_after_a_newer_one_keeps_current() {
     let newer = commit(&store, 2, &key, B);
     assert_eq!(store.commit(&renewal).err(), Some(CommitError::Stale));
     assert_eq!(pointer_text(root.path()).as_deref(), Some("0b01\n"));
-    // Its drop removes the directory that nothing names.
+    // Its drop removes nothing, and the sweep removes the directory that nothing names.
     drop(renewal);
+    store
+        .lock(false, AT_MOST)
+        .unwrap()
+        .unwrap()
+        .sweep()
+        .unwrap();
     assert_eq!(
         listing(root.path()),
         tree(&[&whole("0b01")], &["current", "lock"])
@@ -645,8 +651,8 @@ fn copy_tree(from: &Path, to: &Path) {
     copy(&from.join("pki"), &to.join("pki"));
 }
 
-/// A write paused after its directory: a commit on another thread waits for the mutex, so no
-/// prune runs between the directory and its note as pending.
+/// A write paused after its directory: a commit on another thread waits for the flock that the
+/// write holds, so no prune runs between the directory and its note as pending.
 #[test]
 fn a_commit_waits_for_a_write_between_its_directory_and_its_note() {
     let root = tempfile::tempdir().unwrap();
@@ -666,19 +672,20 @@ fn a_commit_waits_for_a_write_between_its_directory_and_its_note() {
     reached
         .recv_timeout(AT_MOST)
         .expect("the write reaches its directory");
-    let busy = store.faults().tell_busy();
+    let locked = store.faults().tell_locked();
     let committer = {
         let store = store.clone();
         std::thread::spawn(move || {
-            let result = store.commit(&c).map(|generation| generation.serial);
+            let result = store.commit(&c).map(|generation| generation.serial.clone());
             (result, c)
         })
     };
-    busy.recv_timeout(AT_MOST)
-        .expect("the commit finds the mutex held by the write");
+    locked
+        .recv_timeout(AT_MOST)
+        .expect("the commit finds the flock held by the write");
     release.send(()).unwrap();
-    let b = writer.join().unwrap().unwrap();
-    let (committed, _c) = committer.join().unwrap();
+    let b = joined(writer).unwrap();
+    let (committed, _c) = joined(committer);
     assert_eq!(committed.unwrap().as_str(), "0c01");
     // The commit of C pruned nothing of B, which is whole, and commits.
     assert!(listing(root.path()).contains(&String::from("0b01/key.pem")));
@@ -686,8 +693,10 @@ fn a_commit_waits_for_a_write_between_its_directory_and_its_note() {
     assert_eq!(pointer_text(root.path()).as_deref(), Some("0b01\n0c01\n"));
 }
 
+/// A dropped generation does no work on the tree: its directory stays until a sweep, which
+/// removes it, and `current` does not move.
 #[test]
-fn a_dropped_generation_goes_and_current_does_not_move() {
+fn a_dropped_generation_goes_at_the_sweep_and_current_does_not_move() {
     let root = tempfile::tempdir().unwrap();
     let key = rcgen::KeyPair::generate().unwrap();
     let (store, _) = Store::open(root.path()).unwrap();
@@ -698,6 +707,16 @@ fn a_dropped_generation_goes_and_current_does_not_move() {
         .unwrap();
     assert!(listing(root.path()).contains(&String::from("0b01/key.pem")));
     drop(refused);
+    assert!(
+        listing(root.path()).contains(&String::from("0b01/key.pem")),
+        "the drop removes nothing"
+    );
+    store
+        .lock(false, AT_MOST)
+        .unwrap()
+        .unwrap()
+        .sweep()
+        .unwrap();
     assert_eq!(pointer_text(root.path()).as_deref(), Some("0a01\n"));
     assert_eq!(
         listing(root.path()),
@@ -1358,6 +1377,12 @@ fn a_rename_of_unknown_outcome_keeps_both_generations_and_moves_the_guard() {
     let _c = commit(&store, 4, &key, C);
     assert_eq!(pointer_text(root.path()).as_deref(), Some("0c01\n0a01\n"));
     drop(older);
+    store
+        .lock(false, AT_MOST)
+        .unwrap()
+        .unwrap()
+        .sweep()
+        .unwrap();
     assert_eq!(
         listing(root.path()),
         tree(&[&whole("0a01"), &whole("0c01")], &["current", "lock"])
@@ -1535,3 +1560,169 @@ fn a_prune_removes_the_rest_after_a_removal_that_fails() {
 
 /// A backup of the store, beside the changes of the store (task 16a).
 mod backup;
+
+/// A shared hold of `lock`, as a backup takes it, until the file drops.
+fn shared_hold(root: &Path) -> std::fs::File {
+    let file = std::fs::File::open(store_of(root).join("lock")).unwrap();
+    rustix::fs::flock(&file, FlockOperation::NonBlockingLockShared).unwrap();
+    file
+}
+
+/// Run `work` on its own thread, and give its result within [`AT_MOST`], or fail the test.
+fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sent, got) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(work());
+    });
+    got.recv_timeout(AT_MOST)
+        .expect("the work ends without a wait")
+}
+
+/// A change waits for a shared hold, as a backup's, until its one deadline, then gives `Busy`.
+/// Once the hold goes, the same call takes the flock at once. Break: a blocking `flock`, or a
+/// deadline that each new try of the name starts again.
+#[test]
+fn a_change_waits_for_a_shared_hold_until_its_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (store, _) = Store::open(root.path()).unwrap();
+    drop(commit(&store, 1, &key, A));
+    let hold = shared_hold(root.path());
+    let started = Instant::now();
+    let bound = Duration::from_millis(200);
+    let waited = within({
+        let store = store.clone();
+        move || store.lock(false, bound).map(|locked| locked.is_some())
+    });
+    assert!(matches!(waited, Err(StoreError::Busy { .. })), "{waited:?}");
+    assert!(started.elapsed() >= bound, "it waited for its deadline");
+    drop(hold);
+    assert!(store.lock(false, bound).unwrap().is_some());
+}
+
+/// A try under a shared hold answers `None` at once, and the try of a change of this process
+/// finds the flock that another `Locked` of it holds. Break: a try that waits.
+#[test]
+fn a_try_does_not_wait_for_a_hold() {
+    let root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (store, _) = Store::open(root.path()).unwrap();
+    drop(commit(&store, 1, &key, A));
+    let hold = shared_hold(root.path());
+    let tried = within({
+        let store = store.clone();
+        move || store.try_lock().map(|locked| locked.is_some())
+    });
+    assert_eq!(tried, Ok(false));
+    drop(hold);
+    let locked = store.try_lock().unwrap().unwrap();
+    let again = within({
+        let store = store.clone();
+        move || store.try_lock().map(|locked| locked.is_some())
+    });
+    assert_eq!(
+        again,
+        Ok(false),
+        "a flock is per open file, so this process finds its own"
+    );
+    drop(locked);
+}
+
+/// A pending generation dropped while a backup holds the store returns at once, and leaves its
+/// directory, which the sweep after the hold removes. Break: a drop that takes the flock.
+#[test]
+fn a_drop_under_a_hold_waits_for_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (store, _) = Store::open(root.path()).unwrap();
+    drop(commit(&store, 1, &key, A));
+    let (key_b, chain_b) = pair(&key, B);
+    let pending = store
+        .write(store.stamp(2).unwrap(), &key_b, &chain_b)
+        .unwrap();
+    let hold = shared_hold(root.path());
+    within(move || drop(pending));
+    assert!(listing(root.path()).contains(&String::from("0b01/key.pem")));
+    drop(hold);
+    store
+        .lock(false, AT_MOST)
+        .unwrap()
+        .unwrap()
+        .sweep()
+        .unwrap();
+    assert_eq!(
+        listing(root.path()),
+        tree(&[&whole("0a01")], &["current", "lock"])
+    );
+}
+
+/// A pair put in the directory of a pending generation after its write, valid and of the same
+/// serial, is refused by the commit before `current` moves (review SR-P-002). Break: the check of
+/// the content after the rename, or none.
+#[test]
+fn a_pair_swapped_in_after_the_write_does_not_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (store, _) = Store::open(root.path()).unwrap();
+    drop(commit(&store, 1, &key, A));
+    let (key_b, chain_b) = pair(&key, B);
+    let pending = store
+        .write(store.stamp(2).unwrap(), &key_b, &chain_b)
+        .unwrap();
+    let other = rcgen::KeyPair::generate().unwrap();
+    let (other_key, other_chain) = pair(&other, B);
+    let directory = store_of(root.path()).join("0b01");
+    for (name, bytes) in [("key.pem", &other_key), ("chain.pem", &other_chain)] {
+        std::fs::write(directory.join(name), bytes).unwrap();
+    }
+    match store.commit(&pending) {
+        Err(CommitError::Failed(StoreError::Damaged { reason, .. })) => {
+            assert!(reason.contains("another pair"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(pointer_text(root.path()).as_deref(), Some("0a01\n"));
+    assert_eq!(store.serving().unwrap().serial.as_str(), "0a01");
+}
+
+/// A `Locked` commits only what its own store wrote. Break: no check of the store.
+#[test]
+fn a_locked_store_commits_only_what_it_wrote() {
+    let first_root = tempfile::tempdir().unwrap();
+    let second_root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (first, _) = Store::open(first_root.path()).unwrap();
+    let (second, _) = Store::open(second_root.path()).unwrap();
+    let (key_a, chain_a) = pair(&key, A);
+    let pending = second
+        .write(second.stamp(1).unwrap(), &key_a, &chain_a)
+        .unwrap();
+    let locked = first.lock(true, AT_MOST).unwrap().unwrap();
+    assert!(matches!(
+        locked.commit(&pending),
+        Err(CommitError::Failed(StoreError::Refused { .. }))
+    ));
+    assert!(pointer_text(first_root.path()).is_none());
+}
+
+/// `serving` is the generation that the durable `current` names: none before, the start's after
+/// a start, and the newest after a commit, also after a failed one.
+#[test]
+fn serving_is_what_the_durable_current_names() {
+    let root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (store, _) = Store::open(root.path()).unwrap();
+    assert!(store.serving().is_none());
+    drop(commit(&store, 1, &key, A));
+    assert_eq!(store.serving().unwrap().serial.as_str(), "0a01");
+    let (key_b, chain_b) = pair(&key, B);
+    let pending = store
+        .write(store.stamp(2).unwrap(), &key_b, &chain_b)
+        .unwrap();
+    store.faults().strike(Step::Rename, Fault::Fail, Some(1));
+    assert!(store.commit(&pending).is_err());
+    assert_eq!(store.serving().unwrap().serial.as_str(), "0a01");
+    drop(store);
+    let (store, _) = Store::open(root.path()).unwrap();
+    assert_eq!(store.serving().unwrap().serial.as_str(), "0a01");
+}

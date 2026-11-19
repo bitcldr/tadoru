@@ -27,14 +27,17 @@
 //! slots of the listeners, then the mutex of this store. The store calls nothing of the
 //! configuration or of the listeners while it holds its mutex. A backup takes the flock alone,
 //! shared, from the listing of the tree to its last read (`state::backup::self_signed`), so a
-//! change waits for a backup, and no archive holds `lock`. No cycle forms: a backup takes no other
-//! lock while it holds the flock and waits for nothing but its own reads, and a change takes
-//! nothing after the flock but the work on the tree. So each wait for the flock ends when the
-//! backup or the change that holds it ends. Task 18, the first caller, takes the flock before the
-//! publishing mutex and the slots, so no wait for a backup happens under them (review BL-A-001).
-//! Until then `write`, `commit` and the drop of a `Pending` take the mutex of the store and then
-//! the flock, under no lock of a caller. The names of the store and of its lock are those of
-//! `state`, which cannot depend on this crate.
+//! change waits for a backup, and no archive holds `lock`.
+//!
+//! A change holds the flock as a [`Locked`], taken before any lock of its caller. [`Store::lock`]
+//! waits for it until one deadline, and gives `Busy` after it. [`Store::try_lock`] does not wait,
+//! for a caller that holds the publishing mutex and the slots: the commit of a revision. The drop of
+//! a [`Pending`] does no work on the tree, so a drop under those locks waits for nothing either
+//! (reviews BL-P-003 and BL-A-001). No cycle forms: a wait for the flock happens only where its
+//! taker holds no lock of the server, or the lock of the applier alone, which no holder of the
+//! flock waits for. So each wait for the flock ends when the backup or the change that holds it
+//! ends, or at its deadline. The names of the store and of its lock are those of `state`, which
+//! cannot depend on this crate.
 
 #![cfg_attr(
     not(test),
@@ -52,6 +55,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -71,6 +75,11 @@ const LOCK: &str = state::backup::self_signed::LOCK;
 const DIRECTORY: &str = state::backup::self_signed::DIRECTORY;
 /// How many times a change opens `lock` again where another file took its name while it waited.
 const LOCK_TRIES: usize = 3;
+/// How long a change waits for the flock of `lock` at most, from its first try to its last: a
+/// backup holds it for the moment of its copy, so the bound bites only a backup that stalls.
+pub(crate) const LOCK_BOUND: Duration = Duration::from_secs(30);
+/// How often a change that waits tries the flock again.
+const LOCK_POLL: Duration = Duration::from_millis(20);
 /// The two files of a generation.
 const KEY: &str = "key.pem";
 const CHAIN: &str = "chain.pem";
@@ -291,6 +300,10 @@ pub(crate) enum StoreError {
     /// The pair to write does not serve.
     #[error("the new certificate cannot serve: {0}")]
     Unfit(String),
+    /// The flock of `lock` stayed held, by a backup or another change, until the deadline of the
+    /// wait.
+    #[error("{} is busy: another process, such as a backup, held it past {} seconds", path.display(), LOCK_BOUND.as_secs())]
+    Busy { path: PathBuf },
     /// The tickets of the store ran out, which takes 2^64 generations.
     #[error("the store of the self-signed certificate has no ticket left")]
     Exhausted,
@@ -361,7 +374,7 @@ impl From<StoreError> for CommitError {
 #[derive(Debug, Default)]
 pub(crate) struct Opened {
     /// The generation that `current` names, or `None` where no `current` is there.
-    pub(crate) serving: Option<Generation>,
+    pub(crate) serving: Option<Arc<Generation>>,
     /// The generation before it, where it reads.
     pub(crate) previous: Option<Serial>,
     /// Why the previous generation was dropped from `current`: its content does not read.
@@ -376,14 +389,17 @@ pub(crate) struct Opened {
 }
 
 /// A generation that is written whole and that nothing names yet. A commit can make it the one that
-/// serves. Its drop removes the directory where nothing names it, so a refused revision, a dropped
-/// candidate and a stale commit leave nothing behind. A crash leaves the directory to the next
-/// start.
+/// serves. Its drop does no work on the tree, so it waits for no backup under any lock of its
+/// caller: a refused revision, a dropped candidate and a stale commit leave a directory that the
+/// next sweep, the prune of the next commit or the next start removes (ADR-344 point 4).
 #[derive(Debug)]
 pub(crate) struct Pending {
     shared: Arc<Shared>,
     serial: Serial,
     stamp: Stamp,
+    /// The digest of the pair that the write put in the directory, which the commit checks before
+    /// it renames `current` (review SR-P-002).
+    content: [u8; 32],
 }
 
 impl Pending {
@@ -394,27 +410,7 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let mut state = self.shared.state();
-        state.pending.remove(&self.serial);
-        let named = state
-            .durable
-            .as_ref()
-            .is_some_and(|pointer| pointer.names(&self.serial));
-        if named || !self.shared.alive() {
-            return;
-        }
-        // Best effort: a directory that stays is one that the next start removes.
-        let removed = self.shared.walk(false).and_then(|walk| {
-            let Some(walk) = walk else { return Ok(()) };
-            let _lock = self.shared.lock(&walk)?;
-            self.shared.resolve(&walk, &mut state)?;
-            self.shared.remove_generation(&walk, &self.serial)?;
-            self.shared
-                .sync(&walk.store, &walk.store_path, Step::SyncRemoval)
-        });
-        if let Err(error) = removed {
-            tracing::warn!(%error, generation = %self.serial, "a generation of the self-signed certificate that nothing names stays until the next start");
-        }
+        self.shared.state().pending.remove(&self.serial);
     }
 }
 
@@ -434,6 +430,9 @@ struct State {
     unresolved: Option<BTreeSet<Serial>>,
     /// The serials of the generations that are written and neither committed nor dropped.
     pending: BTreeSet<Serial>,
+    /// The generation that `durable` names first, as the start or the last commit that settled
+    /// read it.
+    serving: Option<Arc<Generation>>,
 }
 
 #[derive(Debug)]
@@ -451,9 +450,28 @@ pub(crate) struct Store {
 }
 
 /// The directory `pki/self-signed/`, opened, and its path for the words of an error.
+#[derive(Debug)]
 struct Walk {
     store: OwnedFd,
     store_path: PathBuf,
+}
+
+/// The store with the flock of its `lock` held exclusive, until this drops. Each change of the tree
+/// runs through one, so its caller takes the flock before any lock of its own.
+#[derive(Debug)]
+pub(crate) struct Locked {
+    store: Store,
+    walk: Walk,
+    _lock: OwnedFd,
+}
+
+/// How a change waits for the flock.
+#[derive(Debug, Clone, Copy)]
+enum Wait {
+    /// Not at all: a lock held elsewhere gives `None`.
+    No,
+    /// Until this deadline, then `Busy`.
+    Until(Instant),
 }
 
 impl Store {
@@ -497,8 +515,105 @@ impl Store {
         Ok(Stamp { revision, ticket })
     }
 
+    /// The generation that serves: the one that the durable `current` names, or `None` where the
+    /// store holds no `current`.
+    pub(crate) fn serving(&self) -> Option<Arc<Generation>> {
+        self.shared.state().serving.clone()
+    }
+
+    /// Take the flock of the store, waiting for it until `within` ends, and give the store held.
+    /// With `make`, the tree and `lock` are made where they are missing. `None` where the store is
+    /// missing and `make` is false. A flock still held at the end gives `Busy`.
+    pub(crate) fn lock(&self, make: bool, within: Duration) -> Result<Option<Locked>, StoreError> {
+        self.locked(make, Wait::Until(Instant::now() + within))
+    }
+
+    /// Take the flock of the store with no wait, for a caller under the publishing mutex and the
+    /// slots. `None` where the flock is held, by a backup or by a change of this process, or where
+    /// the store is missing.
+    pub(crate) fn try_lock(&self) -> Result<Option<Locked>, StoreError> {
+        self.locked(false, Wait::No)
+    }
+
+    fn locked(&self, make: bool, wait: Wait) -> Result<Option<Locked>, StoreError> {
+        let Some(walk) = self.shared.walk(make)? else {
+            if make {
+                return Err(StoreError::refused(
+                    &self.shared.state_root,
+                    "has no store after the store made it",
+                ));
+            }
+            return Ok(None);
+        };
+        let Some(lock) = self.shared.lock(&walk, wait)? else {
+            return Ok(None);
+        };
+        Ok(Some(Locked {
+            store: self.clone(),
+            walk,
+            _lock: lock,
+        }))
+    }
+
+    /// [`Locked::write`], with the flock taken first, within [`LOCK_BOUND`].
+    #[cfg(test)]
+    pub(crate) fn write(
+        &self,
+        stamp: Stamp,
+        key: &[u8],
+        chain: &[u8],
+    ) -> Result<Pending, StoreError> {
+        let locked = self
+            .lock(true, LOCK_BOUND)
+            .map_err(|error| self.owing(error))?;
+        let locked = locked.ok_or_else(|| {
+            StoreError::refused(
+                &self.shared.state_root,
+                "has no store after the store made it",
+            )
+        })?;
+        locked.write(stamp, key, chain)
+    }
+
+    /// [`Locked::commit`], with the flock taken first, within [`LOCK_BOUND`].
+    #[cfg(test)]
+    pub(crate) fn commit(&self, pending: &Pending) -> Result<Arc<Generation>, CommitError> {
+        if !Arc::ptr_eq(&pending.shared, &self.shared) {
+            return Err(StoreError::refused(&self.path(), "did not write this generation").into());
+        }
+        let locked = self
+            .lock(false, LOCK_BOUND)
+            .map_err(|error| owed(&self.shared.state(), error))?
+            .ok_or_else(|| {
+                owed(
+                    &self.shared.state(),
+                    StoreError::damaged(&self.path(), "is missing, so the generation is gone"),
+                )
+            })?;
+        locked.commit(pending)
+    }
+
+    /// A failure before the store could put `current` back is `Unresolved` while it owes that.
+    #[cfg(test)]
+    fn owing(&self, error: StoreError) -> StoreError {
+        match error {
+            StoreError::Unresolved(_) => error,
+            error if self.shared.state().unresolved.is_some() => {
+                StoreError::Unresolved(Box::new(error))
+            }
+            error => error,
+        }
+    }
+
+    #[cfg(test)]
+    fn faults(&self) -> &tests::Faults {
+        &self.shared.faults
+    }
+}
+
+impl Locked {
     /// Write the directory of a new generation whole, and sync it: `key` is a PKCS #8 key in PEM,
-    /// and `chain` its certificate in PEM. Nothing serves it until [`Store::commit`].
+    /// and `chain` its certificate in PEM. Nothing serves it until [`Locked::commit`].
     ///
     /// The mutex of the store is held from the check of the serial to its note as pending, so no
     /// commit and no prune runs between the directory and its note. An unresolved store puts
@@ -509,8 +624,9 @@ impl Store {
         key: &[u8],
         chain: &[u8],
     ) -> Result<Pending, StoreError> {
-        let serial = serial_of(key, chain)?;
-        let shared = &self.shared;
+        let (serial, content) = serial_of(key, chain)?;
+        let shared = &self.store.shared;
+        let walk = &self.walk;
         let mut state = shared.state();
         let named = state
             .durable
@@ -523,20 +639,7 @@ impl Store {
         if named || unresolved || state.pending.contains(&serial) {
             return Err(StoreError::SerialTaken(serial));
         }
-        let setup = (|| {
-            let walk = shared.walk(true)?.ok_or_else(|| {
-                StoreError::refused(&shared.state_root, "has no store after the store made it")
-            })?;
-            let lock = shared.lock(&walk)?;
-            shared.resolve(&walk, &mut state)?;
-            Ok((walk, lock))
-        })();
-        // As for a commit: a failure while the store owes `current` says so.
-        let (walk, _lock) = setup.map_err(|error| match error {
-            StoreError::Unresolved(_) => error,
-            error if state.unresolved.is_some() => StoreError::Unresolved(Box::new(error)),
-            error => error,
-        })?;
+        shared.resolve(walk, &mut state)?;
         let path = walk.store_path.join(serial.as_str());
         shared.before(Step::MakeGeneration)?;
         match rustix::fs::mkdirat(
@@ -549,10 +652,10 @@ impl Store {
             Err(errno) => return Err(StoreError::system(Step::MakeGeneration, &path, errno)),
         }
         shared.after(Step::MakeGeneration);
-        let written = shared.fill(&walk, &serial, key, chain);
+        let written = shared.fill(walk, &serial, key, chain);
         if let Err(error) = written {
             if shared.alive() {
-                let _ = shared.remove_generation(&walk, &serial);
+                let _ = shared.remove_generation(walk, &serial);
                 let _ = rustix::fs::fsync(&walk.store);
             }
             return Err(error);
@@ -562,21 +665,26 @@ impl Store {
             shared: Arc::clone(shared),
             serial,
             stamp,
+            content,
         })
     }
 
     /// Make `pending` the generation that serves, with the rename of `current`, and give it back as
-    /// it reads from the disk. Task 18 calls it with the flock of `lock` taken before the slots of
-    /// the listeners, and the checks of its stamp under them.
+    /// it reads from the disk. The listeners call it under their slots, with the flock taken first.
     ///
     /// `Stale` where a newer stamp renamed `current` first, or where this one committed already.
     /// `Failed` keeps the durable `current`, and a retry of the same `pending` passes the check of
-    /// its stamp. `Unresolved` is a failure whose old `current` could not be put back.
-    pub(crate) fn commit(&self, pending: &Pending) -> Result<Generation, CommitError> {
-        let shared = &self.shared;
+    /// its stamp. A generation whose pair is not the one that its write put there is `Failed`
+    /// before `current` moves (review SR-P-002). `Unresolved` is a failure whose old `current`
+    /// could not be put back.
+    pub(crate) fn commit(&self, pending: &Pending) -> Result<Arc<Generation>, CommitError> {
+        let shared = &self.store.shared;
+        let walk = &self.walk;
         // The stamp and the pending note belong to the store that wrote the generation.
         if !Arc::ptr_eq(&pending.shared, shared) {
-            return Err(StoreError::refused(&self.path(), "did not write this generation").into());
+            return Err(
+                StoreError::refused(&self.store.path(), "did not write this generation").into(),
+            );
         }
         let mut state = shared.state();
         let mark = pending.stamp.mark();
@@ -587,20 +695,20 @@ impl Store {
         }
         // While the store is unresolved, every failure before `resolve` works leaves it so, and
         // `Failed` would claim a durable `current` that the store cannot promise.
-        let setup = (|| {
-            let walk = shared.walk(false)?.ok_or_else(|| {
-                StoreError::damaged(&self.path(), "is missing, so the generation is gone")
-            })?;
-            let lock = shared.lock(&walk)?;
-            shared.resolve(&walk, &mut state)?;
-            Ok((walk, lock))
-        })();
-        let (walk, _lock) = setup.map_err(|error| owed(&state, error))?;
+        shared
+            .resolve(walk, &mut state)
+            .map_err(|error| owed(&state, error))?;
+        let directory = walk.store_path.join(pending.serial.as_str());
         let generation = shared
-            .read_generation(&walk, &pending.serial)?
-            .ok_or_else(|| {
-                StoreError::damaged(&walk.store_path.join(pending.serial.as_str()), "is missing")
-            })?;
+            .read_generation(walk, &pending.serial)?
+            .ok_or_else(|| StoreError::damaged(&directory, "is missing"))?;
+        if generation.loaded.content != pending.content {
+            return Err(CommitError::Failed(StoreError::damaged(
+                &directory,
+                "holds another pair than the one written there",
+            )));
+        }
+        let generation = Arc::new(generation);
         let pointer = Pointer {
             serving: pending.serial.clone(),
             previous: state
@@ -609,7 +717,7 @@ impl Store {
                 .map(|durable| durable.serving.clone())
                 .filter(|serving| *serving != pending.serial),
         };
-        match shared.put_pointer(&walk, Some(&pointer)) {
+        match shared.put_pointer(walk, Some(&pointer)) {
             Ok(()) => {}
             Err(Put::NotChanged(error)) => return Err(CommitError::Failed(error)),
             Err(Put::Uncertain(error)) => {
@@ -626,7 +734,7 @@ impl Store {
                     .unresolved
                     .get_or_insert_with(BTreeSet::new)
                     .extend(serials);
-                return match shared.resolve(&walk, &mut state) {
+                return match shared.resolve(walk, &mut state) {
                     Ok(()) => Err(CommitError::Failed(error)),
                     Err(_) => Err(CommitError::Unresolved(error)),
                 };
@@ -634,13 +742,20 @@ impl Store {
         }
         state.last = Some(Last { mark, synced: true });
         state.durable = Some(pointer);
-        shared.prune(&walk, &state);
+        state.serving = Some(Arc::clone(&generation));
+        shared.prune(walk, &state);
         Ok(generation)
     }
 
-    #[cfg(test)]
-    fn faults(&self) -> &tests::Faults {
-        &self.shared.faults
+    /// Put `current` back where the store owes that, then remove every directory of a generation
+    /// that no pointer names and nothing pends: those of the dropped candidates. A failure of a
+    /// removal warns, and the next sweep, commit or start tries again.
+    pub(crate) fn sweep(&self) -> Result<(), StoreError> {
+        let shared = &self.store.shared;
+        let mut state = shared.state();
+        shared.resolve(&self.walk, &mut state)?;
+        shared.prune(&self.walk, &state);
+        Ok(())
     }
 }
 
@@ -675,12 +790,14 @@ fn owed(state: &State, error: StoreError) -> CommitError {
     }
 }
 
-/// The serial of the leaf of `chain`, where `key` is its key in PKCS #8 PEM and the pair serves.
-fn serial_of(key: &[u8], chain: &[u8]) -> Result<Serial, StoreError> {
+/// The serial of the leaf of `chain` and the digest of the pair, where `key` is its key in PKCS #8
+/// PEM and the pair serves.
+fn serial_of(key: &[u8], chain: &[u8]) -> Result<(Serial, [u8; 32]), StoreError> {
     let key = PrivatePkcs8KeyDer::from_pem_slice(key)
         .map_err(|error| StoreError::Unfit(format!("the key is not PKCS #8 PEM: {error}")))?;
     let loaded = certificates::issued(chain, key.secret_pkcs8_der()).map_err(StoreError::Unfit)?;
-    leaf_serial(&loaded).map_err(StoreError::Unfit)
+    let serial = leaf_serial(&loaded).map_err(StoreError::Unfit)?;
+    Ok((serial, loaded.content))
 }
 
 fn leaf_serial(loaded: &certificates::Loaded) -> Result<Serial, String> {
@@ -701,12 +818,8 @@ enum Put {
 }
 
 impl Shared {
-    /// The mutex of the store. A test learns when a call finds it held.
+    /// The mutex of the store.
     fn state(&self) -> MutexGuard<'_, State> {
-        #[cfg(test)]
-        if let Err(std::sync::TryLockError::WouldBlock) = self.state.try_lock() {
-            self.faults.found_busy();
-        }
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -724,7 +837,11 @@ impl Shared {
         let Some(walk) = self.walk(false)? else {
             return Ok(opened);
         };
-        let _lock = self.lock(&walk)?;
+        let Some(_lock) = self.lock(&walk, Wait::Until(Instant::now() + LOCK_BOUND))? else {
+            return Err(StoreError::Busy {
+                path: walk.store_path.join(LOCK),
+            });
+        };
         let pointer_path = walk.store_path.join(POINTER);
         let pointer = match self.read_file(&walk.store, POINTER, &pointer_path, POINTER_BOUND)? {
             None => None,
@@ -739,7 +856,7 @@ impl Shared {
             let serving = self
                 .read_generation(&walk, &pointer.serving)?
                 .ok_or_else(|| StoreError::damaged(&path, "is missing, and current names it"))?;
-            opened.serving = Some(serving);
+            opened.serving = Some(Arc::new(serving));
             if let Some(previous) = &pointer.previous {
                 let path = walk.store_path.join(previous.as_str());
                 let read = self.read_generation(&walk, previous).and_then(|read| {
@@ -785,6 +902,7 @@ impl Shared {
         }
         self.clean(&walk, kept.as_ref(), &mut opened);
         state.durable = kept;
+        state.serving = opened.serving.clone();
         Ok(opened)
     }
 
@@ -893,25 +1011,40 @@ impl Shared {
     /// is missing. A `flock` holds an inode and not a name, so a hold checks that the name still
     /// names the inode that it locked, and opens the name again where it does not, up to
     /// [`LOCK_TRIES`] times: a backup that holds the file now under the name holds this change off
-    /// too (review BL-P-002).
-    fn lock(&self, walk: &Walk) -> Result<OwnedFd, StoreError> {
+    /// too (review BL-P-002). Every try of one hold shares one deadline, after which it gives
+    /// `Busy`; with `Wait::No` a flock held elsewhere gives `None` at once. The first wait of a
+    /// hold says so in the log, once.
+    fn lock(&self, walk: &Walk, wait: Wait) -> Result<Option<OwnedFd>, StoreError> {
         let path = walk.store_path.join(LOCK);
         self.before(Step::Lock)?;
+        let mut told = false;
         for _ in 0..LOCK_TRIES {
             let (file, locked) = open_lock(walk, &path)?;
-            match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => {}
-                Err(Errno::WOULDBLOCK) => {
-                    #[cfg(test)]
-                    self.faults.found_locked();
-                    rustix::fs::flock(&file, FlockOperation::LockExclusive)
-                        .map_err(|errno| StoreError::system(Step::Lock, &path, errno))?;
+            loop {
+                match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                    Ok(()) => break,
+                    Err(Errno::WOULDBLOCK) => {
+                        #[cfg(test)]
+                        self.faults.found_locked();
+                        let Wait::Until(deadline) = wait else {
+                            return Ok(None);
+                        };
+                        let now = Instant::now();
+                        if now >= deadline {
+                            return Err(StoreError::Busy { path });
+                        }
+                        if !told {
+                            told = true;
+                            tracing::warn!(lock = %path.display(), "the store of the self-signed certificate is busy, and this change waits for it");
+                        }
+                        std::thread::sleep(LOCK_POLL.min(deadline - now));
+                    }
+                    Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
                 }
-                Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
             }
             match rustix::fs::statat(&walk.store, LOCK, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(named) if (named.st_dev, named.st_ino) == (locked.st_dev, locked.st_ino) => {
-                    return Ok(file);
+                    return Ok(Some(file));
                 }
                 Ok(_) | Err(Errno::NOENT) => continue,
                 Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
