@@ -2218,7 +2218,7 @@ top. The estimate of each is in brackets.
 - [x] 18d. Tests: a `tadoru backup --include-telemetry` beside a running server, in each place that
       `telemetry.place` names, which carries the rows of the running store or leaves the log out
       (review PB-A-107)
-- [ ] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
+- [x] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
       `telemetry_memory_mib`, with their rules and the wait for a restart, the field `telemetry` of
       the full health, and `RuntimeDirectoryPreserve=yes` in the unit. The five places that say a
       stop takes the runtime root change, the step of `packaging.yml` among them (review LG-A-011).
@@ -2248,7 +2248,7 @@ top. The estimate of each is in brackets.
         the first removal: the start measures the step again, and keeps the rows where it fits now
         (review SR-A-019). Task 19 is split into 19b to 19g (plan pass QP-P, decision 785), and
       19a stays the open line after them:
-      - [ ] 19b. `state`: the bounds of a pass read once, with the fixed room, so the check of the
+      - [x] 19b. `state`: the bounds of a pass read once, with the fixed room, so the check of the
         counts and the prune of that pass read one snapshot (review QP-P-002). Counts that no
         longer fit turn a store in memory off at that pass, from `ready`, until a restart, in this
         order: the reason and `Failed`, no more work of the pass, the fold cancelled, the
@@ -2269,7 +2269,7 @@ top. The estimate of each is in brackets.
         (`count_while_off`). A reader that passed the check of the log before the move ends on its
         snapshot. `Effective` is set by `Stage::reach_ready` in the same step as `Ready`, and
         `TelemetryStore::effective` gives it. Tests: `unfit_tests.rs`. Break: each test names one
-      - [ ] 19c. `state`: a marker of a reset that tells the store from its replacement, so a
+      - [x] 19c. `state`: a marker of a reset that tells the store from its replacement, so a
         start that finds the marker beside the store measures the step again and keeps the rows
         where they fit (reviews SR-A-019 and QP-P-001) [about 200]
         As built: the marker has a version 2, with `removed = false` from `reset::begin` and
@@ -2283,7 +2283,7 @@ top. The estimate of each is in brackets.
         of the main file that fails with another error than a missing name keeps the marker and
         every file, and the log is off with `Off::StoreFile` and the cause (review QP-X-001). Tests:
         `reset_found_tests.rs`. Break: each test names one
-      - [ ] 19d. `core`, `config`, `api` and `tadoru`: the two settings, both waiting for a
+      - [x] 19d. `core`, `config`, `api` and `tadoru`: the two settings, both waiting for a
         restart, with the request of the start kept across every reload (review QP-P-004), the
         template, the seeds and `manual/configuration.md` [about 450]
         As built: `raw::Node` gains the two keys, and `node::requested_place(raw, file)` answers
@@ -2301,7 +2301,7 @@ top. The estimate of each is in brackets.
         Tests: `config/src/node/telemetry_tests.rs`, `api/src/routes/place_settings_tests.rs`,
         the schema in `setting_rules.rs`, and `a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for`
         in `tadoru/src/main.rs`
-      - [ ] 19e. `api` and `tadoru`: the field `telemetry` of the full health, its role tests, and
+      - [x] 19e. `api` and `tadoru`: the field `telemetry` of the full health, its role tests, and
         `tadoru health`, with `manual/cli.md`, `manual/observability.md` and
         `manual/troubleshooting.md` [about 450]
         As built: `api::telemetry_health` builds the field from the running `node.toml` and one
@@ -2318,7 +2318,7 @@ top. The estimate of each is in brackets.
         serializes. A client shows a word that it does not know as `other`, and `tadoru health` does
         so. The full report alone has it: the socket, and a TCP door with a credential of any role.
         Tests: `api/src/routes/telemetry_health_tests.rs`, and the words of `tadoru health`
-      - [ ] 19f. `packaging` and docs: `RuntimeDirectoryPreserve=yes` and the five places, with
+      - [x] 19f. `packaging` and docs: `RuntimeDirectoryPreserve=yes` and the five places, with
         `manual/install.md`, `manual/backup.md` and `manual/query-log.md` [about 300]
         As built: the unit has `RuntimeDirectoryPreserve=yes`, which `tadoru/tests/packaging.rs`
         reads. The step of `packaging.yml` stops the service, finds `/run/tadoru` and the socket
@@ -2330,7 +2330,7 @@ top. The estimate of each is in brackets.
         `/etc/fstab` ordered before the service, and gives a container `--tmpfs` or a `tmpfs:`
         entry of compose, writable by uid 65532, never a named volume, and says that Docker empties
         it at a stop
-      - [ ] 19g. Tests: DNS through the binary at each start in memory mode that turns telemetry
+      - [x] 19g. Tests: DNS through the binary at each start in memory mode that turns telemetry
         off, while the store is `full`, and while the largest read of the API runs. The guard of the
         memory of a read is tested in `state` (task 16c), where a test sets its limit: no read of
         the API passes a quarter of the room on demand, and the binary has no hook for it (Zeus
