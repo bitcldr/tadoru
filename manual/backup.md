@@ -183,8 +183,11 @@ configuration keeps the query log in memory, the log of the archive stays in the
 query log here stays as it is: a store in memory keeps its rows and runs after the restore. Where
 the query log runs in memory here and the restored configuration keeps it on the disk, the restore
 puts the log of the archive in the state root, and the store in memory stays as an old copy, which
-the server reports and never deletes. That restore refuses before it changes anything where the
-state root holds a file of the query log already, an old copy of an earlier change: remove those
+the server reports and never deletes. The restore says what the next start reports of it, such as
+a copy that can still be at its old path, with no directory, where the runtime root is missing or
+was swapped in this boot, and it names an older copy in memory whose record it ends, since the
+record keeps one old copy only. That restore refuses before it changes anything where the state root
+holds a file of the query log already, an old copy of an earlier change: remove those
 files by hand, and run it again. It refuses too where the store in memory is, holds or sits inside
 the state root, since the server could not report it as an old copy then. A restore that puts the
 log of the archive in the state root refuses where a rewrite of the query log left a file aside

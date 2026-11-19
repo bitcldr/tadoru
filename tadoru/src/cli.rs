@@ -4058,9 +4058,11 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
 }
 
 /// The lines that a restore says of its plan of the query log: why it leaves the log of the archive
-/// out, or the store in memory that it leaves as an old copy, where the plan found one there in this
-/// boot (review PB-X-204).
+/// out, or what the next start reports of the store in memory that it leaves as an old copy (review
+/// PB-X-204, task 17f), and an older copy whose record it ends since the record keeps one old copy
+/// only (task 17e, review RE-P-002).
 fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
+    use state::telemetry::OldCopy;
     match plan {
         Some(state::backup::QueryLogPlan::LeftOut(why)) => {
             vec![format!(
@@ -4068,18 +4070,51 @@ fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
             )]
         }
         Some(state::backup::QueryLogPlan::StateRoot {
-            old_copy: Some(directory),
-            ..
-        }) => vec![format!(
-            "the query log in memory at {} stays as an old copy, which the server reports and \
-             never deletes",
-            directory.display()
-        )],
-        Some(
-            state::backup::QueryLogPlan::StateRoot { old_copy: None, .. }
-            | state::backup::QueryLogPlan::NotCarried,
-        )
-        | None => Vec::new(),
+            old_copy, unkept, ..
+        }) => {
+            let mut lines: Vec<String> = Vec::new();
+            match old_copy {
+                Some(OldCopy::Left(left)) => lines.push(format!(
+                    "the query log in memory at {} stays as an old copy, which the server reports \
+                     and never deletes",
+                    left.directory.display()
+                )),
+                Some(OldCopy::Unread {
+                    directory: Some(directory),
+                    problem,
+                    ..
+                }) => lines.push(format!(
+                    "the query log in memory at {} can stay as an old copy, which the server \
+                     reports and never deletes, but its place does not read: {problem}",
+                    directory.display()
+                )),
+                Some(OldCopy::Unread {
+                    directory: None,
+                    place,
+                    problem,
+                }) => lines.push(format!(
+                    "the query log in memory, {}, can stay as an old copy at its old path, which \
+                     the server reports and never deletes, but the server cannot read it: \
+                     {problem}",
+                    place.id().directory_name()
+                )),
+                Some(OldCopy::Unknown { problem }) => lines.push(format!(
+                    "where an old copy of the query log is cannot be known: {problem}"
+                )),
+                None => {}
+            }
+            if let Some(unkept) = unkept {
+                lines.push(format!(
+                    "the record of the query log keeps one old copy only, so this restore ends the \
+                     record of {}, an older copy of the query log, which can still be at its old \
+                     place, such as an old runtime root, and the server no longer reports it. \
+                     Check for that directory by hand",
+                    unkept.place.id().directory_name()
+                ));
+            }
+            lines
+        }
+        Some(state::backup::QueryLogPlan::NotCarried) | None => Vec::new(),
     }
 }
 
