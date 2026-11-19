@@ -642,7 +642,10 @@ jobs:
       - name: The version line on Debian 11
         run: |
           set -euo pipefail
-          docker run --rm --platform "linux/$ARCH" "$BULLSEYE" ldd --version | head -n 1
+          # The whole output first: a pipe into head can close before docker writes the rest, and
+          # pipefail turns that broken pipe into a failure.
+          libc=$(docker run --rm --platform "linux/$ARCH" "$BULLSEYE" ldd --version)
+          printf '%s\n' "${libc%%$'\n'*}"
           said=$(docker run --rm --platform "linux/$ARCH" -v "$ARCHIVE_DIR:/archive:ro" "$BULLSEYE" \
             /archive/tadoru --version)
           printf '%s\n' "$said"
