@@ -1744,7 +1744,7 @@ brackets.
         each code
   - [x] 18a3. `server`: the DoH3 listener on the glue, with grease off, a deadline of 10 s for its
         setup and for each head, and `stopped()`. Every DoH3 test of today passes
-- [ ] 19. `api`: the adapter of HTTP/3 to the router, with a body that streams and a reset that
+- [x] 19. `api`: the adapter of HTTP/3 to the router, with a body that streams and a reset that
       drops the request, and no listener yet. The peer goes into each request before the router, so
       the remote layer of today reads it, with the header of a trusted proxy. Tests with a client of
       `h3`:
@@ -1767,7 +1767,7 @@ brackets.
         the last answer after a GOAWAY; a cut 431; and a peer in the mapped form. An exhaustive
         test of the length of a body, and tests of the reader of pseudo-header fields. ADR-369
         and the fuzz target `head_read`
-  - [ ] 19.2. `api`: tests only, of the layers over HTTP/3: a write with no forgery token and one
+  - [x] 19.2. `api`: tests only, of the layers over HTTP/3: a write with no forgery token and one
         with it, the keys of a failed login and of a guessed credential, and the rules of a proxy of
         `api_trust`
 - [ ] 20. `config`, `api` and `tadoru`: the UDP door of `console_http3`, the refusal of a UDP port
