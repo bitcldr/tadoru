@@ -313,7 +313,7 @@ succeeded.
 
 ### Go-live
 
-1. Tasks 1 to 20 are on main, and runner01 is rebuilt from a clean image. runner01 runs Debian 13 or Ubuntu
+1. Tasks 1 to 22b are on main, and runner01 is rebuilt from a clean image. runner01 runs Debian 13 or Ubuntu
    24.04 or later, because the helper is built on `ubuntu-24.04`. It has the labels `self-hosted, Linux, X64`,
    rustup, mise 2026.11.8 or later, GNU `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner
    user may use, with network access to the pinned BuildKit and base images. Its cargo config holds no
@@ -322,8 +322,8 @@ succeeded.
 3. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
    uploads, then fails. "Re-run failed jobs" finishes it with the same artifacts. A re-run of `publish` alone
    then passes.
-4. The maintainer gives the repository the admin role on the new image package. The first prune, after the
-   21st dev release, proves it.
+4. The maintainer gives the repository the admin role on the new image package. The proof of the package API
+   in task 23 runs before the first prune, which comes with the 21st dev release.
 
 ## Tasks
 
