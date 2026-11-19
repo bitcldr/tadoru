@@ -44,6 +44,8 @@ pub(super) struct Faults {
     dead: AtomicBool,
     /// Told when a call finds the mutex of the store held.
     busy: Mutex<Option<mpsc::Sender<()>>>,
+    /// Told when a change finds the flock of `lock` held, before it waits for it.
+    locked: Mutex<Option<mpsc::Sender<()>>>,
     /// A step that tells the test it was reached, and waits until the test lets it go.
     paused: Mutex<Option<Paused>>,
 }
@@ -133,6 +135,19 @@ impl Faults {
         if let Some(busy) = self.busy.lock().unwrap().take() {
             let _ = busy.send(());
         }
+    }
+
+    pub(super) fn found_locked(&self) {
+        if let Some(locked) = self.locked.lock().unwrap().take() {
+            let _ = locked.send(());
+        }
+    }
+
+    /// Told once, when the next change finds the flock of `lock` held.
+    fn tell_locked(&self) -> mpsc::Receiver<()> {
+        let (locked, told) = mpsc::channel();
+        *self.locked.lock().unwrap() = Some(locked);
+        told
     }
 
     /// Hold the next run of `step` after it did its work: the first receiver tells when it is
@@ -1517,3 +1532,6 @@ fn a_prune_removes_the_rest_after_a_removal_that_fails() {
         assert!(listed.contains(&String::from(named)), "{named}");
     }
 }
+
+/// A backup of the store, beside the changes of the store (task 16a).
+mod backup;

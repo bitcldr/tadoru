@@ -2690,7 +2690,18 @@ fn backup_reporting(
         // which a restore merges into the witness of its node (ADR-317 point 1).
         witness: true,
     };
-    let backed = state::backup::write(&what, &archive).map_err(|error| error.to_string())?;
+    // A change of the certificate that the node makes holds its store for a moment, and the
+    // backup waits for it, and says so here: the command logs nothing, since no subscriber of the
+    // log runs before a start (review BL-P-006).
+    let backed = state::backup::write_reporting(&what, &archive, &mut |lock| {
+        let _ = writeln!(
+            report,
+            "a change of the certificate that the node makes holds {}. The backup waits for it to \
+             finish",
+            lock.display()
+        );
+    })
+    .map_err(|error| error.to_string())?;
 
     // The revision this archive says it carries has to be in it. Pruning never deletes the
     // generation the pointer names, and this one stopped being that the moment a change
@@ -2789,6 +2800,15 @@ fn backup_reporting(
              a restore can read: {why}. A restore of this archive keeps the witness of its node, \
              and merges no row into it",
             roots.state.path.join(state::witness::FILE).display()
+        ))?;
+    }
+    // A name of the store of the certificate that the node makes in another case, which is not
+    // the store, stays out (task 16a of `11-console-parity/07-web-service.md`).
+    for path in &backed.self_signed_left_out {
+        say(format!(
+            "{} has the name of the store of the certificate that the node makes, pki/self-signed, \
+             in another case, and is not that store. The archive does not carry it",
+            path.display()
         ))?;
     }
     // The query log only in the state root (decision 720, task 18b).
@@ -10338,6 +10358,9 @@ mod tests {
 
     /// A backup takes the query log only from the state root (11.04 task 18b).
     mod backup_query_log;
+    /// A backup reports its wait for the store of the certificate that the node makes (11.07 task
+    /// 16a).
+    mod backup_self_signed;
     /// `blocklist import` against a running server, and the choice of the path (11.02 task 27).
     mod blocklist_import;
     /// The options of `zone change` that replace a set and set the notes of a record (11.01 task 26a).
