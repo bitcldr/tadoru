@@ -4,6 +4,10 @@
 //! with the request reader of `https/request.rs`, answered by the pipeline, and sent back with
 //! the response builders of `https.rs`. So the refusals, the status codes and the cache lifetime
 //! are the same on HTTP/1.1, HTTP/2 and HTTP/3. See `docs/08-encrypted-transports/03-doq.md`.
+//!
+//! h3 runs on the glue of `http3-quic` (ADR-367), which bounds what h3 holds of each stream and
+//! connection. The setup of HTTP/3 and the head of each request have a deadline of their own, and
+//! a client that stops the answer of a query drops the query.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -27,12 +31,35 @@ use crate::tcp::QUIC_WRITE_TIMEOUT;
 const LAST_ANSWER_WAIT: Duration = Duration::from_secs(1);
 
 /// The stream half of h3 that a request arrives on and its response leaves on.
-type Stream = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
+type Stream = h3::server::RequestStream<http3_quic::BidiStream<Bytes>, Bytes>;
+
+/// The deadlines of an HTTP/3 connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waits {
+    /// How long the setup of HTTP/3 can take: the control and QPACK streams of the server, opened
+    /// and written. A peer that gives them no credit keeps the connection in no other state
+    /// (review H3-Q-006).
+    pub setup: Duration,
+    /// How long the head of a request can take from its accept. Past it the stream drops, so the
+    /// glue resets and stops it with `H3_REQUEST_REJECTED`, and the pipeline never sees it.
+    pub head: Duration,
+}
+
+impl Waits {
+    /// Ten seconds for each, as the body of a request has (`BODY_TIMEOUT`).
+    pub const SERVED: Self = Self {
+        setup: Duration::from_secs(10),
+        head: Duration::from_secs(10),
+    };
+}
 
 /// Serve one HTTP/3 connection until it closes, holding `admission` for its whole life.
 ///
 /// `arrived_on` is the address of the endpoint. Each request reads the client's address again,
-/// because a QUIC connection can move to a new address.
+/// because a QUIC connection can move to a new address. `max_streams` is the limit of request
+/// streams of the endpoint: twice as many heads that drop before they resolve close the
+/// connection, because h3 keeps the ID of each (ADR-367 point 5).
+#[allow(clippy::too_many_arguments)]
 pub async fn serve(
     connection: quinn::Connection,
     admission: Admission,
@@ -40,14 +67,24 @@ pub async fn serve(
     service: DnsService,
     http: LiveHttp,
     max_udp_payload: u16,
+    max_streams: u32,
+    waits: Waits,
 ) {
     let quic = connection.clone();
-    let built = h3::server::builder()
-        .max_field_section_size(u64::from(HEADER_LIST))
-        .build::<_, Bytes>(h3_quinn::Connection::new(connection))
-        .await;
-    let Ok(mut h3) = built else {
-        return;
+    let glue =
+        http3_quic::Connection::new(connection, http3_quic::Limits::for_streams(max_streams));
+    let streams = glue.streams();
+    let mut builder = http3_quic::builder();
+    builder.max_field_section_size(u64::from(HEADER_LIST));
+    // A setup that fails because the peer closed keeps the peer's close.
+    let mut h3 = match tokio::time::timeout(waits.setup, builder.build::<_, Bytes>(glue)).await {
+        Ok(Ok(h3)) => h3,
+        Ok(Err(_)) => return,
+        Err(_) => {
+            debug!("the setup of an HTTP/3 connection passed its deadline");
+            quic.close(Protocol::Http3.excessive_load(), b"");
+            return;
+        }
     };
     let mut requests = tokio::task::JoinSet::new();
     // Told by the request whose answer asks for the close, before that answer goes out. The loop
@@ -76,9 +113,19 @@ pub async fn serve(
                 break;
             }
             accepted = h3.accept() => {
-                let Ok(Some(resolver)) = accepted else {
-                    break;
+                let resolver = match accepted {
+                    Ok(Some(resolver)) => resolver,
+                    // A GOAWAY of the client, and every request it admitted is done: the
+                    // connection ends with `H3_NO_ERROR` (review H3-A-105).
+                    Ok(None) => {
+                        quic.close(Protocol::Http3.no_error(), b"");
+                        break;
+                    }
+                    Err(_) => break,
                 };
+                // The deadline of the head counts from the accept, not from the first poll of its
+                // task (review H3-X-107).
+                let head_by = tokio::time::Instant::now() + waits.head;
                 while requests.try_join_next().is_some() {}
                 // A connection that moved to a peer in the mapped form is on a forged path
                 // (`04-blocking-and-first-deploy/05-client-identity.md`).
@@ -102,11 +149,26 @@ pub async fn serve(
                 let service = service.clone();
                 let http = http.load_full();
                 let closing = Arc::clone(&closing);
+                let streams = streams.clone();
                 requests.spawn(async move {
-                    let Ok((request, mut stream)) = resolver.resolve_request().await else {
+                    // A head past its deadline drops its stream, which the glue resets.
+                    let resolved = tokio::time::timeout_at(head_by, resolver.resolve_request()).await;
+                    let Ok(Ok((request, mut stream))) = resolved else {
                         return false;
                     };
-                    let (response, close) = answer(request, &mut stream, context, &service, &http).await;
+                    let Some(taken) = streams.take(stream.send_id()) else {
+                        return false;
+                    };
+                    let mut data = http3_quic::DataReader::new(taken.progress);
+                    // A client that stops the answer drops the query, as a reset of HTTP/2 does.
+                    let answering = answer(request, &mut stream, &mut data, context, &service, &http);
+                    // An answer that is ready wins over a stop that came with it, so an answer that
+                    // asks for the close of the connection is never lost (review H3-A-110).
+                    let (response, close) = tokio::select! {
+                        biased;
+                        answered = answering => answered,
+                        _ = taken.stopped => return false,
+                    };
                     if close {
                         closing.notify_one();
                     }
@@ -123,6 +185,7 @@ pub async fn serve(
 async fn answer(
     request: Request<()>,
     stream: &mut Stream,
+    data: &mut http3_quic::DataReader,
     mut context: QueryContext,
     service: &DnsService,
     http: &crate::https::Http,
@@ -137,7 +200,7 @@ async fn answer(
     // read.
     let wanted = parts.method == Method::POST && parts.uri.path() == http.path;
     let body = match wanted {
-        true => match tokio::time::timeout(BODY_TIMEOUT, read_body(stream)).await {
+        true => match tokio::time::timeout(BODY_TIMEOUT, read_body(stream, data)).await {
             Ok(Some(body)) => body,
             Ok(None) => return (status(StatusCode::BAD_REQUEST), false),
             Err(_) => return (status(StatusCode::REQUEST_TIMEOUT), false),
@@ -194,9 +257,9 @@ async fn answer(
 
 /// Read the body of a request, up to one octet past [`LARGEST`], so the reader sees a body that is
 /// too long. `None` for a stream that broke off.
-async fn read_body(stream: &mut Stream) -> Option<Vec<u8>> {
+async fn read_body(stream: &mut Stream, data: &mut http3_quic::DataReader) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    while let Some(mut chunk) = stream.recv_data().await.ok()? {
+    while let Some(mut chunk) = data.next(stream).await.ok()? {
         let room = (LARGEST + 1).saturating_sub(out.len());
         let take = chunk.remaining().min(room);
         out.extend_from_slice(&chunk.copy_to_bytes(take));
@@ -287,6 +350,14 @@ mod tests {
     fn serving_with(
         service: DnsService,
     ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
+        serving_waits(service, Waits::SERVED)
+    }
+
+    /// [`serving_with`], with the deadlines `waits`.
+    fn serving_waits(
+        service: DnsService,
+        waits: Waits,
+    ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
         let (certified, root) = testing::another_certified();
         let tuning = quic::Tuning {
             idle_timeout: Duration::from_secs(30),
@@ -297,7 +368,10 @@ mod tests {
         let config = quic::server_config(crypto, tuning, Protocol::Http3);
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let trust = service.settings().http_trust.clone();
-        (serving_bound(bound, config, service, trust), root)
+        let address = serving_settings_waits(bound, config, service, waits, |_| {
+            crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap()
+        });
+        (address, root)
     }
 
     /// An endpoint of HTTP/3 on `bound`, on `config`, serving `service`, which believes the
@@ -320,6 +394,17 @@ mod tests {
         service: DnsService,
         settings: impl FnOnce(SocketAddr) -> crate::https::Http,
     ) -> SocketAddr {
+        serving_settings_waits(bound, config, service, Waits::SERVED, settings)
+    }
+
+    /// [`serving_settings`], with the deadlines `waits`.
+    fn serving_settings_waits(
+        bound: quic::Bound,
+        config: quinn::ServerConfig,
+        service: DnsService,
+        waits: Waits,
+        settings: impl FnOnce(SocketAddr) -> crate::https::Http,
+    ) -> SocketAddr {
         let address = bound.address();
         let endpoint = bound.endpoint(Some(config)).unwrap();
         let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(settings(address)));
@@ -336,6 +421,8 @@ mod tests {
                     serving.clone(),
                     Arc::clone(&http),
                     1232,
+                    100,
+                    waits,
                 )
             },
         ));
@@ -707,5 +794,280 @@ mod tests {
             tally.of(pipeline::telemetry::QUERIES, "transport", "https"),
             0
         );
+    }
+
+    /// A raw peer of quinn at `address`, trusting `root`, with the ALPN of HTTP/3, that grants
+    /// `uni` unidirectional streams and `window` octets on each stream.
+    async fn raw(
+        address: SocketAddr,
+        root: rustls::pki_types::CertificateDer<'static>,
+        uni: u32,
+        window: u32,
+    ) -> quinn::Connection {
+        let tls = testing::client_trusting(root, &[b"h3"]);
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut transport = quinn::TransportConfig::default();
+        transport
+            .max_concurrent_uni_streams(quinn::VarInt::from_u32(uni))
+            .stream_receive_window(quinn::VarInt::from_u32(window));
+        let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+        config.transport_config(Arc::new(transport));
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(config);
+        let connection = endpoint
+            .connect(address, "example.test")
+            .unwrap()
+            .await
+            .unwrap();
+        tokio::spawn({
+            let connection = connection.clone();
+            async move {
+                connection.closed().await;
+                drop(endpoint);
+            }
+        });
+        connection
+    }
+
+    /// The code of the reset of `recv`, read to its end.
+    async fn reset_of(recv: &mut quinn::RecvStream) -> u64 {
+        let read = tokio::time::timeout(Duration::from_secs(10), recv.read_to_end(1 << 20));
+        match read.await.unwrap() {
+            Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(code))) => code.into_inner(),
+            other => panic!("no reset: {other:?}"),
+        }
+    }
+
+    /// The code that the server closed `connection` with.
+    async fn closed_with(connection: &quinn::Connection) -> u64 {
+        let closed = tokio::time::timeout(Duration::from_secs(10), connection.closed());
+        match closed.await.unwrap() {
+            quinn::ConnectionError::ApplicationClosed(close) => close.error_code.into_inner(),
+            other => panic!("no close of the application: {other:?}"),
+        }
+    }
+
+    fn post() -> Request<()> {
+        Request::post("https://example.test/dns-query")
+            .header(CONTENT_TYPE, "application/dns-message")
+            .body(())
+            .unwrap()
+    }
+
+    /// An unknown frame of 1 GiB on a request stream ends that stream with `H3_EXCESSIVE_LOAD`,
+    /// and a query on the same connection is answered (ADR-367).
+    #[tokio::test]
+    async fn a_frame_past_its_bound_ends_its_stream_and_the_connection_answers_on() {
+        let (address, root) = serving();
+        let (mut send, connection) = client_with_connection(address, root).await;
+        let (mut raw_send, mut raw_recv) = connection.open_bi().await.unwrap();
+        // The type 0x21 and a length of 2^30 in eight octets.
+        raw_send
+            .write_all(&[0x21, 0xc0, 0, 0, 0, 0x40, 0, 0, 0])
+            .await
+            .unwrap();
+        assert_eq!(reset_of(&mut raw_recv).await, 0x107);
+        let (response, body) = ask(&mut send, post(), Some(query())).await;
+        holds_the_answer(&response, &body);
+    }
+
+    /// The deadlines of the tests that wait for one: 300 ms.
+    const SHORT: Waits = Waits {
+        setup: Duration::from_millis(300),
+        head: Duration::from_millis(300),
+    };
+
+    /// The HEADERS frame of a POST of DoH to `/dns-query`, its fields written by hand in QPACK:
+    /// `:method POST`, `:scheme https` and `content-type: application/dns-message` from the static
+    /// table, `:path` and `:authority` as literals.
+    fn doh_head() -> Vec<u8> {
+        let mut fields = vec![0x00, 0x00, 0xd4, 0xd7, 0x51, 10];
+        fields.extend_from_slice(b"/dns-query");
+        fields.extend([0x50, 12]);
+        fields.extend_from_slice(b"example.test");
+        fields.push(0xec);
+        let mut out = vec![0x01, u8::try_from(fields.len()).unwrap()];
+        out.extend(fields);
+        out
+    }
+
+    /// A DATA frame of `payload`, of fewer than 64 octets.
+    fn data(payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x00, u8::try_from(payload.len()).unwrap()];
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// A query of DoH by hand on a new stream of `connection`: an answer begins with HEADERS.
+    async fn asked_by_hand(connection: &quinn::Connection) -> Vec<u8> {
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&[doh_head(), data(&query())].concat())
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(10), recv.read_to_end(1 << 20));
+        let answer = read.await.unwrap().unwrap();
+        assert_eq!(answer.first(), Some(&0x01), "{answer:02x?}");
+        answer
+    }
+
+    /// A head that comes after its deadline: the stream is reset and stopped with
+    /// `H3_REQUEST_REJECTED`, never ended, and the pipeline never sees the query. Without the
+    /// deadline, the query would be answered (review H3-A-113).
+    #[test]
+    fn a_late_head_is_rejected_and_never_reaches_the_pipeline() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let service = DnsService::new().with_zones(testing::zones());
+                let (address, root) = serving_waits(service, SHORT);
+                let connection = raw(address, root, 8, 64 * 1024).await;
+                let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                let head = doh_head();
+                send.write_all(&head[..3]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let _ = send.write_all(&head[3..]).await;
+                let _ = send.write_all(&data(&query())).await;
+                let _ = send.finish();
+                assert_eq!(reset_of(&mut recv).await, 0x10b);
+                let stopped = tokio::time::timeout(Duration::from_secs(10), send.stopped());
+                assert_eq!(
+                    stopped.await.unwrap().unwrap(),
+                    Some(quinn::VarInt::from_u32(0x10b))
+                );
+                asked_by_hand(&connection).await;
+            });
+        });
+        assert_eq!(
+            tally.of(pipeline::telemetry::QUERIES, "transport", "h3"),
+            1,
+            "the pipeline saw the query of the late head"
+        );
+    }
+
+    /// A client that stops the answer of a query that waits on its upstream drops the query: the
+    /// server resets the stream within two seconds, where the query would wait ten, and no answer
+    /// is counted (review H3-X-108).
+    #[test]
+    fn a_stopped_answer_drops_its_query() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let service =
+                    testing::forwarding(upstream.local_addr().unwrap(), Duration::from_secs(10));
+                let (address, root) = serving_with(service);
+                let connection = raw(address, root, 8, 64 * 1024).await;
+                let mut slow = vec![0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+                slow.extend_from_slice(b"\x04slow\x07example\x03net\x00\x00\x01\x00\x01");
+                let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                send.write_all(&[doh_head(), data(&slow)].concat())
+                    .await
+                    .unwrap();
+                send.finish().unwrap();
+                // The query reached the upstream, so the pipeline runs it.
+                let mut asked = [0; 512];
+                let reached =
+                    tokio::time::timeout(Duration::from_secs(10), upstream.recv_from(&mut asked));
+                reached.await.unwrap().unwrap();
+                recv.stop(quinn::VarInt::from_u32(0x10c)).unwrap();
+                // The server drops the query and resets its answer within 2 seconds, where the
+                // query would wait 10 for its upstream.
+                let dropped = tokio::time::timeout(Duration::from_secs(2), async {
+                    while connection.stats().frame_rx.reset_stream == 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+                dropped.await.expect("the query dropped");
+                assert_eq!(tally.total(pipeline::telemetry::HTTPS_RESPONSES), 0);
+                asked_by_hand(&connection).await;
+            });
+        });
+    }
+
+    /// A peer that gives the server no unidirectional stream, or no credit on one, holds the
+    /// setup of HTTP/3: it closes at its deadline with `H3_EXCESSIVE_LOAD`, and its admission goes
+    /// back (reviews H3-Q-006 and H3-A-114).
+    #[test]
+    fn a_setup_that_gets_no_credit_closes_at_its_deadline_and_frees_its_place() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let service = DnsService::new().with_zones(testing::zones());
+                let (address, root) = serving_waits(service, SHORT);
+                let open = || tally.gauge(pipeline::telemetry::QUIC_CONNECTIONS, "protocol", "h3");
+                for (uni, window) in [(0, 64 * 1024), (8, 1)] {
+                    let connection = raw(address, root.clone(), uni, window).await;
+                    assert_eq!(closed_with(&connection).await, 0x107, "{uni} {window}");
+                    for _ in 0..100 {
+                        if open() == 0.0 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    assert_eq!(open(), 0.0, "the place of the connection went back");
+                }
+            });
+        });
+    }
+
+    /// A peer that grants exactly the three unidirectional streams of the server, and sends
+    /// SETTINGS and then a GOAWAY an octet at a time: the server sees the GOAWAY and ends the
+    /// connection with `H3_NO_ERROR`. With grease, h3 would lose the GOAWAY while it waits for a
+    /// fourth stream (reviews H3-Q-007 and H3-A-105).
+    #[tokio::test]
+    async fn a_goaway_from_a_peer_of_three_streams_is_seen() {
+        let (address, root) = serving();
+        let connection = raw(address, root, 3, 64 * 1024).await;
+        let mut control = connection.open_uni().await.unwrap();
+        for octet in [0x00, 0x04, 0x00, 0x07, 0x01, 0x00] {
+            control.write_all(&[octet]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(closed_with(&connection).await, 0x100, "the GOAWAY was lost");
+    }
+
+    /// A frame past its bound in the body of a POST: the stream is reset with 0x107 and gets no
+    /// answer, no 400 and no FIN, and the connection answers on (review H3-A-114).
+    #[tokio::test]
+    async fn a_breach_in_a_body_gets_no_answer() {
+        let (address, root) = serving();
+        let connection = raw(address, root, 8, 64 * 1024).await;
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&[doh_head(), vec![0x21, 0xc0, 0, 0, 0, 0x40, 0, 0, 0]].concat())
+            .await
+            .unwrap();
+        assert_eq!(reset_of(&mut recv).await, 0x107);
+        asked_by_hand(&connection).await;
+    }
+
+    /// A DATA frame that FIN cuts closes the connection with `H3_FRAME_ERROR` and never panics,
+    /// and a new connection is answered (review H3-X-101).
+    #[tokio::test]
+    async fn a_data_frame_cut_by_fin_closes_the_connection_and_never_panics() {
+        let (address, root) = serving();
+        for cut in [vec![0x00, 0x21], vec![0x00, 0x21, 1, 2, 3]] {
+            let connection = raw(address, root.clone(), 8, 64 * 1024).await;
+            let (mut send, _recv) = connection.open_bi().await.unwrap();
+            send.write_all(&[doh_head(), cut.clone()].concat())
+                .await
+                .unwrap();
+            send.finish().unwrap();
+            assert_eq!(closed_with(&connection).await, 0x106, "{cut:02x?}");
+        }
+        let fresh = raw(address, root, 8, 64 * 1024).await;
+        asked_by_hand(&fresh).await;
     }
 }

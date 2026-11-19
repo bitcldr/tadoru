@@ -770,6 +770,26 @@ its open connections at once, so a client moves on rather than waits for its tim
 A response of `https_listen` names the `http3_listen` port of the same address in an Alt-Svc header.
 A browser that reaches the server over HTTPS then tries HTTP/3 by itself.
 
+### What a DoH3 client gets wrong
+
+The DoH3 listener holds each client to these rules. Each one ends the stream or the connection with
+a code of HTTP/3 that a client logs. "A DoH3 request that the server resets" in
+[Troubleshooting](troubleshooting.md) gives each code.
+
+- The setup of HTTP/3 takes at most 10 seconds after the handshake. A client that gives the server
+  no room for its own streams in that time is closed.
+- The head of each request comes within 10 seconds of the start of its stream. A late head is
+  reset, and the server never reads the query.
+- A HEADERS frame takes at most 17 KiB, and any other frame but DATA at most 16 KiB. A longer one
+  ends its stream, and on the control stream the connection. A head whose fields pass 16 KiB once
+  decoded gets 431.
+- A frame that ends before its length, or that holds more than its type allows, closes the
+  connection.
+- A client that stops reading an answer drops its query, so the server stops waiting for the
+  upstream of a query nobody waits for.
+- A connection on which more requests drop before their head than twice `quic_max_streams` is
+  closed.
+
 ### The router
 
 Forward UDP port 853 to the address in `quic_listen`, and UDP port 443 to the address in

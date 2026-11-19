@@ -151,15 +151,19 @@ Three new modules in `crates/server/src`, beside `tcp.rs` and the `tls.rs` of fe
   the tuning, runs the accept loop with its budget, and runs the handshake.
 - `doq.rs`: one DoQ connection. It accepts streams, reads one query from each, and calls the
   pipeline.
-- `http3.rs`: one HTTP/3 connection. It runs [h3](https://docs.rs/h3) over
-  [h3-quinn](https://docs.rs/h3-quinn). It hands each request to the DoH request reader of
-  feature 02.
+- `http3.rs`: one HTTP/3 connection. It runs [h3](https://docs.rs/h3) over the glue of the crate
+  `http3-quic`, which bounds what h3 holds of each stream and connection (ADR-367). It hands each
+  request to the DoH request reader of feature 02. Its setup and the head of each request have a
+  deadline of 10 seconds. A late head is reset with `H3_REQUEST_REJECTED`, a setup past its
+  deadline closes the connection with `H3_EXCESSIVE_LOAD`, and a client that stops the answer of a
+  query drops the query.
 
 The accept loop serves both protocols. It takes a `Protocol` enum with two variants, `Doq` and
 `Http3`, and a `match` picks the connection function. No trait stands between them, because
 two variants of one enum are not two implementations of a contract (ADR-006).
 
-`server` gains `quinn`, `h3` and `h3-quinn`. ADR-001 names quinn and h3. quinn takes
+`server` gains `quinn`, `h3` and `h3-quinn`, and since ADR-367 the glue of `http3-quic` in place
+of `h3-quinn`, which the tests keep for their client. ADR-001 names quinn and h3. quinn takes
 `default-features = false` with `runtime-tokio` and `rustls-ring`, so `ring` stays the one crypto
 provider. The h3 crate is still at version 0.0, so the workspace pins it to one minor version, and
 the HTTP/3 tests hold its behavior.

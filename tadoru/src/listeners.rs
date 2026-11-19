@@ -2333,6 +2333,7 @@ impl Listeners {
         // quinn starts the task that drives the socket, so this runs inside the runtime.
         let entered = self.runtime.enter();
         let crypto = served.quic.as_ref().map(|quic| quic.of(protocol));
+        let max_streams = tuning.max_streams;
         let live = match server::quic::Live::start(bound, protocol, tuning, crypto) {
             Ok(live) => live,
             Err(error) => {
@@ -2386,6 +2387,8 @@ impl Listeners {
                                 serving.clone(),
                                 Arc::clone(&http),
                                 max_udp_payload,
+                                max_streams,
+                                server::http3::Waits::SERVED,
                             )
                         },
                     )

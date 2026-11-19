@@ -2710,6 +2710,22 @@ The three numbers are refused outside their ranges, as any setting is. For examp
 node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seconds
 ```
 
+## A DoH3 request that the server resets
+
+The DoH3 listener ends a stream or a connection with a code of HTTP/3 where a client breaks a rule
+of "What a DoH3 client gets wrong" in [Encrypted DNS](encrypted-dns.md). A client logs the code,
+and the server logs nothing at the default level.
+
+| Code | Name | What the client did |
+| ---- | ---- | ------------------- |
+| `0x10b` | `H3_REQUEST_REJECTED` | Its head did not come within 10 seconds of the start of its stream. The query was never read, so the client can send it again |
+| `0x10c` | `H3_REQUEST_CANCELLED` | It stopped reading the answer, or the server stopped the request once it ran |
+| `0x107` | `H3_EXCESSIVE_LOAD` | A frame past its bound: on a request stream the stream ends, and on the control stream the connection. Also the close of a setup past 10 seconds, and of a connection with too many requests dropped before their head |
+| `0x106` | `H3_FRAME_ERROR` | A frame that ended before its length, or held more than its type allows. The connection closes |
+
+A client that sends large heads, such as many cookies, can pass 17 KiB. Make the head smaller, or
+send the query in the body of a POST rather than in the URL of a GET.
+
 ## A QUIC client that never resumes
 
 A DoQ or DoH3 client resumes from a ticket. The server seals tickets with a key that it makes

@@ -2487,6 +2487,7 @@ dependencies = [
  "h3-quinn",
  "http",
  "http-body-util",
+ "http3-quic",
  "hyper",
  "hyper-util",
  "metrics",
