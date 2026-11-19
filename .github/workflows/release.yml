@@ -3,7 +3,7 @@ name: Release
 # The release of one commit: docs/18-ops-polish/01-packaging-final.md and ADR-358. `plan` decides
 # whether this run may release and which commit and version, and builds the helper. `build` makes
 # the payload of both targets and the image on the self-hosted runner. `test` runs packaging.yml on
-# those bytes, on amd64 and on arm64. The publish job comes with a later task of that file.
+# those bytes, on amd64 and on arm64. `publish` writes the release and the image from those bytes.
 on:
   # A CI run of a push to main that passed. The run is in the context of the default branch, and
   # its commit is `workflow_run.head_sha`, never `github.sha` (G2).
@@ -13,10 +13,20 @@ on:
     branches: [main]
   push:
     tags: ["v*"]
-  # A run by hand on main (G4).
+  # A run by hand on main (G4). It publishes only with `publish`.
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release once the tests pass
+        type: boolean
+        default: false
+      stop_after_upload:
+        description: "W4: on attempt 1, fail on purpose after the uploads (needs publish)"
+        type: boolean
+        default: false
 
-# No job gets a permission that it does not name.
+# No job gets a permission that it does not name. Each action is pinned by its commit, with its
+# version in a comment: `publish` runs what the actions of `plan` and `build` hand over.
 permissions: {}
 
 # One run per ref, and the default queue: a newer build of main replaces a waiting older one, and
@@ -64,9 +74,21 @@ jobs:
       plan-artifact-id: ${{ steps.upload-plan.outputs.artifact-id }}
       helper-artifact-id: ${{ steps.upload-helper.outputs.artifact-id }}
     steps:
+      # W4 rehearses a recovery of publication, so it means nothing without it: refuse it before
+      # the build rather than pass green.
+      - name: Check the inputs
+        env:
+          PUBLISH: ${{ inputs.publish == true }}
+          STOP_AFTER_UPLOAD: ${{ inputs.stop_after_upload == true }}
+        run: |
+          if [ "$STOP_AFTER_UPLOAD" = true ] && [ "$PUBLISH" != true ]; then
+            echo "::error::stop_after_upload needs publish; run again with both, or with neither"
+            exit 1
+          fi
+
       # The full history: the helper refuses a shallow checkout, and reads the ancestry of main.
       # It fetches through `gh` with GH_TOKEN, so the checkout keeps no credentials.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
@@ -104,7 +126,7 @@ jobs:
       # W1: the later jobs take each file by the ID of its artifact, kept 30 days for a re-run.
       - name: Upload the plan
         id: upload-plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-plan
           path: ${{ runner.temp }}/release-plan/plan.json
@@ -113,7 +135,7 @@ jobs:
 
       - name: Upload the helper
         id: upload-helper
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-helper
           path: target/release/xtask
@@ -144,7 +166,7 @@ jobs:
       image-digest: ${{ steps.check.outputs.image_digest }}
       payload-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
@@ -185,14 +207,14 @@ jobs:
       # `merge-multiple` puts the files of the artifact in `path` itself, not in a directory named
       # after it.
       - name: Download the plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
           path: ${{ runner.temp }}/release-plan
           merge-multiple: true
 
       - name: Download the helper
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
           path: ${{ runner.temp }}/release-helper
@@ -311,7 +333,7 @@ jobs:
       # The archives are gzip and the image layers too, so the upload does not compress again.
       - name: Upload the payload
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-payload
           path: ${{ runner.temp }}/release-payload/
@@ -331,3 +353,245 @@ jobs:
     with:
       payload-artifact-id: ${{ needs.build.outputs.payload-artifact-id }}
       sha: ${{ needs.plan.outputs.sha }}
+
+  # "Publication": the draft, its assets and the image, then the publication and the check, from
+  # the bytes that `test` passed. It checks out nothing and compiles nothing (W2): it runs the
+  # helper of `plan` once its digest matches. Its group is the one writer (W3): one publication at
+  # a time across every ref, up to 100 waiting in order.
+  publish:
+    name: publish
+    needs: [plan, build, test]
+    # Each event that reaches here passed the condition of `plan`. A run by hand also needs its
+    # input `publish`, which the other events do not carry.
+    if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
+    runs-on: ubuntu-24.04
+    # Above the sum of the step limits below (244), so each step, and the cleanup last, has its
+    # time.
+    timeout-minutes: 250
+    # The release, its assets and its tag, and the image. No OIDC token until the attestations
+    # have a design of their own ("Limits while the repository is private").
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: release-publish
+      queue: max
+      cancel-in-progress: false
+    env:
+      # C7: the reader of skopeo knows the messages of the C locale alone.
+      LC_ALL: C
+    steps:
+      # REGISTRY_AUTH_FILE is the login of skopeo, for this job alone: in the temporary directory
+      # of the runner, never in the workspace, a cache or an artifact, and removed by the last
+      # step. skopeo and the helper read it from the environment.
+      - name: Name the files
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release-plan" "$RUNNER_TEMP/release-helper" "$RUNNER_TEMP/release-payload"
+          rm -f "$RUNNER_TEMP/registry-auth.json"
+          {
+            echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
+            echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
+            echo "PAYLOAD=$RUNNER_TEMP/release-payload"
+            echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/registry-auth.json"
+          } >> "$GITHUB_ENV"
+
+      # The helper reads GitHub through gh, and its parse of `--include` holds for gh 2.104.0 and
+      # later. An image whose gh is older gets the release of gh, checked by its digest from
+      # the checksums file of that release, first on the path.
+      - name: Check gh
+        timeout-minutes: 10
+        env:
+          GH_MINIMUM: 2.104.0
+          GH_INSTALL: 2.104.0
+          GH_SHA256: 98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
+        run: |
+          set -euo pipefail
+          # The version of the gh on the path, X.Y.Z, or nothing where it does not answer.
+          found() {
+            local out
+            out=$(timeout 30 gh --version 2>/dev/null) || return 0
+            sed -n '1s/^gh version \([0-9]\{1,9\}\.[0-9]\{1,9\}\.[0-9]\{1,9\}\)\( .*\)\{0,1\}$/\1/p' <<<"$out"
+          }
+          # Whether X.Y.Z is GH_MINIMUM or later.
+          recent() {
+            local a b c x y z
+            IFS=. read -r a b c <<<"$1"
+            IFS=. read -r x y z <<<"$GH_MINIMUM"
+            ((a > x || (a == x && (b > y || (b == y && c >= z)))))
+          }
+          version=$(found)
+          if [ -n "$version" ] && recent "$version"; then
+            echo "gh $version"
+            exit 0
+          fi
+          echo "gh of the runner: ${version:-no answer}; installing gh $GH_INSTALL"
+          name="gh_${GH_INSTALL}_linux_amd64"
+          curl -fsSL --max-time 300 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/cli/cli/releases/download/v${GH_INSTALL}/$name.tar.gz"
+          echo "$GH_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/bin/gh"
+          PATH="$RUNNER_TEMP/$name/bin:$PATH"
+          version=$(found)
+          if [ "$version" != "$GH_INSTALL" ]; then
+            echo "::error::gh $GH_INSTALL is installed, and gh --version answers '${version:-nothing}'"
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+          echo "gh $version"
+
+      # C7: skopeo 1.13.3, the version whose message for a missing tag the helper reads. The image
+      # of the runner carries the package of Ubuntu 24.04. Where it does not, the package comes
+      # from the Ubuntu archive alone, checked by the key of the archive, any Ubuntu revision of
+      # 1.13.3. The helper checks the same line again before its first read of the registry.
+      - name: Install skopeo
+        timeout-minutes: 15
+        env:
+          SKOPEO_LINE: skopeo version 1.13.3
+          OS_RELEASE: /etc/os-release
+          KEYRING: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+        run: |
+          set -euo pipefail
+          line=$(timeout 30 skopeo --version 2>/dev/null) || line=""
+          if [ "$line" = "$SKOPEO_LINE" ]; then
+            echo "$line"
+            exit 0
+          fi
+          echo "skopeo of the runner: ${line:-no answer}; installing it from the Ubuntu archive"
+          grep -qx 'VERSION_CODENAME=noble' "$OS_RELEASE" \
+            || { echo "::error::this runner is not Ubuntu 24.04"; exit 1; }
+          [ -f "$KEYRING" ] || { echo "::error::$KEYRING is missing"; exit 1; }
+          apt_dir="$RUNNER_TEMP/ubuntu-apt"
+          rm -rf "$apt_dir"
+          # apt makes no partial directory outside its own state and cache directories.
+          mkdir -p "$apt_dir/lists/partial" "$apt_dir/cache/archives/partial" "$apt_dir/parts"
+          {
+            echo "deb [signed-by=$KEYRING] http://archive.ubuntu.com/ubuntu noble main universe"
+            echo "deb [signed-by=$KEYRING] http://archive.ubuntu.com/ubuntu noble-updates main universe"
+            echo "deb [signed-by=$KEYRING] http://security.ubuntu.com/ubuntu noble-security main universe"
+          } > "$apt_dir/sources.list"
+          # These sources alone, for the package and each package that it needs.
+          apt=(-o "Dir::Etc::SourceList=$apt_dir/sources.list" -o "Dir::Etc::SourceParts=$apt_dir/parts"
+            -o "Dir::State::Lists=$apt_dir/lists" -o "Dir::Cache=$apt_dir/cache"
+            -o "APT::Install-Recommends=false")
+          sudo apt-get "${apt[@]}" update
+          candidate=$(apt-cache "${apt[@]}" policy skopeo | sed -n 's/^ *Candidate: //p')
+          if ! [[ "$candidate" =~ ^1\.13\.3\+ds1-[0-9A-Za-z.+~]+$ ]]; then
+            echo "::error::the Ubuntu archive offers skopeo '${candidate:-nothing}', not 1.13.3"
+            exit 1
+          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y "skopeo=$candidate"
+          line=$(timeout 30 skopeo --version 2>/dev/null) || line=""
+          if [ "$line" != "$SKOPEO_LINE" ]; then
+            echo "::error::skopeo $candidate is installed, and skopeo --version answers '${line:-nothing}'"
+            exit 1
+          fi
+          echo "$line"
+
+      # An action of this job runs with its write token, whatever the env of a step gives. So each
+      # action of this workflow is pinned by its commit, not by a tag that can move: the actions
+      # of `plan` and `build` make the helper and the payload that this job trusts.
+      - name: Download the plan
+        timeout-minutes: 10
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
+          path: ${{ runner.temp }}/release-plan
+          merge-multiple: true
+
+      - name: Download the helper
+        timeout-minutes: 10
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
+          path: ${{ runner.temp }}/release-helper
+          merge-multiple: true
+
+      - name: Download the payload
+        timeout-minutes: 10
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # W2: the same check as in `build`.
+      - name: Check the helper
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
+          echo "$want  $HELPER" | sha256sum --check --strict
+          chmod 0755 "$HELPER"
+
+      # The token goes on stdin, never on a command line. skopeo asks the registry, so a refused
+      # login stops the job here, before any read. The file is the owner's alone.
+      - name: Log in to the registry
+        timeout-minutes: 5
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$REGISTRY_PASSWORD" | timeout 120 skopeo login --authfile "$REGISTRY_AUTH_FILE" \
+            --username "$REGISTRY_USER" --password-stdin ghcr.io
+          if [ -L "$REGISTRY_AUTH_FILE" ] || [ ! -s "$REGISTRY_AUTH_FILE" ] \
+            || [ -z "$(find "$REGISTRY_AUTH_FILE" -maxdepth 0 -type f -perm 600)" ]; then
+            echo "::error::the login of skopeo left no file of mode 0600 at $REGISTRY_AUTH_FILE"
+            exit 1
+          fi
+
+      # The draft, its missing assets and the image. The limit is the sum of the phases of the
+      # helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first read 300 s,
+      # two comparisons of 300 s, the draft (a read by tag 120, the notes 300, a wait 120, the
+      # write 60, a read 120), three deletions (120 + 120 + 60 + 120 each), three uploads
+      # (120 + 120 + 600 + 120 each) and the push (120 + 1200 + 120): 7200 s, and 15 minutes for
+      # the copy and the check of the payload. tadoru/tests/packaging.rs holds this sum.
+      - name: Publish the draft
+        timeout-minutes: 135
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUMS: ${{ needs.build.outputs.sums }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+          STOP_AFTER_UPLOAD: ${{ inputs.stop_after_upload == true }}
+        run: |
+          set -euo pipefail
+          stop=()
+          if [ "$STOP_AFTER_UPLOAD" = true ]; then
+            stop=(--stop-after-upload)
+          fi
+          "$HELPER" release publish --stage draft --plan "$PLAN" --payload "$PAYLOAD" \
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" ${stop[@]+"${stop[@]}"}
+
+      # The attestation steps go here once the repository is public. They need a design of their
+      # own first ("Limits while the repository is private").
+
+      # The publication and the check after it. The limit: the first read 300 s, two comparisons
+      # of 300 s, the publication (120 + 120 + 60 + 120) and the check 120 s: 1440 s, and 15
+      # minutes for the payload.
+      - name: Publish the release
+        timeout-minutes: 40
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUMS: ${{ needs.build.outputs.sums }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+        run: |
+          set -euo pipefail
+          "$HELPER" release publish --stage final --plan "$PLAN" --payload "$PAYLOAD" \
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" | tee "$RUNNER_TEMP/final.out"
+          verified=$(sed -n 's/^verified=//p' "$RUNNER_TEMP/final.out")
+          [ -n "$verified" ] || { echo "::error::the helper printed no verified= line"; exit 1; }
+          echo "### Published $verified" >> "$GITHUB_STEP_SUMMARY"
+
+      # After a failure, a cancel or a timeout of a step too. A runner that is lost or stopped by
+      # force skips it, and then the virtual machine of the hosted runner goes, with the file.
+      - name: Remove the login
+        if: always()
+        timeout-minutes: 5
+        run: |
+          rm -f -- "$RUNNER_TEMP/registry-auth.json"
+          rm -rf -- "$RUNNER_TEMP"/release-publish-*
