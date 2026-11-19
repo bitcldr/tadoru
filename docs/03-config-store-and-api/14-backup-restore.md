@@ -411,6 +411,10 @@ nothing but its own reads and seals. So each wait for it ends when the backup en
 waiter is a change of the server or, from task 18, a command whose revision changes the
 certificate.
 
+A change of the certificate waits while a backup holds the lock, and checks after its hold that
+the name still names the file that it locked. Task 18 takes the lock before the publishing mutex of
+`config::Live` and the slots of the listeners, so no wait for a backup happens under them.
+
 ### Encryption
 
 XChaCha20-Poly1305 with a key derived from the passphrase by argon2id, the same

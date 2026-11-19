@@ -7,7 +7,7 @@
 //!   <serial>/chain.pem   the certificate, which signs itself
 //!   current              the serial that serves, then the one before it, one to a line
 //!   .current.tmp         the next `current`, before its rename
-//!   lock                 the flock that each change of the tree holds, and from task 16a a backup
+//!   lock                 the flock that each change of the tree holds, and a backup shared
 //! ```
 //!
 //! A generation writes its directory whole and syncs it before anything names it. The rename of
@@ -23,10 +23,18 @@
 //! regular one of mode 0600 within its bound. An entry that the store does not make is left as it
 //! is, with a warning, and never read or removed.
 //!
-//! The locks, in their order: the publishing mutex of `config::Live`, the slots of the listeners,
-//! the mutex of this store, then the flock of `lock`. The store calls nothing of the configuration
-//! or of the listeners while it holds its mutex. A backup takes the flock alone, shared, from task
-//! 16a on.
+//! The locks, in their order: the flock of `lock`, the publishing mutex of `config::Live`, the
+//! slots of the listeners, then the mutex of this store. The store calls nothing of the
+//! configuration or of the listeners while it holds its mutex. A backup takes the flock alone,
+//! shared, from the listing of the tree to its last read (`state::backup::self_signed`), so a
+//! change waits for a backup, and no archive holds `lock`. No cycle forms: a backup takes no other
+//! lock while it holds the flock and waits for nothing but its own reads, and a change takes
+//! nothing after the flock but the work on the tree. So each wait for the flock ends when the
+//! backup or the change that holds it ends. Task 18, the first caller, takes the flock before the
+//! publishing mutex and the slots, so no wait for a backup happens under them (review BL-A-001).
+//! Until then `write`, `commit` and the drop of a `Pending` take the mutex of the store and then
+//! the flock, under no lock of a caller. The names of the store and of its lock are those of
+//! `state`, which cannot depend on this crate.
 
 #![cfg_attr(
     not(test),
@@ -58,7 +66,11 @@ const FILE_MODE: u32 = 0o600;
 /// The names that the store makes in `pki/self-signed/`, beside the directory of each generation.
 const POINTER: &str = "current";
 const TEMPORARY: &str = ".current.tmp";
-const LOCK: &str = "lock";
+const LOCK: &str = state::backup::self_signed::LOCK;
+/// The directory of the store, in `pki/`.
+const DIRECTORY: &str = state::backup::self_signed::DIRECTORY;
+/// How many times a change opens `lock` again where another file took its name while it waited.
+const LOCK_TRIES: usize = 3;
 /// The two files of a generation.
 const KEY: &str = "key.pem";
 const CHAIN: &str = "chain.pem";
@@ -474,7 +486,7 @@ impl Store {
 
     /// The path of the store, for the words of a log line.
     pub(crate) fn path(&self) -> PathBuf {
-        self.shared.state_root.join("pki").join("self-signed")
+        self.shared.state_root.join("pki").join(DIRECTORY)
     }
 
     /// A stamp for a generation that the revision `revision` makes, taken before the making starts.
@@ -554,7 +566,8 @@ impl Store {
     }
 
     /// Make `pending` the generation that serves, with the rename of `current`, and give it back as
-    /// it reads from the disk. Task 18 calls it under the slots of the listeners.
+    /// it reads from the disk. Task 18 calls it with the flock of `lock` taken before the slots of
+    /// the listeners, and the checks of its stamp under them.
     ///
     /// `Stale` where a newer stamp renamed `current` first, or where this one committed already.
     /// `Failed` keeps the durable `current`, and a retry of the same `pending` passes the check of
@@ -629,6 +642,27 @@ impl Store {
     fn faults(&self) -> &tests::Faults {
         &self.shared.faults
     }
+}
+
+/// Open `lock` of the store, made where it is missing, with no link followed, and judge it a
+/// regular file. The answer holds its `fstat`.
+fn open_lock(walk: &Walk, path: &Path) -> Result<(OwnedFd, rustix::fs::Stat), StoreError> {
+    let file = rustix::fs::openat(
+        &walk.store,
+        LOCK,
+        OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::from_raw_mode(FILE_MODE),
+    )
+    .map_err(|errno| match errno {
+        Errno::LOOP => StoreError::refused(path, "is a symbolic link, and the store follows none"),
+        errno => StoreError::system(Step::Lock, path, errno),
+    })?;
+    let stat =
+        rustix::fs::fstat(&file).map_err(|errno| StoreError::system(Step::Lock, path, errno))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(StoreError::refused(path, "is not a regular file"));
+    }
+    Ok((file, stat))
 }
 
 /// A failure before the store could put `current` back: `Unresolved` while it still owes that,
@@ -787,9 +821,8 @@ impl Shared {
         let Some(pki) = self.directory(&root, "pki", &pki_path, make, Step::SyncRoot)? else {
             return Ok(None);
         };
-        let store_path = pki_path.join("self-signed");
-        let Some(store) = self.directory(&pki, "self-signed", &store_path, make, Step::SyncPki)?
-        else {
+        let store_path = pki_path.join(DIRECTORY);
+        let Some(store) = self.directory(&pki, DIRECTORY, &store_path, make, Step::SyncPki)? else {
             return Ok(None);
         };
         Ok(Some(Walk { store, store_path }))
@@ -857,30 +890,38 @@ impl Shared {
     }
 
     /// Hold the flock of `lock`, exclusive, until the descriptor drops. The file is made where it
-    /// is missing.
+    /// is missing. A `flock` holds an inode and not a name, so a hold checks that the name still
+    /// names the inode that it locked, and opens the name again where it does not, up to
+    /// [`LOCK_TRIES`] times: a backup that holds the file now under the name holds this change off
+    /// too (review BL-P-002).
     fn lock(&self, walk: &Walk) -> Result<OwnedFd, StoreError> {
         let path = walk.store_path.join(LOCK);
         self.before(Step::Lock)?;
-        let file = rustix::fs::openat(
-            &walk.store,
-            LOCK,
-            OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::from_raw_mode(FILE_MODE),
-        )
-        .map_err(|errno| match errno {
-            Errno::LOOP => {
-                StoreError::refused(&path, "is a symbolic link, and the store follows none")
+        for _ in 0..LOCK_TRIES {
+            let (file, locked) = open_lock(walk, &path)?;
+            match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => {}
+                Err(Errno::WOULDBLOCK) => {
+                    #[cfg(test)]
+                    self.faults.found_locked();
+                    rustix::fs::flock(&file, FlockOperation::LockExclusive)
+                        .map_err(|errno| StoreError::system(Step::Lock, &path, errno))?;
+                }
+                Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
             }
-            errno => StoreError::system(Step::Lock, &path, errno),
-        })?;
-        let stat = rustix::fs::fstat(&file)
-            .map_err(|errno| StoreError::system(Step::Lock, &path, errno))?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-            return Err(StoreError::refused(&path, "is not a regular file"));
+            match rustix::fs::statat(&walk.store, LOCK, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(named) if (named.st_dev, named.st_ino) == (locked.st_dev, locked.st_ino) => {
+                    return Ok(file);
+                }
+                Ok(_) | Err(Errno::NOENT) => continue,
+                Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
+            }
         }
-        rustix::fs::flock(&file, FlockOperation::LockExclusive)
-            .map_err(|errno| StoreError::system(Step::Lock, &path, errno))?;
-        Ok(file)
+        Err(StoreError::refused(
+            &path,
+            "took another file under its name each time a change waited for its lock, and only \
+             the server makes it",
+        ))
     }
 
     /// The bytes of the file `name` of `directory`, at most `bound`, or `None` where it is missing.

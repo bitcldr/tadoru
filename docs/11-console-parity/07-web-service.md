@@ -1086,7 +1086,13 @@ makes the first certificate at once, before the commit. So the listeners have it
   descriptors, holds each directory and file of the store open from the listing to the end, and
   refuses where a name no longer names what the listing opened, so the archive holds `current`
   and each generation that it names at one moment. No archive carries `lock`. Beside a running server, a backup refuses a
-  store with no `lock` (task 16a, reviews SS-P-003, BL-P and BL-X).
+  store with no `lock` (task 16a, reviews SS-P-003, BL-P and BL-X). A change waits for a backup,
+  and checks after its hold that the name still names the file that it locked.
+- Task 18 takes the flock before the publishing mutex of `config::Live` and the slots of the
+  listeners, for the write of a preflight, the commit and the drop of a candidate, then does the
+  checks of the stamp and of the source generation under them. Where a step cannot take the flock
+  first, a bounded wait fails it. So no wait for a backup happens under them (reviews BL-P-003 and
+  BL-A-001).
 - `<serial>` is the serial number of the certificate, in hexadecimal.
   `manual/troubleshooting.md` gives the way out: remove `pki/self-signed/`, and start again. The
   server then makes a new certificate, with a new fingerprint.
@@ -1695,18 +1701,31 @@ brackets.
       - exactly two generations stay [about 350]
       Its section of `manual/troubleshooting.md` comes with task 18, when a start first calls the
       store (Zeus decision 749).
-- [ ] 16a. `state`: a backup takes the lock of `pki/self-signed/` shared, from the listing of the
+- [x] 16a. `state`: a backup takes the lock of `pki/self-signed/` shared, from the listing of the
       store to the end of its copy, and leaves the file `lock` out of the archive (review SS-P-003,
       Zeus decision 748). It comes before task 18. Test: a backup paused after its listing while a
       commit and a prune run, then a restore, and the start serves the restored `current`. [about
       150]
+      As built, in two commits (decision 791): `state` opens `pki/` once and copies it through
+      descriptors, with the identity checks and the refusals of the Design; then `tadoru`: a
+      change checks the name of the lock after its hold, and `tadoru backup` says that it waits
+      and which name of the store in another case it leaves out.
+- [ ] 16b. `state`: a backup reads `pki/acme/` with no snapshot, so a renewal between the listing
+      and the read can leave an archive whose pointer names a certificate that the archive does not
+      hold, and a restore then loses the certificate that served (review BL-Y-003, Zeus decision
+      804). The fix coordinates the backup with the writer of ACME, or checks that each pointer
+      names a generation that the archive holds and copies again where it does not. Test: a
+      renewal that makes a new generation and moves the pointer between the listing and the read.
 - [x] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
       problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
       console-only node with a name loads, and its health holds no problem of discovery. [about 150]
 - [ ] 18. `config`, `api` and `tadoru`: `tls_self_signed` as a source. The first certificate in the
       preflight, from the clock floor. A new one once the clock is trusted, and a new one at a
       change of names. Renewal with the same key, and the fingerprints in the health and in
-      `tadoru health`. `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/console.md`.
+      `tadoru health`. The flock of the store comes before the publishing mutex and the slots of
+      the listeners, for the write of a preflight, the commit and the drop of a candidate, or a
+      bounded wait fails the step, so no wait for a backup happens under them (reviews BL-P-003
+      and BL-A-001). `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/console.md`.
       `acme::der` writes the certificate, made wider for IP names and a given key (decision 347).
       Tests:
       - the names of `subjectAltName`, in one spelling, and 397 days, read by `x509-parser` and
@@ -1721,6 +1740,10 @@ brackets.
         generation refuses (review SS-P-007)
       - a dry run leaves `pki/self-signed/` as it was, because only the bind half of the preflight
         writes a generation
+      - the flock of the store is taken before the publishing mutex and the slots: with the lock
+        held shared, as a backup holds it, while a preflight writes, a commit waits and a
+        candidate drops, the health answers and the old certificate serves (reviews BL-P-003 and
+        BL-A-001)
       - a rename or a sync of `current` that fails keeps the old certificate serving, and the
         commit of the revision fails, `Unresolved` included [about 400]
 - [x] 18a. `server`, `api` and `Cargo.toml`: our own glue between `h3` and `quinn` (decision 768,

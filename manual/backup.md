@@ -92,7 +92,12 @@ A backup also holds `pki/self-signed/lock` while it lists and reads the store of
 that the node makes, with the server running or stopped. A change of that certificate, such as a
 new one or a renewal and the removal of the old one after it, holds the same lock. So one waits for
 the other, and the archive holds the store as it was at one moment. Where a change holds the lock,
-the backup waits for it to end.
+the backup waits for it to end, and says so on a line of its own:
+
+```
+a change of the certificate that the node makes holds /var/lib/tadoru/pki/self-signed/lock. The
+backup waits for it to finish
+```
 
 The wait is short, because a change writes a few small files. A change waits for a backup in the
 same way, so a backup that is stopped part way, as with Ctrl-Z, holds the change off until it goes
@@ -100,7 +105,8 @@ on or ends. Beside a running server, a store with no `lock` is refused, because 
 it still. The server makes the file when it changes the store. A backup that finds a file of the
 store, a directory in it, the store, `pki/` or `lock` replaced or moved while it copies, writes
 nothing and says to run it again. No archive carries `lock`. A name in `pki/` that spells
-`self-signed` in another case, and that is not the store, is left out of the archive.
+`self-signed` in another case, and that is not the store, is left out of the archive, with a line
+that names it.
 
 A backup that fails changes nothing in the state root and removes what it staged. The archive is
 renamed onto its name only once it is whole. A backup that is killed, as with Ctrl-C or `kill
