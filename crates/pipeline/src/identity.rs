@@ -9,7 +9,9 @@
 use std::net::IpAddr;
 
 use dns_proto::IpNet;
-use tadoru_core::{DeclaredNetwork, SendBits};
+use tadoru_core::{
+    DeclaredNetwork, Forwarder, RequestKind, Route, RouteProblem, Routes, SendBits, Target,
+};
 
 use crate::Settings;
 
@@ -34,6 +36,8 @@ pub(crate) struct AnswerIdentity {
     /// The `[[forward]]` map: suffix, destinations, `rebind_protection` and the `dnssec` word,
     /// sorted by suffix. The word decides whether an answer of that suffix was validated, so an
     /// answer stored under `insecure` carries no state that `validate` can serve. Found by review.
+    /// Each destination carries the route that it selected where that is a proxy, as each upstream
+    /// of the ordinary list does ([`destination`]).
     forwards: Vec<(String, Vec<String>, bool, &'static str)>,
     /// Each stub zone that is on: its apex, where its servers come from, its `rebind_protection`
     /// and its `dnssec` word, sorted by apex. Another server, another rule, or a stub turned on or
@@ -58,6 +62,28 @@ pub(crate) struct AnswerIdentity {
     /// the routes built show it (`Policy::routes_above`). Review found a snapshot of the old route
     /// accepted.
     above: Vec<(String, String)>,
+}
+
+/// A destination of a `[[forward]]` in the identity: its text as the file writes it, and the route
+/// that it selects where that is a proxy, by the selector that builds its upstreams
+/// (`resolver::Upstream::routed`).
+///
+/// An answer or a failure that came through one proxy is no answer of the direct route or of
+/// another proxy: a proxy that refused leaves failures that hold for `failure_ttl`, and a plain
+/// answer through a proxy is the proxy's to change. So a change of the route of a forward moves
+/// the generation of every part, as one of the ordinary list does, and a snapshot of the old route
+/// does not load (decision 716, review PF-A-101, `11-console-parity/08-outbound-proxy.md` task
+/// 15). A direct destination writes its text alone, the bytes of before, so the routes of the
+/// lists, of ACME and of the update check move no identity. `Route`'s `Debug` says whether a user
+/// is set and never the user: a user added or taken away moves the identity, and another user or
+/// another password does not (review PW-P-009). A destination that no route takes, which the check
+/// of a revision refuses, writes its problem.
+fn destination(entry: &Forwarder, routes: &Routes) -> String {
+    match routes.select(RequestKind::Forwarders, &Target::forwarder(entry)) {
+        Ok(Route::Direct) | Err(RouteProblem::OnionDirect(_)) => entry.to_string(),
+        Ok(route) => format!("{entry} through {route:?}"),
+        Err(problem) => format!("{entry} with no route: {problem}"),
+    }
 }
 
 impl AnswerIdentity {
@@ -160,7 +186,10 @@ impl AnswerIdentity {
             .map(|forward| {
                 (
                     forward.suffix().to_string().to_ascii_lowercase(),
-                    forward.to().map(ToString::to_string).collect(),
+                    forward
+                        .to()
+                        .map(|entry| destination(entry, &forwarding.routes))
+                        .collect(),
                     forward.rebind_protection(),
                     forward.dnssec().as_str(),
                 )
@@ -347,7 +376,7 @@ impl AnswerIdentity {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use tadoru_core::SubnetPolicy;
+    use tadoru_core::{Bypass, Dnssec, Forward, Forwards, Proxy, ProxyKind, SubnetPolicy};
 
     fn bytes(subnets: SubnetPolicy) -> Vec<u8> {
         AnswerIdentity::of(&Settings {
@@ -431,5 +460,89 @@ mod tests {
         let off =
             SubnetPolicy::new(None, false, Vec::new()).with_network(declared(&["93.184.216.0/24"]));
         assert_eq!(bytes(off), bytes(SubnetPolicy::default()));
+    }
+
+    /// Routes through a SOCKS5 proxy for `kinds`, with `user`.
+    fn socks(kinds: &[RequestKind], user: Option<&str>) -> Routes {
+        let proxy = Proxy::new(ProxyKind::Socks5, "127.0.0.1:9050".parse().unwrap());
+        Routes::new(proxy, kinds.to_vec(), Vec::new(), user.map(str::to_owned)).unwrap()
+    }
+
+    /// The identity of a server whose ordinary list and `[[forward]]` of `lab.example` both hold
+    /// `entry`, on `routes`, as the binary builds them.
+    fn on(routes: &Routes, entry: &str) -> AnswerIdentity {
+        let entry = Forwarder::parse(entry).unwrap();
+        let mut settings = Settings::default();
+        settings.forwarding.upstreams = resolver::Upstream::routed(&entry, routes);
+        settings.forwarding.routes = routes.clone();
+        let suffix = dns_proto::Name::from_text("lab.example").unwrap();
+        settings.forwards = Forwards::of(vec![Forward::new(
+            suffix,
+            entry,
+            Vec::new(),
+            Dnssec::Insecure { note: None },
+            true,
+        )]);
+        AnswerIdentity::of(&settings)
+    }
+
+    /// The routes of the lists, of ACME and of the update check move no identity: their proxy
+    /// carries no answer. The route of the forwarders does, for the ordinary list and for a
+    /// `[[forward]]` alike, and so does a user set or taken away. Another user does not, and no
+    /// password is in the settings (review PW-P-009). A destination that the bypass list sends
+    /// direct writes the bytes of a direct one. Break: leave the route out of [`destination`], or
+    /// write it for a direct destination.
+    #[test]
+    fn the_route_of_a_forwarder_is_in_the_identity_and_no_other() {
+        let entry = "tls://dns.example (192.0.2.53)";
+        let direct = on(&Routes::direct(), entry);
+        let lists = socks(
+            &[
+                RequestKind::Blocklists,
+                RequestKind::Acme,
+                RequestKind::Updates,
+            ],
+            Some("a"),
+        );
+        assert_eq!(on(&lists, entry), direct, "the lists, ACME and updates");
+        assert_eq!(on(&lists, entry).to_bytes(), direct.to_bytes());
+        let forwarders = socks(&[RequestKind::Forwarders], None);
+        assert!(
+            !on(&forwarders, entry).answers_as(&direct),
+            "the forwarders"
+        );
+        let user = socks(&[RequestKind::Forwarders], Some("a"));
+        assert!(
+            !on(&user, entry).answers_as(&on(&forwarders, entry)),
+            "a user"
+        );
+        let other = socks(&[RequestKind::Forwarders], Some("b"));
+        assert_eq!(on(&other, entry), on(&user, entry), "another user");
+        let bypassed = Routes::new(
+            forwarders.proxy().copied(),
+            vec![RequestKind::Forwarders],
+            vec![Bypass::parse("example").unwrap()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(on(&bypassed, entry).to_bytes(), direct.to_bytes());
+        // The forward alone, with no ordinary list: its destination moves the identity.
+        let alone = |routes: &Routes| {
+            let mut settings = Settings::default();
+            settings.forwarding.routes = routes.clone();
+            settings.forwards = Forwards::of(vec![Forward::new(
+                dns_proto::Name::from_text("lab.example").unwrap(),
+                Forwarder::parse(entry).unwrap(),
+                Vec::new(),
+                Dnssec::Insecure { note: None },
+                true,
+            )]);
+            AnswerIdentity::of(&settings)
+        };
+        assert!(
+            !alone(&forwarders).answers_as(&alone(&Routes::direct())),
+            "the route of a forward alone"
+        );
+        assert_eq!(alone(&lists), alone(&Routes::direct()));
     }
 }

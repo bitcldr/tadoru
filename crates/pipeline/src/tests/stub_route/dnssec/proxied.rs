@@ -421,11 +421,13 @@ async fn a_forward_with_no_upstream_answers_servfail_and_asks_nobody() {
 }
 
 /// A reload that moves a validating `[[forward]]` from SOCKS5 proxy A to proxy B, with the same
-/// TLS entry, the same ordinary list and the same cache generation, gives the forward a new
-/// history and a new trust epoch, so its answer of the old route is not read: the next question
-/// goes to `dc` again, through proxy B (review PF-P-002). The entry stays TLS on both routes, so
-/// the route alone makes the change. Break: compare the entries alone in the keep of
-/// `build_suffix_forwarders` (the old epoch answers from the cache).
+/// TLS entry and the same ordinary list, moves the cache generation, because the route of each
+/// forward is in the identity of the answers (task 15 of `08-outbound-proxy.md`, decision 798),
+/// and gives the forward a new history and a new trust epoch, so its answer of the old route is
+/// not read: the next question goes to `dc` again, through proxy B (review PF-P-002). The entry
+/// stays TLS on both routes, so the route alone makes the change. Break: leave the route of a
+/// forward out of the identity (the generation stays). The trust epoch alone is tested where the
+/// identity stays, in [`a_forward_with_another_user_keeps_the_generation_and_takes_a_new_epoch`].
 #[tokio::test]
 async fn a_forward_on_another_proxy_reads_none_of_its_old_answers() {
     let (_, dc, peer, settings) = corp_behind_tls().await;
@@ -452,10 +454,10 @@ async fn a_forward_on_another_proxy_reads_none_of_its_old_answers() {
     let held = forward_of(&service, "corp.test");
 
     service.reload(2, forwarding_through(&settings, socks(b.address), forward));
-    assert_eq!(
+    assert_ne!(
         service.cache_generation(),
         generation,
-        "the generation moved"
+        "the generation stayed"
     );
     assert_ne!(forward_epoch_of(&service, "corp.test"), epoch);
     assert!(!Arc::ptr_eq(
@@ -517,8 +519,11 @@ async fn a_forward_on_the_same_proxy_keeps_its_history_and_its_answers() {
 /// A question that started on proxy A and ends after the reload to proxy B stores its answer
 /// under the old trust epoch, and the next question does not read it: it goes to `dc` again,
 /// through proxy B (review PF-P-002). Proxy A holds its answer to `CONNECT` until the reload has
-/// run. Each wait has a deadline of 10 s, and the old question 20 s. Break: compare the entries
-/// alone in the keep of `build_suffix_forwarders` (the next question reads the late answer).
+/// run. Each wait has a deadline of 10 s, and the old question 20 s. The reload moves the cache
+/// generation too, because the route of the forward is in the identity (decision 798), so the late
+/// answer is stored under the old generation as well. Break: compare the entries alone in the keep
+/// of `build_suffix_forwarders` and leave the route out of the identity (the next question reads
+/// the late answer).
 #[tokio::test]
 async fn a_late_answer_of_the_old_proxy_is_not_read_under_the_new_one() {
     let (_, dc, peer, settings) = corp_behind_tls().await;
@@ -542,7 +547,7 @@ async fn a_late_answer_of_the_old_proxy_is_not_read_under_the_new_one() {
         .expect("the semaphore is open")
         .forget();
     service.reload(2, forwarding_through(&settings, socks(b.address), forward));
-    assert_eq!(service.cache_generation(), generation);
+    assert_ne!(service.cache_generation(), generation);
     // Every tunnel of the old question opens from here on.
     gate.add_permits(100);
     let late = tokio::time::timeout(Duration::from_secs(20), asking)
@@ -568,4 +573,123 @@ async fn a_late_answer_of_the_old_proxy_is_not_read_under_the_new_one() {
         "the late answer was read"
     );
     tunnels_to(&b, CORP, 853, "proxy B");
+}
+
+/// Routes through the HTTP proxy at `at`, for the forwarders, with `user`.
+fn http_as(at: SocketAddr, user: &str) -> Routes {
+    Routes::new(
+        Some(Proxy::new(ProxyKind::Http, at).expect("a proxy")),
+        vec![RequestKind::Forwarders],
+        Vec::new(),
+        Some(user.to_owned()),
+    )
+    .expect("routes")
+}
+
+fn insecure_forward(suffix: &str, to: Entry) -> Forward {
+    Forward::new(
+        name(suffix),
+        to,
+        Vec::new(),
+        tadoru_core::Dnssec::Insecure { note: None },
+        true,
+    )
+}
+
+/// A `[[forward]]` that does not validate goes through SOCKS5 proxy A, which refuses each
+/// `CONNECT`: it answers SERVFAIL, and the failure is held for `failure_ttl`, so a client of
+/// another prefix gets it with no new question to proxy A. A reload to proxy B, which tunnels,
+/// moves the cache generation, so the failure of A is not read, and the question of a third client
+/// answers through B (review PF-A-101, decision 798). Each client asks once, from a prefix of its
+/// own, so the hold of one second of a costly failure for its prefix plays no part. Break: leave
+/// the route out of the identity of the answers (the generation stays, and the held failure of A
+/// answers SERVFAIL).
+#[tokio::test]
+async fn a_forward_that_does_not_validate_reads_no_failure_of_its_old_proxy() {
+    let (_, dc, peer, settings) = corp_behind_tls().await;
+    let a = Fake::socks(peer.socket, Answer::Refuse(5), Duration::ZERO).await;
+    let b = Fake::socks(peer.socket, Answer::Tunnel, Duration::ZERO).await;
+    let forward = insecure_forward("corp.test", tls_at(CORP));
+    let service = DnsService::new().built_with(forwarding_through(
+        &settings,
+        socks(a.address),
+        forward.clone(),
+    ));
+    let www = www_corp();
+    let first = answer_as(&service, &www, "192.0.2.10").await;
+    assert_eq!(first.rcode(), Rcode::SERVFAIL, "{first:?}");
+    let asked = a.accepted();
+    assert!(asked >= 1, "proxy A was asked nothing");
+    // The control: the failure is held for every client.
+    let held = answer_as(&service, &www, "198.51.100.20").await;
+    assert_eq!(held.rcode(), Rcode::SERVFAIL, "{held:?}");
+    assert_eq!(a.accepted(), asked, "the failure is not held");
+
+    let generation = service.cache_generation();
+    service.reload(2, forwarding_through(&settings, socks(b.address), forward));
+    assert_ne!(
+        service.cache_generation(),
+        generation,
+        "the generation stayed"
+    );
+    let message = answer_as(&service, &www, "203.0.113.30").await;
+    assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
+    tunnels_to(&b, CORP, 853, "proxy B");
+    assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
+    assert_eq!(a.accepted(), asked, "proxy A was asked after the reload");
+}
+
+/// A reload that changes the user of the route of a validating `[[forward]]` alone, on one HTTP
+/// proxy, keeps the cache generation, because the identity of the answers holds whether a user is
+/// set and never the user (review PW-P-009). The route differs, so the forward takes a new history
+/// and a new trust epoch, and its answer of the old user is not read: the next question goes to
+/// `dc` again (decision 716). Break: compare the entries alone in the keep of
+/// `build_suffix_forwarders` (the old epoch answers from the cache), or write the user in the
+/// identity (the generation moves).
+#[tokio::test]
+async fn a_forward_with_another_user_keeps_the_generation_and_takes_a_new_epoch() {
+    let (_, dc, peer, settings) = corp_behind_tls().await;
+    let proxy = Fake::http(peer.socket, Answer::Tunnel).await;
+    let forward = validating_forward("corp.test", tls_at(CORP));
+    let service = DnsService::new().built_with(forwarding_through(
+        &settings,
+        http_as(proxy.address, "a"),
+        forward.clone(),
+    ));
+    assert!(
+        answer_from(&service, &www_corp())
+            .await
+            .flags
+            .authentic_data()
+    );
+    let (generation, epoch) = (
+        service.cache_generation(),
+        forward_epoch_of(&service, "corp.test"),
+    );
+    service.reload(
+        2,
+        forwarding_through(&settings, http_as(proxy.address, "b"), forward),
+    );
+    assert_eq!(
+        service.cache_generation(),
+        generation,
+        "the generation moved"
+    );
+    assert_ne!(forward_epoch_of(&service, "corp.test"), epoch);
+    assert!(
+        answer_from(&service, &www_corp())
+            .await
+            .flags
+            .authentic_data()
+    );
+    assert_eq!(
+        dc.heard("www.corp.test", RecordType::A),
+        2,
+        "the answer of the old user was read"
+    );
+    let asked = proxy.asked();
+    assert!(asked.len() >= 2, "{asked:?}");
+    for request in asked {
+        assert_eq!(request.line, format!("CONNECT {CORP}:853 HTTP/1.1"));
+    }
 }
