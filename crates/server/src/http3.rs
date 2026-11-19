@@ -116,7 +116,9 @@ pub async fn serve(
                 let resolver = match accepted {
                     Ok(Some(resolver)) => resolver,
                     // A GOAWAY of the client, and every request it admitted is done: the
-                    // connection ends with `H3_NO_ERROR` (review H3-A-105).
+                    // connection ends with `H3_NO_ERROR` (review H3-A-105). Each request held its
+                    // stream until the client had its whole answer, so the close cuts none
+                    // (review H3-X-203).
                     Ok(None) => {
                         quic.close(Protocol::Http3.no_error(), b"");
                         break;
@@ -159,20 +161,32 @@ pub async fn serve(
                     let Some(taken) = streams.take(stream.send_id()) else {
                         return false;
                     };
+                    // Pseudo-header fields that h3 folded: malformed, before the pipeline
+                    // (RFC 9114 section 4.3, ADR-369).
+                    if taken.progress.malformed_head() {
+                        stream.stop_stream(h3::error::Code::H3_MESSAGE_ERROR);
+                        stream.stop_sending(h3::error::Code::H3_MESSAGE_ERROR);
+                        return false;
+                    }
                     let mut data = http3_quic::DataReader::new(taken.progress);
                     // A client that stops the answer drops the query, as a reset of HTTP/2 does.
                     let answering = answer(request, &mut stream, &mut data, context, &service, &http);
                     // An answer that is ready wins over a stop that came with it, so an answer that
                     // asks for the close of the connection is never lost (review H3-A-110).
+                    let mut stopped = taken.stopped;
                     let (response, close) = tokio::select! {
                         biased;
                         answered = answering => answered,
-                        _ = taken.stopped => return false,
+                        _ = &mut stopped => return false,
                     };
                     if close {
                         closing.notify_one();
                     }
                     send(&mut stream, response).await;
+                    // The stream stays until the client has the whole answer, which its stop
+                    // says, or the bound of a write: h3 ends the request when its stream drops,
+                    // and after a GOAWAY of the client the connection closes then.
+                    let _ = tokio::time::timeout(QUIC_WRITE_TIMEOUT, stopped).await;
                     close
                 });
             }
@@ -881,11 +895,17 @@ mod tests {
     /// `:method POST`, `:scheme https` and `content-type: application/dns-message` from the static
     /// table, `:path` and `:authority` as literals.
     fn doh_head() -> Vec<u8> {
+        doh_head_and(&[])
+    }
+
+    /// [`doh_head`], with the field lines `more` after its own.
+    fn doh_head_and(more: &[u8]) -> Vec<u8> {
         let mut fields = vec![0x00, 0x00, 0xd4, 0xd7, 0x51, 10];
         fields.extend_from_slice(b"/dns-query");
         fields.extend([0x50, 12]);
         fields.extend_from_slice(b"example.test");
         fields.push(0xec);
+        fields.extend_from_slice(more);
         let mut out = vec![0x01, u8::try_from(fields.len()).unwrap()];
         out.extend(fields);
         out
@@ -1069,5 +1089,38 @@ mod tests {
         }
         let fresh = raw(address, root, 8, 64 * 1024).await;
         asked_by_hand(&fresh).await;
+    }
+
+    /// A query whose head holds `:status`, or `:path` twice, which h3 would fold, resets with
+    /// `H3_MESSAGE_ERROR`, and the pipeline never sees it (ADR-369, review H3-Y-202). The control,
+    /// the same head without them, is answered.
+    #[test]
+    fn a_malformed_head_never_reaches_the_pipeline() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (address, root) = serving();
+                let connection = raw(address, root, 8, 64 * 1024).await;
+                let mut path = vec![0x51, 2];
+                path.extend_from_slice(b"/x");
+                for more in [vec![0xd9], vec![0xff, 0x00], path] {
+                    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                    send.write_all(&[doh_head_and(&more), data(&query())].concat())
+                        .await
+                        .unwrap();
+                    assert_eq!(reset_of(&mut recv).await, 0x10e, "{more:02x?}");
+                }
+                asked_by_hand(&connection).await;
+            });
+        });
+        assert_eq!(
+            tally.of(pipeline::telemetry::QUERIES, "transport", "h3"),
+            1,
+            "the pipeline saw a malformed head"
+        );
     }
 }

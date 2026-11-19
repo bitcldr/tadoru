@@ -221,7 +221,7 @@ jobs:
               settings_body dns_client_reply secret_body
           - crate: http3-quic
             targets: >-
-              frame_read
+              frame_read head_read
           # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
           - crate: tadoru
             dir: tadoru

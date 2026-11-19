@@ -33,6 +33,7 @@ mod entity_tag;
 pub mod expiry;
 pub mod forwarder_catalog;
 pub mod guard;
+mod http3;
 pub mod info;
 pub mod list_import;
 pub mod list_upload;
@@ -305,8 +306,8 @@ pub fn router(state: ApiState, door: Door) -> Router {
             state.clone(),
             guard::role,
         ))
-        // The address of each request of a TCP door, outside the guard, which counts failed
-        // attempts under it. The socket passes.
+        // The address of each request of a door of the network, over TCP or HTTP/3, outside the
+        // guard, which counts failed attempts under it. The socket passes.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             guard::remote,
