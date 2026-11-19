@@ -28,4 +28,18 @@ pub struct Serving {
     /// The grace window that the clock gate holds, `ClockGate::window`, and not the window that the
     /// running revision asked for. A revision can shorten it and never lengthen it.
     pub clock_grace: Duration,
+    /// The place of the query log that the start asked for, `None` until it asks: after the
+    /// reconcile of the start. A commit keeps it as it is, and never takes it from the revision or
+    /// from where the store runs (`11-console-parity/04-logs-and-stats.md`, task 19d, review
+    /// QP-P-004).
+    pub telemetry: Option<TelemetryServed>,
+}
+
+/// The place of the query log that a start asked for, which only a restart changes: the storage of
+/// `telemetry_storage`, and in memory the room of `telemetry_memory_mib`. A start in memory whose
+/// store turned off asked for memory all the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryServed {
+    Disk,
+    Memory { mib: u32 },
 }

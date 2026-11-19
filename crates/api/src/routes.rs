@@ -8344,6 +8344,11 @@ pub const CONTRACT_VERSION: &str = "3";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/place_settings_tests.rs"]
+mod place_settings_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/secret_health_tests.rs"]
 mod secret_health_tests;
 
@@ -11552,6 +11557,7 @@ mod tests {
                     })
                     .collect(),
                 clock_grace: node.clock_grace(),
+                telemetry: Some(node.telemetry_served()),
             },
         )));
         let router = crate::testing::router(state, crate::Door::Socket);

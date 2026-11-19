@@ -589,6 +589,26 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # log_resolution_errors = true
 
 #: }}}
+
+#: Query log store {{{
+
+#: Where the query log and the statistics live. "disk" keeps them in the state
+#: root. "memory" keeps them in the runtime root, on a tmpfs with a size, so no
+#: query is written to a disk, and a reboot empties them. Where the runtime
+#: root is no such tmpfs, or has too little room, DNS answers and the query log
+#: is off, with the reason in the health. A change waits for a restart, and the
+#: copy at the old place stays until you delete it.
+
+# telemetry_storage = "disk"
+
+#: The room of a query log in memory on its tmpfs, in MiB, from 16 to 4096. Its
+#: data takes three quarters of it, and the hourly counts of
+#: stats_retention_days must fit a quarter of that: 204 days at 64 MiB. A
+#: change waits for a restart.
+
+# telemetry_memory_mib = 64
+
+#: }}}
 "#;
 
 const SERVER: &str = r#"#: server.toml - how this server resolves.
@@ -1944,9 +1964,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
-        // buffers are not among the 52, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 54, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 52);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 54);
         // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

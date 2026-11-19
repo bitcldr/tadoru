@@ -6,8 +6,7 @@
 /// the counts are judged as the first commit sets them.
 ///
 /// The id of the directory in memory, and the effective place, come from `telemetry.place`, which
-/// the writer reads and writes on its own thread (task 16). `node.toml` cannot ask for memory until
-/// task 19.
+/// the writer reads and writes on its own thread (task 16).
 ///
 /// A refusal stops the start before the query log opens: the start takes the state root again as
 /// its place where `telemetry.place` names the runtime root or does not read, and the state root
@@ -28,6 +27,17 @@ pub(crate) fn asked(
     };
     taken_back(&asked)?;
     Ok(asked)
+}
+
+/// The place that `asked` names, as the process keeps it for the wait of a restart (task 19d): the
+/// storage, and in memory the room.
+pub(crate) fn served(asked: &state::telemetry::Asked) -> tadoru_core::TelemetryServed {
+    match asked.storage {
+        state::telemetry::Storage::Disk => tadoru_core::TelemetryServed::Disk,
+        state::telemetry::Storage::Memory => tadoru_core::TelemetryServed::Memory {
+            mib: asked.room.mib(),
+        },
+    }
 }
 
 /// Refuse a start that takes the state root as the place of the query log beside a file that a

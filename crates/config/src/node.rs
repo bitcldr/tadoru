@@ -246,8 +246,19 @@ impl Node {
         self.telemetry_memory_mib
     }
 
-    /// This node with the place of the telemetry store that a file of task 19 asks for, so a test
-    /// of the write path judges one before the settings exist.
+    /// The place of the query log that a start of this revision asks for, as the process keeps it
+    /// for [`Self::waits_for_restart`].
+    pub fn telemetry_served(&self) -> tadoru_core::TelemetryServed {
+        match self.telemetry_storage {
+            state::telemetry::Storage::Disk => tadoru_core::TelemetryServed::Disk,
+            state::telemetry::Storage::Memory => tadoru_core::TelemetryServed::Memory {
+                mib: self.telemetry_memory_mib.mib(),
+            },
+        }
+    }
+
+    /// This node with the place of the telemetry store given, so a test of the write path judges
+    /// a place without the text of its keys.
     #[cfg(test)]
     pub(crate) fn with_telemetry(
         self,
@@ -625,7 +636,37 @@ impl Node {
         if self.clock_grace() > serving.clock_grace {
             waiting.push("clock_grace_minutes");
         }
+        waiting.extend(self.telemetry_waits(serving.telemetry));
         waiting
+    }
+
+    /// The settings of the place of the query log that wait for a restart, against the place that
+    /// the start asked for: `telemetry_storage` where the storage differs, and
+    /// `telemetry_memory_mib` where this revision and the start both ask for memory, with two
+    /// rooms. A room of a revision that asks for the disk means nothing, and a move to memory takes
+    /// its room with the storage, so neither names the room. Before the start asks, nothing waits.
+    fn telemetry_waits(
+        &self,
+        served: Option<tadoru_core::TelemetryServed>,
+    ) -> impl Iterator<Item = &'static str> {
+        use state::telemetry::Storage;
+        use tadoru_core::TelemetryServed;
+        let (storage, room) = (self.telemetry_storage, self.telemetry_memory_mib.mib());
+        let (storage_waits, room_waits) = match served {
+            None => (false, false),
+            // The room comes with the storage at the restart, so the storage alone waits.
+            Some(TelemetryServed::Disk) => (storage != Storage::Disk, false),
+            Some(TelemetryServed::Memory { mib }) => (
+                storage != Storage::Memory,
+                storage == Storage::Memory && room != mib,
+            ),
+        };
+        [
+            storage_waits.then_some("telemetry_storage"),
+            room_waits.then_some("telemetry_memory_mib"),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// How many UDP workers can be asked for. Past the top the sockets cost
@@ -688,13 +729,15 @@ impl Node {
 
     /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
-    /// Nine settings can wait for a restart (`10-web-console/03-settings-forms.md`). An address of
-    /// the six DNS listen lists that is served keeps the device of its bind
+    /// Eleven settings can wait for a restart (`10-web-console/03-settings-forms.md`). An address
+    /// of the six DNS listen lists that is served keeps the device of its bind
     /// (`11-console-parity/06-transport-settings.md`). The recorder of `metrics_listen` keeps one
     /// address for the life of the process, and an address that is served keeps its count of
     /// `udp_workers` (`03-config-store-and-api/07-hot-reload.md`). The clock gate only shortens its
     /// window, so a longer `clock_grace_minutes` waits for the next start
-    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). Every other setting applies at once.
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). The query log keeps the place and the
+    /// room that the start asked for, so `telemetry_storage` and `telemetry_memory_mib` wait
+    /// (`11-console-parity/04-logs-and-stats.md`, task 19d). Every other setting applies at once.
     pub const RULES: &'static [Rule] = &[
         Rule::of(
             "name",
@@ -822,6 +865,16 @@ impl Node {
         Rule::of("log_file_mib", &[between(Self::LOG_FILE_MIB)]),
         Rule::of("log_local_time", &[]),
         Rule::of("log_resolution_errors", &[]),
+        Rule::of("telemetry_storage", &[Limit::Choices(&["disk", "memory"])])
+            .with_applies(Applies::SometimesAfterRestart),
+        Rule::of(
+            "telemetry_memory_mib",
+            &[between((
+                state::telemetry::Room::LEAST,
+                state::telemetry::Room::MOST,
+            ))],
+        )
+        .with_applies(Applies::SometimesAfterRestart),
     ];
 
     /// Read, parse and validate the file.
@@ -878,7 +931,7 @@ impl Node {
         held: crate::Held,
     ) -> Result<Self, ConfigError> {
         let defaults = Self::default();
-        let (telemetry_storage, telemetry_memory_mib) = requested_place(&raw);
+        let (telemetry_storage, telemetry_memory_mib) = requested_place(&raw, file)?;
 
         let name = match raw.name {
             None => defaults.name,
@@ -1469,17 +1522,42 @@ impl Node {
     }
 }
 
-/// The place of the telemetry store that a `node.toml` asks for: `telemetry_storage` and
-/// `telemetry_memory_mib`. No key reads them yet, so every file asks for the disk and 64 MiB. Task
-/// 19 of `11-console-parity/04-logs-and-stats.md` reads the keys here, which [`Node::validate`]
-/// and the write path both read (`cross_file::telemetry_counts_fit`).
+/// The place of the telemetry store that a `node.toml` asks for: `telemetry_storage`, `disk` by
+/// default, and `telemetry_memory_mib`, 64 by default (task 19d of
+/// `11-console-parity/04-logs-and-stats.md`). [`Node::validate`] passes its refusal on, and the
+/// write path reads a refusal as a place that is not known (`ConfigManager::place_asked_by`,
+/// review SP-A-004).
 pub(crate) fn requested_place(
-    _: &raw::Node,
-) -> (state::telemetry::Storage, state::telemetry::Room) {
-    (
-        state::telemetry::Storage::default(),
-        state::telemetry::Room::DEFAULT,
-    )
+    raw: &raw::Node,
+    file: &Path,
+) -> Result<(state::telemetry::Storage, state::telemetry::Room), ConfigError> {
+    use state::telemetry::{Room, Storage};
+    let storage = match raw.telemetry_storage.as_deref() {
+        None => Storage::default(),
+        Some(word) => Storage::from_word(word).ok_or_else(|| {
+            ConfigError::invalid(
+                file,
+                "telemetry_storage",
+                format!("{word:?} is not a storage. Write \"disk\" or \"memory\""),
+            )
+        })?,
+    };
+    let room = match raw.telemetry_memory_mib {
+        None => Room::DEFAULT,
+        Some(mib) => {
+            let mib = check::in_range(
+                file,
+                "telemetry_memory_mib",
+                mib,
+                (Room::LEAST, Room::MOST),
+                " MiB",
+            )?;
+            Room::new(mib).ok_or_else(|| {
+                ConfigError::invalid(file, "telemetry_memory_mib", "is not a room in MiB")
+            })?
+        }
+    };
+    Ok((storage, room))
 }
 
 impl Default for Node {
@@ -2674,9 +2752,15 @@ impl From<&Node> for raw::Node {
             log_file_mib: Some(node.log_file_mib),
             log_local_time: Some(node.log_local_time),
             log_resolution_errors: Some(node.log_resolution_errors),
+            telemetry_storage: Some(node.telemetry_storage.word().to_owned()),
+            telemetry_memory_mib: Some(node.telemetry_memory_mib.mib()),
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod telemetry_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -5149,6 +5233,7 @@ mod tests {
                 })
                 .collect(),
             clock_grace: node.clock_grace(),
+            telemetry: Some(node.telemetry_served()),
         }
     }
 
@@ -5233,6 +5318,8 @@ mod tests {
         "log_file_mib = 512",
         "log_local_time = true",
         "log_resolution_errors = false",
+        "telemetry_storage = \"memory\"",
+        "telemetry_memory_mib = 128",
     ];
 
     /// The lines that the check of `setting` needs beside it, before the change.
@@ -5267,6 +5354,7 @@ mod tests {
             "acme_names" | "acme_directory" | "acme_contact" => ACME,
             "acme_dns01_skip" => "acme_challenge = \"dns-01\"\n",
             "udp_workers" => "udp_workers = 2\n",
+            "telemetry_memory_mib" => "telemetry_storage = \"memory\"\n",
             _ => "",
         }
     }
@@ -5390,6 +5478,7 @@ mod tests {
                 udp_workers: udp_workers.iter().copied().collect(),
                 devices: std::collections::BTreeMap::new(),
                 clock_grace: std::time::Duration::from_secs(600),
+                telemetry: Some(tadoru_core::TelemetryServed::Disk),
             }
         };
         let both = "listen = [\"127.0.0.1:5300\", \"127.0.0.1:5301\"]\n";

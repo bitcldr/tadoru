@@ -3320,7 +3320,9 @@ impl ConfigManager {
     }
 
     /// The place of the telemetry store that the bytes of a `node.toml` ask for, where they read as
-    /// the TOML of `node.toml`. A value of the file that does not validate leaves the place known.
+    /// the TOML of `node.toml`, and where `telemetry_storage` and `telemetry_memory_mib` validate.
+    /// Another value of the file that does not validate leaves the place known, and one of the two
+    /// that does not makes it not known (review SP-A-004).
     fn place_asked_by(
         &self,
         text: &[u8],
@@ -3331,7 +3333,7 @@ impl ConfigManager {
         }
         let text = std::str::from_utf8(text).ok()?;
         let raw: crate::raw::Node = toml::from_str(text).ok()?;
-        Some(crate::node::requested_place(&raw))
+        crate::node::requested_place(&raw, Path::new(crate::node::FILE)).ok()
     }
 
     /// Refuse a generation that is not what was recorded for it.
