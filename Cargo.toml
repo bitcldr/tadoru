@@ -74,7 +74,7 @@ tempfile = "3"
 rand = "0.9"
 # Hashing a configuration generation's files, so a truncated one is not
 # activated. RustCrypto, which is what ADR-001 allows.
-sha2 = "0.10"
+sha2 = "0.11"
 # The base64 of a digest, in the test that the policy of the console holds each inline script.
 # `metrics-exporter-prometheus` already brings this version into the lock.
 base64 = "0.22"
