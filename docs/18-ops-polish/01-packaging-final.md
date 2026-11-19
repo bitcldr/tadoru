@@ -384,10 +384,10 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       read. It takes gh from the image where it answers 2.104.0 or later, or installs gh 2.104.0 with a pinned
       SHA-256, and stops before any read where `gh --version` then answers otherwise. Every action is pinned by
       commit. Tests run the real steps against fake `gh`, `skopeo` and helper. [about 1300, in three commits]
-- [ ] 21. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
+- [x] 21. `xtask`: the choice of P1 to P3 and P6. Tests: alpha, beta and rc tags among 30 dev releases, 20
       and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
       candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.
-      [about 300]
+      [about 580]
 - [ ] 22. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 19: a
       stop after each deletion, objects already gone, both endpoints. [about 280]
 - [ ] 23. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:

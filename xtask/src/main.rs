@@ -13,6 +13,11 @@ mod image;
 mod layer;
 mod payload;
 mod plan;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the deletions of task 22 call it")
+)]
+mod pruning;
 mod publication;
 mod publish;
 mod registry;
