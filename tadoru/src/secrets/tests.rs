@@ -105,17 +105,20 @@ pub(super) fn started(root: &Path) -> Running {
     }
 }
 
-/// [`started`] with `proxy` as the proxy of the running revision and no script, so the real reader
-/// of `outbound_proxy_password` answers. The script of the result is never asked.
-pub(super) fn started_proxied(root: &Path, proxy: RunningProxy) -> Running {
+/// [`started`] with the handles of the run over `routes`, the routes of the revision in force,
+/// and no script, so the real reader of `outbound_proxy_password` answers. The script of the
+/// result is never asked.
+pub(super) fn started_proxied(root: &Path, routes: &tadoru_core::Routes) -> Running {
     let files = Files::new(root.to_owned());
     let book = open(&files);
+    let ways = crate::outbound_ways::Ways::new(&book.entry(NodeSecret::OutboundProxyPassword).held);
+    ways.set_routes(routes);
     files.faults.clear();
-    let (secrets, stopper, health) = spawn_proxied(
+    let (secrets, stopper, health) = spawn(
         &tokio::runtime::Handle::current(),
         files.clone(),
         Arc::new(SecretBook::new(book)),
-        proxy,
+        (None, Some(ways)),
     );
     Running {
         secrets,
@@ -423,7 +426,7 @@ async fn an_unreadable_secret_is_in_the_health_until_a_write() {
         &tokio::runtime::Handle::current(),
         files,
         Arc::new(SecretBook::new(book)),
-        None,
+        (None, None),
     );
     assert!(health.load().is_empty());
     assert_eq!(

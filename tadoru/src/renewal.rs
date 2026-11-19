@@ -55,20 +55,16 @@ impl Renewal {
         ),
         live: Arc<config::Live>,
         clock: Arc<tadoru_core::ClockGate>,
-        roots: rustls::RootCertStore,
+        (roots, way): (rustls::RootCertStore, acme::client::Way),
     ) {
         let reader = Arc::clone(listeners);
         let reporter = Arc::clone(listeners);
         let live_changes = live.changed();
         let task = acme::task::Task {
-            // Every request goes direct until task 15 of `08-outbound-proxy.md` hands the task
-            // the routes of the revision and the password of the proxy, and writes them again at
-            // each publish and at each write of the secret.
-            client: acme::client::Client::new(
-                roots,
-                crate::RELEASE_VERSION,
-                acme::client::Way::direct(),
-            ),
+            // The way of the run: each commit writes the routes of its revision into it, and the
+            // secret task each change of the password, so each request reads both of now
+            // (`08-outbound-proxy.md`, task 15).
+            client: acme::client::Client::new(roots, crate::RELEASE_VERSION, way),
             store: self.store.clone(),
             sinks: listeners.acme_sinks((
                 place(Arc::clone(&live)),

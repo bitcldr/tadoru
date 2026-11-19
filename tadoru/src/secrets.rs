@@ -197,10 +197,12 @@ impl Ask {
 /// running revision with the candidate and keeps what it looked at (`under`), and its reload reads
 /// the file again and publishes under every guard, or answers that the revision moved
 /// (`Listeners::reload_password`). The proxy of `outbound_proxy` reads `outbound_proxy_password`:
-/// its try asks whether the kind carries the value, and tests nothing on the network. Its reload is
-/// `next_request` where a user is set, because each request through the proxy reads the password
-/// of now with its generation (`08-outbound-proxy.md`, "A change of the password"), and `none`
-/// where none is.
+/// its try asks whether the kind of the revision in force at the try carries the value, and tests
+/// nothing on the network. Its reload is `next_request` where the revision in force at the reload
+/// sets a user, because each request through the proxy reads the password of now
+/// (`08-outbound-proxy.md`, "A change of the password"), and `none` where it sets none. The two
+/// read the revision apart, so a revision that adds or takes away a user between them gives the
+/// answer of the revision that the next request meets (review PW-P-008).
 enum Readers {
     /// No source reads the name, or the task has no listeners, as in a test of the files.
     Nothing,
@@ -209,21 +211,32 @@ enum Readers {
         certificate: Certificate,
         under: crate::listeners::Under,
     },
-    /// The proxy of the running revision, which reads `outbound_proxy_password`.
-    Proxy(RunningProxy),
+    /// The proxy of the revision in force, which reads `outbound_proxy_password`: the proxy that
+    /// the try met, `None` where no proxy was set, and the handles that the reload reads again.
+    Proxy {
+        tried: Option<RunningProxy>,
+        ways: crate::outbound_ways::Ways,
+    },
     #[cfg(test)]
     Scripted(Arc<tests::Script>),
 }
 
-/// The proxy of the running revision, as its password meets it: the kind of `outbound_proxy`, and
+/// The proxy of the revision in force, as its password meets it: the kind of `outbound_proxy`, and
 /// whether `outbound_proxy_user` is set. With no user, no request reads the password.
-///
-/// Task 14 of `08-outbound-proxy.md` adds the settings, and task 15 reads this from the revision
-/// in force. Until then the server runs with no proxy, and the tests set one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RunningProxy {
     pub(crate) kind: ProxyKind,
     pub(crate) user: bool,
+}
+
+impl RunningProxy {
+    /// The proxy of `routes`, or `None` where they set none.
+    pub(crate) fn of(routes: &tadoru_core::Routes) -> Option<Self> {
+        routes.proxy().map(|proxy| Self {
+            kind: proxy.kind(),
+            user: routes.user().is_some(),
+        })
+    }
 }
 
 /// The listeners and the configuration in force, which the try and the reload of the password of
@@ -249,9 +262,11 @@ impl Readers {
             }
             // A clear is not refused: HTTP then sends the empty password, and each request
             // through a SOCKS5 proxy with a user fails, as none is set. Neither goes direct.
-            Self::Proxy(proxy) => match candidate {
-                Some(value) => proxy.kind.carries_password(value).map_err(Refusal::Proxy),
-                None => Ok(()),
+            Self::Proxy { tried, .. } => match (tried, candidate) {
+                (Some(proxy), Some(value)) => {
+                    proxy.kind.carries_password(value).map_err(Refusal::Proxy)
+                }
+                (None, _) | (_, None) => Ok(()),
             },
             #[cfg(test)]
             Self::Scripted(script) => script.tried(candidate),
@@ -269,9 +284,9 @@ impl Readers {
                     .listeners
                     .reload_password(&certificate.live, *under, generation)
             }
-            Self::Proxy(proxy) => match proxy.user {
-                true => Reload::NextRequest,
-                false => Reload::None,
+            Self::Proxy { ways, .. } => match ways.running_proxy() {
+                Some(RunningProxy { user: true, .. }) => Reload::NextRequest,
+                Some(RunningProxy { user: false, .. }) | None => Reload::None,
             },
             #[cfg(test)]
             Self::Scripted(script) => script.reloaded(secret, generation),
@@ -286,8 +301,9 @@ struct Inner {
     health: Arc<ArcSwap<Vec<SecretProblem>>>,
     /// The certificate that reads `tls_pkcs12_password`, or `None` for a task with no listeners.
     certificate: Option<Certificate>,
-    /// The proxy that reads `outbound_proxy_password`, or `None` where no proxy is set.
-    proxy: Option<RunningProxy>,
+    /// The handles of the run that read `outbound_proxy_password` and the routes of the revision in
+    /// force, or `None` for a task with no callers of the proxy, as in a test of the files.
+    ways: Option<crate::outbound_ways::Ways>,
     #[cfg(test)]
     script: Option<Arc<tests::Script>>,
     /// What a test runs between a try and the write of the file, and between the commit of the
@@ -308,15 +324,29 @@ impl Inner {
                 certificate: certificate.clone(),
             },
             (NodeSecret::TlsPkcs12Password, None) => Readers::Nothing,
-            (NodeSecret::OutboundProxyPassword, _) => {
-                self.proxy.map_or(Readers::Nothing, Readers::Proxy)
-            }
+            (NodeSecret::OutboundProxyPassword, _) => match &self.ways {
+                Some(ways) => Readers::Proxy {
+                    tried: ways.running_proxy(),
+                    ways: ways.clone(),
+                },
+                None => Readers::Nothing,
+            },
         }
     }
 
-    /// Put `held` in place, publish the health, and reload.
+    /// Put `held` in place, publish the health, hand the password of the proxy to every caller,
+    /// and reload. The callers take it before the change answers, with a proxy in force or none,
+    /// so a revision that sets a proxy later finds the password of now (task 15 of
+    /// `08-outbound-proxy.md`).
     fn commit(&self, secret: NodeSecret, held: Held, readers: &Readers) -> Reload {
+        let handed = match (secret, &self.ways) {
+            (NodeSecret::OutboundProxyPassword, Some(ways)) => Some((ways, held.clone())),
+            _ => None,
+        };
         let (generation, problems) = self.book.publish(secret, held);
+        if let Some((ways, held)) = handed {
+            ways.set_password(&held);
+        }
         self.health.store(Arc::new(problems));
         #[cfg(test)]
         self.hooks.after_commit();
@@ -503,10 +533,11 @@ pub(crate) fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
     book: Arc<SecretBook>,
-    certificate: Option<Certificate>,
+    (certificate, ways): (Option<Certificate>, Option<crate::outbound_ways::Ways>),
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     spawn_with(runtime, files, book, |inner| {
-        inner.certificate = certificate
+        inner.certificate = certificate;
+        inner.ways = ways;
     })
 }
 
@@ -525,18 +556,6 @@ pub(crate) fn spawn_hooked(
     })
 }
 
-/// [`spawn`], with the proxy of a test in place of the revision in force, until task 15 of
-/// `08-outbound-proxy.md` reads it from there.
-#[cfg(test)]
-pub(crate) fn spawn_proxied(
-    runtime: &tokio::runtime::Handle,
-    files: Files,
-    book: Arc<SecretBook>,
-    proxy: RunningProxy,
-) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
-    spawn_with(runtime, files, book, |inner| inner.proxy = Some(proxy))
-}
-
 fn spawn_with(
     runtime: &tokio::runtime::Handle,
     files: Files,
@@ -549,7 +568,7 @@ fn spawn_with(
         book: Arc::clone(&book),
         health: Arc::clone(&health),
         certificate: None,
-        proxy: None,
+        ways: None,
         #[cfg(test)]
         script: None,
         #[cfg(test)]

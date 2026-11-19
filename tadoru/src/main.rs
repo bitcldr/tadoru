@@ -24,6 +24,7 @@ mod logging;
 mod metric_descriptions;
 mod negative;
 mod notify;
+mod outbound_ways;
 mod record_prune;
 mod release_check;
 mod renewal;
@@ -879,6 +880,15 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // first revision reads what this start read.
     let secret_files = secrets::Files::new(roots.state.path.clone());
     let secret_book = Arc::new(secrets::SecretBook::new(secrets::open(&secret_files)));
+    // The handles of the outbound proxy for the run, with the password that this start read, before
+    // the first revision applies. Each commit writes the routes of its revision into them, and the
+    // secret task each change of the password (`11-console-parity/08-outbound-proxy.md`, task 15).
+    let proxy_ways = outbound_ways::Ways::new(
+        &secret_book
+            .load()
+            .entry(tadoru_core::NodeSecret::OutboundProxyPassword)
+            .held,
+    );
 
     // What proves a caller (`10-auth-tokens.md`). Opened here because two things
     // need it: the API, and the setup token this start may have to write.
@@ -1027,6 +1037,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             negative,
             anchors: trust_anchors,
             encrypted,
+            proxy_password: proxy_ways.forwarders().clone(),
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),
@@ -1039,6 +1050,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         serving: nothing_served(&clock),
         telemetry: std::sync::OnceLock::new(),
         auth: Some(Arc::clone(&auth)),
+        ways: proxy_ways.clone(),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -1438,7 +1450,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         (&manager, &service, shared),
         Arc::clone(&live),
         Arc::clone(&clock),
-        reload.trust.roots(),
+        (reload.trust.roots(), reload.ways.acme().clone()),
     );
 
     // The cache snapshot, loaded after the first commit and beside live queries, and written on its
@@ -1600,10 +1612,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         runtime.handle(),
         secret_files,
         secret_book,
-        Some(secrets::Certificate {
-            listeners: Arc::clone(&listeners),
-            live: Arc::clone(&live),
-        }),
+        (
+            Some(secrets::Certificate {
+                listeners: Arc::clone(&listeners),
+                live: Arc::clone(&live),
+            }),
+            Some(proxy_ways),
+        ),
     );
     // The routes of the secrets reach the secret task through a task of their own, which logs each
     // change with its actor and is stopped before the secret task.
@@ -2039,9 +2054,9 @@ fn build_forwarding(
     // operators as far as this server knows. The addresses of one encrypted entry are separate
     // machines, so the latency choice works on each, and a fast secondary wins the first attempt
     // (`08-encrypted-transports/04-encrypted-forwarders.md`). Each entry takes the route of its
-    // whole entry. No proxy until task 15 of `11-console-parity/08-outbound-proxy.md` hands the
-    // routes of the revision and the password here.
-    let routes = tadoru_core::Routes::direct();
+    // whole entry, by the routes of the revision, and a tunnel through the proxy reads the password
+    // of the run at its open (`11-console-parity/08-outbound-proxy.md`, task 15).
+    let routes = node.routes().clone();
     let upstreams: Vec<Upstream> = settings
         .forwarders()
         .iter()
@@ -2064,7 +2079,8 @@ fn build_forwarding(
             .with_payload_size(settings.edns_upstream_payload())
             .with_excluded_ports(node.exclude_ports())
             .with_sources(node.outbound_addresses())
-            .with_budget(walking.sockets.clone()),
+            .with_budget(walking.sockets.clone())
+            .with_password(walking.proxy_password.clone()),
         settings,
         &walking.case_marks,
     );
@@ -2231,6 +2247,9 @@ struct Walking {
     /// of the encrypted forwarders outlive a revision, so a budget per revision would add a new
     /// allowance on top of the connections of the one before.
     sockets: resolver::SocketBudget,
+    /// The password of the outbound proxy for the run, which the client of the forwarders of each
+    /// revision holds, and which the secret task sets (`08-outbound-proxy.md`, task 15).
+    proxy_password: resolver::ProxyPassword,
 }
 
 impl Default for Walking {
@@ -2255,6 +2274,7 @@ impl Default for Walking {
             clock: None,
             encrypted: None,
             sockets: resolver::SocketBudget::default(),
+            proxy_password: resolver::ProxyPassword::default(),
         }
     }
 }
@@ -2767,6 +2787,9 @@ struct Reload {
     /// The store of the accounts, whose gauge of the cut of its log is set again once the recorder
     /// of metrics is installed (ADR-328 point 3). `None` in the tests that build no store.
     auth: Option<Arc<state::AuthStore>>,
+    /// The handles of the outbound proxy of the run, which each commit gives the routes of its
+    /// revision (`11-console-parity/08-outbound-proxy.md`, task 15).
+    ways: outbound_ways::Ways,
 }
 
 /// What the check half of the preflight built, for the bind half of the same snapshot
@@ -2934,6 +2957,12 @@ impl Reload {
         // The log first, so that what the rest of this function logs follows the new revision.
         self.log.apply(&snapshot.node);
         self.file.apply(&snapshot.node);
+
+        // The routes of the outbound proxy, for ACME, the update check and the try of the next
+        // change of its password. Before the publish of the revision, which wakes the task of ACME,
+        // so no request of the revision goes on the routes of the one before. The forwarders take
+        // theirs with the settings of the pipeline below (`08-outbound-proxy.md`, task 15).
+        self.ways.set_routes(snapshot.node.routes());
 
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
@@ -6300,6 +6329,7 @@ mod tests {
             serving: nothing_served(&clock),
             telemetry: std::sync::OnceLock::new(),
             auth: None,
+            ways: outbound_ways::Ways::new(&secrets::Held::Unset),
             clock,
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),

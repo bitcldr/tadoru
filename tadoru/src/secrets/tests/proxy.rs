@@ -6,29 +6,39 @@
 
 use std::path::Path;
 
-use tadoru_core::PasswordMisfit;
+use tadoru_core::{PasswordMisfit, Routes};
+
+use crate::outbound_ways::Ways;
 
 use super::super::*;
 
 const PROXY: NodeSecret = NodeSecret::OutboundProxyPassword;
 const PKCS12: NodeSecret = NodeSecret::TlsPkcs12Password;
 
-/// A task over `root` with `proxy` as the proxy of the running revision, or with none, and no
-/// script.
-fn proxied(root: &Path, proxy: Option<RunningProxy>) -> (Secrets, Stopper, Files) {
+/// A task over `root` with the handles of the run over `routes`, the routes of the revision in
+/// force, and no script: the handles, which the test can give the routes of another revision.
+fn proxied_with(root: &Path, routes: &Routes) -> (Secrets, Stopper, Files, Ways) {
     let files = Files::new(root.to_owned());
-    let book = Arc::new(SecretBook::new(open(&files)));
+    let book = open(&files);
+    let ways = Ways::new(&book.entry(PROXY).held);
+    ways.set_routes(routes);
+    let book = Arc::new(SecretBook::new(book));
     files.faults.clear();
     let runtime = tokio::runtime::Handle::current();
-    let (secrets, stopper, _health) = match proxy {
-        Some(proxy) => spawn_proxied(&runtime, files.clone(), book, proxy),
-        None => spawn(&runtime, files.clone(), book, None),
-    };
+    let (secrets, stopper, _health) =
+        spawn(&runtime, files.clone(), book, (None, Some(ways.clone())));
+    (secrets, stopper, files, ways)
+}
+
+/// [`proxied_with`], with the handles left to the task.
+fn proxied(root: &Path, routes: &Routes) -> (Secrets, Stopper, Files) {
+    let (secrets, stopper, files, _ways) = proxied_with(root, routes);
     (secrets, stopper, files)
 }
 
-fn running(kind: ProxyKind, user: bool) -> Option<RunningProxy> {
-    Some(RunningProxy { kind, user })
+/// The routes of a revision in force with a proxy of `kind`, and a user where `user` holds.
+fn running(kind: ProxyKind, user: bool) -> Routes {
+    crate::outbound_ways::proxy_routes(kind, user)
 }
 
 fn generations(secrets: &Secrets) -> (u64, u64) {
@@ -82,7 +92,7 @@ async fn a_password_that_the_kind_cannot_carry_is_refused_before_the_disk() {
     for (kind, bad, misfit) in cases {
         for user in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let (secrets, stopper, files) = proxied(dir.path(), running(kind, user));
+            let (secrets, stopper, files) = proxied(dir.path(), &running(kind, user));
             secrets.write(PROXY, Secret::new("old")).await.unwrap();
             files.faults.clear();
             let refused = secrets.write(PROXY, Secret::new(bad.clone())).await;
@@ -101,7 +111,7 @@ async fn a_password_that_the_kind_cannot_carry_is_refused_before_the_disk() {
 
     // The control: no proxy, so no kind, and the store's rule lets a tab and 1024 bytes through.
     let dir = tempfile::tempdir().unwrap();
-    let (secrets, stopper, _files) = proxied(dir.path(), None);
+    let (secrets, stopper, _files) = proxied(dir.path(), &Routes::direct());
     let tab = secrets.write(PROXY, Secret::new("pass\tword")).await;
     assert_eq!(tab, committed(Reload::None));
     let long = secrets.write(PROXY, Secret::new("a".repeat(1024))).await;
@@ -122,7 +132,7 @@ async fn the_reload_is_next_request_where_a_user_reads_the_password() {
     assert_eq!(ProxyKind::Http.carries_password(&Secret::new("")), Ok(()));
     for kind in [ProxyKind::Http, ProxyKind::Socks5] {
         let dir = tempfile::tempdir().unwrap();
-        let (secrets, stopper, _files) = proxied(dir.path(), running(kind, true));
+        let (secrets, stopper, _files) = proxied(dir.path(), &running(kind, true));
         let written = secrets.write(PROXY, Secret::new("first")).await;
         assert_eq!(written, committed(Reload::NextRequest), "{kind:?}");
         let cleared = secrets.clear(PROXY).await;
@@ -137,7 +147,7 @@ async fn the_reload_is_next_request_where_a_user_reads_the_password() {
 
     for kind in [ProxyKind::Http, ProxyKind::Socks5] {
         let dir = tempfile::tempdir().unwrap();
-        let (secrets, stopper, _files) = proxied(dir.path(), running(kind, false));
+        let (secrets, stopper, _files) = proxied(dir.path(), &running(kind, false));
         let written = secrets.write(PROXY, Secret::new("first")).await;
         assert_eq!(written, committed(Reload::None), "{kind:?}");
         let cleared = secrets.clear(PROXY).await;
@@ -153,7 +163,7 @@ async fn the_reload_is_next_request_where_a_user_reads_the_password() {
 #[tokio::test]
 async fn each_name_moves_its_own_generation() {
     let dir = tempfile::tempdir().unwrap();
-    let (secrets, stopper, _files) = proxied(dir.path(), running(ProxyKind::Socks5, true));
+    let (secrets, stopper, _files) = proxied(dir.path(), &running(ProxyKind::Socks5, true));
     assert_eq!(generations(&secrets), (0, 0));
     secrets.write(PKCS12, Secret::new("pkcs12")).await.unwrap();
     assert_eq!(generations(&secrets), (1, 0));
@@ -193,7 +203,12 @@ async fn an_unreadable_password_of_the_proxy_is_in_the_health_by_its_name() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     let files = Files::new(dir.path().to_owned());
     let book = Arc::new(SecretBook::new(open(&files)));
-    let (secrets, stopper, health) = spawn(&tokio::runtime::Handle::current(), files, book, None);
+    let (secrets, stopper, health) = spawn(
+        &tokio::runtime::Handle::current(),
+        files,
+        book,
+        (None, None),
+    );
     assert_eq!(
         **health.load(),
         vec![SecretProblem {
@@ -218,7 +233,7 @@ async fn no_answer_of_the_proxy_holds_a_value() {
         (ProxyKind::Http, format!("{MARKER}\t")),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let (secrets, stopper, _files) = proxied(dir.path(), running(kind, true));
+        let (secrets, stopper, _files) = proxied(dir.path(), &running(kind, true));
         answers.push(secrets.write(PROXY, Secret::new(bad)).await);
         answers.push(secrets.write(PROXY, Secret::new(MARKER)).await);
         let book = format!("{:?}", secrets.book().load());
@@ -234,4 +249,178 @@ async fn no_answer_of_the_proxy_holds_a_value() {
             assert!(!refusal.to_string().contains(MARKER));
         }
     }
+}
+
+/// The kind that a write is held to is that of the revision in force at the write, which the
+/// handles of the run hold, never one fixed at the spawn: 256 bytes are refused under SOCKS5, and
+/// pass once a revision moves the proxy to HTTP. A revision with no proxy holds no kind (task 15
+/// of `08-outbound-proxy.md`). Break: read the proxy once, at the spawn.
+#[tokio::test]
+async fn a_write_is_held_to_the_kind_of_the_revision_in_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secrets, stopper, _files, ways) =
+        proxied_with(dir.path(), &running(ProxyKind::Socks5, true));
+    let long = || Secret::new("a".repeat(256));
+    assert_eq!(
+        secrets.write(PROXY, long()).await,
+        Err(Failure::Refused(Refusal::Proxy(
+            PasswordMisfit::Socks5TooLong
+        )))
+    );
+    ways.set_routes(&running(ProxyKind::Http, true));
+    assert_eq!(
+        secrets.write(PROXY, long()).await,
+        committed(Reload::NextRequest)
+    );
+    ways.set_routes(&running(ProxyKind::Socks5, true));
+    ways.set_routes(&Routes::direct());
+    assert_eq!(
+        secrets.write(PROXY, Secret::new("a".repeat(300))).await,
+        committed(Reload::None)
+    );
+    stopper.stop().await;
+}
+
+/// The reload answer reads the revision in force after the commit, apart from the try: a revision
+/// that sets a user between the try and the write answers `next_request`, and one that takes the
+/// user away answers `none`, while the try kept the kind that it met (review PW-P-008). Break:
+/// answer from the proxy that the try read.
+#[tokio::test]
+async fn the_reload_answer_reads_the_revision_after_the_try() {
+    for (before, after, answer) in [
+        (false, true, Reload::NextRequest),
+        (true, false, Reload::None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(dir.path().to_owned());
+        let book = open(&files);
+        let ways = Ways::new(&book.entry(PROXY).held);
+        ways.set_routes(&running(ProxyKind::Socks5, before));
+        let moving = ways.clone();
+        let hooks = super::Hooks {
+            after_try: Some(Arc::new(move || {
+                moving.set_routes(&running(ProxyKind::Socks5, after));
+            })),
+            after_commit: None,
+        };
+        files.faults.clear();
+        let (secrets, stopper, _health) = spawn_with(
+            &tokio::runtime::Handle::current(),
+            files,
+            Arc::new(SecretBook::new(book)),
+            |inner| {
+                inner.ways = Some(ways.clone());
+                inner.hooks = hooks;
+            },
+        );
+        let written = secrets.write(PROXY, Secret::new("first")).await;
+        assert_eq!(written, committed(answer), "a user {before} then {after}");
+        stopper.stop().await;
+    }
+}
+
+/// Each committed change of the password reaches every caller before it answers, with a proxy in
+/// force or none: a write gives the handles the password, a clear none, and a file that does not
+/// read gives them `unreadable`, never none. The start gives them what the book read. Break: give
+/// the handles the password at the spawn alone, or map an unreadable file to no password.
+#[tokio::test]
+async fn each_change_of_the_password_reaches_every_caller_before_it_answers() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Which of the three each handle holds, by its `Debug`, which never prints the password.
+    let state = |ways: &Ways| {
+        let shown = [
+            format!("{:?}", ways.forwarders()),
+            format!("{:?}", ways.lists()),
+            format!("{:?}", ways.acme()),
+            format!("{:?}", ways.updates()),
+        ];
+        let word = ["none", "set", "unreadable"].into_iter().find(|word| {
+            shown.iter().all(|shown| {
+                shown.contains(&format!("password: \"{word}\""))
+                    || shown.contains(&format!("Password({word})"))
+            })
+        });
+        word.unwrap_or_else(|| panic!("the handles disagree: {shown:?}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (secrets, stopper, _files, ways) = proxied_with(dir.path(), &Routes::direct());
+    assert_eq!(state(&ways), "none");
+    secrets.write(PROXY, Secret::new("first")).await.unwrap();
+    assert_eq!(state(&ways), "set");
+    secrets.clear(PROXY).await.unwrap();
+    assert_eq!(state(&ways), "none");
+    stopper.stop().await;
+
+    // A start over a file that does not read gives every handle `unreadable`.
+    let dir = tempfile::tempdir().unwrap();
+    let node = dir.path().join("secrets/node");
+    std::fs::create_dir_all(&node).unwrap();
+    for directory in [dir.path().join("secrets"), node.clone()] {
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let file = node.join("outbound_proxy_password");
+    std::fs::write(&file, b"old").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (secrets, stopper, _files, ways) =
+        proxied_with(dir.path(), &running(ProxyKind::Socks5, true));
+    assert_eq!(state(&ways), "unreadable");
+    secrets.write(PROXY, Secret::new("new")).await.unwrap();
+    assert_eq!(state(&ways), "set");
+    stopper.stop().await;
+}
+
+/// A revision that sets a SOCKS5 proxy with a user between the try of a write, which an HTTP proxy
+/// passed, and its commit: the commit of the password warns that it cannot go with the user,
+/// with the reason and no byte of the value (review PW-A-103). Break: warn of a misfit at a commit
+/// of a revision alone.
+#[test]
+fn a_revision_between_the_try_and_the_commit_warns_of_the_misfit() {
+    let long = "MARKER-m1sf".to_owned() + &"a".repeat(300);
+    // Each step within a bound, and the runtime shut down within one too, also where a step did not
+    // answer: a blocking thread that stalls is let go, and the test fails rather than holding the
+    // suite (reviews PW-Z-004 and PW-V-003). Nothing panics inside the runtime, so its teardown is
+    // the bounded one.
+    let bound = std::time::Duration::from_secs(10);
+    let mut answered = None;
+    let logged = crate::outbound_ways::tests::logged(|| {
+        let runtime = crate::outbound_ways::tests::inheriting();
+        answered = Some(runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let files = Files::new(dir.path().to_owned());
+            let book = open(&files);
+            let ways = Ways::new(&book.entry(PROXY).held);
+            ways.set_routes(&running(ProxyKind::Http, true));
+            let moving = ways.clone();
+            let hooks = super::Hooks {
+                after_try: Some(Arc::new(move || {
+                    moving.set_routes(&running(ProxyKind::Socks5, true));
+                })),
+                after_commit: None,
+            };
+            files.faults.clear();
+            let (secrets, stopper, _health) = spawn_with(
+                &tokio::runtime::Handle::current(),
+                files,
+                Arc::new(SecretBook::new(book)),
+                |inner| {
+                    inner.ways = Some(ways.clone());
+                    inner.hooks = hooks;
+                },
+            );
+            let written =
+                tokio::time::timeout(bound, secrets.write(PROXY, Secret::new(long.clone()))).await;
+            let stopped = tokio::time::timeout(bound, stopper.stop()).await;
+            (written, stopped)
+        }));
+        runtime.shutdown_timeout(bound);
+    });
+    let (written, stopped) = answered.expect("the scenario ran");
+    assert_eq!(
+        written.expect("the write answers within the bound"),
+        committed(Reload::NextRequest)
+    );
+    stopped.expect("the task stops within the bound");
+    assert!(logged.contains("a control line"), "{logged}");
+    assert!(logged.contains("longer than SOCKS5 carries"), "{logged}");
+    assert!(!logged.contains("MARKER-m1sf"), "{logged}");
 }
