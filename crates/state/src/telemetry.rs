@@ -147,6 +147,8 @@ mod redact_room_tests;
 mod redact_walk_tests;
 pub(crate) mod reset;
 #[cfg(all(test, target_os = "linux"))]
+mod reset_found_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod reset_tests;
 mod room;
 mod scrub;
@@ -3302,20 +3304,56 @@ fn open_in_thread(
     let moved = || Off::Moved {
         path: path.parent().unwrap_or(path).to_path_buf(),
     };
-    // In memory, a reset that a stop or a crash left is finished first, and the empty file is made
-    // through the held directory, so SQLite opens it with no create.
+    // In memory, a reset that a stop or a crash left is finished first, where its removals began,
+    // and the empty file is made through the held directory, so SQLite opens it with no create.
     let mut emptied = None;
     if let Some(held) = file.held() {
         if held.check().is_err() {
             return turned_off(stage, moved());
         }
-        if let Some(left) = reset::found(held) {
-            if let Err(stopped) =
-                reset::remove_store(held, &|step| stage.remove_unless_given_up(step))
-            {
-                return reset_stopped(stage, held, stopped);
+        let found = match reset::found(held) {
+            Ok(found) => found,
+            Err(problem) => {
+                return turned_off(
+                    stage,
+                    Off::StoreFile {
+                        path: held.path().join(FILE),
+                        problem: format!(
+                            "{problem}, so the start cannot tell whether a reset removed it, and \
+                             keeps the marker and every file"
+                        ),
+                    },
+                );
             }
-            emptied = Some(left);
+        };
+        if let Some(found) = found {
+            match found.removal {
+                // The store of before is whole: the open measures its migration again, and keeps
+                // the rows where it fits now (task 19c, review SR-A-019).
+                reset::Removal::NotBegun => {
+                    if let Err(problem) = reset::end(held) {
+                        return turned_off(stage, marker_stays(held, &problem));
+                    }
+                    tracing::info!(
+                        reason = %found.emptied,
+                        "a reset of the query log in memory that a stop left had removed nothing, \
+                         so the start measures the upgrade again"
+                    );
+                }
+                reset::Removal::Begun | reset::Removal::NotKnown => {
+                    if found.removal == reset::Removal::NotKnown {
+                        tracing::warn!(
+                            reason = %found.emptied,
+                            "the marker of a reset of the query log in memory cannot tell whether \
+                             its removal began, so the start finishes the reset"
+                        );
+                    }
+                    if let Err(stopped) = removed_and_marked(stage, held, found.emptied) {
+                        return reset_stopped(stage, held, stopped);
+                    }
+                    emptied = Some(found.emptied);
+                }
+            }
         }
         if let Err(stopped) = make_unless_given_up(stage, held) {
             return reset_stopped(stage, held, stopped);
@@ -3399,8 +3437,7 @@ fn open_in_thread(
         if let Err(stopped) = begun {
             return reset_stopped(stage, held, stopped);
         }
-        if let Err(stopped) = reset::remove_store(held, &|step| stage.remove_unless_given_up(step))
-        {
+        if let Err(stopped) = removed_and_marked(stage, held, reason) {
             return reset_stopped(stage, held, stopped);
         }
         if let Err(stopped) = make_unless_given_up(stage, held) {
@@ -3448,16 +3485,7 @@ fn open_in_thread(
             // (reviews SR-X-001 and SR-A-006).
             if let Err(problem) = reset::end(held) {
                 drop(opened);
-                return turned_off(
-                    stage,
-                    Off::StoreFile {
-                        path: held.path().join(reset::MARKER),
-                        problem: format!(
-                            "the marker of the reset could not be removed, so the store does not \
-                             open: {problem}"
-                        ),
-                    },
-                );
+                return turned_off(stage, marker_stays(held, &problem));
             }
         }
         if let Err(off) = before_ready() {
@@ -3627,6 +3655,33 @@ pub(crate) mod memory_settings {
             .rev()
             .find(|(seen, _)| seen == path)
             .map(|(_, settings)| *settings)
+    }
+}
+
+/// Remove the files of the store in `held`, and write the marker again with `removed = true`, each
+/// step under the lock that a stop takes to give up (task 19c).
+fn removed_and_marked(
+    stage: &Stage,
+    held: &mount::Held,
+    emptied: Emptied,
+) -> Result<(), reset::Stopped> {
+    reset::remove_store(held, &|step| stage.remove_unless_given_up(step))?;
+    stage.remove_unless_given_up(&|| {
+        reset::mark_removed(held, emptied).map_err(|problem| reset::Stopped::Refused {
+            name: reset::MARKER,
+            problem,
+        })
+    })
+}
+
+/// Why the log is off where the marker of a reset could not be removed: a store that reaches
+/// `Ready` never has a marker, since the next start would read it (reviews SR-X-001 and SR-A-006).
+fn marker_stays(held: &mount::Held, problem: &str) -> Off {
+    Off::StoreFile {
+        path: held.path().join(reset::MARKER),
+        problem: format!(
+            "the marker of the reset could not be removed, so the store does not open: {problem}"
+        ),
     }
 }
 

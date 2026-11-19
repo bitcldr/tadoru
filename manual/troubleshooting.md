@@ -3894,15 +3894,19 @@ server answers DNS with each of them but the last, which stops the start.
 | `planning the query log of the restore: .../telemetry.place.new is no file` | Something that is no file, such as a directory, stands at the name of the new copy of `telemetry.place`, so the restore could not write the place of the query log after its mark. The restore changed nothing | Remove it by hand, and run the restore again |
 | `the files are not restored yet, and writing telemetry.place for the restored query log: ... Run the same archive again` | The restore wrote its mark, and the write of `telemetry.place` for the state root failed, before any file was put in place. The server does not start under the mark | Free space on the disk of the state root, or fix its owner, and run the same archive again |
 
-## The query log in memory turns off
+## The query log in memory
 
 A query log in memory keeps its room, `telemetry_memory_mib`, from its start to the next one. Its
 data takes three quarters of the room, and the hourly counts of `stats_retention_days` must fit a
-quarter of that. DNS answers with the line below.
+quarter of that. An upgrade of the store that does not fit the room drops the store at a start,
+which then starts empty. DNS answers with each line below.
 
 | The line | What it means | What to do |
 | --- | --- | --- |
 | `telemetry is off from this pass until a restart, so no query and no statistic is recorded. The rows of the store stay. DNS answers` | A change of `stats_retention_days` asks for more days of counts than the room of the query log in memory holds. `reason` names the days, the days that fit and the room that the days need. The store takes no row from then on, and the query log and the statistics answer that they are off. A later change that fits does not turn it on again | Lower `stats_retention_days` to the days that fit, or raise `telemetry_memory_mib` to the room that the line names, then restart the server. The rows of before stay where the runtime root stays: a start after it opens them again, and a reboot, or a container that drops its tmpfs at a stop, empties them |
+| `the query log in memory starts empty at the new version, and its rows and statistics are gone` | The upgrade of the store to a new version of this build needs more room than the room has, with the store that it holds, and `reason` names the version, the octets that it needs and those that the room has. The rows of before are gone. A copy at an upgrade needs about twice the table | Nothing for the rows. To keep the rows at the next upgrade, raise `telemetry_memory_mib`, or lower `retention_days` or `retention_mib`, before you upgrade |
+| `a reset of the query log in memory that a stop left had removed nothing, so the start measures the upgrade again` | A stop came while a start dropped the store, before it removed a file. The store was whole, so this start measured its upgrade again. Where it fits now, the rows stay. Where it does not, the line above follows | Nothing |
+| `the marker of a reset of the query log in memory cannot tell whether its removal began, so the start finishes the reset` | A stop or a crash came while a start dropped the store, and the marker that it left is of an older build, or does not read. The start cannot tell the store of before from an empty one that the reset made, so it drops it | Nothing. The query log starts empty |
 
 ## The scrub of the query log does not end
 

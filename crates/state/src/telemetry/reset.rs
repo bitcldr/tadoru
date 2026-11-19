@@ -5,15 +5,24 @@
 //! The store in memory is volatile, and a migration that never fits is a store that stays off for
 //! good, so a start drops it and starts it empty at the new version. In order:
 //!
-//! 1. The marker `telemetry.reset` is written in the held directory, with the migration and its
-//!    figures: a `.new`, a sync, a rename and a sync of the directory. So a crash at any later
-//!    point leaves the intent and its reason, and the next start finishes the reset and says why.
+//! 1. The marker `telemetry.reset` is written in the held directory, with the migration, its
+//!    figures and `removed = false`: a `.new`, a sync, a rename and a sync of the directory. So a
+//!    crash at any later point leaves the intent and its reason.
 //! 2. The files of the store go, by name under the held descriptor, the main file first: each only
 //!    where it is a regular file of this user with one name, and each under the lock of the stage,
 //!    so no removal comes after a stop gave up on the open.
-//! 3. The empty store is made and migrated, the line says why, and the marker goes, before the log
+//! 3. The marker is written again with `removed = true`, the same way, before anything is made.
+//! 4. The empty store is made and migrated, the line says why, and the marker goes, before the log
 //!    is `Ready`. So a store that reached `Ready` never has a marker, and no row of it is ever
 //!    removed by a reset.
+//!
+//! A start that finds a marker reads what the reset did (task 19c, reviews SR-A-019 and
+//! QP-P-001). A main file beside `removed = false` is the store of before, since the main file
+//! goes first and its replacement is made only after `removed = true`: nothing was removed, so the
+//! marker goes and the open measures the migration again, which keeps the rows where they fit now.
+//! A main file gone, or `removed = true`, is a reset that began: the start finishes it. A marker of
+//! version 1, which says nothing of the removals, or one that does not read, beside a main file,
+//! cannot tell the store from its replacement, so the start finishes that reset too, and says so.
 //!
 //! The disk never resets: a migration that does not fit there turns the log off for the start,
 //! and keeps every row.
@@ -73,7 +82,24 @@ impl std::fmt::Display for Emptied {
 }
 
 impl Emptied {
-    fn to_text(self) -> Option<String> {
+    /// The text of a marker of version 2, with its figures and whether the removals are done.
+    /// `None` for a reason with no figures.
+    fn to_text(self, removed: bool) -> Option<String> {
+        match self {
+            Self::Room {
+                migration,
+                needed,
+                free,
+            } => Some(format!(
+                "version = 2\nmigration = {migration}\nneeded = {needed}\nfree = {free}\n\
+                 removed = {removed}\ncomplete = true\n"
+            )),
+            Self::MarkerUnread => None,
+        }
+    }
+
+    /// The text of version 1, which a build of task 16e wrote, with no word of the removals.
+    fn to_text_of_version_1(self) -> Option<String> {
         match self {
             Self::Room {
                 migration,
@@ -87,8 +113,9 @@ impl Emptied {
         }
     }
 
-    /// The figures of a marker, in the one form that [`Self::to_text`] writes.
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    /// The figures of a marker and what it says of the removals, in the one form that each
+    /// version writes: `Some(removed)` for version 2, `None` for version 1.
+    fn parse(bytes: &[u8]) -> Option<(Self, Option<bool>)> {
         let text = std::str::from_utf8(bytes).ok()?;
         let mut lines = text.lines();
         let mut value = |key: &str| -> Option<u64> {
@@ -98,14 +125,42 @@ impl Emptied {
                 false => None,
             }
         };
-        (value("version")? == 1).then_some(())?;
+        let version = value("version")?;
         let emptied = Self::Room {
             migration: u32::try_from(value("migration")?).ok()?,
             needed: value("needed")?,
             free: value("free")?,
         };
-        (emptied.to_text()?.as_bytes() == bytes).then_some(emptied)
+        let known = |text: Option<String>| text.is_some_and(|text| text.as_bytes() == bytes);
+        match version {
+            1 if known(emptied.to_text_of_version_1()) => Some((emptied, None)),
+            2 => [false, true]
+                .into_iter()
+                .find(|removed| known(emptied.to_text(*removed)))
+                .map(|removed| (emptied, Some(removed))),
+            _ => None,
+        }
     }
+}
+
+/// What a marker that a start found says of the reset that left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// The reason of the reset, from the marker.
+    pub(crate) emptied: Emptied,
+    pub(crate) removal: Removal,
+}
+
+/// How far the removals of a reset that a stop or a crash left went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Removal {
+    /// Nothing was removed: the main file beside the marker is the store of before.
+    NotBegun,
+    /// The removals began, and the start finishes them.
+    Begun,
+    /// A main file is there, and the marker cannot tell whether it is the store of before or its
+    /// replacement: a marker of version 1, or one that does not read. The start finishes the reset.
+    NotKnown,
 }
 
 /// One removal of a reset.
@@ -123,9 +178,44 @@ pub(crate) enum Stopped {
     Refused { name: &'static str, problem: String },
 }
 
-/// The marker that a reset left in `held`, or `None`. A `.new` that a crash left before its rename
-/// is no intent yet, and goes. A marker that does not read is still an intent.
-pub(crate) fn found(held: &Held) -> Option<Emptied> {
+/// The marker that a reset left in `held`, and how far its removals went, or `None`. A `.new` that
+/// a crash left before its rename is no intent yet, and goes. A marker that does not read is still
+/// an intent.
+///
+/// The error is a main file whose check failed with another error than a missing name: the start
+/// cannot tell whether the removals began, so it keeps the marker and every file, and refuses the
+/// store with the cause (review QP-X-001).
+pub(crate) fn found(held: &Held) -> Result<Option<Found>, String> {
+    let Some(read) = marker_of(held) else {
+        return Ok(None);
+    };
+    let checked = hook::fail(held.path(), "check").and_then(|()| {
+        match rustix::fs::statat(held.directory(), FILE, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(rustix::io::Errno::NOENT) => Ok(false),
+            Err(error) => Err(std::io::Error::from(error).to_string()),
+        }
+    });
+    let main = checked.map_err(|problem| format!("checking {FILE} beside {MARKER}: {problem}"))?;
+    let (emptied, removal) = match read {
+        None => (Emptied::MarkerUnread, Removal::NotKnown),
+        Some((emptied, Some(true))) => (emptied, Removal::Begun),
+        Some((emptied, Some(false))) => (emptied, Removal::NotBegun),
+        Some((emptied, None)) => (emptied, Removal::NotKnown),
+    };
+    let removal = match (main, removal) {
+        (false, _) => Removal::Begun,
+        (true, removal) => removal,
+    };
+    Ok(Some(Found { emptied, removal }))
+}
+
+/// The marker in `held`: `None` where there is none, `Some(None)` where it does not read.
+#[allow(
+    clippy::option_option,
+    reason = "a marker that is missing and one that does not read are two answers"
+)]
+fn marker_of(held: &Held) -> Option<Option<(Emptied, Option<bool>)>> {
     let _ = rustix::fs::unlinkat(held.directory(), MARKER_NEW, AtFlags::empty());
     let fd = match rustix::fs::openat(
         held.directory(),
@@ -135,18 +225,33 @@ pub(crate) fn found(held: &Held) -> Option<Emptied> {
     ) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) => return None,
-        Err(_) => return Some(Emptied::MarkerUnread),
+        Err(_) => return Some(None),
     };
     let mut bytes = Vec::new();
     match std::fs::File::from(fd).take(1024).read_to_end(&mut bytes) {
-        Ok(_) => Some(Emptied::parse(&bytes).unwrap_or(Emptied::MarkerUnread)),
-        Err(_) => Some(Emptied::MarkerUnread),
+        Ok(_) => Some(Emptied::parse(&bytes)),
+        Err(_) => Some(None),
     }
 }
 
 /// Write the marker of a reset for `emptied`, durably, before the first removal.
 pub(crate) fn begin(held: &Held, emptied: Emptied) -> Result<(), String> {
-    let text = emptied.to_text().unwrap_or_default();
+    write_marker(held, emptied, false)
+}
+
+/// Write the marker again with `removed = true`, durably, after the last removal and before the
+/// new file is made, so a start can tell that file from the store of before. A reason with no
+/// figures keeps the marker as it is: it does not read, so a start finishes the reset anyway.
+pub(crate) fn mark_removed(held: &Held, emptied: Emptied) -> Result<(), String> {
+    match emptied {
+        Emptied::Room { .. } => write_marker(held, emptied, true),
+        Emptied::MarkerUnread => Ok(()),
+    }
+}
+
+/// Write the marker for `emptied`: a `.new`, a sync, a rename and a sync of the directory.
+fn write_marker(held: &Held, emptied: Emptied, removed: bool) -> Result<(), String> {
+    let text = emptied.to_text(removed).unwrap_or_default();
     let directory = held.directory();
     let failed = |what: &str, error: std::io::Error| format!("{what} {MARKER}: {error}");
     let _ = rustix::fs::unlinkat(directory, MARKER_NEW, AtFlags::empty());
@@ -230,8 +335,8 @@ pub(crate) fn end(held: &Held) -> Result<(), String> {
     rustix::fs::fsync(held.directory()).map_err(|error| std::io::Error::from(error).to_string())
 }
 
-/// The steps of [`end`] that a test fails, keyed by the directory of the store: `unlink` and
-/// `sync`.
+/// The steps that a test fails, keyed by the directory of the store: `unlink` and `sync` of
+/// [`end`], and `check` of the main file in [`found`].
 #[cfg(test)]
 pub(crate) mod hook {
     use std::path::{Path, PathBuf};
