@@ -2713,10 +2713,52 @@ A listener with a device answers only the queries that arrive on that device. A 
 address that arrives on another device gets no answer: a refusal of the port over UDP, and a
 reset over TCP. Check which device the queries arrive on with `ip route get <client address>`.
 
-A device that was deleted and made again under its name, as `wg-quick down` and `wg-quick up` do,
-is a new device to the kernel. The sockets of the listener keep the device of their bind, which is
-gone, so the listener takes no query, and the log says nothing. Restart the server after the
-device comes back.
+A socket keeps the index of the device of its bind. `wg-quick down` and `wg-quick up` delete a
+device and make it again under its name. To the kernel, that is a new device, with another index.
+The sockets of the listener keep the old index, which no device has, so they take no packet.
+
+Every 10 seconds the server reads the index that each socket of a listener with a device holds. It
+compares that index with the index of the device of that name now. Where what it reads changes, it
+writes a warning. The field `listener` holds the entry, `setting` the list, and `sockets` the
+sockets of that state, such as `UDP 2 of 4, TCP 1 of 1`:
+
+```
+these sockets hold the index 7, which no device has now, and no device is named "wg0". A socket bound to an index that no device has takes no packet. Restart the server once a device has that name
+these sockets hold the index 7, which no device has now, and the device named "wg0" has the index 9. A socket bound to an index that no device has takes no packet. Restart the server to bind them to that device
+these sockets hold the index 7, whose device is named "wg9" now, and no device is named "wg0"
+every socket of this listener holds the index of the device named "wg0" again
+```
+
+- `no device has now` and no device of the name: the device is gone, or it moved to another
+  network namespace. Restart the server once the device is back. A start while it is missing
+  fails, as [Install](install.md#a-listener-on-a-device) says.
+- `no device has now` and a device of the name with another index: the device was made again.
+  Restart the server.
+- `whose device is named ... now`: the device of the sockets was renamed. The sockets keep it under
+  its new name. A restart binds the entry to the device that `node.toml` names. So the restart
+  fails until a device has that name, or until `node.toml` names the device by its new name.
+- The info line: every socket holds the index of the device of the name again, as after a rename
+  back.
+- A revision can change the device of a served entry, which waits for a restart. Then the sockets
+  keep the device of their bind. In place of its own advice, a line then ends with `A restart binds
+  192.0.2.1:53@eth1, which the revision in force names`. A restart binds that entry. A later
+  revision that changes that entry writes the line again, with the new entry.
+
+What the warning says holds at the moment of the read:
+
+- It polls every 10 seconds, so a device that goes and comes back within one period can go unseen.
+- A device that flaps writes a line at each change that a read sees. Nothing limits the lines.
+- The kernel gives a new device a new index. A device can still take the old index in two ways. A
+  device moved in from another network namespace keeps its index, where no device here has it. A
+  person can give an old index by hand, with `ip link add ... index N`. A device with the old index
+  reads as the same device.
+- A listener whose sockets hold the device of the name can still take no query, such as where the
+  device is down or lost the address of the entry. The warning is about the index alone.
+- The sockets of one listener can hold different indexes, where the device was made again while
+  they were bound. The warning names the sockets of each state.
+- A reload, or a revision that keeps the entry, does not bind a served listener again, so it does
+  not repair this. Restart the server.
+- The health answer and `tadoru health` stay ok during this fault. Only the log says so.
 
 ## A QUIC listener the server will not take
 

@@ -165,7 +165,9 @@ fn skip(test: &str, why: &str) {
         std::env::var_os(REQUIRE).is_none(),
         "{test} cannot run: {why}, and {REQUIRE} is set"
     );
-    eprintln!("{test} skipped: {why}");
+    // Past the capture of the test harness, which takes `eprintln!` alone, so a run that skips
+    // says so (review DG-P-007).
+    let _ = writeln!(std::io::stderr(), "{test} skipped: {why}");
 }
 
 /// Whether this kernel gives a socket the device `lo` for a process with no capability. Where it
@@ -733,6 +735,8 @@ fn a_query_on_another_device_is_refused() {
 /// `tdr-va`, at `10.9.0.2`. A client of it runs on a thread that joined it.
 struct Peer {
     _process: Held,
+    /// The id of the process that holds the namespace.
+    pid: String,
     namespace: std::fs::File,
 }
 
@@ -768,21 +772,30 @@ impl Peer {
             .unwrap();
         assert_eq!(&ready, b"ready\n");
         let pid = process.0.id().to_string();
-        let ip = tool("ip");
-        let inside = |args: &[&str]| {
-            let mut all = vec!["-t", pid.as_str(), "-n", ip.as_str()];
-            all.extend_from_slice(args);
-            run("nsenter", &all).unwrap();
-        };
-        run("ip", &["link", "set", "tdr-vb", "netns", &pid]).unwrap();
-        inside(&["addr", "add", "10.9.0.2/24", "dev", "tdr-vb"]);
-        inside(&["link", "set", "tdr-vb", "up"]);
-        inside(&["link", "set", "lo", "up"]);
         let namespace = std::fs::File::open(format!("/proc/{pid}/ns/net")).unwrap();
-        Self {
+        let peer = Self {
             _process: process,
+            pid,
             namespace,
-        }
+        };
+        peer.link();
+        peer.inside(&["link", "set", "lo", "up"]);
+        peer
+    }
+
+    /// Run `ip` with `args` in the namespace of the peer.
+    fn inside(&self, args: &[&str]) {
+        let ip = tool("ip");
+        let mut all = vec!["-t", self.pid.as_str(), "-n", ip.as_str()];
+        all.extend_from_slice(args);
+        run("nsenter", &all).unwrap();
+    }
+
+    /// Move `tdr-vb` into the namespace of the peer, with `10.9.0.2`, and set it up.
+    fn link(&self) {
+        run("ip", &["link", "set", "tdr-vb", "netns", &self.pid]).unwrap();
+        self.inside(&["addr", "add", "10.9.0.2/24", "dev", "tdr-vb"]);
+        self.inside(&["link", "set", "tdr-vb", "up"]);
     }
 
     /// What a client of the peer gets from `address`, over UDP and over TCP.
@@ -833,4 +846,790 @@ fn a_device_changes_no_help_page() {
         assert_eq!(text(&on_eth, door), text(&bare, door), "{door:?}");
     }
     assert!(text(&on_eth, Door::Direct(8443)).is_some_and(|page| page.contains(":8443/")));
+}
+
+/// The index of the device `name`, as `ip` shows it: the number before the first colon of
+/// `ip -o link show`. Read outside the code under test, for the words that a test expects.
+fn index_of(name: &str) -> u32 {
+    let output = Command::new(tool("ip"))
+        .args(["-o", "link", "show", name])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.split_once(':')
+        .and_then(|(index, _)| index.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no index of {name} in {text:?}"))
+}
+
+/// Make the dummy device `name`, up, with `network` on it.
+fn dummy(name: &str, network: &str) -> Result<(), String> {
+    run("ip", &["link", "add", name, "type", "dummy"])?;
+    run("ip", &["link", "set", name, "up"])?;
+    run("ip", &["addr", "add", network, "dev", name])
+}
+
+/// The pair of virtual Ethernet devices `tdr-va` and `tdr-vb`, with `10.9.0.1` on `tdr-va`.
+fn pair() -> Result<(), String> {
+    run(
+        "ip",
+        &[
+            "link", "add", "tdr-va", "type", "veth", "peer", "name", "tdr-vb",
+        ],
+    )?;
+    run("ip", &["addr", "add", "10.9.0.1/24", "dev", "tdr-va"])?;
+    run("ip", &["link", "set", "tdr-va", "up"])
+}
+
+/// The changes of a pass, in the order of their listeners.
+fn sorted(mut changes: Vec<Change>) -> Vec<Change> {
+    changes.sort_by_key(|change| (change.kind, change.address));
+    changes
+}
+
+/// The change of the listener of `kind` on `address` with `device`, of the list `setting`.
+fn change(
+    kind: Kind,
+    address: &str,
+    device: &str,
+    setting: &'static str,
+    lines: Vec<Line>,
+) -> Change {
+    let address = address.parse().unwrap();
+    Change {
+        kind,
+        address,
+        setting,
+        entry: ListenEntry::new(address, Some(Device::new(device).unwrap())),
+        lines,
+    }
+}
+
+/// A warning for `sockets`.
+fn warn(sockets: &str, words: String) -> Line {
+    Line::Warn {
+        sockets: sockets.to_owned(),
+        words,
+    }
+}
+
+/// The words, written by hand, of sockets that hold the index `index`, which no device has, where
+/// no device is named `device`.
+fn gone(index: u32, device: &str) -> String {
+    format!(
+        "these sockets hold the index {index}, which no device has now, and no device is named \
+         \"{device}\". A socket bound to an index that no device has takes no packet. Restart the \
+         server once a device has that name"
+    )
+}
+
+/// The words, written by hand, of sockets that hold the index `index`, which no device has, where
+/// the device `device` has the index `named`.
+fn made_again(index: u32, named: u32, device: &str) -> String {
+    format!(
+        "these sockets hold the index {index}, which no device has now, and the device named \
+         \"{device}\" has the index {named}. A socket bound to an index that no device has takes \
+         no packet. Restart the server to bind them to that device"
+    )
+}
+
+/// The info line, written by hand, of a listener whose sockets hold the device `device` again.
+fn back(device: &str) -> Line {
+    Line::Info {
+        words: format!(
+            "every socket of this listener holds the index of the device named \"{device}\" again"
+        ),
+    }
+}
+
+/// In a namespace, a pass reads the index that each socket holds against the index of the name of
+/// its entry. Control: a fresh bind gives no change. Once `tdr-again` is deleted, both of its
+/// listeners say that no device has their index, with each transport and count of their sockets,
+/// and `http_listen`, of TCP alone, too. The same state gives no line at the next pass. Once
+/// `tdr-again` is made again under its name, a device of that name exists, and the sockets still
+/// hold the old index, which the pass names with the new one. A rename of `tdr-name` gives the new
+/// name, and a rename back gives the info line (task 18).
+///
+/// Then a revision removes the listener of `5301` and binds it again between the read of a pass
+/// and its write. The pass writes nothing into the new bind, which then reads its device.
+#[test]
+fn a_device_made_again_is_found_by_its_index() {
+    in_namespace(
+        "a_device_made_again_is_found_by_its_index",
+        || {
+            namespace_base()?;
+            dummy("tdr-again", "10.9.2.1/24")?;
+            dummy("tdr-name", "10.9.3.1/24")
+        },
+        || {
+            let runtime = runtime();
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
+            let service = DnsService::new();
+            let lists = "listen = [\"10.9.2.1:5301@tdr-again\", \"10.9.3.1:5303@tdr-name\"]\n\
+                         udp_workers = 2\nhttp_listen = [\"10.9.2.1:5302@tdr-again\"]\n";
+            apply(&listeners, &snapshot(1, lists), &service).unwrap();
+            assert_eq!(listeners.check_devices(), Vec::new(), "a fresh bind");
+
+            let old = index_of("tdr-again");
+            run("ip", &["link", "del", "tdr-again"]).unwrap();
+            let both = |words: String| {
+                vec![
+                    change(
+                        Kind::Plain,
+                        "10.9.2.1:5301",
+                        "tdr-again",
+                        "listen",
+                        vec![warn("UDP 2 of 2, TCP 1 of 1", words.clone())],
+                    ),
+                    change(
+                        Kind::Http,
+                        "10.9.2.1:5302",
+                        "tdr-again",
+                        "http_listen",
+                        vec![warn("HTTP 1 of 1", words)],
+                    ),
+                ]
+            };
+            assert_eq!(
+                sorted(listeners.check_devices()),
+                sorted(both(gone(old, "tdr-again")))
+            );
+            // The pass keeps the state of each socket, which a read that fails later keeps
+            // (review DG-X-101).
+            let key = (Kind::Plain, "10.9.2.1:5301".parse().unwrap());
+            assert_eq!(
+                listeners.running.lock().unwrap()[&key].seen.sockets,
+                vec![server::device::Held::Gone { index: old }; 3]
+            );
+            assert_eq!(
+                listeners.check_devices(),
+                Vec::new(),
+                "the same state again"
+            );
+
+            dummy("tdr-again", "10.9.2.1/24").unwrap();
+            let new = index_of("tdr-again");
+            assert_ne!(new, old, "a device made again has another index");
+            assert_eq!(
+                sorted(listeners.check_devices()),
+                sorted(both(made_again(old, new, "tdr-again")))
+            );
+
+            let name = index_of("tdr-name");
+            run("ip", &["link", "set", "tdr-name", "down"]).unwrap();
+            run("ip", &["link", "set", "tdr-name", "name", "tdr-moved"]).unwrap();
+            assert_eq!(
+                listeners.check_devices(),
+                vec![change(
+                    Kind::Plain,
+                    "10.9.3.1:5303",
+                    "tdr-name",
+                    "listen",
+                    vec![warn(
+                        "UDP 2 of 2, TCP 1 of 1",
+                        format!(
+                            "these sockets hold the index {name}, whose device is named \
+                             \"tdr-moved\" now, and no device is named \"tdr-name\""
+                        )
+                    )]
+                )]
+            );
+            run("ip", &["link", "set", "tdr-moved", "name", "tdr-name"]).unwrap();
+            assert_eq!(
+                listeners.check_devices(),
+                vec![change(
+                    Kind::Plain,
+                    "10.9.3.1:5303",
+                    "tdr-name",
+                    "listen",
+                    vec![back("tdr-name")]
+                )]
+            );
+
+            let rebinding = Arc::clone(&listeners);
+            let serving = service.clone();
+            let without = snapshot(
+                2,
+                "listen = [\"10.9.3.1:5303@tdr-name\"]\nudp_workers = 2\n\
+                 http_listen = [\"10.9.2.1:5302@tdr-again\"]\n",
+            );
+            let with = snapshot(3, lists);
+            *listeners.device_between.lock().unwrap() = Some(Box::new(move || {
+                apply(&rebinding, &without, &serving).unwrap();
+                apply(&rebinding, &with, &serving).unwrap();
+            }));
+            assert_eq!(
+                listeners.check_devices(),
+                Vec::new(),
+                "a pass wrote what it read of a bind into the bind that replaced it"
+            );
+            assert_eq!(
+                listeners.check_devices(),
+                Vec::new(),
+                "the new bind does not hold the device made again"
+            );
+        },
+    );
+}
+
+/// In a namespace: a revision changes the device of a served entry from `tdr-old` to `tdr-new`,
+/// which waits for a restart, so the sockets keep `tdr-old`. Once `tdr-old` is deleted, the
+/// warning names the entry of the revision in force as what a restart binds, not the device of the
+/// bind (review DG-X-102). Control: an entry whose device the revision keeps gets the advice to
+/// wait for its device. A reload inside a pass changes the advice of that entry, and the pass
+/// says so.
+#[test]
+fn the_advice_names_the_entry_of_the_revision_in_force() {
+    in_namespace(
+        "the_advice_names_the_entry_of_the_revision_in_force",
+        || {
+            namespace_base()?;
+            dummy("tdr-old", "10.9.8.1/24")?;
+            // `10.9.8.1` stays an address of the host once `tdr-old` goes, for the probe of a
+            // later revision.
+            dummy("tdr-new", "10.9.8.1/32")
+        },
+        || {
+            let runtime = runtime();
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
+            let service = DnsService::new();
+            let first = "listen = [\"10.9.8.1:5301@tdr-old\", \"10.9.8.1:5302@tdr-old\"]\n\
+                         udp_workers = 1\n";
+            apply(&listeners, &snapshot(1, first), &service).unwrap();
+            let waits = "listen = [\"10.9.8.1:5301@tdr-new\", \"10.9.8.1:5302@tdr-old\"]\n\
+                         udp_workers = 1\n";
+            apply(&listeners, &snapshot(2, waits), &service).unwrap();
+            let old = index_of("tdr-old");
+            run("ip", &["link", "del", "tdr-old"]).unwrap();
+            let gone = format!(
+                "these sockets hold the index {old}, which no device has now, and no device is \
+                 named \"tdr-old\". A socket bound to an index that no device has takes no packet."
+            );
+            assert_eq!(
+                sorted(listeners.check_devices()),
+                vec![
+                    change(
+                        Kind::Plain,
+                        "10.9.8.1:5301",
+                        "tdr-old",
+                        "listen",
+                        vec![warn(
+                            "UDP 1 of 1, TCP 1 of 1",
+                            format!(
+                                "{gone} A restart binds 10.9.8.1:5301@tdr-new, which the revision \
+                                 in force names"
+                            )
+                        )]
+                    ),
+                    change(
+                        Kind::Plain,
+                        "10.9.8.1:5302",
+                        "tdr-old",
+                        "listen",
+                        vec![warn(
+                            "UDP 1 of 1, TCP 1 of 1",
+                            format!("{gone} Restart the server once a device has that name")
+                        )]
+                    ),
+                ]
+            );
+
+            // A revision that changes the device of `5302` runs between the read of a pass and its
+            // write. The pass gives the advice of that revision, though its sockets read as before,
+            // and the next pass gives nothing (review DG-Z-001).
+            let reloading = Arc::clone(&listeners);
+            let serving = service.clone();
+            let moved = snapshot(
+                3,
+                "listen = [\"10.9.8.1:5301@tdr-new\", \"10.9.8.1:5302@tdr-new\"]\n\
+                 udp_workers = 1\n",
+            );
+            *listeners.device_between.lock().unwrap() = Some(Box::new(move || {
+                apply(&reloading, &moved, &serving).unwrap();
+            }));
+            assert_eq!(
+                listeners.check_devices(),
+                vec![change(
+                    Kind::Plain,
+                    "10.9.8.1:5302",
+                    "tdr-old",
+                    "listen",
+                    vec![warn(
+                        "UDP 1 of 1, TCP 1 of 1",
+                        format!(
+                            "{gone} A restart binds 10.9.8.1:5302@tdr-new, which the revision in \
+                             force names"
+                        )
+                    )]
+                )]
+            );
+            assert_eq!(
+                listeners.check_devices(),
+                Vec::new(),
+                "the same advice again"
+            );
+        },
+    );
+}
+
+/// The lines of a pass, against words written by hand: one warning for each state of the sockets
+/// that do not hold the device of the name, with the count of each transport against the sockets
+/// of that transport that the pass read, so a listener with sockets in mixed states names the ones
+/// that are not well (review DG-P-003). An info line where every socket holds it again.
+#[test]
+fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
+    use server::device::Held as Kernel;
+    let device = Device::new("wg0").unwrap();
+    let observed = |faults: Vec<(Kernel, Vec<(&'static str, usize)>)>| Observed {
+        faults: faults
+            .into_iter()
+            .map(|(held, transports)| (held, transports.into_iter().collect()))
+            .collect(),
+        totals: vec![("UDP", 3), ("TCP", 1)],
+        sockets: Vec::new(),
+    };
+
+    // One UDP worker of three holds the index of a device that is gone, and the rest of the
+    // listener holds the device of the name.
+    assert_eq!(
+        lines(
+            &device,
+            &observed(vec![(
+                Kernel::MadeAgain { index: 7, named: 9 },
+                vec![("UDP", 1)]
+            )]),
+            None
+        ),
+        vec![warn("UDP 1 of 3", made_again(7, 9, "wg0"))]
+    );
+    // Two states at once, in the order of the states.
+    assert_eq!(
+        lines(
+            &device,
+            &observed(vec![
+                (
+                    Kernel::Renamed {
+                        index: 8,
+                        name: String::from("wg9"),
+                        named: Some(9),
+                    },
+                    vec![("UDP", 2), ("TCP", 1)]
+                ),
+                (Kernel::Gone { index: 7 }, vec![("UDP", 1)]),
+            ]),
+            None
+        ),
+        vec![
+            warn("UDP 1 of 3", gone(7, "wg0")),
+            warn(
+                "UDP 2 of 3, TCP 1 of 1",
+                String::from(
+                    "these sockets hold the index 8, whose device is named \"wg9\" now, and the \
+                     device named \"wg0\" has the index 9"
+                )
+            ),
+        ]
+    );
+    assert_eq!(
+        lines(&device, &observed(Vec::new()), None),
+        vec![back("wg0")]
+    );
+
+    // The revision in force names another entry for the address: the advice names it, for each
+    // state (review DG-X-102).
+    let wanted = ListenEntry::new(
+        "192.0.2.1:53".parse().unwrap(),
+        Some(Device::new("eth1").unwrap()),
+    );
+    let restart = " A restart binds 192.0.2.1:53@eth1, which the revision in force names";
+    assert_eq!(
+        lines(
+            &device,
+            &observed(vec![
+                (Kernel::Gone { index: 7 }, vec![("UDP", 1)]),
+                (Kernel::MadeAgain { index: 7, named: 9 }, vec![("TCP", 1)]),
+                (
+                    Kernel::Renamed {
+                        index: 7,
+                        name: String::from("wg9"),
+                        named: None,
+                    },
+                    vec![("UDP", 2)]
+                ),
+            ]),
+            Some(&wanted)
+        ),
+        vec![
+            warn(
+                "UDP 1 of 3",
+                format!(
+                    "these sockets hold the index 7, which no device has now, and no device is \
+                     named \"wg0\". A socket bound to an index that no device has takes no \
+                     packet.{restart}"
+                )
+            ),
+            warn(
+                "TCP 1 of 1",
+                format!(
+                    "these sockets hold the index 7, which no device has now, and the device \
+                     named \"wg0\" has the index 9. A socket bound to an index that no device has \
+                     takes no packet.{restart}"
+                )
+            ),
+            warn(
+                "UDP 2 of 3",
+                format!(
+                    "these sockets hold the index 7, whose device is named \"wg9\" now, and no \
+                     device is named \"wg0\".{restart}"
+                )
+            ),
+        ]
+    );
+}
+
+/// A socket whose read fails keeps the state that the pass before saw, so a pass where one read
+/// fails and another reads `Same` neither recovers nor lowers a count (review DG-X-101). Control:
+/// the same pass with a read that gives `Same` in place of the error recovers that socket. A
+/// socket whose handle expired keeps its state and is not counted, and a pass with no live handle
+/// gives nothing.
+#[test]
+fn a_failed_read_keeps_the_state_of_the_pass_before() {
+    use server::device::Held as Kernel;
+    let gone = Kernel::Gone { index: 7 };
+    let last = vec![gone.clone(), Kernel::Same];
+    let failed = || Some(Err(std::io::Error::other("a read that fails")));
+
+    let kept = fold(
+        vec![("UDP", failed()), ("TCP", Some(Ok(Kernel::Same)))],
+        &last,
+    )
+    .unwrap();
+    assert_eq!(
+        kept.faults,
+        [(gone.clone(), [("UDP", 1)].into_iter().collect())]
+            .into_iter()
+            .collect::<Faults>()
+    );
+    assert_eq!(kept.totals, vec![("UDP", 1), ("TCP", 1)]);
+    assert_eq!(kept.sockets, last);
+
+    let recovered = fold(
+        vec![
+            ("UDP", Some(Ok(Kernel::Same))),
+            ("TCP", Some(Ok(Kernel::Same))),
+        ],
+        &last,
+    )
+    .unwrap();
+    assert_eq!(recovered.faults, Faults::new());
+    assert_eq!(recovered.sockets, vec![Kernel::Same, Kernel::Same]);
+
+    let expired = fold(vec![("UDP", None), ("TCP", Some(Ok(Kernel::Same)))], &last).unwrap();
+    assert_eq!(expired.faults, Faults::new());
+    assert_eq!(expired.totals, vec![("TCP", 1)]);
+    assert_eq!(expired.sockets, last);
+
+    assert!(fold(vec![("UDP", None), ("TCP", None)], &last).is_none());
+    // A first pass with no state before reads a failed read as `Same`, the state of the bind.
+    let first = fold(vec![("UDP", failed())], &[]).unwrap();
+    assert_eq!(first.sockets, vec![Kernel::Same]);
+}
+
+/// In a namespace, with a peer behind a pair of virtual Ethernet devices: a listener on `tdr-va`
+/// answers the peer over UDP and over TCP. Once the pair is deleted and made again with its names
+/// and addresses, the listener refuses both, and a pass says that its sockets hold an index that
+/// no device has. Control: a second bind of the same entry, on the device made again, answers the
+/// same query of the peer on the same path, so the refusal is the old index and not the network
+/// (review DG-P-003). Each wait is bounded by the clients.
+#[test]
+fn a_listener_whose_device_was_made_again_takes_no_query() {
+    in_namespace(
+        "a_listener_whose_device_was_made_again_takes_no_query",
+        || {
+            namespace_base()?;
+            run("nsenter", &["--version"])?;
+            pair()
+        },
+        || {
+            let peer = Peer::start();
+            let runtime = runtime();
+            let listeners = || {
+                Listeners::new(
+                    1232,
+                    runtime.handle().clone(),
+                    std::env::temp_dir(),
+                    crate::secrets::SecretBook::unset(),
+                )
+            };
+            let service = DnsService::new();
+            let own: SocketAddr = "10.9.0.1:5301".parse().unwrap();
+            let lists = snapshot(1, &format!("listen = [\"{own}@tdr-va\"]\nudp_workers = 2"));
+            let (old, _stopping) = listeners();
+            apply(&old, &lists, &service).unwrap();
+            let (udp, tcp) = peer.ask(own);
+            assert!(answers(&udp.unwrap()), "over UDP before");
+            assert!(answers(&tcp.unwrap()), "over TCP before");
+
+            let before = index_of("tdr-va");
+            run("ip", &["link", "del", "tdr-va"]).unwrap();
+            pair().unwrap();
+            peer.link();
+            let after = index_of("tdr-va");
+            assert_eq!(
+                old.check_devices(),
+                vec![change(
+                    Kind::Plain,
+                    "10.9.0.1:5301",
+                    "tdr-va",
+                    "listen",
+                    vec![warn(
+                        "UDP 2 of 2, TCP 1 of 1",
+                        made_again(before, after, "tdr-va")
+                    )]
+                )]
+            );
+            let refused = |result: std::io::Result<Vec<u8>>| {
+                result
+                    .expect_err("an answer from a socket on an index that no device has")
+                    .kind()
+                    == std::io::ErrorKind::ConnectionRefused
+            };
+            let (udp, tcp) = peer.ask(own);
+            assert!(refused(udp), "over UDP after");
+            assert!(refused(tcp), "over TCP after");
+
+            let (fresh, _stopping) = listeners();
+            apply(&fresh, &lists, &service).unwrap();
+            let (udp, tcp) = peer.ask(own);
+            assert!(answers(&udp.unwrap()), "over UDP of a new bind");
+            assert!(answers(&tcp.unwrap()), "over TCP of a new bind");
+        },
+    );
+}
+
+/// Wait until each of `tasks`, which were aborted, has ended, so its sockets are closed. The wait
+/// fails after [`WAIT`].
+async fn ended(tasks: &[tokio::task::AbortHandle]) {
+    let deadline = Instant::now() + WAIT;
+    while !tasks.iter().all(tokio::task::AbortHandle::is_finished) {
+        assert!(
+            Instant::now() < deadline,
+            "an aborted task did not end in {WAIT:?}"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The tick and the changes of the next pass of the watch. A pass that does not come within a
+/// second of the paused clock fails, as does a watch that ended.
+async fn next_pass(
+    passes: &mut tokio::sync::mpsc::UnboundedReceiver<(tokio::time::Instant, Vec<Change>)>,
+) -> (tokio::time::Instant, Vec<Change>) {
+    let (at, changes) = tokio::time::timeout(Duration::from_secs(1), passes.recv())
+        .await
+        .expect("no pass of the watch within its period")
+        .expect("the watch ended");
+    (at, sorted(changes))
+}
+
+/// In a namespace, on the paused clock of a current-thread runtime: the watch makes its passes at
+/// its start plus 10 seconds, 20 and so on, and the signal of a test carries the tick and the
+/// changes of each (reviews DG-P-005 and DG-X-103). Three UDP workers and the socket of a QUIC
+/// endpoint on `tdr-w1`, and a listener with no device. A listener removed says nothing more, and
+/// its sockets close once its tasks end. A listener added is read. A new bind of an address starts
+/// with nothing seen. A listener whose every handle expired keeps what was seen. A pass that panics
+/// sends nothing, and the next period passes (review DG-A-102).
+#[test]
+fn the_watch_reads_each_listener_once_a_period() {
+    in_namespace(
+        "the_watch_reads_each_listener_once_a_period",
+        || {
+            namespace_base()?;
+            dummy("tdr-w1", "10.9.5.1/24")?;
+            dummy("tdr-w2", "10.9.6.1/24")
+        },
+        || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(watching());
+        },
+    );
+}
+
+/// The body of [`the_watch_reads_each_listener_once_a_period`], inside its runtime.
+async fn watching() {
+    let (listeners, _stopping) = Listeners::new(
+        1232,
+        tokio::runtime::Handle::current(),
+        std::env::temp_dir(),
+        crate::secrets::SecretBook::unset(),
+    );
+    let (told, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    *listeners.device_passes.lock().unwrap() = Some(told);
+    let service = DnsService::new();
+    let (none, tls) = (free_address(), free_address());
+    let (plain, quic, other) = ("10.9.5.1:5301", "10.9.5.1:8853", "10.9.6.1:5302");
+    // `tls_listen` answers the challenge of ACME, with no device.
+    let lists = |listen: &str| {
+        format!(
+            "listen = [{listen}]\nudp_workers = 3\nquic_listen = [\"{quic}@tdr-w1\"]\n\
+             tls_listen = [\"{tls}\"]\n{ACME}"
+        )
+    };
+    let key = |address: &str| (Kind::Plain, address.parse::<SocketAddr>().unwrap());
+    let first = lists(&format!("\"{plain}@tdr-w1\", \"{none}\""));
+    apply(&listeners, &snapshot(1, &first), &service).unwrap();
+    let start = tokio::time::Instant::now();
+    let _watch = watch_devices(&tokio::runtime::Handle::current(), Arc::clone(&listeners));
+    // The period that the manual names, written by hand, so a change of it fails here.
+    let period = Duration::from_secs(10);
+    let tick = |k: u32| start + period * k;
+
+    // The first pass that comes is the one at one period, so no pass came before it.
+    tokio::time::advance(period).await;
+    assert_eq!(next_pass(&mut passes).await, (tick(1), Vec::new()));
+
+    let w1 = index_of("tdr-w1");
+    run("ip", &["link", "del", "tdr-w1"]).unwrap();
+    tokio::time::advance(period).await;
+    assert_eq!(
+        next_pass(&mut passes).await,
+        (
+            tick(2),
+            sorted(vec![
+                change(
+                    Kind::Plain,
+                    plain,
+                    "tdr-w1",
+                    "listen",
+                    vec![warn("UDP 3 of 3, TCP 1 of 1", gone(w1, "tdr-w1"))]
+                ),
+                change(
+                    Kind::Quic,
+                    quic,
+                    "tdr-w1",
+                    "quic_listen",
+                    vec![warn("QUIC 1 of 1", gone(w1, "tdr-w1"))]
+                ),
+            ])
+        )
+    );
+    tokio::time::advance(period).await;
+    assert_eq!(next_pass(&mut passes).await, (tick(3), Vec::new()));
+
+    // `plain` removed, `other` added. The commit aborts the tasks of `plain`.
+    let (removed, aborted) = {
+        let running = listeners.running.lock().unwrap();
+        let served = &running[&key(plain)];
+        let tasks: Vec<_> = served
+            .tasks
+            .iter()
+            .map(tokio::task::JoinHandle::abort_handle)
+            .collect();
+        (served.handles.udp.clone(), tasks)
+    };
+    let second = lists(&format!("\"{none}\", \"{other}@tdr-w2\""));
+    apply(&listeners, &snapshot(2, &second), &service).unwrap();
+    ended(&aborted).await;
+    tokio::time::advance(period).await;
+    assert_eq!(next_pass(&mut passes).await, (tick(4), Vec::new()));
+    assert!(
+        removed
+            .iter()
+            .all(|weak| server::handle::WeakUdp::upgrade(weak).is_none()),
+        "a socket of a removed listener is open after a pass"
+    );
+
+    // `tdr-w1` made again, and `plain` bound again on it.
+    dummy("tdr-w1", "10.9.5.1/24").unwrap();
+    let w1_again = index_of("tdr-w1");
+    let third = lists(&format!(
+        "\"{plain}@tdr-w1\", \"{none}\", \"{other}@tdr-w2\""
+    ));
+    apply(&listeners, &snapshot(3, &third), &service).unwrap();
+    tokio::time::advance(period).await;
+    assert_eq!(
+        next_pass(&mut passes).await,
+        (
+            tick(5),
+            vec![change(
+                Kind::Quic,
+                quic,
+                "tdr-w1",
+                "quic_listen",
+                vec![warn("QUIC 1 of 1", made_again(w1, w1_again, "tdr-w1"))]
+            )]
+        )
+    );
+
+    // `other` loses its device, then every task of it ends.
+    let w2 = index_of("tdr-w2");
+    run("ip", &["link", "del", "tdr-w2"]).unwrap();
+    tokio::time::advance(period).await;
+    assert_eq!(
+        next_pass(&mut passes).await,
+        (
+            tick(6),
+            vec![change(
+                Kind::Plain,
+                other,
+                "tdr-w2",
+                "listen",
+                vec![warn("UDP 3 of 3, TCP 1 of 1", gone(w2, "tdr-w2"))]
+            )]
+        )
+    );
+    let (tasks, expired) = {
+        let mut running = listeners.running.lock().unwrap();
+        let served = running.get_mut(&key(other)).unwrap();
+        (
+            std::mem::take(&mut served.tasks),
+            (served.handles.udp.clone(), served.handles.tcp.clone()),
+        )
+    };
+    for task in tasks {
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+    assert!(
+        expired.0.iter().all(|weak| weak.upgrade().is_none())
+            && expired.1.as_ref().and_then(|weak| weak.upgrade()).is_none(),
+        "a socket of an ended task is open"
+    );
+    for k in [7, 8] {
+        tokio::time::advance(period).await;
+        assert_eq!(next_pass(&mut passes).await, (tick(k), Vec::new()), "{k}");
+    }
+
+    // A pass that panics sends nothing, and the watch makes the pass of the next period. The test
+    // waits for the pass to run before the next period, so that period is not one that it missed.
+    let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let panicking = Arc::clone(&panicked);
+    *listeners.device_between.lock().unwrap() = Some(Box::new(move || {
+        panicking.store(true, std::sync::atomic::Ordering::SeqCst);
+        panic!("a pass of a test that panics");
+    }));
+    tokio::time::advance(period).await;
+    let deadline = Instant::now() + WAIT;
+    while !panicked.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "the pass did not run in {WAIT:?}"
+        );
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(period).await;
+    assert_eq!(next_pass(&mut passes).await, (tick(10), Vec::new()));
 }

@@ -764,6 +764,63 @@ What task 14b built:
   failure. It is killed after two minutes. Each client waits 5 seconds at most, and a wait that
   runs out fails.
 
+What task 18 built (decision 805, reviews DG-P-001 to DG-P-008):
+
+- A socket keeps the index of the device of its bind (`sk_bound_dev_if`), and the kernel never
+  changes it. A device that is deleted and made again under its name has another index, and a
+  socket on the old index takes no packet. The task line said that the bind keeps the index. The
+  socket keeps it already, so the bind keeps no copy. A copy can drift from the socket.
+- `server::device::Held` says what the kernel shows now of a socket against the device of its
+  entry: `Same`, `Gone { index }`, `MadeAgain { index, named }` or `Renamed { index, name, named }`.
+  `handle::Udp::held` and `handle::Tcp::held` read it, in three reads:
+  - the index of the socket, with `getsockopt(SO_BINDTOIFINDEX)`, since Linux 5.1. On Linux
+    `socket2::Socket::device_index_v4` reads that option for either family.
+  - the index of the name, with `SIOCGIFINDEX` on the same socket
+    (`rustix::net::netdevice::name_to_index`).
+  - Where the two differ,
+  `getsockopt(SO_BINDTODEVICE)` gives the name of the index of the socket, or `ENODEV` where no
+  device has it. All three read the network namespace of the socket. `/sys/class/net` is not read,
+  because it shows the namespace of the process that mounted it.
+- Each state is what the kernel shows at the read, not a history. A device moved to another
+  namespace reads as `Gone`. A device can take the old index in two ways. A device moved in from
+  another namespace keeps its index, where no device here has it. A person can give an old index
+  by hand. Such a device reads as `Same` or `Renamed`, though it is not the device of the
+  bind (review DG-A-101).
+- `listeners::watch_devices`, started in `start` beside the watch of the certificate, runs one pass
+  every 10 seconds, the first 10 seconds after the start. The pass runs on the blocking pool, one
+  at a time, because a read of the kernel has no bound on its time. A pass that panics writes an
+  error, and the watch goes on. It holds the listeners and no socket, and it ends with the runtime.
+- `Listeners::check_devices` copies the weak handles of each served listener with a device under
+  the lock of `running`. It reads the sockets outside the lock, and upgrades each handle for its
+  read alone. It writes each result only into the bind that it read. A marker of each bind in
+  `Running::seen` tells it from a new bind of the same address. A listener whose every handle
+  expired keeps what was seen.
+- `Seen` keeps the state of each socket. A socket whose read fails keeps the state of the pass
+  before, so a failed read never reads as a recovery or lowers a count (review DG-X-101).
+- A listener is in a new state where the set of its sockets that are not `Same`, by state and
+  transport, changes. Then it writes one warning for each state. The fields are `listener`,
+  `setting` and `sockets`, such as `UDP 1 of 3, TCP 1 of 1`. Where the set is empty again, it
+  writes one info line. The words say what the kernel shows. A rename says nothing of queries.
+  Nothing limits the lines of a device that flaps. The period is a poll, so a change undone
+  within it can go unseen. A device that is down, or an address gone from its device, is not
+  checked.
+- The advice of a restart comes from `Listeners::asked`, the entry that the revision in force
+  names. Its device can differ from the device of the bind, as for a change of the device that
+  waits for a restart. Then the line names that entry, which a restart binds (review DG-X-102).
+  The commit writes `asked` under the lock of `running`, and the pass reads it under that lock.
+  So the asks and the listeners are of one commit. A new advice for the same sockets is a change, so
+  a revision that changes the entry writes the line again (review DG-Z-001).
+- The health answer is not changed: it stays ok during this fault, and task 18b adds the field.
+  `manual/troubleshooting.md` and `manual/install.md` say so.
+- Tests:
+  - the reads of `lo`, in `server`.
+  - in a namespace of the test: a dummy device deleted, made again and renamed. Also a revision
+    between the read and the write of a pass.
+  - a peer whose queries a socket on the old index refuses, while a new bind answers them.
+  - the watch on a paused clock, with a signal at the end of each pass.
+  - `tadoru/tests/device_gone.rs`: the binary in a namespace, and the warning in its log.
+  A skip writes its line past the capture of the test runner, in both modules of device tests.
+
 ### The limits of queries (decisions 313, 314 and 315)
 
 Three settings of `server.toml` shape the limits of `05-recursive-resolver/07-rate-limiting.md`:
@@ -1643,12 +1700,16 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         address and a prefix, with either bar off; a regroup keeps first a prefix that the UDP bar
         alone pins; a prefetch reads no bar of queries (UR-P-001 to UR-P-004); and from the review,
         the shared bucket holds both bars of one address (UR-A-002) [about 300]
-- [ ] 18. `server` and `tadoru`: a warning where the device of a served listener is gone, or was
+- [x] 18. `server` and `tadoru`: a warning where the device of a served listener is gone, or was
       made again under its name. A socket keeps the index of the interface of its bind, and a
       device made again has another index, so the listener takes no query until a restart. The
-      bind keeps that index, and a check compares it with the index of the name now, rather than
-      the name alone. Tests: a dummy device deleted and made again under its name, in a network
-      namespace of the test (review LD-P Q3) [about 150]
+      socket keeps that index, and a check compares it with the index of the name now, rather than
+      the name alone (decision 805). Tests: a dummy device deleted and made again under its name,
+      in a network namespace of the test (review LD-P Q3) [about 150]
+- [ ] 18b. `api`, `core` and `tadoru`: the field of the health answer for a listener whose sockets
+      do not hold the device of its name, with the state of task 18, and its part in the line of
+      `tadoru health`. Until then the health answer stays ok during this fault (decision 805)
+      [about 150]
 
 Notes for Zeus:
 
