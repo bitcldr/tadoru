@@ -315,11 +315,15 @@ fn roots() -> Roots {
     }
 }
 
+/// A retention of `mib` MiB, whose days of counts fit a quarter of it, as `config` asks of
+/// `retention_mib`: 30 days, or fewer where `mib` is small. Counts that do not fit turn a store in
+/// memory off at its next pass (task 19b).
 fn retention(mib: u64) -> Retention {
+    let days = (mib * 4).clamp(1, 30);
     Retention {
         max_age: Duration::from_secs(30 * 86_400),
         max_bytes: mib * MIB,
-        stats_max_age: Duration::from_secs(30 * 86_400),
+        stats_max_age: Duration::from_secs(days * 86_400),
     }
 }
 
@@ -1060,7 +1064,7 @@ impl<'a> Turns<'a> {
         timing.lap(upkeep::Part::Other);
         self.sink.write(batch);
         timing.lap(upkeep::Part::Write);
-        close_pass(
+        let passed = close_pass(
             &self.sink,
             self.limits,
             path,
@@ -1074,6 +1078,7 @@ impl<'a> Turns<'a> {
             wrote,
             FoldTurnIn::LeftOut,
         );
+        assert_eq!(passed, Pass::On, "the counts of these tests fit their room");
         let taken = taken_in(&self.runtime);
         assert!(
             taken <= self.room.bytes(),

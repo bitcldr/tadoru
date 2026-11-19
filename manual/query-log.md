@@ -648,7 +648,8 @@ it needed about 4 s of work at 256 MiB and about 76 s at 2 GiB, so at that pace 
 and about 3 minutes. The log of the server says
 `the query log gave back its free pages and cut its write-ahead log` when it ends, and
 `dns_querylog_scrub_pending` goes from 1 to 0. The server scrubs once at each start too, so a stop
-or a crash before the end is scrubbed at the next start. That scrub gives back the free pages that
+or a crash before the end is scrubbed at the next start. A query log in memory that turns off while
+its scrub runs leaves the scrub to the next start too, and the gauge goes to 0 at once. That scrub gives back the free pages that
 the prune left for new rows as well, so the file shrinks at a start and grows again with the rows.
 
 A read that holds the write-ahead log delays the scrub until it ends, and the log says so once. A

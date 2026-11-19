@@ -1670,8 +1670,11 @@ The health gives `telemetry` only in its full report, which needs a credential o
 answer of liveness on a TCP door stays as it is (review LG-P-021).
 
 Each setting has a row in `manual/configuration.md`, and a rule in `Node::RULES`. The rule gives
-its default, its limits and whether it waits for a restart. Only `telemetry_storage` waits for a
-restart. `telemetry_memory_mib` applies at the next prune, on the effective place.
+its default, its limits and whether it waits for a restart. `telemetry_storage` and
+`telemetry_memory_mib` wait for a restart. The plan had the room apply at the next prune, and the
+plan pass of task 19 chose a wait (decision 785, Q2): every bound of a store in memory is set at its
+open from the room (the allowance, the reserve, the pragmas at an eighth, the guards at a quarter,
+the fold, the check of the mount), and only a restart sets them all again.
 
 ### What an operator sees
 
@@ -2240,7 +2243,43 @@ top. The estimate of each is in brackets.
         `dns_querylog_dropped_total` (Zeus decision 662, Q5)
       - a marker of a reset found beside a whole store, from a stop after the marker and before
         the first removal: the start measures the step again, and keeps the rows where it fits now
-        (review SR-A-019) [about 350]
+        (review SR-A-019). Task 19 is split into 19b to 19g (plan pass QP-P, decision 785), and
+      19a stays the open line after them:
+      - [ ] 19b. `state`: the bounds of a pass read once, with the fixed room, so the check of the
+        counts and the prune of that pass read one snapshot (review QP-P-002). Counts that no
+        longer fit turn a store in memory off at that pass, from `ready`, until a restart, in this
+        order: the reason and `Failed`, no more work of the pass, the fold cancelled, the
+        connection and the guards let go, then the queue counted (review QP-P-003). The effective
+        place, with its room, set with `Ready` and kept after the move (review QP-P-005), and the
+        old copy not known beside `place_unread` (review QP-P-006) [about 300]
+        As built: `Limits` keeps the room of a store in memory, fixed until a restart, and
+        `judged_for_a_pass` reads the bounds and their judgment (`Retention::at`) under one lock.
+        `close_pass` reads them right after it records the drops of the pass, so a store that turns
+        off keeps that record (review QP-A-002), and the prune of the pass takes that read
+        (`Pruning::run_with`). The gate point `after-bounds` holds the writer right after the read.
+        `Stage::turn_off_running` is the one move out of `Ready`: it sets `Off::Unfit` and
+        `Failed` under the lock of the stage, and drops the report of a stall. `close_pass` then
+        answers `Pass::Off` with nothing more done, and `write_rows` stops the fold, which drops
+        what it read, leaves a scrub that is owed to the next start and sets its gauge to 0
+        (reviews QP-A-003 and QP-Y-001), empties the room, the held directory and the watch of the guard of its thread,
+        drops its connection, and answers `Ended::Off`, so its thread counts the queue
+        (`count_while_off`). A reader that passed the check of the log before the move ends on its
+        snapshot. `Effective` is set by `Stage::reach_ready` in the same step as `Ready`, and
+        `TelemetryStore::effective` gives it. Tests: `unfit_tests.rs`. Break: each test names one
+      - [ ] 19c. `state`: a marker of a reset that tells the store from its replacement, so a
+        start that finds the marker beside the store measures the step again and keeps the rows
+        where they fit (reviews SR-A-019 and QP-P-001) [about 200]
+      - [ ] 19d. `core`, `config`, `api` and `tadoru`: the two settings, both waiting for a
+        restart, with the request of the start kept across every reload (review QP-P-004), the
+        template, the seeds and `manual/configuration.md` [about 450]
+      - [ ] 19e. `api` and `tadoru`: the field `telemetry` of the full health, its role tests, and
+        `tadoru health`, with `manual/cli.md`, `manual/observability.md` and
+        `manual/troubleshooting.md` [about 450]
+      - [ ] 19f. `packaging` and docs: `RuntimeDirectoryPreserve=yes` and the five places, with
+        `manual/install.md`, `manual/backup.md` and `manual/query-log.md` [about 300]
+      - [ ] 19g. Tests: DNS through the binary at each start in memory mode that turns telemetry
+        off, while the store is `full`, and while a read meets the guard of its memory. A test that
+        needs a mount is `#[ignore]` and fails where its variable is missing (review QP-P-007)
 - [ ] 19a. `state`: bind the id of the store to its state root, so a copied state root cannot
       report the live store of its original as an old copy, nor share it (decision 703, Q1 of the
       plan of task 17). Until then `manual/troubleshooting.md` tells a person to check the path
@@ -2251,6 +2290,8 @@ top. The estimate of each is in brackets.
         poll by `after` reads the new lines alone
       - an `#[ignore]` test of the packaged service: a restart and a stop and a start in memory mode
         keep the query log, through systemd [about 250]
+      - each `#[ignore]` test of task 19g runs, on the mounts that it names, and the run is
+        recorded with the commit (review QP-P-007)
 - [x] 21. `state`, `api` and `tadoru`: `name_contains` on `GET /api/queries`, a match of part of the
       name (decision 620, plan pass NC-P, decision 627). `state::NamePart` holds 1 to 255 bytes from `!`
       to `~`, folded, and `Filter::name_contains` reads `instr(name, ?) > 0`, with no wildcard, inside

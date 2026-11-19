@@ -16,13 +16,14 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
+#[cfg(test)]
+use super::Limits;
 use super::recount::Recount;
 use super::room::{self, Checkpointed};
 use super::share::{self, Lists};
 use super::upkeep::{self, Deadline, NoWait};
 use super::{
-    Limits, PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_buckets, prune_within,
-    wal_bytes,
+    PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_buckets, prune_within, wal_bytes,
 };
 
 /// The write-ahead log that the snapshot of a fold holds (ADR-325, decision 141): its smallest
@@ -177,7 +178,7 @@ pub(super) struct Passed {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     connection: &Connection,
-    limits: &Limits,
+    bounds: Option<Retention>,
     path: &Path,
     lists: Known,
     may_try_lists: bool,
@@ -185,7 +186,7 @@ pub(super) fn pass(
     held: Option<HeldLog>,
     upkeep: &mut Upkeep<'_>,
 ) -> Option<Passed> {
-    let retention = limits.for_a_pass()?;
+    let retention = bounds?;
     #[cfg(test)]
     in_a_pass::run();
     match prune_buckets(connection, retention, path) {
@@ -400,11 +401,25 @@ impl Pruning {
         self.run_beside(connection, limits, path, None);
     }
 
-    /// [`Self::run`] beside the log that the snapshot of a fold holds.
+    /// [`Self::run`] beside the log that the snapshot of a fold holds, for a test that prunes by
+    /// hand.
+    #[cfg(test)]
     pub(super) fn run_beside(
         &mut self,
         connection: &Connection,
         limits: &Limits,
+        path: &Path,
+        held: Option<HeldLog>,
+    ) {
+        self.run_with(connection, limits.for_a_pass(), path, held);
+    }
+
+    /// [`Self::run_beside`] with the bounds of the pass that the writer read once, for its check
+    /// of the counts and for this prune (review QP-P-002). `None` while no generation gave any.
+    pub(super) fn run_with(
+        &mut self,
+        connection: &Connection,
+        bounds: Option<Retention>,
         path: &Path,
         held: Option<HeldLog>,
     ) {
@@ -414,7 +429,7 @@ impl Pruning {
         let deadline = Deadline::after(upkeep::UPKEEP_BUDGET, path);
         let passed = pass(
             connection,
-            limits,
+            bounds,
             path,
             self.lists,
             may_try_lists,
@@ -555,8 +570,8 @@ impl WalSaid {
     }
 }
 
-/// A hook of the tests between the read of the limits and the first step of [`pass`], so a test
-/// can change the limits there and show that the pass keeps the ones it read.
+/// A hook of the tests between the read of the limits, which the caller of [`pass`] made, and its
+/// first step, so a test can change the limits there and show that the pass keeps the ones read.
 #[cfg(test)]
 pub(super) mod in_a_pass {
     use std::cell::RefCell;

@@ -208,6 +208,11 @@ pub(crate) mod writer {
         WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
     }
 
+    /// Forget the watch of this thread's writer: its store turned off (task 19b).
+    pub(crate) fn let_go() {
+        WATCH.with(|slot| *slot.borrow_mut() = None);
+    }
+
     /// The watch of this thread's writer, where its store is in memory.
     pub(crate) fn get() -> Option<Watch> {
         WATCH.with(|slot| slot.borrow().clone())

@@ -158,6 +158,19 @@ impl Scrub {
         self.publish();
     }
 
+    /// Leave the scrub of a store that turns off at a pass to the next start, which owes a scrub
+    /// in any case, and set the gauge to 0, since nothing scrubs a store that is off (task 19b,
+    /// reviews QP-A-003 and QP-Y-001). No step runs here: a step has no deadline of its own, and
+    /// the writer must let its connection go and answer its queue.
+    pub(super) fn leave_at_off(&mut self, path: &Path) {
+        #[cfg(test)]
+        left_at_off::record(path, self.owed);
+        #[cfg(not(test))]
+        let _ = path;
+        self.owed = false;
+        self.publish();
+    }
+
     /// Set the gauge to whether a scrub is owed.
     fn publish(&self) {
         metrics::gauge!(names::SCRUB_PENDING).set(if self.owed { 1.0 } else { 0.0 });
@@ -471,5 +484,28 @@ pub(crate) mod points {
                 hook(point);
             }
         });
+    }
+}
+
+/// What [`Scrub::leave_at_off`] found, by the file of the store, for the tests of the move off: the
+/// writer runs on a thread of its own, whose gauge a recorder of a test does not see.
+#[cfg(test)]
+pub(super) mod left_at_off {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static LEFT: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(path: &Path, owed: bool) {
+        LEFT.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((path.to_path_buf(), owed));
+    }
+
+    /// Whether the scrub of the store at `path` was owed where the move off left it.
+    pub(crate) fn take(path: &Path) -> Option<bool> {
+        let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = left.iter().position(|(of, _)| of == path)?;
+        Some(left.swap_remove(at).1)
     }
 }
