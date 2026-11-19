@@ -435,15 +435,27 @@ fn recorded_store() -> Result<(Root, PathBuf), String> {
 /// copies the store and its write-ahead log, and reads the copy, so it writes nothing beside the
 /// store of the service.
 fn counts_on_the_disk(scratch: &Scratch) -> Result<Vec<String>, String> {
-    let store = Path::new(STATE_ROOT).join("telemetry.sqlite");
+    counts_in_state_root(Path::new(STATE_ROOT), &scratch.0)
+}
+
+/// The tables of counts that hold a row in the store of `state_root`, read from a copy in `scratch`.
+///
+/// A table of counts is a `stats_` table that is not bookkeeping. A store that was just made holds
+/// the row of `stats_lists_pages` and the one of `stats_watermark`, with no count in them. The
+/// exclusion list names the bookkeeping, and not the tables of counts, so that a migration that
+/// adds a table of either kind fails safe: a new table of counts is seen, and a new bookkeeping
+/// table makes the test refuse a fresh store until it is named here (the test of this function
+/// says so).
+fn counts_in_state_root(state_root: &Path, scratch: &Path) -> Result<Vec<String>, String> {
+    let store = state_root.join("telemetry.sqlite");
     if !store.exists() {
         return Ok(Vec::new());
     }
-    let copy = scratch.0.join("telemetry.sqlite");
+    let copy = scratch.join("telemetry.sqlite");
     std::fs::copy(&store, &copy).map_err(|error| format!("{}: {error}", store.display()))?;
-    let wal = Path::new(STATE_ROOT).join("telemetry.sqlite-wal");
+    let wal = state_root.join("telemetry.sqlite-wal");
     if wal.exists() {
-        std::fs::copy(&wal, scratch.0.join("telemetry.sqlite-wal"))
+        std::fs::copy(&wal, scratch.join("telemetry.sqlite-wal"))
             .map_err(|error| format!("{}: {error}", wal.display()))?;
     }
     let read = || -> rusqlite::Result<Vec<String>> {
@@ -451,7 +463,8 @@ fn counts_on_the_disk(scratch: &Scratch) -> Result<Vec<String>, String> {
         let tables: Vec<String> = connection
             .prepare(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'stats\\_%' \
-                 ESCAPE '\\' AND name <> 'stats_watermark'",
+                 ESCAPE '\\' \
+                 AND name NOT IN ('stats_watermark', 'stats_lists_pages')",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -772,4 +785,33 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
         "the health asks for the storage of before the test"
     );
     assert!(!store.exists(), "the store of the test went");
+}
+
+/// The precondition reads the counts, not the bookkeeping rows that a store is born with: a store
+/// that `TelemetryStore::open` just made passes, and a store with one count row does not.
+#[test]
+fn a_fresh_store_holds_no_counts_and_a_store_with_a_count_does() {
+    use state::telemetry::{Retention, TelemetryStore};
+
+    let root = tempfile::tempdir().expect("a state root");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    drop(TelemetryStore::open(root.path(), Retention::default()).expect("a fresh store"));
+    assert_eq!(
+        counts_in_state_root(root.path(), scratch.path()),
+        Ok(Vec::new()),
+        "a fresh store holds only bookkeeping rows"
+    );
+
+    let store = rusqlite::Connection::open(root.path().join("telemetry.sqlite")).expect("store");
+    store
+        .execute(
+            "INSERT INTO stats_clients (hour, client, queries, blocked) VALUES (1, 'a', 1, 0)",
+            [],
+        )
+        .expect("one count row");
+    drop(store);
+    assert_eq!(
+        counts_in_state_root(root.path(), scratch.path()),
+        Ok(vec!["stats_clients".to_owned()])
+    );
 }

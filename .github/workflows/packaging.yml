@@ -335,7 +335,7 @@ jobs:
       matrix:
         arch: ${{ fromJSON(inputs.sha && '["amd64", "arm64"]' || '["amd64"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || inputs.sha && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 25
+    timeout-minutes: ${{ inputs.sha && 25 || 60 }}
     env:
       ARCH: ${{ matrix.arch }}
       SHA: ${{ inputs.sha }}
@@ -629,6 +629,100 @@ jobs:
             exit 1
           fi
           echo "resolution works without the family, which is why the unit refuses it"
+
+      # The tests of task 20 that need root. The runner is a throwaway machine, so the marker file
+      # that decision 822 asks for is right here. They stay in this job because the service test
+      # needs the unit that the steps above installed and started. The build of the tests comes
+      # last, so a failure of the unit shows first. A release call (`inputs.sha`) does not run
+      # them: the steps carry `if: ${{ !inputs.sha }}` (decision 835), and the job keeps its 25
+      # minutes there. On its own run the job has 60: the steps above, then 25 for the build, 10
+      # for the service test and 8 for the tmpfs tests.
+      #
+      # An ignored test that cannot run fails with a panic, so a refused precondition fails the
+      # step. What the steps also check is that the run counted the tests that they name: a
+      # filter that matches nothing ends with "0 passed" and a zero status.
+      - name: Build the root tests
+        if: ${{ !inputs.sha }}
+        timeout-minutes: 25
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: |
+          set -euo pipefail
+          cargo test -p tadoru --test service_memory --test telemetry_memory --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
+          for name in service_memory telemetry_memory; do
+            binary=$(jq -r --arg name "$name" \
+              'select(.profile.test == true and .target.name == $name) | .executable' \
+              "$RUNNER_TEMP/tests.json")
+            [ -x "$binary" ] || {
+              echo "no test binary for $name: '$binary'" >&2
+              exit 1
+            }
+            echo "TEST_BIN_$name=$binary" >> "$GITHUB_ENV"
+          done
+
+      # The service runs with the listener that the port 53 step set. The test stops it, changes
+      # its files, and puts them back, and it starts the service again. It needs the marker.
+      #
+      # The test refuses a store on the disk that holds counts, and the queries of the steps above
+      # wrote some. So the step first stops the service and removes the store (the state root of
+      # install.sh is /var/lib/tadoru), starts it again, and sends no query before the test.
+      - name: The packaged service keeps the query log in memory
+        if: ${{ !inputs.sha }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo systemctl stop tadoru
+          sudo rm -f /var/lib/tadoru/telemetry.sqlite /var/lib/tadoru/telemetry.sqlite-wal \
+            /var/lib/tadoru/telemetry.sqlite-shm
+          sudo systemctl start tadoru
+          for _ in $(seq 1 30); do
+            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          sudo /usr/bin/tadoru health >/dev/null || {
+            echo "the service did not answer its socket in 30 seconds" >&2
+            sudo journalctl -u tadoru --no-pager -n 50
+            exit 1
+          }
+          sudo touch /etc/tadoru-disposable-test-host
+          sudo TADORU_TEST_SYSTEMD=127.0.0.1:53 timeout 540 "$TEST_BIN_service_memory" --ignored \
+            2>&1 | tee "$RUNNER_TEMP/service_memory.log"
+          grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/service_memory.log" || {
+            echo "the service test did not run and pass as one test" >&2
+            exit 1
+          }
+
+      # Two tests that fill or refuse a small tmpfs. They need root only for the mount: the
+      # directory is the runner's, and the tests run as the runner, as the head of the test says.
+      - name: The query log in memory on a small tmpfs
+        if: ${{ !inputs.sha }}
+        timeout-minutes: 8
+        working-directory: tadoru
+        run: |
+          set -euo pipefail
+          small=$(mktemp -d "$RUNNER_TEMP/small-tmpfs.XXXXXX")
+          echo "SMALL_TMPFS=$small" >> "$GITHUB_ENV"
+          sudo mount -t tmpfs -o size=96m none "$small"
+          sudo chown "$(id -u):$(id -g)" "$small"
+          TADORU_TEST_SMALL_TMPFS="$small" timeout 420 "$TEST_BIN_telemetry_memory" --ignored \
+            --test-threads=1 \
+            a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers \
+            dns_answers_while_the_store_in_memory_is_full \
+            2>&1 | tee "$RUNNER_TEMP/telemetry_memory.log"
+          grep -qE '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/telemetry_memory.log" || {
+            echo "the two tmpfs tests did not both run and pass" >&2
+            exit 1
+          }
+
+      - name: Unmount the small tmpfs
+        if: ${{ always() && !inputs.sha }}
+        run: |
+          if [ -n "${SMALL_TMPFS:-}" ]; then
+            sudo umount "$SMALL_TMPFS" || true
+          fi
 
       - name: Show the journal
         if: always()

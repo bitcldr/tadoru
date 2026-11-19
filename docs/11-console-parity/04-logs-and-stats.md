@@ -2560,7 +2560,14 @@ top. The estimate of each is in brackets.
       mounted. The two tests of `TADORU_TEST_SMALL_TMPFS` cannot run in such a namespace. There the
       directories of the real root belong to user 65534, so the trusted path refuses the store with
       `open_path` before it measures the room. Those two tests wait for a run with root, and so does
-      the test of the packaged service.
+      the test of the packaged service. The maintainer chose to run all three in CI (decision 831):
+      the job `unit` of `packaging.yml` runs them as root on its runner, only where the workflow
+      runs on its own and not in a release call (decision 835). It removes the store on the disk
+      first, makes the marker file, and checks that each run counted the tests that it names. The
+      precondition of the service test had counted the bookkeeping row of `stats_lists_pages`, so it
+      refused every store. It now leaves out that table and `stats_watermark`, and a test without
+      root holds it (decision 837). The task stays open until a run of that job passes and is
+      recorded here with its commit.
 - [x] 21. `state`, `api` and `tadoru`: `name_contains` on `GET /api/queries`, a match of part of the
       name (decision 620, plan pass NC-P, decision 627). `state::NamePart` holds 1 to 255 bytes from `!`
       to `~`, folded, and `Filter::name_contains` reads `instr(name, ?) > 0`, with no wildcard, inside
