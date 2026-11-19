@@ -1,7 +1,7 @@
 # Install and run
 
-Three ways in, and all three build the binary first. There is no release binary and no package
-yet.
+Three ways in. Each needs the binary, and the binary comes from a release or from a build of your
+own. "A release" below says where a release is and how to check it. There is no package yet.
 
 | Way              | Pick it when                                                       |
 | ---------------- | ------------------------------------------------------------------ |
@@ -12,7 +12,73 @@ yet.
 The container and the unit both keep the server running after a power cut. A checkout does not:
 it dies with the terminal.
 
-## What you need
+## A release
+
+The [releases page](https://github.com/bitcldr/tadoru/releases) of the repository lists each
+release. A release holds three files of its own. GitHub adds two archives of the source, which
+`SHA256SUMS` does not list.
+
+| File                                  | What it holds                                                                     |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
+| `tadoru-<version>-linux-amd64.tar.gz` | The binary for 64-bit x86, `install.sh`, its unit `tadoru.service`, and `LICENSE` |
+| `tadoru-<version>-linux-arm64.tar.gz` | The same for 64-bit ARM, such as a Raspberry Pi with a 64-bit system              |
+| `SHA256SUMS`                          | The SHA-256 of each archive                                                       |
+
+The image of the release is `ghcr.io/bitcldr/tadoru:<version>`. One tag serves both machines, and
+the image holds the same binary as the archive.
+
+The binary needs Linux with the GNU C library 2.31 or later. Debian 11, the 64-bit Raspberry Pi
+OS 11 and Ubuntu 20.04 have it, and so does each later release of them. A system with another C
+library, such as Alpine Linux, cannot run the binary. Use the image there.
+
+There are two kinds of release:
+
+- A version tag, such as `v0.2.0` or `v0.2.0-beta.1`, makes the release of that version. Only a
+  version without a part after `-` is marked as the latest release.
+- Each push to `main` whose checks pass makes a pre-release of its last commit, once the maintainer
+  has turned releases on. Its tag is such as `v0.2.0-dev.42`, and the tag of its image is
+  `0.2.0-dev.42`. The number at the end is the number of the run that made it. A pre-release is for
+  a test, so do not keep a host on one.
+
+A tag of the image is always one version. There is no `latest` tag, and a tag never moves to
+another image.
+
+The repository is private for now. So a download and a pull need the login of an account that can
+read it, and the update check of the server reports `unavailable`.
+
+To install version 0.2.0 on 64-bit x86 with the systemd unit:
+
+```bash
+gh auth login
+gh release download v0.2.0 -R bitcldr/tadoru -p 'tadoru-0.2.0-linux-amd64.tar.gz' -p SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+mkdir tadoru-0.2.0
+tar -xzf tadoru-0.2.0-linux-amd64.tar.gz -C tadoru-0.2.0
+cd tadoru-0.2.0 && sudo ./install.sh
+```
+
+For a pre-release, name its tag in `gh release download`, such as `v0.2.0-dev.42`, and its
+version in the file names, such as `tadoru-0.2.0-dev.42-linux-amd64.tar.gz`.
+
+`sha256sum` must print `OK` for the archive. If it prints anything else, delete the files and do
+not install them. The release page also shows the SHA-256 of each file. The archive has no top
+directory, so it goes into a directory of its own. `install.sh` installs the `tadoru` next to it.
+"The systemd unit" below says what the script does, and how to start the service.
+
+For a container, log in to the registry once. The token of `gh` needs the scope `read:packages`,
+and `gh auth refresh -s read:packages` adds it. Then use the image of the release in place of
+`tadoru:local` in "A container" below:
+
+```bash
+gh auth token | docker login ghcr.io -u <your GitHub user> --password-stdin
+docker pull ghcr.io/bitcldr/tadoru:0.2.0
+```
+
+There is no one-line `curl | sh` form and there will not be one. A script piped from a URL runs
+whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
+what the project published. The check of `SHA256SUMS` above is the step that such a form skips.
+
+## What you need to build
 
 Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of the repository.
 `rustup` installs that version and `cargo` uses it, so you do not pick one. Nothing else: the
@@ -215,22 +281,6 @@ server restarts ([Troubleshooting](troubleshooting.md#a-listener-on-a-device-tha
 
 A container sees the devices of its own network namespace. With `network_mode: host`, as in
 `packaging/compose.yaml`, those are the devices of the host.
-
-### When there is a release
-
-There is no release yet, so the two ways above build the binary. A release will be a tarball and
-a checksum, and installing it will be four steps:
-
-```bash
-curl -fsSLO https://example.invalid/tadoru-linux-amd64.tar.gz
-curl -fsSLO https://example.invalid/tadoru-linux-amd64.tar.gz.sha256
-sha256sum -c tadoru-linux-amd64.tar.gz.sha256
-tar xzf tadoru-linux-amd64.tar.gz && sudo ./install.sh
-```
-
-There is no one-line `curl | sh` form and there will not be one. A script piped from a URL runs
-whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
-what the project published. The third step above is the one that form skips.
 
 ## From a checkout
 

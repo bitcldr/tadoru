@@ -1,0 +1,23 @@
+# The groups of the notes that GitHub writes for a release (V6 of
+# docs/18-ops-polish/01-packaging-final.md). Each pull request carries the label of its type, as
+# "Tracking on GitHub" in AGENTS.md says. A change with none of these labels goes last.
+changelog:
+  exclude:
+    labels: [duplicate, invalid, wontfix]
+  categories:
+    - title: Features
+      labels: [feat]
+    - title: Fixes
+      labels: [fix]
+    - title: Performance
+      labels: [perf]
+    - title: Documentation
+      labels: [docs]
+    - title: Tests
+      labels: [test]
+    - title: Build and CI
+      labels: [build, ci]
+    - title: Maintenance
+      labels: [chore, refactor, dependencies]
+    - title: Other changes
+      labels: ["*"]

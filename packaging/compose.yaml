@@ -7,13 +7,14 @@
 
 services:
   tadoru:
-    # Built from the checkout, because there is no published image yet. `context: ..` is the
-    # repository root, one directory up from this file, and the Dockerfile is named from there.
+    # Built from the checkout. `context: ..` is the repository root, one directory up from this
+    # file, and the Dockerfile is named from there.
     build:
       context: ..
       dockerfile: packaging/Dockerfile
-    # When there is a release, this replaces the block above:
-    # image: ghcr.io/bitcldr/tadoru:latest
+    # To run a release, this replaces the block above, with its version. There is no `latest`
+    # tag. While the repository is private, log in to ghcr.io first (manual/install.md).
+    # image: ghcr.io/bitcldr/tadoru:0.2.0
 
     # Host networking, because a bridge network does not answer yet. The server listens on
     # 127.0.0.1:5300 until you name an address, and a published port cannot reach loopback inside
