@@ -99,12 +99,45 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
   const optionsId = `${id}-options`
   const changed = changedOptions(fields)
   return (
-    <form onSubmit={onSubmit} noValidate className="flex flex-col gap-5">
-      {/* The first row holds what the user tests, then Ask, and the second row holds Server. The
-          source keeps the order Transport, Name, Type, Server, Ask, so the keyboard reaches the
-          fields first. From 40rem, the grid puts Ask at the end of the first row, and Options opens
-          under both rows, so Ask never moves. */}
-      <div className="grid gap-5 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto] sm:items-start sm:gap-x-4">
+    <form onSubmit={onSubmit} noValidate className="@container flex flex-col gap-5">
+      {/* The main fields read across, as Options does: from 56rem of the form, Name and Server fill
+          the first row, and Transport and Type the second, with Ask at its end. The source keeps
+          the order Name, Server, Transport, Type, Ask, which is the order of the keyboard and of a
+          screen reader, and no class moves a field out of it. The columns are as wide as those of
+          Options, and the second column starts where the second column of Options starts: the gap
+          of 3rem is the gap of Options and its indent. Narrower, the fields and Ask stand in one
+          column, and Options opens under them, so Ask never moves (ADR-083). */}
+      <div className="grid max-w-2xl items-start gap-5 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-12">
+        <Field data-invalid={invalid("name")}>
+          <FieldHead id={fieldId(id, "name")} label={t("dnsClient.name")} help={t("dnsClient.nameHelp")} />
+          <Input
+            id={fieldId(id, "name")}
+            value={fields.name}
+            onChange={(event) => set("name", event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono"
+            aria-invalid={invalid("name")}
+            aria-describedby={describedBy("name", true)}
+          />
+          <FieldDescription id={`${fieldId(id, "name")}-help`}>{t("dnsClient.nameShort")}</FieldDescription>
+          {error("name")}
+        </Field>
+        <Field data-invalid={invalid("server")}>
+          <FieldHead id={fieldId(id, "server")} label={t("dnsClient.server")} help={t("dnsClient.serverHelp")} />
+          <ServerBox
+            id={fieldId(id, "server")}
+            value={fields.server}
+            onChange={(text) => set("server", text)}
+            // The text of a known server names its transport, so the transport follows it.
+            onPick={() => set("transport", "auto")}
+            placeholder={t("dnsClient.serverPlaceholder")}
+            invalid={invalid("server")}
+            describedBy={describedBy("server", true)}
+          />
+          <FieldDescription id={`${fieldId(id, "server")}-help`}>{t("dnsClient.serverShort")}</FieldDescription>
+          {error("server")}
+        </Field>
         <Field data-invalid={invalid("transport")}>
           <FieldHead
             id={fieldId(id, "transport")}
@@ -123,58 +156,35 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           <FieldDescription id={`${fieldId(id, "transport")}-help`}>{t("dnsClient.transportShort")}</FieldDescription>
           {error("transport")}
         </Field>
-        <Field data-invalid={invalid("name")}>
-          <FieldHead id={fieldId(id, "name")} label={t("dnsClient.name")} help={t("dnsClient.nameHelp")} />
-          <Input
-            id={fieldId(id, "name")}
-            value={fields.name}
-            onChange={(event) => set("name", event.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono"
-            aria-invalid={invalid("name")}
-            aria-describedby={describedBy("name", true)}
-          />
-          <FieldDescription id={`${fieldId(id, "name")}-help`}>{t("dnsClient.nameShort")}</FieldDescription>
-          {error("name")}
-        </Field>
-        <Field data-invalid={invalid("type")}>
-          <FieldHead id={fieldId(id, "type")} label={t("dnsClient.type")} help={t("dnsClient.typeHelp")} />
-          <Input
-            id={fieldId(id, "type")}
-            value={fields.type}
-            onChange={(event) => set("type", event.target.value)}
-            placeholder="A"
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono"
-            aria-invalid={invalid("type")}
-            aria-describedby={describedBy("type", true)}
-          />
-          <FieldDescription id={`${fieldId(id, "type")}-help`}>{t("dnsClient.typeShort")}</FieldDescription>
-          {error("type")}
-        </Field>
-        <Field data-invalid={invalid("server")} className="sm:col-span-4 sm:row-start-2">
-          <FieldHead id={fieldId(id, "server")} label={t("dnsClient.server")} help={t("dnsClient.serverHelp")} />
-          <ServerBox
-            id={fieldId(id, "server")}
-            value={fields.server}
-            onChange={(text) => set("server", text)}
-            // The text of a known server names its transport, so the transport follows it.
-            onPick={() => set("transport", "auto")}
-            placeholder={t("dnsClient.serverPlaceholder")}
-            invalid={invalid("server")}
-            describedBy={describedBy("server", true)}
-          />
-          <FieldDescription id={`${fieldId(id, "server")}-help`}>{t("dnsClient.serverShort")}</FieldDescription>
-          {error("server")}
-        </Field>
-        {/* Ask sits on the line of the inputs: the empty line above it is as high as a label. */}
-        <div className="flex flex-col gap-2 sm:col-start-4 sm:row-start-1">
-          <span aria-hidden="true" className="hidden min-h-6 sm:block" />
-          <Button type="submit" aria-disabled={busy || undefined} className="w-full aria-disabled:opacity-50 sm:w-auto">
-            {t(busy ? "dnsClient.asking" : "dnsClient.submit")}
-          </Button>
+        {/* Type and Ask share the second column. Ask sits on the line of the input: the empty line
+            above it is as high as a label. */}
+        <div className="flex flex-col gap-5 @4xl:flex-row @4xl:items-start @4xl:gap-4">
+          <Field data-invalid={invalid("type")} className="min-w-0 @4xl:flex-1">
+            <FieldHead id={fieldId(id, "type")} label={t("dnsClient.type")} help={t("dnsClient.typeHelp")} />
+            <Input
+              id={fieldId(id, "type")}
+              value={fields.type}
+              onChange={(event) => set("type", event.target.value)}
+              placeholder="A"
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono"
+              aria-invalid={invalid("type")}
+              aria-describedby={describedBy("type", true)}
+            />
+            <FieldDescription id={`${fieldId(id, "type")}-help`}>{t("dnsClient.typeShort")}</FieldDescription>
+            {error("type")}
+          </Field>
+          <div className="flex flex-col gap-2 sm:items-start">
+            <span aria-hidden="true" className="hidden min-h-6 @4xl:block" />
+            <Button
+              type="submit"
+              aria-disabled={busy || undefined}
+              className="w-full aria-disabled:opacity-50 sm:w-auto"
+            >
+              {t(busy ? "dnsClient.asking" : "dnsClient.submit")}
+            </Button>
+          </div>
         </div>
       </div>
       {/* The options read across: from 56rem of the form, they fill two columns row by row, in the
@@ -182,7 +192,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           stops at 64rem, so the two fields of a row stay close on a wide screen. "Ask for DNSSEC
           records" and "Payload size" share one row, so a switch of EDNS adds or takes a whole row,
           and no field moves to the other column. Narrower, they stand in one column (ADR-082). */}
-      <div className="@container flex flex-col gap-4">
+      <div className="flex flex-col gap-4">
         <Button
           type="button"
           variant="ghost"
@@ -298,8 +308,10 @@ type FieldHeadProps = {
 
 // The label of a field and the info button beside it (03-design-system.md, "Layout"). The button
 // stays out of the label, so a click on the label still focuses the input. The line is as high as
-// the button, so the inputs of one row start on one line. The label and the button are inline, so
-// a long label that wraps on a phone keeps the button after its last word, not at the edge.
+// the button, so the inputs of one row start on one line, and as high as the empty line above Ask,
+// so Ask starts on the line of the input of Type. The button sits at the top of the line: in the
+// middle, it makes the line a pixel higher. The label and the button are inline, so a long label
+// that wraps on a phone keeps the button after its last word, not at the edge.
 function FieldHead({ id, label, help }: FieldHeadProps) {
   const { t } = useTranslation()
   return (
@@ -307,7 +319,7 @@ function FieldHead({ id, label, help }: FieldHeadProps) {
       <FieldLabel htmlFor={id} className="inline align-middle">
         {label}
       </FieldLabel>{" "}
-      <span className="inline-flex align-middle">
+      <span className="inline-flex align-top">
         <HelpTip label={label} help={help} about={t("dnsClient.about", { label })} />
       </span>
     </div>

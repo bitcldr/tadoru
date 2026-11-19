@@ -457,7 +457,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The order of the sections of `node.toml` changes: "Behind a proxy" moves before "Encrypted
     DNS", so that each tab holds its sections in the order of the page.
 
-## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065, point 2 holds again by ADR-067 with a short text in place of the help, its last consequence has an exception in ADR-082)
+## ADR-025: Each setting has two columns on a wide screen (point 2 and its consequence on the help superseded in part by ADR-065, point 2 holds again by ADR-067 with a short text in place of the help, its last consequence has an exception in ADR-082 and ADR-083)
 
 - **Context:** The settings forms are one column, at most 48rem wide. On a wide screen, the
   inputs are narrow and most of the page is empty. On 2026-10-18, the maintainer asked for two
@@ -2572,7 +2572,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
 - **Consequences:** A later field of free text with suggestions, such as a name, follows this
   pattern. If the shadcn registry adds an `Autocomplete`, a new ADR can move the field to it.
 
-## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025)
+## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025, the container of point 1 and point 6 superseded by ADR-083)
 
 - **Context:** ADR-025 says that a form other than the settings forms stays one column, and
   `03-design-system.md` says that a form is one column. "Options" of the DNS client holds eight
@@ -2618,3 +2618,57 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     row. "Send EDNS" adds or takes that whole row, and no field changes its column.
   - A new field of Options goes in the order of the source. Where it hides with another field, the
     two go in one row, or a field changes its column when they hide.
+
+## ADR-083: The main fields of the DNS client take two rows of two columns on a wide form (supersedes point 6 of ADR-082, replaces the rows of decision 740)
+
+- **Context:** Decision 740 put "Transport", "Name", "Type" and "Ask" in the first row of the DNS
+  client form, and "Server" alone in the second row, at the full width. ADR-082 put the fields of
+  "Options" in two columns from 56rem of the form, and its point 6 kept the rows of decision 740.
+  So the main fields had four columns and Options had two, and the columns did not line up. On
+  2026-11-18 the maintainer asked for "two column layout for inputs; first row: name and server;
+  second row: transport and type". Decision 787 put "Ask" at the end of the second row.
+- **Decision:** This decision supersedes point 6 of ADR-082 for the main fields of the DNS client
+  form, and the container of its point 1. Every other form stays one column, as ADR-025 says.
+  1. The form is the container, in place of the part of Options that point 1 of ADR-082 names.
+     The part of Options fills the width of the form, so Options reads the same width as before,
+     and the main fields read that width too. When the form is 56rem wide or more (`@4xl`), the
+     main fields are a grid of two equal columns, at most 64rem wide (`@4xl:max-w-5xl`), as
+     Options is. "Name" and "Server" fill the first row, and "Transport" and "Type" the second.
+  2. "Ask" sits at the end of the second row, after "Type", in the same column. "Type" takes the
+     rest of the column. "Ask" keeps its size, and an empty line as high as a label puts it on the
+     line of the input of "Type".
+  3. The gap between the two columns is 3rem: the 2rem gap of Options and the 1rem indent of
+     Options. So the columns of the main fields are as wide as the columns of Options, and the
+     second column of the main fields starts on the line of the second column of Options, at every
+     width from 56rem up. The first columns do not start on one line: the first column of Options
+     starts after its border and its indent.
+  4. The grid reads across. The order of the source is "Name", "Server", "Transport", "Type",
+     "Ask", then "Options", so the eye, the Tab key and a screen reader meet the fields in one
+     order. No class moves a field out of that order. The focus of a refusal follows the same
+     order (`FORM_ORDER`).
+  5. Where the form is under 56rem wide, the main fields and "Ask" stand in one column, at most
+     42rem wide, as Options does. "Ask" comes under "Type", and takes the full width under 40rem of
+     the screen, as before.
+  6. "Options" opens under the grid, so its opening never moves "Ask".
+  7. Each field keeps its label, its info button, its input, its short help and its error, in that
+     order. "Server" stays the combobox of ADR-081, at the width of its column.
+- **Options rejected:**
+  - "Ask" in a row of its own under the two rows. It adds a row to the form for one button.
+  - "Ask" beside "Server", at the end of the first row. The keyboard then reaches "Ask" before
+    "Transport" and "Type", or the grid moves it out of the order of the source.
+  - "Ask" in a third column of the grid. The two columns of the main fields then do not line up
+    with the two columns of Options.
+  - The columns of the main fields with the 2rem gap of Options. The second column then starts
+    0.5rem to the left of the second column of Options.
+  - One column at the full width of the form under 56rem. The main fields are then wider than
+    the fields of Options under them, which stop at 42rem.
+- **Consequences:**
+  - At 1920 px, 1440 px and 1280 px with the sidebar open, the main fields take two rows. At
+    1024 px with the sidebar open, and on a phone, they take four rows and "Ask" a fifth.
+  - The input of "Type" is narrower than the input of "Transport" by the width of "Ask" and its
+    gap. A type is a short word, so it fits.
+  - The list of "Server" opens under its input, as wide as its column, and covers "Type" and
+    "Ask" while it is open. A click on the place of "Ask" then picks the known server under it,
+    and the pick sets "Transport" to "From the server". Escape or a click outside the list closes
+    it first. The manual says so.
+  - A new main field goes in the order of the source, and fills the next cell of the grid.

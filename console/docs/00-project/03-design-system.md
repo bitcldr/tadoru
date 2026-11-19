@@ -120,9 +120,9 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   content. They do not share one shadow, and they carry no gradient.
 - A form is one column. Each field shows its name, its help text and its error, in that order.
   A settings form puts the label and the input of each setting side by side from 56rem
-  (ADR-025). The Options of the DNS client put two fields in each row from 56rem of the form,
-  read across (ADR-082). The first row of the DNS client form holds Transport, Name, Type and Ask
-  (decision 740).
+  (ADR-025). The DNS client form puts two fields in each row from 56rem of the form, read across:
+  Name and Server, then Transport and Type with Ask at the end, then the Options (ADR-082,
+  ADR-083).
 - A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of
   `components/forms/choice-box.tsx`, never a native select (ADR-076). The list follows the theme,
   and the choice in its button is the text of a field, at 400.

@@ -549,13 +549,14 @@ the text of "Server" and these three fields as it treats a password that the use
 | DNS client                                                                 |
 | Ask a DNS server one question, and see what it answers.                    |
 +----------------------------------------------------------------------------+
-| Transport (i)          Name (i)                    Type (i)                |
-| [From the server  v]   [example.com             ]  [A        ]    [Ask]    |
-| How the query reaches  The name to ask, such as    A type such as AAAA,   |
-| the server.            example.com.                or empty for A.        |
-| Server (i)                                                                 |
-| [tls://dns.quad9.net (9.9.9.9)                                       v]    |
-| Pick a known server, or type an address or a form with a scheme.          |
+| Name (i)                                 Server (i)                        |
+| [example.com                        ]    [tls://dns.quad9.net (9.9.9.9) v] |
+| The name to ask, such as example.com.    Pick a known server, or type an   |
+|                                          address or a form with a scheme.  |
+| Transport (i)                            Type (i)                          |
+| [From the server                  v]     [A                       ]  [Ask] |
+| How the query reaches the server.        A type such as AAAA, or empty     |
+|                                          for A.                            |
 | v Options (2 changed)                                                      |
 | | Class (i)                              (on)  RD: resolve the name (i)    |
 | | [IN, the usual class      v]                 Its short help.             |
@@ -604,23 +605,30 @@ the text of "Server" and these three fields as it treats a password that the use
 
 - The path is the one bold element of the page, as the design system asks for one answer in
   detail. The rest stays quiet: labeled facts, and record lines in `LabeledRecord`.
-- The first row holds what the user tests: "Transport", "Name" and "Type", then "Ask". The second
-  row holds "Server", what the user tests it against, at the full width of the form. "Options"
-  opens under the two rows, so "Ask" never moves (decision 740).
-- "Ask" sits on the line of the inputs of the first row, not on the line of their labels. The
-  order of the source is Transport, Name, Type, Server, Ask, Options, so the keyboard reaches
-  the four fields of the two rows before "Ask". From 40rem, a grid puts "Ask" in the fourth
-  column of the first row.
+- The main fields take two rows of two columns where the form is 56rem wide or more, as
+  "Options" does (the maintainer, 2026-11-18, ADR-083). The first row holds "Name", what the user
+  tests, and "Server", what the user tests it against. The second row holds "Transport" and
+  "Type", with "Ask" at its end (decision 787). "Options" opens under the two rows, so "Ask" never
+  moves. Task 8e replaced the rows of decision 740, where "Transport", "Name", "Type" and "Ask"
+  filled the first row and "Server" the second.
+- The grid of the main fields is at most 64rem wide, as Options is. Its gap is 3rem: the gap of
+  Options and its indent. So the columns of the main fields are as wide as those of Options, and
+  the second column starts on the line of the second column of Options. The first columns do
+  not, because Options has a border and an indent.
+- "Ask" shares the second column with "Type", and "Type" takes the rest of it. "Ask" sits on the
+  line of the input of "Type", not on the line of its label. The order of the source is Name,
+  Server, Transport, Type, Ask, Options, so the eye, the keyboard and a screen reader meet the
+  four fields before "Ask", in one order. No class moves a field out of it.
 - "Options" opens in two columns where the form is 56rem wide or more, so the page uses its width
   (the maintainer, 2026-11-18, ADR-082). 56rem is the width of the two columns of the settings
   forms (ADR-025), and the longest label of a switch fits on one line there. The grid stops at
   64rem, so the two fields of a row stay close on a wide screen.
-- The width that counts is the width of the form, not of the screen. The part of Options is a
-  container, so the columns follow the width of the content area. At 1280 px with the sidebar
-  open, Options has two columns. At 1024 px with the sidebar open, it has one column, at most
-  42rem wide, as before. A phone has one column, also held sideways: at 932 px with the sidebar
-  folded to its rail, the form is about 49rem wide. A tablet held sideways can reach 56rem, such
-  as at 1180 px with the rail, and then it has two columns.
+- The width that counts is the width of the form, not of the screen. The form is a container, so
+  the columns of the main fields and of Options follow the width of the content area. At 1280 px
+  with the sidebar open, both have two columns. At 1024 px with the sidebar open, both have one
+  column, at most 42rem wide. A phone has one column, also held sideways: at 932 px with the
+  sidebar folded to its rail, the form is about 49rem wide. A tablet held sideways can reach
+  56rem, such as at 1180 px with the rail, and then both have two columns.
 - The options read across. The grid fills each row from left to right, in the order of the source,
   so the eye, the Tab key and a screen reader meet them in one order: "Class" and RD, CD and "Send
   EDNS", DO and "Payload size", then the switch of TCP and "Time of one attempt". A grid that
@@ -630,9 +638,10 @@ the text of "Server" and these three fields as it treats a password that the use
 - Each cell starts at the top of its row, so the label of a switch is on the line of the label of
   the field beside it. The sketch shortens the labels of the switches.
 - The result, the header and the records take the full width of the content area, as on Search
-  lists. Under 40rem, the fields of the form stack in the order of the source, and "Ask" takes the
-  full width under "Server" and above "Options". So an open of Options does not move "Ask" there
-  either.
+  lists. Where the form is under 56rem wide, the main fields stand in one column in the order of
+  the source, at most 42rem wide, as Options does, and "Ask" comes under "Type" and above
+  "Options". So an open of Options does not move "Ask" there either. Under 40rem of the screen,
+  "Ask" takes the full width.
 - At 360 px, each stop and each record line wraps (`LabeledRecord` wraps each value anywhere), and
   the facts of the header go one under the other.
 
@@ -647,9 +656,9 @@ the text of "Server" and these three fields as it treats a password that the use
   `features/settings/field.tsx`. Every field of the form and of Options has both, the switches
   too. The name of the button is "About" and the label. The button is not part of the label, so a
   click on the name still focuses the input.
-- "Server", required, at the full width of the second row. It is a field of free text with a list
-  of known servers under it ("The known servers"). The console does not read the text, because
-  the server owns the syntax of a target. An empty field gives "Type a server." and sends
+- "Server", required, in the second column of the first row. It is a field of free text with a
+  list of known servers under it ("The known servers"). The console does not read the text,
+  because the server owns the syntax of a target. An empty field gives "Type a server." and sends
   nothing. The field has `autoComplete="off"` and `spellCheck={false}`.
 - "Transport", a `ChoiceBox` (ADR-076). "From the server" is the default, and sends no
   `transport`: a plain address then goes over UDP, and a form with a scheme over its own
@@ -1330,6 +1339,24 @@ build it. "The form of the DNS client" and "The known servers" give the design.
     the source. Narrower, the panel is one column at most 42rem wide, as before. A first build
     took two columns from 48rem, where the label of the switch of TCP wrapped. The review moved
     it to 56rem and added the cap. No field, word or help changed.
+- [x] 8e. Lay out the main fields in two columns where the form is wide: Name and Server in the
+      first row, Transport and Type in the second, with Ask at the end of the second row; one
+      column at 360 px (the maintainer, 2026-11-18). The order of the source and of the keyboard
+      follows the rows: Name, Server, Transport, Type, Ask. This replaces the rows of task 8b
+      (decision 740). Update ADR-082, the sketch of the form and `manual/dns-client.md`. About
+      150 lines.
+  - As built: the form is the container now, in place of the part of Options, so the main fields
+    and Options read one width. The main fields are a grid of the widths of Options: one column at
+    most 42rem wide, and two columns from `@4xl`, at most 64rem wide. Its gap of columns is 3rem,
+    the gap of Options and its indent, so the columns are as wide as those of Options, and the
+    second columns start on one line at every width. The first column of Options starts after its
+    border and its indent. "Type" and "Ask"
+    share the last cell, and "Ask" keeps its size (decision 787). `FORM_ORDER` follows the new
+    order, so a refusal focuses the first field on the screen. The log of decisions changes no
+    old entry except the title notes, so ADR-083 supersedes point 6 of ADR-082 and the container
+    of its point 1 in place of an edit. The button of each info tip sits at the top of its line
+    (`align-top`), so "Ask" and the input of "Type" start on one line. No field, word or help
+    changed.
 
 ## Testing
 
@@ -1415,14 +1442,25 @@ The tests of the DNS client:
 - `tests/features/dns-client/form.test.ts` (task 8b), a scan of `form.tsx`: each field has its
   short help and its whole help in the info button. No whole help shows under a field. The first
   `fieldId` of each field comes in the order of `FORM_ORDER`, and `onSubmit` focuses
-  `firstError`. Ask is at the end of the first row from 40rem, Options is outside the grid, and
-  the button "Options" gives `changedOptions`. The placeholders show the two defaults.
-- The same file (task 8d): the part of Options is a container, and the panel has its classes: one
+  `firstError`. Options is outside the grid of the main fields, and the button "Options" gives
+  `changedOptions`. The placeholders show the two defaults.
+- The same file (task 8d): the form is a container, and the panel of Options has its classes: one
   column at most 42rem wide, and two columns from `@4xl`, at most 64rem wide. No class of the
   panel, of `Toggle`, of `NumberField` or of `FieldHead` moves a field out of the order of the
   source: no flow by column or dense flow, no CSS columns, no `order-`, no start, end or span of
   a column or a row, and no reverse. "Ask for DNSSEC records" and "Payload size" are the fifth
   and sixth options and the only two that hide without EDNS, so they hide as one row.
+- The same file (task 8e): the source keeps the order Name, Server, Transport, Type, Ask,
+  Options. The grid of the main fields holds the four fields in that order, with "Type" and
+  "Ask" in its last cell, and the empty line above "Ask" shows from `@4xl`. The grid has the
+  widths of Options: one column at most 42rem wide, and two from `@4xl`, at most 64rem wide. Its
+  gap of columns is the gap of Options and its indent, so the columns are as wide as those of
+  Options and the second columns start on one line. No class of the grid moves a field out of the
+  order of the source. `FieldHead` is as high as the empty line above "Ask": its line is
+  `min-h-6 leading-6`, and the label and the button sit at the top of it (`align-top`).
+- `tests/features/dns-client/ask.test.ts` (task 8e): `FORM_ORDER` starts with Name, Server,
+  Transport and Type, so an error of Server comes before one of Transport, and one of Transport
+  before one of Type.
 - `tests/features/dns-client/servers.test.ts` (task 8c): each public entry against its form, its
   port and the table of the sources, and no text twice.
 - `localServers` in the same file: each list of listeners, a device, and a wildcard of each
@@ -1499,7 +1537,8 @@ the option that this design recommended.
 The maintainer gave feedback on the DNS client on 2026-11-17 (decision 740), with tasks 8a to 8c.
 
 14. The first row is Transport, Name and Type, then Ask, and the Server row comes second, because
-    the name is what the user tests. Options opens under the rows, and Ask never moves.
+    the name is what the user tests. Options opens under the rows, and Ask never moves. Item 22
+    replaces these rows.
 15. The help under a field is one short sentence at the whole width, and the whole help opens
     from the info button of the settings pages, for every field.
 16. Server is a combobox with free text and a list of known servers by provider: Cloudflare,
@@ -1516,3 +1555,11 @@ design recommended.
     server.
 20. The list gives an entry only where the page of the provider states it. So DoH3 is for
     Cloudflare 1.1.1.1 alone.
+
+The maintainer gave feedback on the DNS client on 2026-11-18, with tasks 8d and 8e. Zeus decided
+the place of Ask (decision 787).
+
+21. Options takes two columns where the form is wide, so the page uses its width (ADR-082).
+22. The main fields take two rows of two columns where the form is wide: Name and Server, then
+    Transport and Type, with Ask at the end of the second row, so the keyboard reaches Ask last
+    (ADR-083).
