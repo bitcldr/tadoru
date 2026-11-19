@@ -4,11 +4,11 @@
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http3_quic::{BidiStream, Connection};
+use http3_quic::{BidiStream, Connection, Limits, Streams};
 use quinn::VarInt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -38,16 +38,18 @@ pub enum Event {
 /// The request stream of a handler.
 pub type Stream = h3::server::RequestStream<BidiStream<Bytes>, Bytes>;
 
-/// What a handler gets: the request, its stream, and the events.
+/// What a handler gets: the request, its stream, the handle of its connection, and the events.
 pub struct Asked {
     pub request: http::Request<()>,
     pub stream: Stream,
+    pub streams: Streams,
     pub events: mpsc::UnboundedSender<Event>,
 }
 
 pub struct Served {
     pub address: SocketAddr,
     pub root: rustls::pki_types::CertificateDer<'static>,
+    pub streams: Arc<Mutex<Vec<Streams>>>,
     pub events: mpsc::UnboundedReceiver<Event>,
 }
 
@@ -57,6 +59,20 @@ impl Served {
             .await
             .expect("an event in time")
             .expect("the server is there")
+    }
+
+    /// The handle of the connection that opened `nth`, from 0.
+    pub async fn streams(&self, nth: usize) -> Streams {
+        timeout(DEADLINE, async {
+            loop {
+                if let Some(streams) = self.streams.lock().unwrap().get(nth).cloned() {
+                    return streams;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap()
     }
 }
 
@@ -71,9 +87,9 @@ pub async fn until(mut holds: impl FnMut() -> bool) {
     .expect("the state in time");
 }
 
-/// A server of `h3` on the glue, which drops a head that has not resolved within `head` of its
-/// accept, and hands each request that resolved to `handle`.
-pub fn serve<F, Fut>(head: Duration, handle: F) -> Served
+/// A server of `h3` on the glue, with `limits`, which drops a head that has not resolved within
+/// `head` of its accept, and hands each request that resolved to `handle`.
+pub fn serve<F, Fut>(limits: Limits, head: Duration, handle: F) -> Served
 where
     F: Fn(Asked) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -107,13 +123,17 @@ where
     config.migration(false);
     let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let address = endpoint.local_addr().unwrap();
+    let streams = Arc::new(Mutex::new(Vec::new()));
     let (sender, events) = mpsc::unbounded_channel();
+    let kept = Arc::clone(&streams);
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let Ok(connection) = incoming.await else {
                 continue;
             };
-            let glue = Connection::new(connection);
+            let glue = Connection::new(connection, limits);
+            let handle_of = glue.streams();
+            kept.lock().unwrap().push(handle_of.clone());
             let sender = sender.clone();
             let handle = handle.clone();
             tokio::spawn(async move {
@@ -122,7 +142,8 @@ where
                 };
                 while let Ok(Some(resolver)) = server.accept().await {
                     let deadline = tokio::time::Instant::now() + head;
-                    let (events, handle) = (sender.clone(), handle.clone());
+                    let (streams, events, handle) =
+                        (handle_of.clone(), sender.clone(), handle.clone());
                     tokio::spawn(async move {
                         let resolved =
                             tokio::time::timeout_at(deadline, resolver.resolve_request()).await;
@@ -134,6 +155,7 @@ where
                         handle(Asked {
                             request,
                             stream,
+                            streams,
                             events,
                         })
                         .await;
@@ -145,6 +167,7 @@ where
     Served {
         address,
         root,
+        streams,
         events,
     }
 }
@@ -325,4 +348,8 @@ pub async fn closed_with(connection: &quinn::Connection) -> u64 {
         quinn::ConnectionError::ApplicationClosed(close) => close.error_code.into_inner(),
         other => panic!("no close of the application: {other:?}"),
     }
+}
+
+pub fn limits() -> Limits {
+    Limits::for_streams(100)
 }
