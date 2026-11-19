@@ -3555,8 +3555,8 @@ export type Node = {
      * The proxy that the requests of the server for itself go through: `http://` or
      * `socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address
      * goes in brackets. No user part, path or name, and no default port. Empty by default, and
-     * then every request connects direct. This version refuses a proxy that is not empty: a later
-     * one serves it.
+     * then every request connects direct. A request through the proxy never falls back to a
+     * direct connection.
      */
     outbound_proxy?: string | null;
     /**
@@ -3984,8 +3984,8 @@ export type NodePatch = {
      * The proxy that the requests of the server for itself go through: `http://` or
      * `socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address
      * goes in brackets. No user part, path or name, and no default port. Empty by default, and
-     * then every request connects direct. This version refuses a proxy that is not empty: a later
-     * one serves it.
+     * then every request connects direct. A request through the proxy never falls back to a
+     * direct connection.
      */
     outbound_proxy?: string | null;
     /**
@@ -4530,7 +4530,9 @@ export type Query = {
     transport?: null | QueryTransport;
     /**
      * Which upstream answered a forwarded or a recursed query: the address and port of the server
-     * whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed
+     * whose reply the client got, such as `9.9.9.9:853`, a failure code included, or its name and
+     * port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy
+     * reaches by its name. For a recursed
      * query it is the server whose reply ended the walk, not one that referred the walk on. Absent
      * where no upstream replied, for an answer this server gave from its cache or its zones, for
      * a failure that this server wrote, for a walk with more steps than its path keeps, for a row
@@ -4642,7 +4644,9 @@ export type QueryStep = {
      */
     queries: number;
     /**
-     * The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`.
+     * The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its
+     * name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5
+     * proxy reaches by its name.
      */
     server: string;
     /**

@@ -15,11 +15,11 @@ import {
 } from "../../../lib/drafts/fields.ts"
 import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
-import { readFixture } from "../../helpers.ts"
+import { english, readFixture } from "../../helpers.ts"
 
 type Property = {
   type?: string | string[]
-  items?: { type?: string; $ref?: string }
+  items?: { type?: string; $ref?: string; enum?: unknown[] }
   description?: string
 }
 
@@ -63,6 +63,7 @@ function typeOf(property: Property): string {
   if (type !== "array") return type
   if (property.items?.$ref === "#/components/schemas/PortEntry") return "array of PortEntry"
   if (property.items?.$ref !== undefined) return "array of objects"
+  if (Array.isArray(property.items?.enum)) return `array of closed ${property.items.type ?? ""}`
   return `array of ${property.items?.type ?? ""}`
 }
 
@@ -75,6 +76,7 @@ const TYPE_OF_KIND: Record<Field["kind"], string> = {
   ports: "array of PortEntry",
   table: "array of objects",
   access: "array of string",
+  set: "array of closed string",
 }
 
 const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
@@ -158,6 +160,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     ],
     whoCanAsk: ["allow_recursion", "encrypted_allow_recursion", "rate_bypass", "proxy_protocol_from", "ecs_trust"],
     proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
+    outboundProxy: ["outbound_proxy", "outbound_proxy_for", "outbound_proxy_bypass", "outbound_proxy_user"],
     encrypted: [
       "tls_listen",
       "https_listen",
@@ -212,12 +215,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: {
-    outbound_proxy: "07.01 task 14",
-    outbound_proxy_for: "07.01 task 14",
-    outbound_proxy_bypass: "07.01 task 14",
-    outbound_proxy_user: "07.01 task 14",
-  },
+  node: {},
   blocking: {},
 }
 
@@ -363,7 +361,7 @@ test("the section payload holds the two EDNS sizes in bytes, after Upstreams on 
 // KiB.
 test("the section sockets holds the TCP waits, the backlog and the UDP buffers, after Listeners on the tab Listening", () => {
   const listening = TABS.node.find((group) => group.id === "listening")
-  assert.deepEqual(listening?.sections, ["identity", "listeners", "sockets", "whoCanAsk", "proxy"])
+  assert.deepEqual(listening?.sections, ["identity", "listeners", "sockets", "whoCanAsk", "proxy", "outboundProxy"])
   const sockets = fieldsOf("node").filter((field) => field.section === "sockets")
   assert.deepEqual(
     sockets.map((field) => [field.key, field.kind, field.unit, field.readOnly]),
@@ -376,6 +374,47 @@ test("the section sockets holds the TCP waits, the backlog and the UDP buffers, 
       ["udp_send_buffer_kib", "whole", "KiB", false],
     ],
   )
+})
+
+// 07.01 task 14: the section "Outbound proxy" of the tab Listening, right
+// after Behind a proxy, holds the address, the set of the requests, the hosts
+// that go direct and the user. The password of the user is the secret right
+// after the user, and no setting of the section waits for a restart.
+test("the section outboundProxy holds the proxy, its set, its bypass and its user, after Behind a proxy", () => {
+  const listening = TABS.node.find((group) => group.id === "listening")
+  assert.equal(listening?.sections.at(-1), "outboundProxy")
+  assert.equal(listening.sections.at(-2), "proxy")
+  const proxy = fieldsOf("node").filter((field) => field.section === "outboundProxy")
+  assert.deepEqual(
+    proxy.map((field) => [field.key, field.kind, field.unit, field.readOnly]),
+    [
+      ["outbound_proxy", "text", undefined, false],
+      ["outbound_proxy_for", "set", undefined, false],
+      ["outbound_proxy_bypass", "list", undefined, false],
+      ["outbound_proxy_user", "text", undefined, false],
+    ],
+  )
+  const rules = rulesOf(readFixture(), "node")
+  for (const field of proxy) assert.equal(rules.get(field.key)?.restart, false, field.key)
+  const secret = SECRETS.find((entry) => entry.name === "outbound_proxy_password")
+  assert.deepEqual(secret, {
+    name: "outbound_proxy_password",
+    file: "node",
+    section: "outboundProxy",
+    after: "outbound_proxy_user",
+  })
+})
+
+// The kind set is a list of the closed words of items.enum
+// (docs/07-parity/01-new-settings.md, "The set"). Each array of the schemas
+// with items.enum is a set, and a set has items.enum.
+test("a set is exactly an array whose items have closed words", () => {
+  const sets = FIELDS.filter((field) => field.kind === "set").map((field) => field.key)
+  assert.deepEqual(sets, ["outbound_proxy_for"])
+  for (const field of FIELDS) {
+    const closed = Array.isArray(propertyOf(field).items?.enum)
+    assert.equal(closed, field.kind === "set", field.key)
+  }
 })
 
 // 07.01 task 10a: "Rate limits" ends with the window in minutes and the
@@ -807,4 +846,24 @@ test("tls_pkcs12_file is a text field right after tls_private_key_file, and its 
   assert.equal(keys[keys.indexOf("tls_private_key_file") + 1], "tls_pkcs12_file")
   assert.equal(fieldsOf("node").find((field) => field.key === "tls_pkcs12_file")?.kind, "text")
   assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
+})
+
+// A set shows a check box for each word that it can hold, so it has no line
+// of limits, though the schema caps it at 4 entries.
+test("limitsPhrase gives a set no part, and the list of the hosts that go direct its count", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("outbound_proxy_for")), [])
+  assert.deepEqual(limitsPhrase(fieldOf("outbound_proxy_bypass")), [
+    { key: "settings.limits.items.most", values: { count: 64 } },
+  ])
+})
+
+// PX-A-004: a text whose schema counts bytes says bytes in its limits, and a
+// text with no x-max-bytes keeps characters.
+test("limitsPhrase gives the user of the proxy its range in bytes, not characters", () => {
+  const [phrase] = limitsPhrase(fieldOf("outbound_proxy_user"))
+  assert.deepEqual(phrase, { key: "settings.limits.bytes.range", values: { least: 1, most: 255 } })
+  const words = JSON.stringify(english(phrase.key))
+  assert.match(words, /bytes/)
+  assert.doesNotMatch(words, /character/)
+  assert.equal(limitsPhrase(fieldOf("name"))[0]?.key.startsWith("settings.limits.chars."), true)
 })

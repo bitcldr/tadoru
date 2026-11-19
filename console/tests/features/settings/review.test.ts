@@ -110,3 +110,13 @@ test("a long value still breaks inside its column", () => {
   assert.match(VALUE, /<span className="flex flex-col font-mono break-all">/)
   assert.match(VALUE, /return <span className="font-mono break-all">\{shape\.text\}<\/span>/)
 })
+
+// PX-A-003: the review gets the fields of the form with their rules, so a set
+// shows its old and its new words in the order of the schema.
+test("the review takes the ruled fields of the form for the words of a value", () => {
+  assert.match(REVIEW, /<ValueView value=\{change\.old\} field=\{reviewField\(fields, change\.key\)\}/)
+  assert.match(REVIEW, /<ValueView value=\{change\.new\} field=\{reviewField\(fields, change\.key\)\}/)
+  assert.doesNotMatch(REVIEW, /fieldsOf\(/)
+  const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
+  assert.match(form, /<Review\s+file=\{file\}\s+fields=\{fields\}/)
+})

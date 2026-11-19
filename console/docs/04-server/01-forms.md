@@ -146,19 +146,20 @@ it. The choices below go past the page map, and the maintainer reviews them:
 (ADR-022). An entry is data. The rules of a setting come from the schema of the server at run
 time, and `withRules` puts them on the field (ADR-031):
 
-| Part       | Holds                                                                        |
-| ---------- | ---------------------------------------------------------------------------- |
-| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry`    |
-| `file`     | `server` or `node`                                                           |
-| `section`  | The id of its section on the page                                            |
-| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`              |
-| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`           |
-| `readOnly` | True for `api_listen` and `console_listen`                                   |
-| `least`    | From the rules: the smallest number, count of entries or count of characters |
-| `most`     | From the rules: the largest number, count of entries or count of characters  |
-| `fallback` | From the rules: the default of a number or a text                            |
-| `choices`  | From the rules: the closed words of a `choice`, such as `forward`            |
-| `restart`  | From the rules: true where the schema says `x-restart`                       |
+| Part       | Holds                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------- |
+| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry`              |
+| `file`     | `server` or `node`                                                                     |
+| `section`  | The id of its section on the page                                                      |
+| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`                        |
+| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`                     |
+| `readOnly` | True for `api_listen` and `console_listen`                                             |
+| `least`    | From the rules: the smallest number, count of entries, or count of characters or bytes |
+| `most`     | From the rules: the largest number, count of entries, or count of characters or bytes  |
+| `fallback` | From the rules: the default of a number or a text                                      |
+| `choices`  | From the rules: the closed words of a `choice`, such as `forward`                      |
+| `restart`  | From the rules: true where the schema says `x-restart`                                 |
+| `bytes`    | From the rules: true where the schema says `x-max-bytes`, so the text counts bytes     |
 
 - `whole` is a whole number. `list` is a list of text, one entry on each line. `ports` is
   `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is a
@@ -175,7 +176,10 @@ time, and `withRules` puts them on the field (ADR-031):
   with no limit and no default gives an empty list. The value `unit` is the id of the unit, such
   as `seconds`, and the component puts the words of `settings.unit.seconds` there.
 - A list counts its entries, "Up to 64 entries.", and a text field counts its characters, "From 1
-  to 63 characters.". A lower limit of 0 says nothing, so it goes.
+  to 63 characters.". A text whose schema gives `x-max-bytes` counts bytes of UTF-8 in place of
+  characters, with `x-max-bytes` as its upper limit, "From 1 to 255 bytes." (`settings.limits.bytes`),
+  because the server counts bytes there, as for `outbound_proxy_user`. A lower limit of 0 says
+  nothing, so it goes.
 - `fallback` is on a `whole`, a `choice` or a `text` field. A switch or a list gives its default
   in words, such as "On by default", so it has no `fallback`.
 - `rulesOf(spec, file)` reads the body schema, `ServerPatch` or `NodePatch`, for the limits, the

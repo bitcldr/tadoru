@@ -128,7 +128,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.07          | A wider check of `tls_server_name`, new help                                                                                     | 17           | No             |
 | 11.07          | `tls_self_signed`                                                                                                                | 18           | No             |
 | 11.07          | `console_http3`                                                                                                                  | 20, 21       | No             |
-| 11.08          | `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass`, `outbound_proxy_user`, and the secret `outbound_proxy_password` | 13, 14, 15   | No             |
+| 11.08          | `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass`, `outbound_proxy_user`, and the secret `outbound_proxy_password` | 13, 14, 15   | Yes            |
 | 11.09          | `update_check`, `update_prereleases`                                                                                             | 7            | No             |
 
 - The settings of 11.08 come with task 14, but the server refuses a proxy until task 15. So the
@@ -378,7 +378,8 @@ The state:
   length, a NUL and a line break.
 - The help of the form differs by secret. For `tls_pkcs12_password`: "The server opens the file
   with it first. A wrong password changes nothing.". For `outbound_proxy_password`: "The server does
-  not test the password with the proxy. The next request through the proxy uses it.".
+  not test the password with the proxy. Where "Proxy user" is set, the next request through the
+  proxy uses it.".
 - A typed password arms the close as any form with changes does: the first Cancel becomes
   "Discard changes".
 - While it runs, the button says "Saving" and the drawer does not close (`reviewFooter`).
@@ -539,6 +540,12 @@ The words of the frame:
 | `settings.access.bang`                                     | Pick Deny in place of a ! before the address.                                                                                                                       |
 | `settings.access.line.allow`                               | Allow <entry>{{entry}}</entry>                                                                                                                                      |
 | `settings.access.line.deny`                                | Deny <entry>{{entry}}</entry>                                                                                                                                       |
+| `settings.set.none`                                        | None picked.                                                                                                                                                        |
+| `settings.limits.bytes.range`                              | From {{least, number}} to {{most, number}} bytes.                                                                                                                   |
+| `settings.limits.bytes.least_one`                          | At least {{count, number}} byte.                                                                                                                                    |
+| `settings.limits.bytes.least`                              | At least {{count, number}} bytes.                                                                                                                                   |
+| `settings.limits.bytes.most_one`                           | Up to {{count, number}} byte.                                                                                                                                       |
+| `settings.limits.bytes.most`                               | Up to {{count, number}} bytes.                                                                                                                                      |
 | `settings.secret.set`                                      | Set                                                                                                                                                                 |
 | `settings.secret.notSet`                                   | Not set                                                                                                                                                             |
 | `settings.secret.changedAt`                                | Changed {{time}}                                                                                                                                                    |
@@ -562,7 +569,7 @@ The words of the frame:
 | `settings.secret.clearDescription.tls_pkcs12_password`     | The server first opens the file with no password. If the file needs one, the server keeps this password.                                                            |
 | `settings.secret.clearDescription.outbound_proxy_password` | With a SOCKS5 proxy and a user, every request through the proxy then fails. With an HTTP proxy, requests send an empty password.                                    |
 | `settings.secret.formHelp.tls_pkcs12_password`             | The server opens the file with it first. A wrong password changes nothing.                                                                                          |
-| `settings.secret.formHelp.outbound_proxy_password`         | The server does not test the password with the proxy. The next request through the proxy uses it.                                                                   |
+| `settings.secret.formHelp.outbound_proxy_password`         | The server does not test the password with the proxy. Where "Proxy user" is set, the next request through the proxy uses it.                                        |
 | `settings.secret.saved.served`                             | Password saved. The certificate of the file serves now.                                                                                                             |
 | `settings.secret.saved.failed`                             | Password saved, but the certificate did not reload.                                                                                                                 |
 | `settings.secret.saved.nextRequest`                        | Password saved. The next request through the proxy uses it.                                                                                                         |
@@ -1123,7 +1130,7 @@ Server feature 11.07:
 
 Server feature 11.08:
 
-- [ ] 14. The section "Outbound proxy", after 11.08 tasks 13, 14 and 15: the kind `set` with
+- [x] 14. The section "Outbound proxy", after 11.08 tasks 13, 14 and 15: the kind `set` with
       `items.enum` in `rulesOf`, the four settings, and the secret `outbound_proxy_password`.
       About 300 lines. Tests:
   - `tests/lib/drafts/rules.test.ts`: `items.enum` gives the choices
@@ -1132,6 +1139,33 @@ Server feature 11.08:
   - `tests/lib/drafts/rules.test.ts`: with no `items.enum`, the set becomes a list
   - `tests/features/settings/field.test.ts`: the legend and the check boxes
   - `tests/features/settings/words.test.ts`: the words of the set
+  - As built: the fixture and `lib/api/gen/` come from server 7ad1a707a, the commit of 11.08 task 15. Its document changes only descriptions: of `outbound_proxy`, and of `upstream` and `server`,
+    which can now name a forwarder by its name. `WAITING` of `tests/lib/drafts/fields.test.ts` is
+    empty again. `rulesOf` reads `items.enum` of an array into `choices`, and `withRules` makes a
+    set with no closed words a list. `features/settings/set-field.tsx` draws the check boxes in
+    a group that the label of the row names by `aria-labelledby`, as a legend names its fieldset,
+    because the label sits in the other column of a wide row. `setWords`, `setBoxes`,
+    `toggleWord` and `sameSetting` of `lib/drafts/values.ts` keep the words in the order of the
+    schema, and the draft compares two sets with no regard to their order. A set has no line of
+    limits, though the schema caps it at 4 entries. An empty set says "None picked."
+    (`settings.set.none`) to a viewer and in the review, because "Not set" would say that the
+    default runs. None of the four settings has `x-restart`, and the test of the rules holds that.
+    `outbound_proxy_password` comes first in `SECRETS`, in the order of the page. The server words
+    the refusal of an empty set beside a proxy as a phrase with no subject, "is empty, so the proxy
+    carries no request. ...", and the field shows it as it comes. Tests also in
+    `tests/lib/drafts/draft.test.ts` (a set in another order is no change),
+    `tests/lib/drafts/fields.test.ts` (the section, the kind against `items.enum`, no limits),
+    `tests/features/settings/secret-row.test.ts` (the proxy password is set, changed and cleared
+    by its own entry, and has its own words) and `tests/lib/places/table.test.ts` (the first tab
+    has no `?tab=`).
+  - As built, after the review (PX-A-001 to PX-A-005): each box is a plain row of `Checkbox` and
+    `Label`, not a `Field`, so the group holds no group with no name. The merge after a conflict
+    compares through `sameSetting`, so a newer revision that holds the same words in another
+    order is no conflict. The review takes the fields of the form with their rules
+    (`reviewField` of `lib/drafts/values.ts`), so the old words of a set show in the order of the
+    schema too. `rulesOf` reads `x-max-bytes`, and a text with it says its limits in bytes
+    (`settings.limits.bytes`), such as "From 1 to 255 bytes." for "Proxy user". The help of the
+    drawer of the proxy password says that the next request uses it where "Proxy user" is set.
 
 Server feature 11.09:
 

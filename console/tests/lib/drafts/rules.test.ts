@@ -195,3 +195,53 @@ test("withRules makes a choice with no closed words a text field", () => {
   const book = new Map([["log_format", { restart: false }]])
   assert.equal(withRules(field("log_format"), book).kind, "text")
 })
+
+// 07.01 task 14: outbound_proxy_for is an array whose items have closed words
+// (docs/07-parity/01-new-settings.md, "The set"). items.enum gives the choices
+// in the order of the server, and the default of the read schema stays a list.
+test("items.enum of an array gives the choices of a set, in the order of the server", () => {
+  assert.deepEqual(NODE.get("outbound_proxy_for"), {
+    restart: false,
+    most: 4,
+    initial: ["blocklists", "acme", "updates"],
+    choices: ["blocklists", "acme", "updates", "forwarders"],
+  })
+  const ruled = withRules(field("outbound_proxy_for"), NODE)
+  assert.equal(ruled.kind, "set")
+  assert.deepEqual(ruled.choices, ["blocklists", "acme", "updates", "forwarders"])
+})
+
+test("an array with no items.enum gives no choices, and a list stays a list", () => {
+  assert.equal(NODE.get("outbound_proxy_bypass")?.choices, undefined)
+  assert.equal(withRules(field("outbound_proxy_bypass"), NODE).kind, "list")
+  const spec: OpenApiDocument = {
+    components: {
+      schemas: {
+        NodePatch: { properties: { outbound_proxy_for: { type: ["array", "null"], items: { enum: [1, null] } } } },
+      },
+    },
+  }
+  assert.equal(rulesOf(spec, "node").get("outbound_proxy_for")?.choices, undefined)
+})
+
+test("with no items.enum, a set becomes a list, one word on each line", () => {
+  assert.equal(withRules(field("outbound_proxy_for"), NO_RULES).kind, "list")
+  const book = new Map([["outbound_proxy_for", { restart: false, most: 4 }]])
+  const ruled = withRules(field("outbound_proxy_for"), book)
+  assert.equal(ruled.kind, "list")
+  assert.equal(ruled.most, 4)
+  assert.equal(ruled.ruled, true)
+})
+
+test("none of the four settings of the outbound proxy waits for a restart", () => {
+  for (const key of ["outbound_proxy", "outbound_proxy_for", "outbound_proxy_bypass", "outbound_proxy_user"]) {
+    assert.equal(NODE.get(key)?.restart, false, key)
+  }
+})
+
+// PX-A-004: the server counts the user of the proxy in bytes (x-max-bytes),
+// so its limits say bytes and never characters.
+test("x-max-bytes makes the length of a text count bytes", () => {
+  assert.deepEqual(NODE.get("outbound_proxy_user"), { restart: false, least: 1, most: 255, bytes: true })
+  assert.equal(NODE.get("outbound_proxy")?.bytes, undefined)
+})

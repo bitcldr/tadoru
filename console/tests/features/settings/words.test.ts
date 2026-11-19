@@ -11,8 +11,9 @@ import { test } from "node:test"
 
 import { families, keys } from "../../../lib/api/keys.ts"
 import { FIELDS, fieldsOf, SECRETS, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { rulesOf } from "../../../lib/drafts/rules.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
-import { english, taskWordsTable, wordsTable } from "../../helpers.ts"
+import { english, readFixture, taskWordsTable, wordsTable } from "../../helpers.ts"
 
 const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
@@ -97,7 +98,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 58, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 62, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -209,8 +210,15 @@ const LANDED_FRAME = [
   "settings.access.bang",
   "settings.access.line.allow",
   "settings.access.line.deny",
+  "settings.set.none",
+  "settings.limits.bytes.range",
+  "settings.limits.bytes.least_one",
+  "settings.limits.bytes.least",
+  "settings.limits.bytes.most_one",
+  "settings.limits.bytes.most",
   "settingsSections.server.payload",
   "settingsSections.node.sockets",
+  "settingsSections.node.outboundProxy",
   "settingsSections.node.logFile",
   "settingsSections.node.store",
   "settings.unit.KiB",
@@ -235,6 +243,9 @@ const LANDED_FRAME = [
   "settings.secret.formHelp.tls_pkcs12_password",
   "settings.secret.clearAsk.tls_pkcs12_password",
   "settings.secret.clearDescription.tls_pkcs12_password",
+  "settings.secret.formHelp.outbound_proxy_password",
+  "settings.secret.clearAsk.outbound_proxy_password",
+  "settings.secret.clearDescription.outbound_proxy_password",
   "settings.secret.saved.served",
   "settings.secret.saved.failed",
   "settings.secret.saved.nextRequest",
@@ -274,6 +285,11 @@ const LANDED_FIELDS = [
   "node.tcp_backlog",
   "node.udp_receive_buffer_kib",
   "node.udp_send_buffer_kib",
+  "node.outbound_proxy",
+  "node.outbound_proxy_for",
+  "node.outbound_proxy_bypass",
+  "node.outbound_proxy_user",
+  "node.outbound_proxy_password",
   "node.http_help_page",
   "node.tls_pkcs12_file",
   "node.tls_pkcs12_password",
@@ -650,4 +666,46 @@ test("each secret has the words of a field, and the PKCS #12 helps give the two 
     assert.ok(help.includes("then the new password, then the new file"), key)
   }
   assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_pkcs12_password")))
+})
+
+// 07.01 task 14: each closed word of outbound_proxy_for in the schema has the
+// words of the table of the set, and common.json holds no other word. The
+// help of each setting of the proxy holds the facts of its row
+// (docs/07-parity/01-new-settings.md).
+test("each word of the set of the proxy has the text of the table, and the schema lists no other", () => {
+  const words = english("settingsFields.node.outbound_proxy_for.choices") as Record<string, string>
+  const schema = rulesOf(readFixture(), "node").get("outbound_proxy_for")?.choices
+  assert.deepEqual(Object.keys(words), schema)
+  const table = new Map(taskWordsTable(NEW_SETTINGS).map(([key, text]) => [key, text]))
+  for (const [word, text] of Object.entries(words)) assert.equal(text, table.get(word), word)
+})
+
+test("the help of each setting of the outbound proxy holds the facts of its row", () => {
+  const help = (key: string) => String(english(`settingsFields.node.${key}.help`))
+  const label = (key: string) => `"${String(english(`settingsFields.node.${key}.label`))}"`
+  const facts: Record<string, readonly string[]> = {
+    outbound_proxy: [
+      "http://",
+      "socks5://",
+      "never falls back to a direct connection",
+      "NOTIFY",
+      "DNS-01",
+      "the DNS client always go direct",
+      label("outbound_proxy_user"),
+      label("outbound_proxy_password"),
+      "no restart",
+    ],
+    outbound_proxy_for: [
+      "port 443 alone",
+      "A forwarder on the LAN then goes through the proxy too",
+      label("outbound_proxy_bypass"),
+      "refuses",
+    ],
+    outbound_proxy_bypass: ["lan", "Up to 64 entries", "10.0.0.0/8"],
+    outbound_proxy_user: ["255 bytes", "no colon", "no encryption", label("outbound_proxy_password")],
+    outbound_proxy_password: ["255 bytes", "no encryption", "other nodes keep their own", label("outbound_proxy_user")],
+  }
+  for (const [key, parts] of Object.entries(facts)) {
+    for (const part of parts) assert.ok(help(key).includes(part), `${key} holds ${part}`)
+  }
 })

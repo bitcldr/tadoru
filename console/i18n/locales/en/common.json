@@ -202,6 +202,13 @@
         "least": "At least {{count, number}} characters.",
         "most_one": "Up to {{count, number}} character.",
         "most": "Up to {{count, number}} characters."
+      },
+      "bytes": {
+        "range": "From {{least, number}} to {{most, number}} bytes.",
+        "least_one": "At least {{count, number}} byte.",
+        "least": "At least {{count, number}} bytes.",
+        "most_one": "Up to {{count, number}} byte.",
+        "most": "Up to {{count, number}} bytes."
       }
     },
     "unit": {
@@ -353,6 +360,9 @@
         "deny": "Deny <entry>{{entry}}</entry>"
       }
     },
+    "set": {
+      "none": "None picked."
+    },
     "list": {
       "add": "Add {{entry}}",
       "change": "Change {{entry}}: {{members}}",
@@ -474,13 +484,16 @@
       "missing": "Type a password.",
       "save": "Save password",
       "formHelp": {
-        "tls_pkcs12_password": "The server opens the file with it first. A wrong password changes nothing."
+        "tls_pkcs12_password": "The server opens the file with it first. A wrong password changes nothing.",
+        "outbound_proxy_password": "The server does not test the password with the proxy. Where \"Proxy user\" is set, the next request through the proxy uses it."
       },
       "clearAsk": {
-        "tls_pkcs12_password": "Clear the password of the PKCS #12 file?"
+        "tls_pkcs12_password": "Clear the password of the PKCS #12 file?",
+        "outbound_proxy_password": "Clear the password of the proxy?"
       },
       "clearDescription": {
-        "tls_pkcs12_password": "The server first opens the file with no password. If the file needs one, the server keeps this password."
+        "tls_pkcs12_password": "The server first opens the file with no password. If the file needs one, the server keeps this password.",
+        "outbound_proxy_password": "With a SOCKS5 proxy and a user, every request through the proxy then fails. With an HTTP proxy, requests send an empty password."
       },
       "saved": {
         "served": "Password saved. The certificate of the file serves now.",
@@ -531,6 +544,7 @@
       "sockets": "Connections and buffers",
       "whoCanAsk": "Who can ask",
       "proxy": "Behind a proxy",
+      "outboundProxy": "Outbound proxy",
       "encrypted": "Encrypted DNS",
       "acme": "Certificates (ACME)",
       "logging": "Logging and metrics",
@@ -1029,6 +1043,37 @@
         "label": "URL path",
         "short": "The URL path of every HTTP listener, such as /dns-query.",
         "help": "The URL path of every HTTP listener. It starts with /, holds no ?, # or space, and is not under /.well-known/acme-challenge/, the path of the http-01 check. For example, with /dns-query, a device asks https://dns.example.net/dns-query, where dns.example.net is the host name of this server, as in \"Server name\"."
+      },
+      "outbound_proxy": {
+        "label": "Proxy address",
+        "short": "The HTTP or SOCKS5 proxy that the server sends its own requests through.",
+        "help": "The HTTP or SOCKS5 proxy that the server sends its own requests through, such as the downloads of the blocklists and the requests for a certificate. It is http:// or socks5:// in lower case, then an IP address and its port, such as socks5://127.0.0.1:9050. An IPv6 address goes in brackets, such as http://[2001:db8::1]:3128, and the port has no default. A host name is refused, because a lookup of that name on this machine can come back to this server. A user and a password in the address are refused too: set \"Proxy user\" and \"Proxy password\" instead. A request through the proxy never falls back to a direct connection. Where the proxy fails, the request fails, and its error names the proxy. The proxy looks up the name of each request, and this machine does not. The walk from the root servers, the stub zones, NOTIFY, the checks of a DNS-01 challenge and the DNS client always go direct. Empty by default, and then every request goes direct. A change applies with no restart. For example, set it where a firewall lets only one proxy out to the internet."
+      },
+      "outbound_proxy_for": {
+        "label": "Requests through the proxy",
+        "short": "Which requests of the server go through the proxy.",
+        "help": "Which requests of the server go through \"Proxy address\": the downloads of the blocklists, the requests of ACME for a certificate, the update check, and the queries to the forwarders. The update check comes with a later version. By default, all but the forwarders. With a proxy set, pick at least one, or the server refuses the change. Many HTTP proxies carry port 443 alone, so through them a forwarder of DNS over TLS on port 853, or a plain forwarder on port 53, fails, and every forwarded query with it. Pick \"Forwarders\" only where the proxy carries those ports, as a SOCKS5 proxy often does. A forwarder on the LAN then goes through the proxy too, unless \"Hosts that go direct\" names it. Through the proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or HTTP/3 is refused, because a proxy carries TCP alone. Through a SOCKS5 proxy, an encrypted forwarder can name a host with no address, such as tls://dns.example, because the proxy looks the name up. A change of the way to the forwarders empties the cache of answers. A change applies with no restart.",
+        "choices": {
+          "blocklists": "Downloads of blocklists",
+          "acme": "Certificate requests (ACME)",
+          "updates": "The update check",
+          "forwarders": "Forwarders"
+        }
+      },
+      "outbound_proxy_bypass": {
+        "label": "Hosts that go direct",
+        "short": "Host names, addresses and subnets that the server reaches without the proxy.",
+        "help": "Host names, addresses and subnets that the server reaches direct, without the proxy, one on each line. A host suffix such as lan holds lan and every name under it, by whole labels, so nas.lan goes direct and plan does not. An address or a subnet holds the addresses in it. A name is never looked up to test it against a subnet. Each entry counts once, so LAN. and lan are one entry, and the second is refused. A suffix with a leading dot, such as .lan, a suffix under onion, and a subnet with a bit set past its prefix, such as 10.1.2.3/8, are refused. Up to 64 entries, and empty by default. For example, name lan and 10.0.0.0/8, so that a blocklist on a computer of the house downloads direct."
+      },
+      "outbound_proxy_user": {
+        "label": "Proxy user",
+        "short": "The user name that the server gives the proxy, where the proxy asks for one.",
+        "help": "The user name that the server gives the proxy, where the proxy asks for one. It is 1 to 255 bytes, counted in bytes, not characters. Through an HTTP proxy, it holds no colon and no control character, because the login of an HTTP proxy (Basic authentication) cannot carry them. With no proxy, only the length counts, so the user can stay while the proxy is off. Its password is \"Proxy password\". Both kinds of proxy get the user and the password with no encryption on the network to the proxy. Not set by default. Where the forwarders go through the proxy, a user that you set or take away empties the cache of answers. Another user name leaves it."
+      },
+      "outbound_proxy_password": {
+        "label": "Proxy password",
+        "short": "The password of the proxy user, which the console never shows.",
+        "help": "The password of \"Proxy user\". It lives in a file of this node, not in the settings, so no revision holds it, a rollback does not change it, and other nodes keep their own. The console never shows it, and only an admin can change it. The server does not test the password with the proxy. Where \"Proxy user\" is set, the next request through the proxy uses it. A SOCKS5 proxy takes up to 255 bytes, and an HTTP proxy takes no control character. A password that the proxy cannot carry is refused, and the old password stays. The proxy gets the password with no encryption on the network. With a SOCKS5 proxy and a user, but no password, every request through the proxy fails. Through an HTTP proxy, it then sends an empty password."
       },
       "tls_listen": {
         "label": "DNS over TLS addresses",

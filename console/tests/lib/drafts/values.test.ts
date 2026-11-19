@@ -10,9 +10,14 @@ import {
   type Input,
   inputOf,
   resetLine,
+  reviewField,
+  sameSetting,
   sameValue,
+  setBoxes,
+  setWords,
   shownInput,
   showsNotSet,
+  toggleWord,
   valueOf,
   valueShape,
 } from "../../../lib/drafts/values.ts"
@@ -345,6 +350,82 @@ test("canReset offers the default of an access list that differs from it", () =>
   assert.equal(canReset(list, list.initial), false)
   assert.equal(canReset(list, ["10.0.0.0/8", "!10.1.0.0/16"]), true)
   assert.equal(String(shownInput(list, null)).includes('"entry":"192.168.0.0/16"'), true)
+})
+
+// 07.01 task 14: a set of closed words, outbound_proxy_for
+// (docs/07-parity/01-new-settings.md, "The set"). The input is the picked
+// words in the order of the schema, one on each line, and the value is that
+// list.
+test("a set gives its words in the order of the schema, both ways", () => {
+  const set = ruled("outbound_proxy_for")
+  assert.equal(inputOf(set, ["updates", "blocklists"]), "blocklists\nupdates")
+  assert.equal(inputOf(set, []), "")
+  assert.equal(inputOf(set, null), "")
+  assert.deepEqual(valueOf(set, "forwarders\nacme"), { ok: true, value: ["acme", "forwarders"] })
+  assert.deepEqual(valueOf(set, ""), { ok: true, value: [] })
+  assert.deepEqual(valueOf(set, " acme \n\nacme\n"), { ok: true, value: ["acme"] })
+})
+
+test("a set keeps a word that the schema does not list, after the words of the schema", () => {
+  const set = ruled("outbound_proxy_for")
+  assert.deepEqual(setWords(set, ["mail", "acme", "dhcp", "mail"]), ["acme", "mail", "dhcp"])
+  assert.equal(inputOf(set, ["mail", "acme"]), "acme\nmail")
+  assert.deepEqual(valueOf(set, "mail\nacme"), { ok: true, value: ["acme", "mail"] })
+  assert.deepEqual(setBoxes(set, ["mail"], "acme\ndhcp"), [
+    "blocklists",
+    "acme",
+    "updates",
+    "forwarders",
+    "mail",
+    "dhcp",
+  ])
+  assert.deepEqual(setBoxes(set, null, ""), ["blocklists", "acme", "updates", "forwarders"])
+})
+
+test("a click on a box puts its word in or takes it out, in the order of the schema", () => {
+  const set = ruled("outbound_proxy_for")
+  assert.equal(toggleWord(set, "updates", "blocklists", true), "blocklists\nupdates")
+  assert.equal(toggleWord(set, "blocklists\nupdates", "blocklists", false), "updates")
+  assert.equal(toggleWord(set, "acme", "acme", true), "acme")
+  assert.equal(toggleWord(set, "acme", "acme", false), "")
+  assert.equal(toggleWord(set, "acme\nmail", "mail", false), "acme")
+})
+
+test("two sets with the same words in another order are one value", () => {
+  const set = ruled("outbound_proxy_for")
+  assert.equal(sameSetting(set, ["acme", "blocklists"], ["blocklists", "acme"]), true)
+  assert.equal(sameSetting(set, ["acme"], ["acme", "updates"]), false)
+  assert.equal(sameSetting(set, [], null), false)
+  // A list keeps its order, as sameValue does.
+  assert.equal(sameSetting(ruled("outbound_proxy_bypass"), ["lan", "home"], ["home", "lan"]), false)
+  assert.equal(canReset(set, ["updates", "acme", "blocklists"]), false)
+  assert.equal(canReset(set, ["acme"]), true)
+  assert.equal(shownInput(set, null), "blocklists\nacme\nupdates")
+})
+
+test("valueShape with a set gives its words in the order of the schema, and an empty set no word", () => {
+  const set = ruled("outbound_proxy_for")
+  const names = "settingsFields.node.outbound_proxy_for.choices"
+  assert.deepEqual(valueShape(["forwarders", "acme"], set), { kind: "set", words: ["acme", "forwarders"], names })
+  assert.deepEqual(valueShape([], set), { kind: "set", words: [], names })
+  assert.deepEqual(valueShape(null, set), { kind: "notSet" })
+})
+
+// PX-A-003: the review takes the field of a set with its rules, so the old
+// value, which the server can hold in another order, shows in the order of
+// the schema, as the new value does.
+test("reviewField gives the ruled field of a worded kind, and the old value of a set in the order of the schema", () => {
+  const fields = FIELDS.filter((entry) => entry.file === "node").map((entry) => withRules(entry, RULES.node))
+  const set = reviewField(fields, "outbound_proxy_for")
+  assert.equal(set?.kind, "set")
+  assert.deepEqual(valueShape(["updates", "acme", "blocklists"], set), {
+    kind: "set",
+    words: ["blocklists", "acme", "updates"],
+    names: "settingsFields.node.outbound_proxy_for.choices",
+  })
+  assert.equal(reviewField(fields, "allow_recursion")?.kind, "access")
+  assert.equal(reviewField(fields, "udp_workers"), undefined)
+  assert.equal(reviewField(fields, "outbound_proxy_bypass"), undefined)
 })
 
 // docs/07-parity/01-new-settings.md, "The value that another setting gives":

@@ -22,11 +22,15 @@ import {
   waitsForRestart,
 } from "@/lib/drafts/check"
 import type { Change } from "@/lib/drafts/draft"
-import { fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
+import type { Field, SettingsFile } from "@/lib/drafts/fields"
+import { reviewField } from "@/lib/drafts/values"
 import { reviewFooter, takesDone } from "@/lib/form-close"
 
 type ReviewProps = {
   file: SettingsFile
+  // The fields of the form with their rules, so the words of a set show in
+  // the order of the schema (reviewField of lib/drafts/values.ts).
+  fields: readonly Field[]
   changes: Change[]
   // A field holds a value that does not parse, or a conflict waits for a
   // pick. The button and the save then wait.
@@ -68,7 +72,7 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 // draft stays on the page. While the save runs, the review says "Saving",
 // nothing closes the drawer, and "Back" is off.
 export function Review(props: ReviewProps) {
-  const { file, changes, blocked, tagged, saving, check, onOpen, onClose, onSave } = props
+  const { file, fields, changes, blocked, tagged, saving, check, onOpen, onClose, onSave } = props
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const reviewable = changes.length > 0 && !blocked
@@ -185,10 +189,10 @@ export function Review(props: ReviewProps) {
                           ) : null}
                         </th>
                         <td className="px-3 py-2">
-                          <ValueView value={change.old} field={tableOf(file, change.key)} entry={ENTRY} />
+                          <ValueView value={change.old} field={reviewField(fields, change.key)} entry={ENTRY} />
                         </td>
                         <td className="px-3 py-2">
-                          <ValueView value={change.new} field={tableOf(file, change.key)} entry={ENTRY} sent />
+                          <ValueView value={change.new} field={reviewField(fields, change.key)} entry={ENTRY} sent />
                         </td>
                       </tr>
                       {refused?.field === change.key ? (
@@ -219,12 +223,4 @@ export function Review(props: ReviewProps) {
       </FormDrawer>
     </>
   )
-}
-
-// The field of a change that is a list of tables or an access list, so its
-// entries show in the words of the field, such as "The rule from
-// 192.0.2.53" or "Deny 10.1.0.0/16". The review shows every other value as
-// the server holds it, with no unit.
-function tableOf(file: SettingsFile, key: string) {
-  return fieldsOf(file).find((field) => field.key === key && (field.kind === "table" || field.kind === "access"))
 }

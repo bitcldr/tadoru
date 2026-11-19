@@ -48,6 +48,7 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | Connections and buffers | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`, `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                                      |
 | Who can ask             | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                                        |
 | Behind a proxy          | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                                            |
+| Outbound proxy          | `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass`, `outbound_proxy_user`, the secret `outbound_proxy_password`                                                                                                             |
 | Encrypted DNS           | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `http_help_page`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
 | Certificates (ACME)     | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                                             |
 | Logging and metrics     | `log_level`, `log_format`, `log_resolution_errors`, `log_local_time`, `metrics_listen`                                                                                                                                                   |
@@ -57,19 +58,21 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | Query log store         | `telemetry_storage`, `telemetry_memory_mib`                                                                                                                                                                                              |
 
 The sections are in the order of the page. "Behind a proxy" comes before "Encrypted DNS", so
-that each tab holds its sections in that order (ADR-024).
+that each tab holds its sections in that order (ADR-024). "Outbound proxy" follows "Behind a
+proxy": the first is the proxy in front of the server, and the second the proxy that the server
+sends its own requests through (`07-parity/01-new-settings.md`).
 
 ### The tabs
 
 The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
 tabs. Task 16 builds the page, and the page only passes its file to the form.
 
-| Tab               | Sections                                                              |
-| ----------------- | --------------------------------------------------------------------- |
-| Listening         | Name, Listeners, Connections and buffers, Who can ask, Behind a proxy |
-| Encryption        | Encrypted DNS, Certificates (ACME)                                    |
-| Logging and clock | Logging and metrics, Log file, Clock                                  |
-| Disk and API      | Disk and API, Query log store                                         |
+| Tab               | Sections                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------- |
+| Listening         | Name, Listeners, Connections and buffers, Who can ask, Behind a proxy, Outbound proxy |
+| Encryption        | Encrypted DNS, Certificates (ACME)                                                    |
+| Logging and clock | Logging and metrics, Log file, Clock                                                  |
+| Disk and API      | Disk and API, Query log store                                                         |
 
 ### Notes on the settings
 

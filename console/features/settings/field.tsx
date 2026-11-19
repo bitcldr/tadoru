@@ -5,6 +5,7 @@ import { offersPicker } from "@/features/settings/catalog"
 import { ConflictChoice, conflictId } from "@/features/settings/conflict"
 import { settingId, settingRowId } from "@/features/settings/find"
 import { ForwarderButton } from "@/features/settings/forwarder-picker"
+import { SetField } from "@/features/settings/set-field"
 import { TableField, tableInput } from "@/features/settings/table-field"
 import { Unit, ValueView } from "@/features/settings/value"
 import { ChoiceBox } from "@/components/forms/choice-box"
@@ -112,6 +113,18 @@ export function Setting(props: SettingProps) {
             />
             <UseDefault field={field} value={value} input={input} onInput={onInput} />
           </>
+        ) : editable && field.kind === "set" ? (
+          <>
+            <SetField
+              id={id}
+              field={field}
+              value={value}
+              input={String(shownInput(field, input))}
+              invalid={error !== undefined || refusal !== undefined}
+              onInput={onInput}
+            />
+            <UseDefault field={field} value={value} input={input} onInput={onInput} />
+          </>
         ) : editable ? (
           <>
             <SettingInput
@@ -207,7 +220,7 @@ export const ROW =
 export const LABEL = "flex min-h-6 items-center gap-1 @4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
 const LABEL_BESIDE_INPUT = "@4xl:pt-1"
 // The kinds whose input is a group of parts, named by the label of the row.
-const GROUPS: readonly SettingField["kind"][] = ["table", "access"]
+const GROUPS: readonly SettingField["kind"][] = ["table", "access", "set"]
 export const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
 // A switch is 18 px high, and the line of the label 24 px. The switch starts
 // 3 px lower, so the middles of the two meet.

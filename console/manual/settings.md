@@ -65,8 +65,9 @@ The page opens on the tab of the setting. The setting moves to the middle of the
 focus goes to its input. For a viewer, and for a setting that the console only shows, the focus
 goes to the whole setting. The background of the setting shows in gray for a moment, then fades.
 If your computer asks for less motion, the gray stays for the same time with no fade.
-The box also finds "Password of the PKCS #12 file", which is no setting of the file. The focus
-then goes to its first button where the state of the password is in, else to its whole row.
+The box also finds "Password of the PKCS #12 file" and "Proxy password", which are no settings of
+the file. The focus then goes to the first button of the row where the state of the password is
+in, else to its whole row.
 
 The address of the page then holds the tab, such as `/settings/dns/?tab=zones`. An address that
 also names a setting, such as `/settings/dns/?tab=zones&setting=zones.ns_ttl`, opens that
@@ -835,8 +836,8 @@ console talks to. The other nodes keep their own `node.toml`.
 
 The page has four tabs. Each tab holds these sections:
 
-- "Listening": "Name", "Listeners", "Connections and buffers", "Who can ask" and "Behind a
-  proxy".
+- "Listening": "Name", "Listeners", "Connections and buffers", "Who can ask", "Behind a proxy"
+  and "Outbound proxy".
 - "Encryption": "Encrypted DNS" and "Certificates (ACME)".
 - "Logging and clock": "Logging and metrics", "Log file" and "Clock".
 - "Disk and API": "Disk and API" and "Query log store".
@@ -853,6 +854,8 @@ The sections hold these settings:
   have no rate limit, and which senders the server trusts to name a client.
 - "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
   HTTP to the server.
+- "Outbound proxy": the proxy that the server sends its own requests through, which requests go
+  through it, the hosts that go direct, and the user and the password of the proxy.
 - "Encrypted DNS": the addresses of DNS over TLS, HTTPS, QUIC and HTTP/3, the certificate and its
   key or a PKCS #12 file with its password, the name of this node, and the page that a browser
   gets at the DoH address.
@@ -921,6 +924,38 @@ addresses" alone answers only the proxies in "Trusted proxies". When you move an
 both lists, or out of one of them, the server keeps its listener. "URL path" cannot be under
 `/.well-known/acme-challenge/`, because the check uses that path. The server refuses such a path.
 Its words show in the row of "URL path" in the review, and under the field after "Back".
+
+### The outbound proxy
+
+The section "Outbound proxy" comes after "Behind a proxy". It names a proxy for the requests that
+the server makes for itself, such as the downloads of the blocklists. A change applies with no
+restart.
+
+- "Proxy address" is `http://` or `socks5://`, then an IP address and its port, such as
+  `socks5://127.0.0.1:9050`. A host name, or a user and a password in the address, are refused.
+  Empty, every request goes direct. A request through the proxy never falls back to a direct
+  connection: where the proxy fails, the request fails. The walk from the root servers, the stub
+  zones, NOTIFY, the checks of a DNS-01 challenge and the DNS client always go direct.
+- "Requests through the proxy" has a check box for each kind of request: "Downloads of
+  blocklists", "Certificate requests (ACME)", "The update check" and "Forwarders". By default, all
+  but "Forwarders" are on. With a proxy set, the server refuses a save with no box on, and its
+  words show under the boxes. Many HTTP proxies carry port 443 alone, so turn on "Forwarders" only
+  where the proxy carries the ports of your forwarders. "The update check" comes with a later
+  version of the server.
+- "Hosts that go direct" takes one entry on each line: a host suffix such as `lan`, which holds
+  every name under it, an address, or a subnet. Up to 64 entries.
+- "Proxy user" is the user name that the server gives the proxy, where the proxy asks for one.
+- "Proxy password" is the password of that user, right under it. It is no setting either: it
+  works as "Password of the PKCS #12 file" below does, with the same states and buttons. The
+  server does not test it with the proxy, so a save says "Password saved. The next request through
+  the proxy uses it.", where a user is set. A password that the kind of the proxy cannot carry is
+  refused, and the words of the server show under the field. "Clear password" asks first: "Clear
+  the password of the proxy?". With a SOCKS5 proxy and a user, every request through the proxy then
+  fails. With an HTTP proxy, requests then send an empty password.
+
+The proxy gets the user and the password with no encryption on the network. A viewer sees the
+names of the picked requests, one on each line, and "None picked." where none is on. The review
+list shows them the same way.
 
 ### A PKCS #12 file and its password
 

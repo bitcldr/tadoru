@@ -34,7 +34,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | A mark on each profile of `GET /api/forwarders/catalog` that this node can reach now, such as `usable` (decision 360)                    | none   | DNS, the forwarders field, the picker               |
 | Catalog profiles that offer `tcp://`, `quic://` or `h3://` (11.05)                                                                       | none   | The forwarders exit criterion of phase 07           |
 | A setting that takes the value of another setting reads as `null` while the file leaves it out, as `zones.ns_ttl` does (11.06)           | none   | DNS and This node, the line of an inherited value   |
-| The closed words of `outbound_proxy_for` in `items.enum` of `NodePatch` (11.08)                                                          | none   | This node, the set and the test of the table        |
 | One write that takes a PKCS #12 file and its password together, so both change in one step (11.07)                                       | none   | This node, Encryption tab, the PKCS #12 file        |
 | A member `source` in the problem of `409 list-shared` that names the other source (11.02)                                                | none   | The Blocklists page, Add a list                     |
 | A member `command` in the `500` of `PUT /api/blocking/sources/{id}/list` whose outcome is not known (11.02)                              | none   | The Blocklists page, Add a list                     |
@@ -44,8 +43,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | `console_http3` in `/api/node` (11.07)                                                                                                   | none   | This node, Disk and API tab                         |
 | The two fingerprints of a self-signed certificate in the full health (11.07)                                                             | none   | This node                                           |
 | The refusals of a PKCS #12 file, of a secret, and of a listener (11.07)                                                                  | none   | This node, the review list and each field           |
-| `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass` and `outbound_proxy_user` in `/api/node` (11.08)                         | none   | This node, Listening tab, "Outbound proxy"          |
-| The secret `outbound_proxy_password`, with `reload: next_request` (11.08)                                                                | none   | This node, Listening tab, "Outbound proxy"          |
 | An encrypted forwarder with no addresses, and an `.onion` name, through a SOCKS5 proxy (11.08)                                           | none   | DNS, the forwarders field                           |
 | The profile of the hidden resolver in the catalog of forwarders, with `needs: "socks5"` (11.08)                                          | none   | DNS, the forwarders field, the picker               |
 | The refusals of the proxy, its settings, and a forwarder through it (11.08)                                                              | none   | This node and DNS, the review list and each field   |

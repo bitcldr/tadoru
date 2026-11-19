@@ -6,7 +6,7 @@
 import type { Notice } from "../feedback/toast.ts"
 import { editDraft, newDraft, withoutLayoutEdits } from "./draft.ts"
 import { FIELDS } from "./fields.ts"
-import { type Input, sameValue } from "./values.ts"
+import { type Input, sameSetting } from "./values.ts"
 
 // The new read, theirs, is the new base of the draft.
 export type Merged = {
@@ -33,16 +33,25 @@ export function mergeAfterConflict(
   // screen (decision 395). editDraft drops an edit that gives the value of
   // theirs, with the same rule as an edit of the user, and the second pass
   // drops a layout of rows that gives theirs.
-  const changed = Object.keys(edits).filter((key) => !sameValue(base[key] ?? null, theirs[key] ?? null))
+  const changed = Object.keys(edits).filter((key) => !sameIn(key, base, theirs))
   const own = withoutLayoutEdits({ ...newDraft(base, undefined), edits }, changed).edits
   let draft = newDraft(theirs, undefined)
   for (const [key, input] of Object.entries(own)) draft = editDraft(draft, key, input)
   draft = withoutLayoutEdits(draft, changed)
   const conflicts = FIELDS.filter(
-    (field) => Object.hasOwn(draft.edits, field.key) && !sameValue(base[field.key] ?? null, theirs[field.key] ?? null),
+    (field) => Object.hasOwn(draft.edits, field.key) && !sameIn(field.key, base, theirs),
   ).map((field) => field.key)
   return { edits: draft.edits, conflicts }
 }
+
+// True when the setting has the same value in both reads, by the rule of its
+// field: two sets with the same words in another order are one value.
+function sameIn(key: string, base: Readonly<Record<string, unknown>>, theirs: Readonly<Record<string, unknown>>) {
+  const field = KINDS.get(key) ?? { kind: "text" as const }
+  return sameSetting(field, base[key] ?? null, theirs[key] ?? null)
+}
+
+const KINDS = new Map(FIELDS.map((field) => [field.key, field]))
 
 // The info toast after a merge on top of the given revision, with a second
 // line when some settings wait for a pick.
