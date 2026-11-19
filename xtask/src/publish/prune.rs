@@ -64,8 +64,10 @@ struct TagObject {
 
 impl Reader<'_, '_> {
     /// P5: the image package of the plan, under `users/` or `orgs/` as the owner of the
-    /// repository is, and linked to this repository. A package of the owner that another
-    /// repository, or none, is linked to is not this repository's to prune.
+    /// repository is, and linked to no other repository. A package that another repository is
+    /// linked to is not this repository's to prune. The answer to the `GITHUB_TOKEN` of a run
+    /// names no repository at all (task 23), and that token reads a private package only where the
+    /// maintainer gave this repository access, so a missing link counts as this repository.
     pub fn package(&mut self) -> Result<Package, Error> {
         #[derive(Deserialize)]
         struct Owner {
@@ -109,13 +111,10 @@ impl Reader<'_, '_> {
         let linked: Linked =
             self.until(length, |reader, until| reader.gh_one(until, &what, &args))?;
         match linked.repository {
-            Some(linked) if linked.eq_ignore_ascii_case(self.repository) => Ok(package),
-            Some(linked) => Err(refused(format!(
+            Some(linked) if !linked.eq_ignore_ascii_case(self.repository) => Err(refused(format!(
                 "the package {image} is linked to {linked}"
             ))),
-            None => Err(refused(format!(
-                "the package {image} is linked to no repository"
-            ))),
+            Some(_) | None => Ok(package),
         }
     }
 
@@ -615,38 +614,34 @@ mod tests {
     }
 
     #[test]
-    fn a_package_of_another_repository_or_of_none_deletes_nothing() {
+    fn a_package_of_another_repository_deletes_nothing() {
         let chosen = choice(&world());
-        for (case, hub) in [
-            (
-                "linked elsewhere",
-                Hub {
-                    package_repository: Some("bitcldr/other"),
-                    ..world()
-                },
-            ),
-            (
-                "linked to none",
-                Hub {
-                    package_unlinked: true,
-                    ..world()
-                },
-            ),
-        ] {
-            let (found, hub) = prune(hub, &chosen);
-            assert!(
-                matches!(&found, Some(Err(Error::PrunePackage { .. }))),
-                "{case}: {found:?}"
-            );
-            assert!(deletions(&hub).is_empty(), "{case}");
-        }
-        // The control: a link in another case is this repository.
         let hub = Hub {
-            package_repository: Some("BitCldr/Tadoru"),
+            package_repository: Some("bitcldr/other"),
             ..world()
         };
-        let (found, _) = prune(hub, &chosen);
-        assert_eq!(found.expect("ran").expect("pruned"), [Fate::Pruned]);
+        let (found, hub) = prune(hub, &chosen);
+        assert!(
+            matches!(&found, Some(Err(Error::PrunePackage { detail })) if detail.contains("bitcldr/other")),
+            "{found:?}"
+        );
+        assert!(deletions(&hub).is_empty());
+        // The controls: a link in another case is this repository, and so is an answer with no
+        // link at all, as GitHub gives it to the GITHUB_TOKEN of a run (task 23).
+        for hub in [
+            Hub {
+                package_repository: Some("BitCldr/Tadoru"),
+                ..world()
+            },
+            Hub {
+                package_unlinked: true,
+                ..world()
+            },
+        ] {
+            let (found, hub) = prune(hub, &chosen);
+            assert_eq!(found.expect("ran").expect("pruned"), [Fate::Pruned]);
+            assert!(!deletions(&hub).is_empty());
+        }
     }
 
     #[test]

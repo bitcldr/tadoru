@@ -597,7 +597,7 @@ pub enum Error {
     PruneFailed { tag: String, source: Box<Error> },
 
     #[error(
-        "pruning cannot delete images of this repository: {detail}. Link the package to this repository and give the repository the admin role on it; until then no deletion runs"
+        "pruning cannot delete images of this repository: {detail}. Unlink the package from the other repository and give this repository the admin role on it; until then no deletion runs"
     )]
     PrunePackage { detail: String },
 
