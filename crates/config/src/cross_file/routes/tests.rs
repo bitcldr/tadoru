@@ -1,0 +1,569 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+
+use tadoru_core::{Addresses, Bypass, Proxy, ProxyKind, RequestKind, Routes};
+
+use super::*;
+use crate::cross_file::Judged;
+use crate::node::proxy::gate;
+
+const FILE: &str = "server.toml";
+
+fn unrouted(text: &str) -> Unrouted {
+    let raw: crate::raw::Server = toml::from_str(text).unwrap();
+    Server::validate_unrouted(raw, Path::new(FILE)).unwrap()
+}
+
+/// Routes through a proxy of `kind` for `kinds`, with `bypass`.
+fn through(kind: ProxyKind, kinds: &[RequestKind], bypass: &[&str]) -> Routes {
+    let proxy = Proxy::new(kind, "127.0.0.1:9050".parse().unwrap());
+    let bypass = bypass
+        .iter()
+        .map(|text| Bypass::parse(text).unwrap())
+        .collect();
+    Routes::new(proxy, kinds.to_vec(), bypass, None).unwrap()
+}
+
+/// SOCKS5 for the forwarders, as for DNS over Tor.
+fn socks() -> Routes {
+    through(ProxyKind::Socks5, &[RequestKind::Forwarders], &[])
+}
+
+/// The server of `text` on `routes`.
+fn read(text: &str, routes: &Routes) -> Result<Server, ConfigError> {
+    routed(unrouted(text), routes, Judged::New)
+}
+
+/// The setting and the words of the refusal of `text` on `routes`, which names `server.toml`.
+fn refused(text: &str, routes: &Routes) -> (String, String) {
+    let error = read(text, routes).expect_err(text);
+    assert_eq!(error.file, Path::new(FILE), "{error}");
+    (error.setting.clone().unwrap_or_default(), error.to_string())
+}
+
+fn forwarders(entries: &[&str]) -> String {
+    let entries: Vec<String> = entries.iter().map(|entry| format!("{entry:?}")).collect();
+    format!("forwarders = [{}]\n", entries.join(", "))
+}
+
+fn forward(entries: &[&str]) -> String {
+    let entries: Vec<String> = entries.iter().map(|entry| format!("{entry:?}")).collect();
+    format!(
+        "resolution = \"recurse\"\n[[forward]]\nsuffix = \"lab.example\"\nto = [{}]\n",
+        entries.join(", ")
+    )
+}
+
+/// The words of today for an encrypted entry with no list.
+const NO_LIST: &str = "names no addresses. The server never looks a forwarder up";
+
+/// An encrypted entry with no list becomes the named form on a SOCKS5 route for the forwarders,
+/// in `forwarders` and in a `to`, and counts as one upstream. Break: make the named form on any
+/// route, or skip the `to`.
+#[test]
+fn an_entry_with_no_list_is_named_on_a_socks5_route() {
+    for text in ["tls://dns.example", "https://dns.example/dns-query"] {
+        let server = read(&forwarders(&[text]), &socks()).unwrap();
+        let [Forwarder::Encrypted(entry)] = server.forwarders() else {
+            panic!("{text}: {:?}", server.forwarders());
+        };
+        assert_eq!(entry.addresses(), &Addresses::ByProxy, "{text}");
+        let server = read(&forward(&[text]), &socks()).unwrap();
+        let forward = server.forwards().iter().next().unwrap();
+        let Forwarder::Encrypted(entry) = forward.first() else {
+            panic!("{text}: a plain destination");
+        };
+        assert_eq!(entry.addresses(), &Addresses::ByProxy, "{text}");
+    }
+    // A name under onion, the hidden resolver.
+    let onion = "https://dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.onion/dns-query";
+    assert!(read(&forwarders(&[onion]), &socks()).is_ok());
+}
+
+/// Every other route of an entry with no list keeps the refusal of today, with its setting and
+/// its file: no proxy, an HTTP proxy, a SOCKS5 proxy without the forwarders, and a SOCKS5 proxy
+/// whose bypass list holds the name. So a revision that takes away the SOCKS5 route of a named
+/// entry is refused. Break: make the named form where the proxy is HTTP, or ignore the kinds or
+/// the bypass list.
+#[test]
+fn an_entry_with_no_list_keeps_its_refusal_on_every_other_route() {
+    let routes = [
+        Routes::direct(),
+        through(ProxyKind::Http, &[RequestKind::Forwarders], &[]),
+        through(
+            ProxyKind::Socks5,
+            &[RequestKind::Blocklists, RequestKind::Acme],
+            &[],
+        ),
+        through(ProxyKind::Socks5, &[RequestKind::Forwarders], &["example"]),
+    ];
+    for routes in &routes {
+        let (setting, words) = refused(&forwarders(&["9.9.9.9", "tls://dns.example"]), routes);
+        // The entry is refused before the list is held to one kind.
+        assert_eq!(setting, "forwarders[1]", "{routes:?}");
+        assert!(
+            words.contains(&format!("tls://dns.example {NO_LIST}")),
+            "{words}"
+        );
+        let (setting, words) = refused(&forward(&["tls://dns.example"]), routes);
+        assert_eq!(setting, "forward[0].to[0]", "{routes:?}");
+        assert!(words.contains(NO_LIST), "{words}");
+    }
+    // An address with no list keeps it on a SOCKS5 route too.
+    let (setting, words) = refused(&forwarders(&["tls://192.0.2.1"]), &socks());
+    assert_eq!(setting, "forwarders[0]");
+    assert!(words.contains(NO_LIST), "{words}");
+}
+
+/// An entry with no list that is wrong in another way: on a SOCKS5 route the words of that
+/// fault, and on any other route the refusal of today, so a file of today reads the same. Break:
+/// read the named form before the route is known.
+#[test]
+fn a_named_entry_that_is_wrong_in_another_way_says_so_on_a_socks5_route_alone() {
+    let text = forwarders(&["tls://dns.example:53"]);
+    let (_, words) = refused(&text, &Routes::direct());
+    assert!(words.contains(NO_LIST), "{words}");
+    let (setting, words) = refused(&text, &socks());
+    assert_eq!(setting, "forwarders[0]");
+    assert!(words.contains("names port 53"), "{words}");
+}
+
+/// The limit of 8 counts an entry of the named form after it is made: one entry of eight
+/// addresses and one named entry are nine upstreams, and seven and one are eight. Two encrypted
+/// entries, so the count of entries cannot refuse it first (review PS-P-002). Break: count an
+/// entry of `Addresses::ByProxy` as none, or count before the named form is made.
+#[test]
+fn the_limit_of_eight_counts_the_named_form() {
+    let listed = |count: usize| {
+        let addresses: Vec<String> = (1..=count).map(|at| format!("192.0.2.{at}")).collect();
+        format!("tls://dns.example ({})", addresses.join(", "))
+    };
+    let nine = [listed(8), String::from("tls://named.example")];
+    let eight = [listed(7), String::from("tls://named.example")];
+    let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+    let eight: Vec<&str> = eight.iter().map(String::as_str).collect();
+    let (setting, words) = refused(&forwarders(&nine), &socks());
+    assert_eq!(setting, "forwarders");
+    assert!(words.contains("holds 9 addresses in all"), "{words}");
+    assert_eq!(
+        Forwarder::addresses_in(read(&forwarders(&eight), &socks()).unwrap().forwarders()),
+        8
+    );
+    let (setting, words) = refused(&forward(&nine), &socks());
+    assert_eq!(setting, "forward[0].to");
+    assert!(words.contains("holds 9 addresses in all"), "{words}");
+    assert!(read(&forward(&eight), &socks()).is_ok());
+}
+
+/// An entry of QUIC or HTTP/3 whose route is a proxy is refused, in `forwarders` and in a `to`,
+/// listed or named. Direct, by the bypass list or with no proxy, it passes. Break: skip the `to`,
+/// or test QUIC alone.
+#[test]
+fn a_forwarder_of_quic_through_a_proxy_is_refused() {
+    let http = through(ProxyKind::Http, &[RequestKind::Forwarders], &[]);
+    for text in [
+        "quic://dns.example (192.0.2.1)",
+        "h3://dns.example/dns-query (192.0.2.1)",
+    ] {
+        for routes in [&socks(), &http] {
+            let (setting, words) = refused(&forwarders(&[text]), routes);
+            assert_eq!(setting, "forwarders[0]", "{text}");
+            assert!(words.contains("a proxy carries TCP alone"), "{words}");
+            let (setting, _) = refused(&forward(&[text]), routes);
+            assert_eq!(setting, "forward[0].to[0]", "{text}");
+        }
+        assert!(
+            read(&forwarders(&[text]), &Routes::direct()).is_ok(),
+            "{text}"
+        );
+        let bypassed = through(ProxyKind::Socks5, &[RequestKind::Forwarders], &["example"]);
+        assert!(read(&forwarders(&[text]), &bypassed).is_ok(), "{text}");
+    }
+    let (setting, words) = refused(&forwarders(&["quic://dns.example"]), &socks());
+    assert_eq!(setting, "forwarders[0]");
+    assert!(words.contains("a proxy carries TCP alone"), "{words}");
+    // TLS and a plain entry over TCP pass through it.
+    assert!(read(&forwarders(&["tls://dns.example (192.0.2.1)"]), &socks()).is_ok());
+    assert!(read(&forwarders(&["192.0.2.1"]), &socks()).is_ok());
+}
+
+/// An entry whose addresses split between the bypass list and the proxy is refused, with the
+/// way out of its cause. Break: select on each address alone.
+#[test]
+fn an_entry_whose_addresses_split_is_refused() {
+    let routes = through(
+        ProxyKind::Socks5,
+        &[RequestKind::Forwarders],
+        &["10.0.0.0/8"],
+    );
+    let (setting, words) = refused(
+        &forwarders(&["tls://dns.example (192.0.2.1, 10.0.0.1)"]),
+        &routes,
+    );
+    assert_eq!(setting, "forwarders[0]");
+    assert!(words.contains("splits between two routes"), "{words}");
+    // Two plain entries are two targets, each with its own route, so they do not split.
+    assert!(read(&forward(&["192.0.2.1", "10.0.0.1"]), &routes).is_ok());
+}
+
+/// A name under onion is reached through SOCKS5 alone, in the named form: with addresses it is
+/// refused on every route, and named it is refused where its route is direct or HTTP. Break: let a
+/// listed onion entry through a proxy, or let a named one through HTTP.
+#[test]
+fn a_name_under_onion_is_named_and_through_socks5_alone() {
+    let listed = forwarders(&["tls://resolver.onion (192.0.2.1)"]);
+    for routes in [Routes::direct(), socks()] {
+        let (setting, words) = refused(&listed, &routes);
+        assert_eq!(setting, "forwarders[0]");
+        assert!(
+            words.contains("a name under onion with addresses"),
+            "{words}"
+        );
+    }
+    let named = forwarders(&["tls://resolver.onion"]);
+    let (_, words) = refused(&named, &Routes::direct());
+    assert!(
+        words.contains("which is reached through Tor alone"),
+        "{words}"
+    );
+    let http = through(ProxyKind::Http, &[RequestKind::Forwarders], &[]);
+    let (_, words) = refused(&named, &http);
+    assert!(words.contains("reached through Tor alone"), "{words}");
+    assert!(!words.contains(NO_LIST), "{words}");
+}
+
+/// A refusal shows an entry by its scheme and host, and never its path, which can hold a token.
+/// Break: show the entry whole.
+#[test]
+fn a_refusal_of_a_route_holds_no_path() {
+    let http = through(ProxyKind::Http, &[RequestKind::Forwarders], &[]);
+    for text in [
+        "https://dns.example/TOKENMARK",
+        "h3://dns.example/TOKENMARK (192.0.2.1)",
+    ] {
+        let (_, words) = refused(&forwarders(&[text]), &http);
+        assert!(!words.contains("TOKENMARK"), "{words}");
+    }
+}
+
+// The readers of a set, each with its own test: each passes the routes of its `node.toml`, so
+// the named form is made under a SOCKS5 proxy, and refused without one. Each test fails where its
+// caller passes `Routes::direct()` in place of the routes of the node (review PS-P-002). The gate
+// of the proxy is open on the thread of the test alone.
+
+const NODE_SOCKS: &str =
+    "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_for = [\"forwarders\"]\n";
+const SERVER_NAMED: &str = "forwarders = [\"tls://dns.example\"]\n";
+const FORWARD_NAMED: &str =
+    "[[forward]]\nsuffix = \"lab.example\"\nto = [\"tls://dns.lab.example\"]\n";
+
+fn named_in(server: &Server) -> bool {
+    let named = |entry: &Forwarder| matches!(entry, Forwarder::Encrypted(entry) if entry.addresses() == &Addresses::ByProxy);
+    server.forwarders().iter().any(named) || server.forwards().iter().any(|f| named(f.first()))
+}
+
+/// `check_set`, for the active generation and for one of the history, on the routes of the
+/// `node.toml` of the set. A history whose two files disagree is refused (review PS-P-004).
+/// Break: pass `Routes::direct()` in `check_set_as`.
+#[test]
+fn check_set_routes_by_the_node_of_its_set() {
+    let root = Path::new("generations/3");
+    for server in [SERVER_NAMED, FORWARD_NAMED] {
+        let socks = [("node.toml", NODE_SOCKS), ("server.toml", server)];
+        gate::open(|| crate::check_set(root, &socks)).unwrap();
+        gate::open(|| crate::check_set_of_history(root, &socks)).unwrap();
+        let direct = [("node.toml", ""), ("server.toml", server)];
+        for check in [crate::check_set, crate::check_set_of_history] {
+            let error = check(root, &direct).expect_err(server);
+            assert!(error.to_string().contains(NO_LIST), "{error}");
+        }
+    }
+    // A listed entry under onion: refused for the active generation, and passed for one of the
+    // history, which a build before this one took and a rollback refuses (review PS-A-001). The
+    // first version of this test refused it for both.
+    let onion = [("server.toml", LISTED_ONION)];
+    let error = crate::check_set(root, &onion).expect_err("a listed onion entry");
+    assert_eq!(error.setting.as_deref(), Some("forwarders[0]"));
+    crate::check_set_of_history(root, &onion).unwrap();
+}
+
+/// A forwarder under onion with addresses, which a build before task 14 took.
+const LISTED_ONION: &str = "forwarders = [\"tls://resolver.onion (192.0.2.1)\"]\n";
+
+/// A generation of the history keeps passing a listed entry under onion, in the check of its set
+/// and of its file, and every other reader refuses it: `check_set`, `check_file`, `load` and
+/// `submit`. The other checks of a route still run on the history: a split and QUIC through a
+/// proxy are refused there. Break: refuse it for the history, or skip every check of a route
+/// there.
+#[test]
+fn the_history_keeps_a_listed_entry_under_onion() {
+    let root = Path::new("generations/3");
+    let set = [("server.toml", LISTED_ONION)];
+    crate::check_set_of_history(root, &set).unwrap();
+    crate::check_file_of_history(Path::new("server.toml"), LISTED_ONION).unwrap();
+    assert!(crate::check_set(root, &set).is_err());
+    let error = crate::check_file(Path::new("server.toml"), LISTED_ONION).expect_err("active");
+    assert!(
+        error.to_string().contains("under onion with addresses"),
+        "{error}"
+    );
+    let quic = forwarders(&["quic://resolver.onion (192.0.2.1)"]);
+    let error =
+        routed(unrouted(&quic), &socks(), Judged::History).expect_err("QUIC through a proxy");
+    assert!(
+        error.to_string().contains("a proxy carries TCP alone"),
+        "{error}"
+    );
+    let split = through(
+        ProxyKind::Socks5,
+        &[RequestKind::Forwarders],
+        &["10.0.0.0/8"],
+    );
+    let listed = forwarders(&["tls://resolver.onion (192.0.2.1, 10.0.0.1)"]);
+    let error = routed(unrouted(&listed), &split, Judged::History).expect_err("a split");
+    assert!(
+        error.to_string().contains("splits between two routes"),
+        "{error}"
+    );
+    assert!(routed(unrouted(LISTED_ONION), &socks(), Judged::History).is_ok());
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    crate::prepare(&roots).unwrap();
+    std::fs::write(roots.config.path.join("server.toml"), LISTED_ONION).unwrap();
+    let error = crate::load(&roots).expect_err("load refuses it");
+    assert_eq!(error.setting.as_deref(), Some("forwarders[0]"));
+    std::fs::write(roots.config.path.join("server.toml"), "").unwrap();
+    let manager = crate::ConfigManager::open(&roots).unwrap();
+    let before = manager.generations().current().unwrap();
+    let refused = manager
+        .submit(command("onion", replace("server.toml", LISTED_ONION)), 100)
+        .expect_err("submit refuses it");
+    assert!(
+        refused.to_string().contains("under onion with addresses"),
+        "{refused}"
+    );
+    assert_eq!(manager.generations().current().unwrap(), before);
+}
+
+/// An entry with no list on a route that is not SOCKS5, where a SOCKS5 proxy covers the
+/// forwarders, keeps the words of today, whatever else it holds: its name in the bypass list, or
+/// on this machine, in `forwarders` and in a `to` (review PS-X-001). Break: make the named form
+/// before the route is selected.
+#[test]
+fn an_entry_with_no_list_on_a_direct_route_keeps_its_refusal_under_socks5() {
+    let bypassed = through(ProxyKind::Socks5, &[RequestKind::Forwarders], &["example"]);
+    for (text, routes) in [
+        ("tls://dns.example:53", &bypassed),
+        ("tls://dns.example", &bypassed),
+        ("tls://localhost:53", &socks()),
+        ("tls://localhost", &socks()),
+        // A path that does not read is checked where the entry is made, on SOCKS5 alone (review
+        // PS-Y-001).
+        ("https://dns.example", &bypassed),
+        ("tls://dns.example/path", &bypassed),
+        ("https://localhost", &socks()),
+        ("tls://localhost/path", &socks()),
+    ] {
+        let (setting, words) = refused(&forwarders(&[text]), routes);
+        assert_eq!(setting, "forwarders[0]", "{text}");
+        assert!(words.contains(NO_LIST), "{text}: {words}");
+        let (setting, words) = refused(&forward(&[text]), routes);
+        assert_eq!(setting, "forward[0].to[0]", "{text}");
+        assert!(words.contains(NO_LIST), "{text}: {words}");
+    }
+    // Control: the same faults on a SOCKS5 route say themselves, in both lists.
+    for (text, fault) in [
+        ("tls://dns.example:53", "names port 53"),
+        ("https://dns.example", "has no path"),
+        (
+            "tls://dns.example/path",
+            "has a path, and a tls entry has none",
+        ),
+    ] {
+        let (_, words) = refused(&forwarders(&[text]), &socks());
+        assert!(words.contains(fault), "{text}: {words}");
+        let (_, words) = refused(&forward(&[text]), &socks());
+        assert!(words.contains(fault), "{text}: {words}");
+    }
+}
+
+/// The check that each list holds one kind and the count of its addresses run after the routes,
+/// so a file with one of those faults and a later one is refused for the later one, and a file
+/// with one fault for that fault (review PS-A-003). Break: move the two checks back into the read
+/// of the file.
+#[test]
+fn the_kind_and_the_count_of_a_list_are_checked_after_the_other_keys() {
+    let setting = |text: &str| {
+        let raw: crate::raw::Server = toml::from_str(text).unwrap();
+        Server::validate(raw, Path::new(FILE))
+            .expect_err(text)
+            .setting
+            .unwrap_or_default()
+    };
+    let mixed = forwarders(&["192.0.2.1", "tls://dns.example (192.0.2.2)"]);
+    assert_eq!(setting(&mixed), "forwarders");
+    assert_eq!(
+        setting(&format!("{mixed}retention_days = 0\n")),
+        "retention_days"
+    );
+    let mixed_to = forward(&["192.0.2.1", "tls://dns.example (192.0.2.2)"]);
+    assert_eq!(setting(&mixed_to), "forward[0].to");
+    assert_eq!(
+        setting(&format!("retention_days = 0\n{mixed_to}")),
+        "retention_days"
+    );
+}
+
+/// The roots of a test under `dir`.
+fn roots_in(dir: &Path) -> crate::Roots {
+    let decided = |name: &str| crate::roots::Decided {
+        path: dir.join(name),
+        source: crate::roots::Source::Flag,
+    };
+    crate::Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    }
+}
+
+/// `load`, on the routes of the `node.toml` of the config root. Break: pass `Routes::direct()`
+/// in `load`.
+#[test]
+fn load_routes_by_the_node_of_its_root() {
+    for server in [SERVER_NAMED, FORWARD_NAMED] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        crate::prepare(&roots).unwrap();
+        let config = roots.config.path.clone();
+        std::fs::write(config.join("server.toml"), server).unwrap();
+        std::fs::write(config.join("node.toml"), NODE_SOCKS).unwrap();
+        let loaded = gate::open(|| crate::load(&roots)).unwrap();
+        assert!(named_in(&loaded.server), "{server}");
+        std::fs::write(config.join("node.toml"), "").unwrap();
+        let error = crate::load(&roots).expect_err(server);
+        assert!(error.to_string().contains(NO_LIST), "{error}");
+    }
+}
+
+fn replace(path: &str, content: &str) -> crate::command::Payload {
+    crate::command::Payload::ReplaceFile {
+        path: PathBuf::from(path),
+        content: content.to_owned(),
+    }
+}
+
+fn command(name: &str, payload: crate::command::Payload) -> crate::command::Command {
+    crate::command::Command {
+        id: tadoru_core::CommandId::new(name).unwrap(),
+        origin: tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        },
+        revision: None,
+        payload,
+    }
+}
+
+/// `ConfigManager::submit` and `snapshot_of`, which a start runs, both through `validate`, on
+/// the routes of the `node.toml` of the set. A refused change leaves the generation that runs as
+/// it was. Break: pass `Routes::direct()` in `validate`.
+#[test]
+fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
+    for (name, server) in [("forwarders", SERVER_NAMED), ("forward", FORWARD_NAMED)] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        crate::prepare(&roots).unwrap();
+        let manager = crate::ConfigManager::open(&roots).unwrap();
+        let both = crate::command::Payload::Batch(vec![
+            replace("node.toml", NODE_SOCKS),
+            replace("server.toml", server),
+        ]);
+        gate::open(|| manager.submit(command(&format!("{name}-socks"), both), 100)).unwrap();
+        let current = manager
+            .generations()
+            .current()
+            .unwrap()
+            .expect("a generation");
+        let snapshot = gate::open(|| manager.snapshot_of(current)).unwrap();
+        assert!(named_in(&snapshot.server), "{server}");
+
+        // The node without its proxy, beside the named entry: refused, and the generation stays.
+        let refused = gate::open(|| {
+            manager.submit(
+                command(&format!("{name}-direct"), replace("node.toml", "")),
+                200,
+            )
+        })
+        .expect_err(server);
+        assert!(refused.to_string().contains(NO_LIST), "{refused}");
+        assert_eq!(manager.generations().current().unwrap(), Some(current));
+    }
+}
+
+/// A running generation that a build before task 14 left with a listed entry under onion still
+/// starts: `snapshot_of`, which a start runs, serves the entry and logs the warning with its way
+/// out. The next change that keeps the entry is refused, the change that takes it out passes, and
+/// a rollback to the generation that held it is refused (decision 773). Break: judge the running
+/// generation as a new one, drop the warning, or let a change keep the entry.
+#[test]
+fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    crate::prepare(&roots).unwrap();
+    let manager = crate::ConfigManager::open(&roots).unwrap();
+    older_build::with(|| {
+        manager.submit(command("older", replace("server.toml", LISTED_ONION)), 100)
+    })
+    .unwrap();
+    let running = manager
+        .generations()
+        .current()
+        .unwrap()
+        .expect("a generation");
+
+    let mut started = None;
+    let logged = crate::zones::tests::logged(|| started = Some(manager.snapshot_of(running)));
+    let snapshot = started.unwrap().expect("the running generation starts");
+    let [Forwarder::Encrypted(entry)] = snapshot.server.forwarders() else {
+        panic!("{:?}", snapshot.server.forwarders());
+    };
+    assert_eq!(entry.name().to_string(), "resolver.onion");
+    assert!(
+        logged.contains("a forwarder under onion with addresses is served as before"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("forwarders[0]") && logged.contains("take it out"),
+        "{logged}"
+    );
+
+    // A change of another file keeps the entry, and is refused; the generation stays.
+    let kept = manager
+        .submit(
+            command("kept", replace("node.toml", "name = \"dns1\"\n")),
+            200,
+        )
+        .expect_err("a change that keeps the entry");
+    assert!(
+        kept.to_string().contains("under onion with addresses"),
+        "{kept}"
+    );
+    assert_eq!(manager.generations().current().unwrap(), Some(running));
+    // The way out: the entry taken out.
+    manager
+        .submit(command("out", replace("server.toml", "")), 300)
+        .unwrap();
+    // A rollback to the generation that held it is refused.
+    let back = manager
+        .submit(
+            command("back", crate::command::Payload::Rollback { to: running }),
+            400,
+        )
+        .expect_err("a rollback to the entry");
+    assert!(
+        back.to_string().contains("under onion with addresses"),
+        "{back}"
+    );
+}

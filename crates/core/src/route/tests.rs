@@ -940,3 +940,55 @@ fn each_kind_of_request_has_one_word() {
         assert_eq!(RequestKind::parse(word), None, "{word:?}");
     }
 }
+
+/// The target of the text of a named entry is the target of the entry that `parse_by_proxy`
+/// makes of it, so the route can be selected before the entry is made. An address where the name
+/// goes keeps the refusal of no list. Break: give the port of the text alone, or take an address.
+#[test]
+fn the_target_of_a_named_text_is_that_of_its_entry() {
+    for text in [
+        "tls://dns.example",
+        "tls://DNS.Example.:8853",
+        "https://dns.example/dns-query",
+        "h3://dns.example:8443/dns-query",
+        "quic://resolver.onion",
+    ] {
+        let entry = Forwarder::parse_by_proxy(text).unwrap();
+        assert_eq!(
+            Target::of_named(text),
+            Ok(Target::forwarder(&entry)),
+            "{text}"
+        );
+    }
+    // The port is read, not checked: a route is selected for it before the entry is made.
+    assert_eq!(
+        Target::of_named("tls://dns.example:53"),
+        Ok(of_host("dns.example", 53))
+    );
+    for text in ["tls://192.0.2.1", "tls://[2001:db8::1]:853", "dns.example"] {
+        assert_eq!(
+            Target::of_named(text),
+            Err(ForwarderError::NoAddressList),
+            "{text}"
+        );
+    }
+    // The path is not read: it is checked where the entry is made, on a SOCKS5 route alone
+    // (review PS-Y-001).
+    assert_eq!(
+        Target::of_named("tls://dns.example/path"),
+        Ok(of_host("dns.example", 853))
+    );
+    assert_eq!(
+        Target::of_named("https://dns.example"),
+        Ok(of_host("dns.example", 443))
+    );
+    assert_eq!(
+        Target::of_named("h3://dns.example:8443/a?b"),
+        Ok(of_host("dns.example", 8443))
+    );
+    assert_eq!(
+        Target::of_named("tls://dns.example:port"),
+        Err(ForwarderError::BadPort("dns.example:port".into()))
+    );
+    assert_eq!(Target::of_named("tls:// /x"), Err(ForwarderError::NoName));
+}

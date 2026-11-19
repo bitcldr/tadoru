@@ -20,6 +20,11 @@
 //! added. `load` in this crate reads a config root as one set and runs both. So does `check_set`,
 //! which a restore runs on the staged copy before it replaces anything. Neither reads a journal.
 //!
+//! `node.toml` and `server.toml` are the third pair. The proxy settings of the node decide the
+//! route of each forwarder, and so whether an entry with no list of addresses is the named form
+//! (`11-console-parity/08-outbound-proxy.md`). That check makes the `Server` itself, so it runs
+//! where the set is read: `routed`, from `command::validate`, `load` and `check_set`.
+//!
 //! A check here is only for a pair of files that can disagree. Two files that cannot are
 //! checked one at a time, in their own modules, and stay there.
 //!
@@ -37,6 +42,13 @@ use crate::clients::{Checked, Selection};
 use crate::error::ConfigError;
 use crate::node::Node;
 use crate::server::Server;
+
+mod routes;
+
+pub use routes::KeptOnion;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use routes::take_onion_as_an_older_build_for_tests;
+pub(crate) use routes::{Judged, routed, routed_noting};
 
 /// How many source ids a refusal names before it counts the rest.
 ///

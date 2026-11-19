@@ -13,7 +13,9 @@ use std::net::{IpAddr, SocketAddr};
 use dns_proto::IpNet;
 
 use crate::Secret;
-use crate::forwarder::{Addresses, Forwarder, HostName, PeerName, is_wildcard};
+use crate::forwarder::{
+    Addresses, Forwarder, ForwarderError, HostName, PeerName, is_wildcard, named_place,
+};
 
 /// The kind of proxy that `outbound_proxy` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -410,6 +412,24 @@ impl Target {
                     }
                 }
             }
+        }
+    }
+
+    /// The target of an encrypted entry of the named form, `scheme://name[:port][/path]` with no
+    /// list of addresses, for a text that [`Forwarder::parse`] refused for no list alone: its name
+    /// at its port, the transport's own where it names none. It is the target of the entry that
+    /// [`Forwarder::parse_by_proxy`] makes of the same text. The check across the files selects the
+    /// route on it before it makes the entry, so an entry whose route is not SOCKS5 keeps the
+    /// refusal of no list, whatever else it holds (reviews PS-X-001 and PS-Y-001).
+    ///
+    /// It reads the scheme, the name and the port alone. The path, and the rules of a port for its
+    /// transport, are checked where the entry is made. The refusal of a name or a port that does not
+    /// read, and [`ForwarderError::NoAddressList`] for an address where the name goes, which is
+    /// written in the parentheses.
+    pub fn of_named(text: &str) -> Result<Self, ForwarderError> {
+        match named_place(text)? {
+            (peer @ PeerName::Host(_), port) => Ok(Self::host(peer, port)),
+            (PeerName::Address(_), _) => Err(ForwarderError::NoAddressList),
         }
     }
 

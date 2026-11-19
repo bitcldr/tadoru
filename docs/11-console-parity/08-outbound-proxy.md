@@ -1126,7 +1126,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - Planned for task 14, not built: the user rule, beside it in `core`. It is 1 to 255 bytes
         for both kinds, and no colon and no control character for HTTP. Task 14 tests an empty user,
         255 and 256 bytes, 128 characters of two bytes, and for HTTP a colon, a tab and U+0085.
-- [ ] 14. `config`: the four settings, their checks, and the bounds of each kind of user. The
+- [x] 14. `config`: the four settings, their checks, and the bounds of each kind of user. The
       selector on every target of a revision. The refusal of a forwarder of QUIC through a proxy and
       of a split route. The making of the named form in the cross-file check, through a reader in
       `core` of the text of the named form (`encrypted_head` is `pub(crate)` today), and the
@@ -1141,6 +1141,60 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         refused
       - `ClientTarget::parse("tls://dns.google")` of feature 03 stays a name to look up, and a DNS
         client target under `onion` is refused [about 400]
+
+      As built (after the Codex plan pass, its review PS-P-001 to PS-P-008, and decision 761). Two
+      commits: the settings, then the routes of the forwarders.
+      - **Core.** `Proxy::parse` and `ProxyProblem` beside `Bypass::parse`: a scheme in lower
+        case, an IP address and a port, and no refusal holds a byte of the value.
+        `ProxyKind::carries_user` and `UserMisfit` beside `carries_password`, with
+        `route::user_bounds`, the 1 to 255 bytes that both kinds share. `RequestKind::WORDS`,
+        `parse` and `word`. `Forwarder::parse_by_proxy` reads the named form, and
+        `Forwarder::parse` and `ClientTarget::parse` are as they were.
+      - **The settings** are read in `config/src/node/proxy.rs` into `Node::routes()`. The default
+        holds the three kinds, which `Routes::direct()` does not. A user with no proxy is held to
+        the shared bounds alone. A proxy that is not empty is refused last, with "is not served
+        yet", so every check before it is reached. A gate that the tests of `config` alone open
+        lets them read a proxy, and task 15 deletes both. The rule of `outbound_proxy_for` is
+        `Limit::ItemChoices`, a new limit, which the schema writes as `items.enum` with
+        `uniqueItems`. The test of the rules and the restarts reads the change of
+        `outbound_proxy` with the gate open, and checks that the gate closed refuses it.
+      - **The named form (Q4 B).** The reader of `server.toml` gives `Unrouted`, which holds each
+        entry of `forwarders` and of each `to` as read, and an encrypted entry that
+        `Forwarder::parse` refused for no list alone as its text. `cross_file::routed` alone makes
+        a `Server` of it: it selects the route of each entry, makes the named form where the route
+        is SOCKS5, refuses QUIC and HTTP/3 through a proxy, a split, and a name under `onion` with
+        addresses or on a route that is not SOCKS5, and only then holds each list to one kind and
+        counts the limit of 8. The route of an entry with no list is selected on its name and port,
+        `Target::of_named`, before `Forwarder::parse_by_proxy` makes it, so on any route but SOCKS5
+        it keeps the words of today, whatever else it holds (review PS-X-001).
+      - **An older generation (review PS-A-001, decisions 773 and 776).** `routed` takes `Judged`:
+        `New`, `Running` or `History`. A listed entry under `onion`, which a build before this task
+        took, is refused in a new generation: a change, a change that keeps it, a rollback to it,
+        `load`, the adoption of a first start and `check_file`. The running generation, which
+        `snapshot_of` reads at a start, serves it as before, with a warning that names the way out.
+        So does the generation that a restore makes active: `check_file_of_running` and
+        `check_set_of_running` in the restore, `snapshot_in`, and the adoption that records it,
+        an `Adopt` over a generation that runs. No log is open while a restore runs, so
+        `check_set_of_running` gives each such entry, `KeptOnion`, and the restore prints its
+        warning in its report, in the preview and in the run (review PS-Y-002). The route of a
+        named entry is selected on its scheme, name and port alone, `Target::of_named`, and its
+        path is checked on a SOCKS5 route alone (review PS-Y-001). A generation of the history passes it, as ADR-349
+        keeps the lists of proxies of older builds. Every other check of a route runs on every
+        generation, with the `node.toml` of its own set.
+      - **Who passes which routes.** `command::validate`, which `submit` and `snapshot_of` at the
+        start run, `load` and `check_set`, the history included, pass the routes of the
+        `node.toml` of their set. `Server::validate`, the check of one file, passes
+        `Routes::direct()`. So do the readers of one stored file that do not see `node.toml`:
+        `check_file` and `check_file_of_history`, which `tadoru config check`, `apply` and `edit`
+        and the restore of an archive run, `setting_of`, the comparison and the refusal of a
+        `PATCH` of `[[forward]]` (`command/blocks.rs`), the negative anchors that run, the notify
+        list and the serial scheme of a rollback (review PS-A-005). Task 15 must give each of them the routes of the node where it can
+        meet a named entry, or a named entry under a SOCKS5 proxy fails there.
+      - **The boundary (Q6 A).** The routes are checked for the forwarders alone. A list, a
+        request of ACME and the update check select the route of each URL at its request, and
+        refuse a name under `onion` there.
+      - **The refusals of a route** name `server.toml` and the entry, such as `forwarders[1]` or
+        `forward[0].to[0]`, and show its scheme and host alone (Q5 A).
 - [ ] 15. `config` and `tadoru`: the switch. The refusal of task 14 goes, and the binary hands each
       caller the `Routes` of the revision and the credential. The binary depends on `outbound`
       since task 5 of `09-update-check.md`, whose check takes a `Way` of the routes and the

@@ -860,13 +860,64 @@ impl Server {
         Self::validate(raw, path)
     }
 
-    /// Apply the defaults and check every value.
-    #[allow(clippy::too_many_lines)]
+    /// [`Server::read`], with the routes of the forwarders left for `cross_file::routed`.
+    pub(crate) fn read_unrouted(path: &Path) -> Result<Unrouted, ConfigError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|source| ConfigError::unreadable(path, &source))?;
+        let raw: raw::Server = toml::from_str(&text)
+            .map_err(|source| ConfigError::unparsable(path, &source, &text))?;
+        Self::validate_unrouted(raw, path)
+    }
+
+    /// Apply the defaults and check every value, with each forwarder on a direct route.
+    ///
+    /// The check of one file, which cannot see `node.toml`. An encrypted entry with no list of
+    /// addresses keeps the refusal of today here, and a forwarder under `onion` with addresses is
+    /// refused. The reader of a set gives the forwarders the routes of its `node.toml` in place of
+    /// the direct ones (`Server::validate_unrouted`, `cross_file::routed`).
     pub fn validate(raw: raw::Server, file: &Path) -> Result<Self, ConfigError> {
+        Self::validate_judged(raw, file, crate::cross_file::Judged::New)
+    }
+
+    /// [`Server::validate`] for the generation that `judged` names. A generation of the history,
+    /// and the one that a restore makes active, are not refused for a forwarder under `onion` with
+    /// addresses, which a build before this one took (review PS-A-001, decision 776).
+    pub(crate) fn validate_judged(
+        raw: raw::Server,
+        file: &Path,
+        judged: crate::cross_file::Judged,
+    ) -> Result<Self, ConfigError> {
+        crate::cross_file::routed(
+            Self::validate_unrouted(raw, file)?,
+            &tadoru_core::Routes::direct(),
+            judged,
+        )
+    }
+
+    /// Apply the defaults and check every value but the routes of the forwarders, which need
+    /// `node.toml` (ADR-346 point 7). The entries of `forwarders` and of each `to` are held in
+    /// [`Unrouted`] as read, and an encrypted entry that [`tadoru_core::Forwarder::parse`] refused
+    /// for no list of addresses alone is held as its text. `cross_file::routed` gives each its
+    /// route, makes the named form of such an entry where its route is SOCKS5, and only then
+    /// counts the addresses of each list and checks that it holds one kind.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn validate_unrouted(
+        raw: raw::Server,
+        file: &Path,
+    ) -> Result<Unrouted, ConfigError> {
         let defaults = Self::default();
 
         let forwarders = match raw.forwarders {
-            None => defaults.forwarders().to_vec(),
+            None => defaults
+                .forwarders()
+                .iter()
+                .enumerate()
+                .map(|(at, entry)| Entry {
+                    setting: format!("forwarders[{at}]"),
+                    text: entry.to_string(),
+                    read: Some(entry.clone()),
+                })
+                .collect(),
             Some(entries) => {
                 if entries.len() > Server::MAX_FORWARDERS {
                     return Err(ConfigError::invalid(
@@ -884,37 +935,7 @@ impl Server {
                 // three rather than leaving an operator to read the whole list. Review
                 // found the first version naming the list alone.
                 for (at, entry) in entries.iter().enumerate() {
-                    let setting = format!("forwarders[{at}]");
-                    forwarders.push(forwarder(file, &setting, entry)?);
-                }
-                // One list holds one kind. A mixed list falls back from encrypted to plain the
-                // moment the encrypted entries fail, which is the downgrade an observer on the
-                // path wants (`08-encrypted-transports/04-encrypted-forwarders.md`).
-                let encrypted = forwarders
-                    .iter()
-                    .filter(|entry| matches!(entry, tadoru_core::Forwarder::Encrypted(_)))
-                    .count();
-                if encrypted > 0 && encrypted < forwarders.len() {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "forwarders",
-                        "mixes plain and encrypted entries. A plain entry answers whenever the \
-                         encrypted ones fail, so anybody on the path can force the plain one. \
-                         Make every entry encrypted, or every entry plain",
-                    ));
-                }
-                // Each address is an upstream of its own, the same count `to` of a forward makes.
-                let addresses = tadoru_core::Forwarder::addresses_in(&forwarders);
-                if addresses > Server::MAX_FORWARDERS {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "forwarders",
-                        format!(
-                            "holds {addresses} addresses in all, and this file carries {}, \
-                             counting each address in the parentheses of an encrypted entry",
-                            Server::MAX_FORWARDERS
-                        ),
-                    ));
+                    forwarders.push(unrouted_entry(file, format!("forwarders[{at}]"), entry)?);
                 }
                 forwarders
             }
@@ -924,8 +945,9 @@ impl Server {
         // An operator who wrote both means one of them, and the file cannot say which. An empty
         // list beside `recurse` says the same thing twice, so it is allowed.
         let resolving = match raw.resolution.as_deref() {
-            None | Some("forward") => Resolving::Forward(forwarders),
-            Some("recurse") if forwarders.is_empty() => Resolving::Recurse,
+            None | Some("forward") => Some(forwarders),
+            // Every entry counts, the ones held for their route too.
+            Some("recurse") if forwarders.is_empty() => None,
             Some("recurse") => {
                 return Err(ConfigError::invalid(
                     file,
@@ -1519,8 +1541,14 @@ impl Server {
         let (retention_mib, stats_retention_days) =
             statistics_room(raw.retention_mib, raw.stats_retention_days, file)?;
 
-        Ok(Self {
-            resolving,
+        // The keys of each forward are read in their place among the checks. The check that each
+        // list holds one kind and the count of its addresses wait for the routes, in
+        // `Unrouted::finish`, so a file with one of those faults and a later one is refused for
+        // the later one (review PS-A-003).
+        let held_forwards;
+        let server = Self {
+            // Both lists are given by `cross_file::routed`, which alone makes a `Server` of this.
+            resolving: Resolving::Forward(Vec::new()),
             root_hints,
             minimization,
             case_randomization: raw
@@ -1704,7 +1732,10 @@ impl Server {
                 Some(true) => zone::Served::Locally,
                 Some(false) => zone::Served::Upstream,
             },
-            forwards: forwards(raw.forward, file)?,
+            forwards: {
+                held_forwards = forwards(raw.forward, file)?;
+                tadoru_core::Forwards::default()
+            },
             negative_anchors: negative_anchors(raw.negative_trust_anchor, file)?,
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
@@ -1717,8 +1748,148 @@ impl Server {
             retention_mib,
             stats_retention_days,
             zone_defaults: crate::zone_defaults::ZoneDefaults::validate(raw.zones, file)?,
+        };
+        Ok(Unrouted {
+            server,
+            file: file.to_path_buf(),
+            forwarders: resolving,
+            forwards: held_forwards,
         })
     }
+}
+
+/// `server.toml` with every value checked but the routes of its forwarders, which need the
+/// `node.toml` beside it (ADR-346 point 7, `08-outbound-proxy.md`, "Forwarders through a proxy").
+///
+/// The one way to a [`Server`] from it is [`Unrouted::finish`], which `cross_file::routed` calls
+/// with the routes of the node, or with none for the check of one file. So no `Server` holds an
+/// entry that its route did not pass, and an entry of the named form exists only where its route
+/// is a SOCKS5 proxy.
+#[derive(Debug)]
+pub(crate) struct Unrouted {
+    /// Every other value, with no forwarder and no forward yet.
+    server: Server,
+    /// The file that a refusal names.
+    file: std::path::PathBuf,
+    /// The entries of `forwarders`, or `None` for the recursive mode.
+    forwarders: Option<Vec<Entry>>,
+    /// The `[[forward]]` entries, with their `to` held as read.
+    forwards: Vec<HeldForward>,
+}
+
+/// One entry of `forwarders` or of a `to`, as the check of one file read it.
+#[derive(Debug)]
+pub(crate) struct Entry {
+    /// The setting of the entry, with its index, such as `forwarders[2]` or `forward[0].to[1]`.
+    pub(crate) setting: String,
+    /// The text of the entry, which a refusal shows by its scheme and host alone.
+    pub(crate) text: String,
+    /// The entry, or `None` for an encrypted entry that [`tadoru_core::Forwarder::parse`] refused
+    /// for no list of addresses alone: the named form, where its route is SOCKS5.
+    pub(crate) read: Option<tadoru_core::Forwarder>,
+}
+
+/// A `[[forward]]` with every key checked but its `to`, whose entries wait for their routes.
+#[derive(Debug)]
+struct HeldForward {
+    suffix: dns_proto::Name<'static>,
+    /// `forward[N].to`, which a refusal of the whole list names.
+    setting: String,
+    to: Vec<Entry>,
+    dnssec: tadoru_core::Dnssec,
+    rebind_protection: bool,
+}
+
+impl Unrouted {
+    /// The `Server`, with `route` run on each entry of `forwarders` and of each `to`, in the order
+    /// of the file. `route` gives the entry to keep, or the refusal. Then each list must hold one
+    /// kind, and the addresses of each are counted against the limit of 8, so an entry of the
+    /// named form counts as the one upstream that it makes.
+    pub(crate) fn finish(
+        self,
+        mut route: impl FnMut(&Path, Entry) -> Result<tadoru_core::Forwarder, ConfigError>,
+    ) -> Result<Server, ConfigError> {
+        let Self {
+            mut server,
+            file,
+            forwarders,
+            forwards,
+        } = self;
+        server.resolving = match forwarders {
+            None => Resolving::Recurse,
+            Some(entries) => {
+                let mut forwarders = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    forwarders.push(route(&file, entry)?);
+                }
+                Resolving::Forward(forwarders_checked(&file, forwarders)?)
+            }
+        };
+        let mut checked = Vec::with_capacity(forwards.len());
+        for held in forwards {
+            let mut to = Vec::with_capacity(held.to.len());
+            for entry in held.to {
+                to.push(route(&file, entry)?);
+            }
+            let mut to = destinations_checked(&file, &held.setting, to)?.into_iter();
+            // The first destination on its own, because `Forward::new` takes it that way and an
+            // entry with none cannot be built. The read refuses an empty `to`, so this is `Some`.
+            let Some(first) = to.next() else {
+                return Err(ConfigError::invalid(
+                    &file,
+                    &held.setting,
+                    "holds no address, which the check above refuses",
+                ));
+            };
+            checked.push(tadoru_core::Forward::new(
+                held.suffix,
+                first,
+                to.collect(),
+                held.dnssec,
+                held.rebind_protection,
+            ));
+        }
+        server.forwards = tadoru_core::Forwards::of(checked);
+        Ok(server)
+    }
+}
+
+/// `forwarders` after the routes: one kind, and at most [`Server::MAX_FORWARDERS`] addresses.
+fn forwarders_checked(
+    file: &Path,
+    forwarders: Vec<tadoru_core::Forwarder>,
+) -> Result<Vec<tadoru_core::Forwarder>, ConfigError> {
+    // One list holds one kind. A mixed list falls back from encrypted to plain the moment the
+    // encrypted entries fail, which is the downgrade an observer on the path wants
+    // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    let encrypted = forwarders
+        .iter()
+        .filter(|entry| matches!(entry, tadoru_core::Forwarder::Encrypted(_)))
+        .count();
+    if encrypted > 0 && encrypted < forwarders.len() {
+        return Err(ConfigError::invalid(
+            file,
+            "forwarders",
+            "mixes plain and encrypted entries. A plain entry answers whenever the encrypted ones \
+             fail, so anybody on the path can force the plain one. Make every entry encrypted, or \
+             every entry plain",
+        ));
+    }
+    // Each address is an upstream of its own, the same count `to` of a forward makes. An entry of
+    // the named form is one upstream.
+    let addresses = tadoru_core::Forwarder::addresses_in(&forwarders);
+    if addresses > Server::MAX_FORWARDERS {
+        return Err(ConfigError::invalid(
+            file,
+            "forwarders",
+            format!(
+                "holds {addresses} addresses in all, and this file carries {}, counting each \
+                 address in the parentheses of an encrypted entry",
+                Server::MAX_FORWARDERS
+            ),
+        ));
+    }
+    Ok(forwarders)
 }
 
 /// `retention_mib` and `stats_retention_days`, each in its range, and the counts of the days in a
@@ -1779,17 +1950,14 @@ const MIB: u64 = 1024 * 1024;
 /// The seconds of a day, the unit of `stats_retention_days`.
 const DAY_SECONDS: u64 = 24 * 60 * 60;
 
-/// Check every `[[forward]]` entry, and answer with the set a revision runs.
+/// Check every `[[forward]]` entry but the routes of its `to`, which [`Unrouted::finish`] gives.
 ///
 /// Its own function rather than another block inside [`Server::validate`], because one entry
 /// carries three settings and every refusal names the entry by its position. A refusal says
 /// `forward[1].suffix`, which is the line to open, because an entry has no id of its own.
-fn forwards(
-    raw: Option<Vec<raw::Forward>>,
-    file: &Path,
-) -> Result<tadoru_core::Forwards, ConfigError> {
+fn forwards(raw: Option<Vec<raw::Forward>>, file: &Path) -> Result<Vec<HeldForward>, ConfigError> {
     let Some(entries) = raw else {
-        return Ok(tadoru_core::Forwards::default());
+        return Ok(Vec::new());
     };
     if entries.len() > Server::MAX_FORWARDS {
         return Err(ConfigError::invalid(
@@ -1803,14 +1971,14 @@ fn forwards(
         ));
     }
 
-    let mut forwards: Vec<tadoru_core::Forward> = Vec::with_capacity(entries.len());
+    let mut forwards: Vec<HeldForward> = Vec::with_capacity(entries.len());
     for (at, entry) in entries.iter().enumerate() {
         let suffix = suffix_of(entry, at, file)?;
         // Two entries for one suffix are two answers for one name, which is a mistake somebody
         // makes once. The earlier entry is named as well, because the file is where the pair is.
         if let Some(twin) = forwards
             .iter()
-            .position(|held| held.suffix() == &suffix)
+            .position(|held| held.suffix == suffix)
             .map(|position| position.to_string())
         {
             return Err(ConfigError::invalid(
@@ -1857,48 +2025,8 @@ fn forwards(
             // A destination takes every form of `forwarders`: a plain address, most often the
             // router of the house, or `tls://`, `https://` and `quic://` with the certificate check
             // of `08-encrypted-transports/04-encrypted-forwarders.md` (ADR-072).
-            to.push(forwarder(file, &one, text)?);
+            to.push(unrouted_entry(file, one, text)?);
         }
-        // One forward holds one kind, for the reason `forwarders` does: a plain destination answers
-        // whenever the encrypted ones fail, so anybody on the path can force it.
-        let encrypted = to
-            .iter()
-            .filter(|destination| matches!(destination, tadoru_core::Forwarder::Encrypted(_)))
-            .count();
-        if encrypted > 0 && encrypted < to.len() {
-            return Err(ConfigError::invalid(
-                file,
-                &setting,
-                "mixes plain and encrypted destinations. A plain one answers whenever the \
-                 encrypted ones fail, so anybody on the path can force the plain one. Make every \
-                 destination encrypted, or every destination plain",
-            ));
-        }
-        // Each address is an upstream of its own, so the retry floor of one attempt per upstream
-        // and the sockets of one forward stay those of eight addresses.
-        let addresses = tadoru_core::Forwarder::addresses_in(&to);
-        if addresses > Server::MAX_DESTINATIONS {
-            return Err(ConfigError::invalid(
-                file,
-                &setting,
-                format!(
-                    "holds {addresses} addresses in all, and one forward carries {}, counting \
-                     each address in the parentheses of an encrypted destination",
-                    Server::MAX_DESTINATIONS
-                ),
-            ));
-        }
-        // The first destination on its own, because `Forward::new` takes it that way and an entry
-        // with none cannot be built. The refusal above is what makes this `Some`.
-        let mut to = to.into_iter();
-        let Some(first) = to.next() else {
-            return Err(ConfigError::invalid(
-                file,
-                &setting,
-                "holds no address, which the check above refuses",
-            ));
-        };
-        let rest: Vec<tadoru_core::Forwarder> = to.collect();
 
         let dnssec = match entry.dnssec.as_deref() {
             None => tadoru_core::Dnssec::default(),
@@ -1918,15 +2046,54 @@ fn forwards(
         // On unless the entry says otherwise, so a forward is as guarded as the ordinary upstream
         // list until an operator turns it off for one suffix.
         let rebind_protection = entry.rebind_protection.unwrap_or(true);
-        forwards.push(tadoru_core::Forward::new(
+        forwards.push(HeldForward {
             suffix,
-            first,
-            rest,
+            setting,
+            to,
             dnssec,
             rebind_protection,
+        });
+    }
+    Ok(forwards)
+}
+
+/// One `to` after the routes: one kind, and at most [`Server::MAX_DESTINATIONS`] addresses.
+fn destinations_checked(
+    file: &Path,
+    setting: &str,
+    to: Vec<tadoru_core::Forwarder>,
+) -> Result<Vec<tadoru_core::Forwarder>, ConfigError> {
+    // One forward holds one kind, for the reason `forwarders` does: a plain destination answers
+    // whenever the encrypted ones fail, so anybody on the path can force it.
+    let encrypted = to
+        .iter()
+        .filter(|destination| matches!(destination, tadoru_core::Forwarder::Encrypted(_)))
+        .count();
+    if encrypted > 0 && encrypted < to.len() {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            "mixes plain and encrypted destinations. A plain one answers whenever the encrypted \
+             ones fail, so anybody on the path can force the plain one. Make every destination \
+             encrypted, or every destination plain",
         ));
     }
-    Ok(tadoru_core::Forwards::of(forwards))
+    // Each address is an upstream of its own, so the retry floor of one attempt per upstream and
+    // the sockets of one forward stay those of eight addresses. An entry of the named form is one
+    // upstream.
+    let addresses = tadoru_core::Forwarder::addresses_in(&to);
+    if addresses > Server::MAX_DESTINATIONS {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "holds {addresses} addresses in all, and one forward carries {}, counting each \
+                 address in the parentheses of an encrypted destination",
+                Server::MAX_DESTINATIONS
+            ),
+        ));
+    }
+    Ok(to)
 }
 
 /// The DNSSEC policy of one entry, carrying the note the entry wrote.
@@ -2624,31 +2791,48 @@ fn not_a_network(entry: &str) -> String {
 /// shown only where it is one that the reader knows: any other text shows "the entry", because
 /// the user and the password of `user:password@host`, or a prefix such as `secret123://`, stand
 /// where a scheme would (decision 584, as the DNS client shows its target).
-fn forwarder(
+///
+/// An encrypted entry refused for no list of addresses alone is held as its text, for the check
+/// across the files to give it its route ([`Entry`]).
+fn unrouted_entry(file: &Path, setting: String, text: &str) -> Result<Entry, ConfigError> {
+    let read = match tadoru_core::Forwarder::parse(text) {
+        Ok(read) => Some(read),
+        Err(tadoru_core::ForwarderError::NoAddressList) => None,
+        Err(error) => return Err(entry_refused(file, &setting, text, &error)),
+    };
+    Ok(Entry {
+        setting,
+        text: text.to_owned(),
+        read,
+    })
+}
+
+/// The refusal of the entry `text` of `setting` for `error`, in the words of the reader of an
+/// entry.
+pub(crate) fn entry_refused(
     file: &Path,
     setting: &str,
     text: &str,
-) -> Result<tadoru_core::Forwarder, ConfigError> {
-    tadoru_core::Forwarder::parse(text).map_err(|error| {
-        let problem = if error.follows_entry() {
-            // A `tcp://` entry has no scheme of its own to show before "names no IP address": its
-            // shown host would read as the address that it names (review FT-A-005).
-            let subject = match error {
-                tadoru_core::ForwarderError::TcpNotAnAddress(_) => String::from("a tcp:// entry"),
-                _ => shown_forwarder(text),
-            };
-            format!("{subject} {error}")
-        } else {
-            error.to_string()
+    error: &tadoru_core::ForwarderError,
+) -> ConfigError {
+    let problem = if error.follows_entry() {
+        // A `tcp://` entry has no scheme of its own to show before "names no IP address": its
+        // shown host would read as the address that it names (review FT-A-005).
+        let subject = match error {
+            tadoru_core::ForwarderError::TcpNotAnAddress(_) => String::from("a tcp:// entry"),
+            _ => shown_forwarder(text),
         };
-        ConfigError::invalid(file, setting, problem)
-    })
+        format!("{subject} {error}")
+    } else {
+        error.to_string()
+    };
+    ConfigError::invalid(file, setting, problem)
 }
 
 /// The scheme and the host of an entry of `forwarders` whose scheme is `tcp`, `tls`, `https`,
 /// `quic` or `h3`, and "the entry" for any other text. The text is not trimmed, as
 /// [`tadoru_core::Forwarder::parse`] does not trim it: a scheme with a space before it is no scheme.
-fn shown_forwarder(text: &str) -> String {
+pub(crate) fn shown_forwarder(text: &str) -> String {
     match text.split_once("://") {
         Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => crate::url::shown_entry(text),
         _ => String::from("the entry"),

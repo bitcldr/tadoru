@@ -1015,7 +1015,12 @@ impl ConfigManager {
     /// runs those on the zones it serves ([`ConfigManager::replay_and_publish`]).
     pub fn snapshot_of(&self, revision: u64) -> Result<crate::Unserved, CommandError> {
         let files = self.files_of(revision)?;
-        validate(&files, &self.roots, revision)
+        validate(
+            &files,
+            &self.roots,
+            revision,
+            crate::cross_file::Judged::Running,
+        )
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -2672,8 +2677,15 @@ impl ConfigManager {
         // The count of a new set, before the checks that read it: lower than the count that a
         // recorded set holds, which `validate` applies (task 10e).
         self.admit_files(&command.payload, current, files)?;
+        // An adoption over a generation that already runs takes that generation as it is: the
+        // record of a restore, which reads it as the generation that runs (decision 776). Every
+        // other command, and the adoption of a first start, makes a new generation.
+        let judged = match (&command.payload, current) {
+            (Payload::Adopt, Some(_)) => crate::cross_file::Judged::Running,
+            _ => crate::cross_file::Judged::New,
+        };
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut checked = validate(files, &self.roots, revision)?;
+        let mut checked = validate(files, &self.roots, revision, judged)?;
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get()
             && let Some((contents, _)) = files.get(Path::new(crate::node::FILE))
@@ -3513,7 +3525,8 @@ pub fn snapshot_in(
     revision: u64,
 ) -> Result<crate::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
-    validate(&files, roots, revision)
+    // As the generation that runs, which the start after the restore reads it as (decision 776).
+    validate(&files, roots, revision, crate::cross_file::Judged::Running)
 }
 
 /// Whether a restore may make `files` the active set, before it replaces anything. `name` is the
@@ -4212,10 +4225,15 @@ struct Judged {
 /// It returns the checked values rather than `()`, which is what makes "a
 /// generation that validated can be published" true by construction rather than
 /// by a second parse that could disagree with this one.
+///
+/// `judged` is [`crate::cross_file::Judged::Running`] for the generation that runs, read again
+/// from its directory, and for the one that a restore makes active, and `New` for every generation
+/// that a change or a rollback makes (decisions 773 and 776).
 fn validate(
     files: &FileSet,
     roots: &Roots,
     revision: u64,
+    judged: crate::cross_file::Judged,
 ) -> Result<crate::Unserved, CommandError> {
     // The files the server cannot start without. Deleting one passed every
     // other check and left a configuration the next start refused to load,
@@ -4297,7 +4315,7 @@ fn validate(
         } else if name == crate::server::FILE {
             let raw: crate::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            server = Some(crate::server::Server::validate(raw, &full)?);
+            server = Some(crate::server::Server::validate_unrouted(raw, &full)?);
         } else if name == crate::blocking::FILE {
             let raw: crate::raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
@@ -4322,7 +4340,14 @@ fn validate(
             "was in the file set and did not reach the reader",
         ))
     };
-    let server = server.ok_or_else(|| missing_file(crate::server::FILE))?;
+    let node = node.ok_or_else(|| missing_file(crate::node::FILE))?;
+    // The forwarders of `server.toml` on the routes of `node.toml`, the first check across the
+    // files, because the `Server` holds the routes of its forwarders (ADR-346 point 7).
+    let server = crate::cross_file::routed(
+        server.ok_or_else(|| missing_file(crate::server::FILE))?,
+        node.routes(),
+        judged,
+    )?;
     // The zones of this set, built here because building them can fail and the commit
     // path cannot. Two zones with one name, a master file that does not read, and each of
     // the limits refuse the revision rather than the start after it. `local_zones` says
@@ -4345,7 +4370,7 @@ fn validate(
     blocking.record_list_digests(files, &roots.config.path.join(crate::blocking::FILE))?;
     let mut config = crate::Unserved {
         revision,
-        node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
+        node,
         server,
         blocking,
         clients,
@@ -7422,7 +7447,12 @@ impl ConfigManager {
         // defines, and activating it moves the pointer to a revision the next start
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
-        let checked = validate(&files, &self.roots, generation.revision)?;
+        let checked = validate(
+            &files,
+            &self.roots,
+            generation.revision,
+            crate::cross_file::Judged::New,
+        )?;
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
         // go. A zone that the reading stops is stopped there, where the generation does not change
@@ -13351,7 +13381,13 @@ mod tests {
         // What one revision's own files answer for that query.
         let who = |revision: u64| {
             let files = manager.files_of(revision).expect("that revision is there");
-            let config = validate(&files, &manager.roots, revision).expect("that revision builds");
+            let config = validate(
+                &files,
+                &manager.roots,
+                revision,
+                crate::cross_file::Judged::New,
+            )
+            .expect("that revision builds");
             let table = config.clients.clients();
             table
                 .name(table.of(&asked))
