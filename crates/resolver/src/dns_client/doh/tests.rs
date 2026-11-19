@@ -550,6 +550,11 @@ fn an_answer_over_doh_is_one_post_of_the_query() {
         assert!(authority.starts_with(&format!("{NAME}:")), "{authority}");
         assert_eq!(request.headers.get("content-type").unwrap(), MEDIA_TYPE);
         assert_eq!(request.headers.get("accept").unwrap(), MEDIA_TYPE);
+        // one.one.one.one answers 400 to a POST with no length.
+        assert_eq!(
+            request.headers.get("content-length").unwrap(),
+            request.body.len().to_string().as_str()
+        );
         assert_eq!(&request.body[..2], &[0, 0], "the ID 0");
         assert_eq!(*seen.names.lock().unwrap(), [Some(NAME.to_owned())]);
         assert!(

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h2::client::{Builder, Connection, SendRequest};
-use http::header::{ACCEPT, AGE, CONTENT_TYPE};
+use http::header::{ACCEPT, AGE, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, Method, Request, StatusCode};
 use tadoru_core::{Encryption, PeerName, Transport};
 use tokio::net::TcpStream;
@@ -150,6 +150,8 @@ async fn exchange(
         .method(Method::POST)
         .uri(uri)
         .header(CONTENT_TYPE, MEDIA_TYPE)
+        // A public server refuses a POST with no length (one.one.one.one answers 400).
+        .header(CONTENT_LENGTH, sent.octets.len())
         .header(ACCEPT, MEDIA_TYPE)
         .body(())
     else {

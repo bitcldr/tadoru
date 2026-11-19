@@ -12,7 +12,7 @@ use bytes::{Buf, Bytes};
 use h3::ConnectionState;
 use h3::error::{Code, ConnectionError, LocalError, StreamError};
 use h3::quic::ConnectionErrorIncoming;
-use http::header::{ACCEPT, CONTENT_TYPE};
+use http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{Method, Request};
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{Connection, Endpoint, VarInt};
@@ -161,6 +161,8 @@ async fn exchange(
         .method(Method::POST)
         .uri(uri)
         .header(CONTENT_TYPE, MEDIA_TYPE)
+        // A public server refuses a POST with no length (one.one.one.one answers 400).
+        .header(CONTENT_LENGTH, sent.octets().len())
         .header(ACCEPT, MEDIA_TYPE)
         .body(())
     else {
