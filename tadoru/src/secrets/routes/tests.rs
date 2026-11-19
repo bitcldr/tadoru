@@ -846,11 +846,8 @@ fn no_answer_and_no_line_holds_a_value() {
 #[tokio::test]
 async fn the_password_of_the_proxy_answers_through_the_routes() {
     let root = tempfile::tempdir().unwrap();
-    let proxy = crate::secrets::RunningProxy {
-        kind: tadoru_core::ProxyKind::Socks5,
-        user: true,
-    };
-    let running = started_proxied(root.path(), proxy);
+    let routes = crate::outbound_ways::proxy_routes(tadoru_core::ProxyKind::Socks5, true);
+    let running = started_proxied(root.path(), &routes);
     let rig = rig_over(root, running, DEADLINE).await;
     let path = "/api/node/secrets/outbound_proxy_password";
     let file = rig.root.path().join("secrets/node/outbound_proxy_password");
