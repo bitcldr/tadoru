@@ -2330,6 +2330,14 @@ trust with the whole policy of those groups, for the same reason. An allow sourc
 `exceptions`, because it already cancels every block, and its `min_rules` counts its allow rules.
 [Blocking](blocking.md) has the rest.
 
+- Before you install an older build, remove each allow source whole: its `[[source]]`, and its id in
+  each `sources = [...]` of `clients.toml`. Never remove `action` alone. An older build refuses
+  the key, and without the key it reads the source as a block list, so its names to allow become
+  names to block. The older build has no allow source. Its nearest form is `[[allow]]` entries,
+  10,000 at most. Also remove each other `action` line of a `[[source]]`, such as
+  `action = "block"`. Make the change while this build runs, then start the older build on a copy
+  of the config root with a new, empty state root, as the bullet on large list files below says.
+
 Your own entries go in the same file. Your allow entries beat every list, and your blocks beat
 every list but an allow source and an `@@` line of a source with `exceptions = "global"`:
 
@@ -2455,11 +2463,13 @@ with its `path`, then to the name you want, with its `path`.
 - Before you install an older build, remove each file under `blocklists/` past 4 mebibytes, whether
   or not a source reads it. Remove the source that reads it too, and its id in each
   `sources = [...]` of `clients.toml`. Make the change while this build runs, so that it takes the
-  change as a revision. A removal from the config root alone is not enough, because the revision
-  that runs still holds the file. An older build holds every such file to 4 mebibytes, so it
-  refuses a revision that holds one. The kept revisions still hold the file until ten later
-  revisions replace them. Until then, the older build refuses a rollback to one of them, and a
-  restore of a backup taken before the change.
+  change as a revision and writes it into the config root. An older build holds every such file to
+  4 mebibytes, so it refuses a config root that holds one. A build from before allow lists is also
+  a build before schema 24 of `control.sqlite`, so it does not open the state root of this build.
+  After the change, start the older build on a copy of the config root with a new, empty state
+  root, as [Going back to an older build](backup.md#going-back-to-an-older-build) says. That start
+  is a first start: the accounts, the history of revisions and the rest of the state root of this
+  build stay behind.
 
 ## `clients.toml`: who is asking
 

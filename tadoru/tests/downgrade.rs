@@ -3,6 +3,9 @@
 //! test takes an older build from a variable and runs at the check of a release:
 //!
 //! - `TADORU_OLD_BINARY`: a build before schema 24 of `control.sqlite`, such as one of schema 23.
+//!   The way back of the lists (task 29 of `11-console-parity/02-allow-and-block-lists.md`) needs
+//!   it to be from before the key `action` of a source too, such as the parent of `b6dc7bf9c`,
+//!   which is before schema 24 as well, so one build serves both.
 //! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file, of
 //!   tasks 20 to 23.
 //!
@@ -14,6 +17,7 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+mod lists;
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -667,4 +671,154 @@ fn a_build_before_the_merge_of_a_file_cannot_read_its_rows() {
             "{key}: {status} {said}"
         );
     }
+}
+
+/// A list file past the 4 MiB that an older build holds a file of the config root to, and under
+/// the 16 MiB of an upload: about 22,000 names of 192 octets, with `big.example.org` first.
+fn large_list() -> String {
+    let label = "x".repeat(55);
+    let mut text = String::from("big.example.org\n");
+    let mut at = 0u32;
+    while text.len() <= 4 * 1024 * 1024 + 64 * 1024 {
+        text.push_str(&format!(
+            "{at:07}-{label}.{label}.{label}.big.example.org\n"
+        ));
+        at += 1;
+    }
+    text
+}
+
+/// The way back of "A downgrade" of `11-console-parity/02-allow-and-block-lists.md` (task 29,
+/// review AB-P-013), through the binaries. First the premise: the older build refuses to start on a
+/// fresh root that holds `action` of a source, `enabled`, or a list file past 4 MiB, so a variable
+/// that names a build that knows them fails here rather than passing on nothing.
+///
+/// Then this build runs a block list with `ads.example.com` and `tracker.example.com`, an allow
+/// source that holds `ads.example.com`, a list past 4 MiB with `big.example.org`, and
+/// `enabled = true`. The way back, through the routes while this build runs: the delete of the
+/// allow source with its file, the delete of the large list with its file, and one `PATCH` that
+/// writes `ads.example.com` as an `[[allow]]` entry, the nearest form that the older build has, and
+/// sends `enabled` as `null`, which leaves its line as a comment. An older build is before schema
+/// 24 of `control.sqlite` too, so it refuses the state root of this build. So the older build
+/// starts on a copy of the config root that this build wrote, with a fresh state root, as a first
+/// start, as "Going back to an older build" of `manual/backup.md` says. It blocks
+/// `tracker.example.com`, answers `ads.example.com` and `big.example.org` normally, and names no
+/// source of a removed file. Breaks:
+/// the way back without the delete of the large list, which the older build refuses to start on,
+/// and the `PATCH` without the `[[allow]]` entry, after which the older build blocks the name.
+#[test]
+#[ignore = "needs an older build, named by TADORU_OLD_BINARY"]
+fn the_way_back_of_the_lists_starts_the_older_build_with_no_allow_source() {
+    let old = old_binary("TADORU_OLD_BINARY");
+    let dir = tempfile::tempdir().unwrap();
+    let forwarder = lists::upstream();
+    let large = large_list();
+    let premises = [
+        (
+            "action",
+            "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\naction = \"allow\"\n",
+            Some(("blocklists/fixes.txt", "ads.example.com\n")),
+            "unknown field `action`",
+        ),
+        (
+            "enabled",
+            "enabled = true\n",
+            None,
+            "unknown field `enabled`",
+        ),
+        (
+            "large",
+            "[[source]]\nid = \"big\"\npath = \"blocklists/big.txt\"\n",
+            Some(("blocklists/big.txt", large.as_str())),
+            "one configuration file holds 4194304",
+        ),
+    ];
+    for (name, blocking, file, named) in premises {
+        let node = lists::Node::new(&dir.path().join(format!("premise-{name}")), &forwarder);
+        node.write("blocking.toml", blocking);
+        if let Some((path, text)) = file {
+            node.write(path, text);
+        }
+        let said = node.refused_by(&old, 1);
+        assert!(said.contains(named), "the refusal of {name}: {said}");
+    }
+
+    let node = lists::Node::new(&dir.path().join("new"), &forwarder);
+    node.write(
+        "blocking.toml",
+        "enabled = true\n\n[[source]]\nid = \"ads\"\npath = \"blocklists/ads.txt\"\n",
+    );
+    node.write(
+        "blocklists/ads.txt",
+        "ads.example.com\ntracker.example.com\n",
+    );
+    node.add_account();
+    let mut server = node.start(Path::new(lists::NEW), 1);
+    server.until("the block list blocked", || {
+        lists::blocked(&node.listen, "tracker.example.com")
+    });
+    let session = node.session();
+    session.upload("fixes", "?action=allow", b"ads.example.com\n");
+    session.upload("big", "", large.as_bytes());
+    server.until("the allow source and the large list served", || {
+        lists::normal(&node.listen, "ads.example.com")
+            && lists::blocked(&node.listen, "big.example.org")
+    });
+
+    // The way back, while this build runs, so that it takes each step as a revision.
+    session.delete_list("fixes");
+    session.delete_list("big");
+    let (status, head, body) = session.send(
+        "PATCH",
+        "/api/blocking",
+        Some("application/json"),
+        b"{\"allow\": [{\"name\": \"ads.example.com\"}], \"enabled\": null}",
+    );
+    assert_eq!(status, 200, "{head}\n{body}");
+    // The write of `null` leaves the line of `enabled` as a comment, which the older build reads.
+    let checkout = node.config();
+    server.until("the checkout of the way back", || {
+        let text = std::fs::read_to_string(checkout.join("blocking.toml")).unwrap_or_default();
+        !checkout.join("blocklists/big.txt").exists()
+            && !checkout.join("blocklists/fixes.txt").exists()
+            && text.contains("[[allow]]\nname = \"ads.example.com\"")
+            && !text.lines().any(|line| {
+                let line = line.trim_start();
+                line.starts_with("enabled") || line.starts_with("action")
+            })
+    });
+    server.until("the way back served on this build", || {
+        lists::normal(&node.listen, "ads.example.com")
+            && lists::normal(&node.listen, "big.example.org")
+    });
+    server.stop();
+
+    // The older build, on a fresh state root and a copy of the config root of this build.
+    let older = lists::Node::at(&dir.path().join("older"), &node.listen);
+    copied(&checkout, &older.config());
+    let mut server = older.start(&old, 1);
+    server.until("the older build blocked the block list", || {
+        lists::blocked(&older.listen, "tracker.example.com")
+    });
+    assert_eq!(
+        lists::address_of(&older.listen, "ads.example.com"),
+        Some(lists::UPSTREAM),
+        "the allow entry"
+    );
+    assert_eq!(
+        lists::address_of(&older.listen, "big.example.org"),
+        Some(lists::UPSTREAM),
+        "the name of the removed list"
+    );
+    let status = older.run(&old, &["blocklist", "status"]);
+    assert!(status.status.success(), "{}", lists::said(&status));
+    // Each source is a block of lines, whose first line starts with its id and its state.
+    let listed = String::from_utf8_lossy(&status.stdout).into_owned();
+    let ids: Vec<&str> = listed
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(' '))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(ids, ["ads"], "{listed}");
+    server.stop();
 }
