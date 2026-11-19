@@ -64,6 +64,9 @@ use rustls::pki_types::pem::PemObject as _;
 
 use crate::certificates;
 
+pub(crate) mod make;
+pub(crate) mod names;
+
 /// The mode of each directory of the store, and of each file.
 const DIRECTORY_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
