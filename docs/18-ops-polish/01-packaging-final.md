@@ -112,7 +112,8 @@ of main replaces a waiting older one, and that one is skipped.
 The logic is the crate `xtask/`, a workspace member that ships nowhere. It reaches the network only through
 `gh`, `git` and `skopeo`, and reads no token itself. Each decision is a pure function over parsed JSON or text.
 Commands: `release plan`, `check-plan`, `build`, `check-payload`, `publish --stage draft`,
-`publish --stage final`, `prune`.
+`publish --stage final`. Pruning runs inside `publish --stage final`, after the check, because the proof
+of the check exists only in that process.
 
 ### The gate
 
@@ -278,13 +279,26 @@ The update check reads the 150 newest releases, so dev releases past the newest 
   The floor comes from the dev releases that exist when publication runs, and with fewer than 20 there is none.
   A dev release deleted by hand lowers the floor, and a pruned run can then publish again. So delete dev
   releases only through pruning.
-- **P3.** A dev version below the floor goes where a published release, a git tag with no release, or an image
-  version holds it. A dev tag below the floor with no release is the rest of a pruning that stopped, so it
-  goes. A tag that C5 meets is never below the floor.
-- **P4.** Per version: the image, then the release, then the tag. A missing object counts as done.
-- **P5.** `/users/<owner>/packages/container/tadoru/versions/<id>`, or `/orgs/...`. An image version with any
-  other tag stays.
-- **P6.** At most 50 versions per run, the lowest first. The next run takes the rest.
+- **P3.** A dev version below the floor goes only where the list shows its published release. A draft keeps
+  its whole version. A dev tag or an image version below the floor with no release stays: it can be the rest
+  of a pruning that stopped, or a draft that the list missed. The run lists it as an orphan, for deletion by
+  hand. A tag that C5 meets is never below the floor. The choice assumes that a list misses only writes of
+  the last seconds, and a pruned version is at least 20 releases old.
+- **P4.** Per version: the release is read by its ID and must be published, with the same tag. Then the
+  image, the release and the tag go, in that order, each read again right before its deletion. An object
+  that reads 404 counts as done. The tag goes only where no published release holds it, and only as a
+  lightweight tag at the listed commit. An annotated tag stops the run.
+- **P5.** `/users/<owner>/packages/container/tadoru/versions/<id>`, or `/orgs/...`. The package must be linked
+  to this repository, or pruning deletes nothing and stops. An image version with any other tag stays, and
+  the run lists it as shared. A version that GitHub refuses for its downloads (more than 5000) stays whole,
+  and every later run tries it again. The untagged platform images of a deleted index stay, because a
+  retained index can share them.
+- **P6.** At most 50 versions per run, the lowest first. A version starts only while 1500 s of the 1800 s
+  of pruning are left. The next run takes the rest.
+- **P7.** A pruning error fails the job, with a message that the release is published and checked. Each line
+  of what the run deleted or kept is printed as it happens, so a failure still reports it. The lines are
+  `pruned_version=`, `kept_version=`, `orphan_tag=`, `orphan_image=`, `shared_image=`, `pruned_count=` and
+  `pruned_remaining=`. A stop at the time limit passes.
 
 ### Limits while the repository is private
 
@@ -388,12 +402,24 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       and 21 dev releases, a dev tag with no release below and above the floor, an image with one more tag, 71
       candidates. A fixture where SemVer order and run number order differ keeps the 20 highest run numbers.
       [about 580]
-- [ ] 22. `xtask`: the deletions of P4 and P5, and the step in `publish`. Tests against the fakes of task 19: a
-      stop after each deletion, objects already gone, both endpoints. [about 280]
+- [x] 22a. `xtask`: the deletions of P4 and P5 for one version, both endpoints, and the package link. Tests
+      against the fakes of task 19: a stop after each deletion, objects already gone, a lagging read by tag,
+      a draft that the list misses, an annotated tag, a package of another repository. [about 1000]
+- [x] 22b. `xtask`: the step in `publish --stage final`, the time box and the report of P7; `release.yml`
+      with the step limit and the summary; `manual/install.md`. [about 560]
 - [ ] 23. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:
       push its image archive with the command of publication to a throwaway tag, read it back by tag and by
       digest, require both to hash to `image_digest=` and that digest to differ from both platform digests and
-      from the archive's `index.json`, then delete the tag. [about 60]
+      from the archive's `index.json`, then delete the tag. Before pruning runs, prove on the hosted runner
+      with the real `GITHUB_TOKEN`, against the private user-owned package `ghcr.io/bitcldr/tadoru` with the
+      admin role given to the repository: the package read gives `repository.full_name` = `bitcldr/tadoru`;
+      `versions?per_page=100&state=active` pages through more than 30 versions with a `Link` header and
+      `metadata.container.tags`; a version reads by its ID; DELETE of a throwaway tagged version answers 204,
+      and the version then reads 404 by its ID and leaves the active list. Say whether the two platform
+      manifests of a deleted index stay as untagged versions, and whether a retained image that shares them
+      still pulls. Record the refusal text and status for a version with more than 5000 downloads, which the
+      code matches on `more than 5000 downloads`. The code supports `/orgs/` owners, but they are unproven.
+      [about 60]
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (not designed yet).
 - [ ] A Debian package (not designed yet).

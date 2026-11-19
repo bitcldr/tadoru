@@ -40,6 +40,25 @@ There are two kinds of release:
   `0.2.0-dev.42`. The number at the end is the number of the run that made it. A pre-release is for
   a test, so do not keep a host on one.
 
+The release workflow aims to keep the 20 newest pre-releases of `main`, by the number at the end.
+Each run that publishes a release deletes older ones: first the image tag, then the release, then
+its tag. One run deletes at most 50, and stops early when its time for pruning ends. Later runs
+delete the rest. A release of a version tag is never deleted. To keep a build of `main`, copy its
+files and its image before 20 newer ones exist.
+
+Some old pre-releases stay:
+
+- A pre-release whose image GitHub refuses to delete, because it has more than 5000 downloads,
+  stays whole. Each run tries it again. Only GitHub support can delete such an image.
+- A draft stays, with its tag and its image.
+- An image that has another tag beside its old version stays, with both tags.
+- The images of each platform, and their layers, stay after their version tag goes. A newer
+  image can share them.
+
+Do not delete a pre-release of `main` by hand. The run that made it could then publish it again.
+The summary of each run names a tag or an image of an old pre-release that has no release. The
+workflow never deletes those. Delete them by hand.
+
 A tag of the image is always one version. There is no `latest` tag, and a tag never moves to
 another image.
 

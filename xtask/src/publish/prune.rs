@@ -5,16 +5,17 @@
 //! A deletion runs once: one that fails, or whose answer is lost, stops the run after a read that
 //! says what GitHub holds, as a write of publication does.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::write::Sent;
-use super::{Miss, Reader};
+use super::flow::Verified;
+use super::write::{JSON_WRITE, Sent};
+use super::{Budget, Miss, Reader};
 use crate::error::Error;
 use crate::event::Sha;
-use crate::pruning::{Doomed, ImageVersion, PackageVersionId};
+use crate::pruning::{Doomed, ImageVersion, PackageVersionId, choose};
 use crate::publication::ReleaseId;
 
 /// The words of GitHub that refuse to delete a public package version with more than 5000
@@ -359,6 +360,92 @@ impl Reader<'_, '_> {
     }
 }
 
+/// What pruning did in one run: the versions it deleted, and those past its limit or its time.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub pruned: usize,
+    pub remaining: usize,
+}
+
+impl Report {
+    /// The lines of the counts, which come last.
+    pub fn lines(&self) -> [String; 2] {
+        [
+            format!("pruned_count={}", self.pruned),
+            format!("pruned_remaining={}", self.remaining),
+        ]
+    }
+}
+
+/// The most time that pruning one version may take: the read of its release by ID, then per
+/// object a read right before its deletion, the wait before a write, the deletion and the read
+/// after it, and for the tag one more read, of a published release of the tag.
+pub fn version_time(budget: &Budget) -> Duration {
+    budget.settle * 11 + JSON_WRITE * 3
+}
+
+/// P1 to P6 after the check after publication of `verified`: reads the image package and its
+/// versions, chooses, and deletes the chosen versions lowest first while the time of
+/// `Budget::prune` holds the worst case of one more version. With no floor it reads nothing.
+/// Each line goes to `out` as soon as it is known: what stays below the floor before the first
+/// deletion, and each version as it ends, so a run that fails later still names what it deleted.
+pub fn prune(
+    reader: &mut Reader<'_, '_>,
+    verified: Verified,
+    out: &mut dyn FnMut(String),
+) -> Result<Report, Error> {
+    if !verified.of(reader.plan, reader.repository) {
+        return Err(Error::Internal {
+            detail: "pruning got the proof of another release".to_owned(),
+        });
+    }
+    let (releases, tags) = verified.into_lists();
+    let published = releases.iter().map(|r| (r.tag_name.as_str(), r.draft));
+    if crate::gate::floor(published).is_none() {
+        return Ok(Report::default());
+    }
+    let package = reader.package()?;
+    let images = reader.image_versions(&package)?;
+    let choice = choose(reader.plan, &releases, &tags, &images)?;
+    for tag in &choice.orphan_tags {
+        out(format!("orphan_tag={tag}"));
+    }
+    for tag in &choice.orphan_images {
+        out(format!("orphan_image={tag}"));
+    }
+    for (digest, tags) in &choice.shared_images {
+        out(format!("shared_image={digest} tags={}", tags.join(",")));
+    }
+    let mut report = Report {
+        pruned: 0,
+        remaining: choice.remaining,
+    };
+    let Some(floor) = choice.floor else {
+        return Ok(report);
+    };
+    let budget = reader.budget;
+    let end = (reader.outside.now)() + budget.prune;
+    for (at, doomed) in choice.doomed.iter().enumerate() {
+        let left = end.saturating_duration_since((reader.outside.now)());
+        if left < version_time(&budget) {
+            report.remaining += choice.doomed.len() - at;
+            break;
+        }
+        let tag = &doomed.tag;
+        match reader.prune_version(&package, doomed, floor)? {
+            Fate::Pruned => {
+                report.pruned += 1;
+                out(format!("pruned_version={tag}"));
+            }
+            Fate::Kept(Kept::ReleaseGone) => out(format!("kept_version={tag} reason=release-gone")),
+            Fate::Kept(Kept::DownloadLimit) => {
+                out(format!("kept_version={tag} reason=download-limit"));
+            }
+        }
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
@@ -366,9 +453,9 @@ mod tests {
 
     use super::*;
     use crate::plan::Plan;
-    use crate::pruning::{Choice, choose};
+    use crate::pruning::Choice;
     use crate::publication::{Release, TagAt};
-    use crate::publish::tests::{Fault, Hub, SHA, plan, release, run_in, tag, words};
+    use crate::publish::tests::{Fault, Hub, REPO, SHA, plan, release, run_in, tag, words};
 
     const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
     const IMAGE_22: &str = "users/bitcldr/packages/container/tadoru/versions/10022";
@@ -854,5 +941,197 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(deletions(&hub), [delete(image_21)]);
+    }
+
+    /// Prunes after the check of the plan, with the lists that `hub` holds: what it gave, every
+    /// line it printed with the counts last where it ended well, the hub and the time it took.
+    fn prune_after_check(
+        hub: Hub,
+    ) -> (Result<Report, Error>, Vec<String>, Hub, std::time::Duration) {
+        let releases: Vec<Release> =
+            serde_json::from_value(Value::Array(hub.releases.clone())).expect("releases");
+        let tags: Vec<TagAt> =
+            serde_json::from_value(Value::Array(hub.tags.clone())).expect("tags");
+        let proof = Verified::of_lists(&plan(), REPO, releases, tags);
+        let mut lines = Vec::new();
+        let (found, hub, elapsed) = run_in(hub, &plan(), |reader| {
+            super::prune(reader, proof, &mut |line| lines.push(line))
+        });
+        let found = found.expect("ran");
+        if let Ok(report) = &found {
+            lines.extend(report.lines());
+        }
+        (found, lines, hub, elapsed)
+    }
+
+    #[test]
+    fn pruning_deletes_the_versions_below_the_floor_lowest_first() {
+        let mut hub = world_of(19..=42);
+        hub.tags.push(tag("v0.1.0-dev.5", SHA));
+        hub.image_versions.push(image(6));
+        hub.image_versions.push(
+            json!({ "id": 7, "name": format!("sha256:{}", "a".repeat(64)),
+            "tags": ["0.1.0-dev.7", "keep"] }),
+        );
+        let (found, lines, hub, _) = prune_after_check(hub);
+        assert_eq!(
+            found.expect("pruned"),
+            Report {
+                pruned: 4,
+                remaining: 0
+            }
+        );
+        assert_eq!(hub.releases.len(), 20);
+        let images = deletions(&hub)
+            .into_iter()
+            .filter(|call| call.contains("users/"))
+            .map(|call| call.rsplit('/').next().expect("an id").to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(images, ["10019", "10020", "10021", "10022"]);
+        let shared = format!(
+            "shared_image=sha256:{} tags=0.1.0-dev.7,keep",
+            "a".repeat(64)
+        );
+        assert_eq!(
+            lines,
+            [
+                "orphan_tag=v0.1.0-dev.5",
+                "orphan_image=0.1.0-dev.6",
+                shared.as_str(),
+                "pruned_version=v0.1.0-dev.19",
+                "pruned_version=v0.1.0-dev.20",
+                "pruned_version=v0.1.0-dev.21",
+                "pruned_version=v0.1.0-dev.22",
+                "pruned_count=4",
+                "pruned_remaining=0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_after_a_deletion_still_names_what_the_run_deleted() {
+        let mut hub = Hub {
+            faults: [("releases/20", Fault::Refuse)].into(),
+            ..world_of(19..=42)
+        };
+        hub.tags.push(tag("v0.1.0-dev.5", SHA));
+        let (found, lines, _, _) = prune_after_check(hub);
+        assert!(matches!(found, Err(Error::WriteFailed { .. })), "{found:?}");
+        assert_eq!(
+            lines,
+            ["orphan_tag=v0.1.0-dev.5", "pruned_version=v0.1.0-dev.19"]
+        );
+    }
+
+    #[test]
+    fn a_version_that_stays_is_named_with_its_reason() {
+        let words_of_github =
+            "Publicly visible package versions with more than 5000 downloads cannot be deleted";
+        let mut hub = Hub {
+            faults: [("versions/10021", Fault::RefuseWith(words_of_github))].into(),
+            ..world_of(20..=42)
+        };
+        // 20 is gone before pruning reads it.
+        let releases: Vec<Release> =
+            serde_json::from_value(Value::Array(hub.releases.clone())).expect("releases");
+        let tags: Vec<TagAt> =
+            serde_json::from_value(Value::Array(hub.tags.clone())).expect("tags");
+        hub.releases.retain(|found| found["id"] != 20);
+        let proof = Verified::of_lists(&plan(), REPO, releases, tags);
+        let mut lines = Vec::new();
+        let (found, _, _) = run_in(hub, &plan(), |reader| {
+            super::prune(reader, proof, &mut |line| lines.push(line))
+        });
+        let report = found.expect("ran").expect("pruned");
+        assert_eq!(
+            report,
+            Report {
+                pruned: 1,
+                remaining: 0
+            }
+        );
+        assert_eq!(
+            lines,
+            [
+                "kept_version=v0.1.0-dev.20 reason=release-gone",
+                "kept_version=v0.1.0-dev.21 reason=download-limit",
+                "pruned_version=v0.1.0-dev.22",
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_floor_pruning_reads_and_deletes_nothing() {
+        let (found, lines, hub, _) = prune_after_check(world_of(24..=42));
+        assert_eq!(found.expect("pruned"), Report::default());
+        assert_eq!(lines, ["pruned_count=0", "pruned_remaining=0"]);
+        assert!(
+            !words(&hub).iter().any(|call| call.contains("users/")
+                || call
+                    == &format!(
+                        "api --include repos/{REPO} --jq {{login: .owner.login, type: .owner.type}}"
+                    )),
+            "{:#?}",
+            words(&hub)
+        );
+        // The control: 20 releases have a floor, and read the package.
+        let (_, _, hub, _) = prune_after_check(world_of(23..=42));
+        assert!(words(&hub).iter().any(|call| call.contains("users/")));
+    }
+
+    #[test]
+    fn pruning_starts_a_version_only_where_its_worst_case_fits_in_its_time() {
+        // Each call takes 60 s, the longest a command may: three reads before the box, then 11
+        // calls a version. After the first version, 1140 s are left, below the 1500 s of the
+        // worst case of one version.
+        assert_eq!(version_time(&crate::publish::BUDGET).as_secs(), 1500);
+        let hub = Hub {
+            cost: std::time::Duration::from_secs(60),
+            ..world_of(1..=42)
+        };
+        let (found, lines, _, elapsed) = prune_after_check(hub);
+        assert_eq!(
+            found.expect("pruned"),
+            Report {
+                pruned: 1,
+                remaining: 21
+            }
+        );
+        assert_eq!(elapsed.as_secs(), 3 * 60 + 11 * 60);
+        assert_eq!(
+            lines,
+            [
+                "pruned_version=v0.1.0-dev.1",
+                "pruned_count=1",
+                "pruned_remaining=21"
+            ]
+        );
+        // The control: calls that take no time prune all 22 within the box.
+        let (found, _, _, _) = prune_after_check(world_of(1..=42));
+        assert_eq!(
+            found.expect("pruned"),
+            Report {
+                pruned: 22,
+                remaining: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_proof_of_another_release_prunes_nothing() {
+        let hub = world_of(1..=42);
+        let releases: Vec<Release> =
+            serde_json::from_value(Value::Array(hub.releases.clone())).expect("releases");
+        let mut other = plan();
+        other.tag = "v0.1.0-dev.41".to_owned();
+        let proof = Verified::of_lists(&other, REPO, releases, Vec::new());
+        let (found, hub, _) = run_in(hub, &plan(), |reader| {
+            super::prune(reader, proof, &mut |_| {})
+        });
+        assert!(
+            matches!(&found, Some(Err(Error::Internal { .. }))),
+            "{found:?}"
+        );
+        assert!(hub.calls.is_empty());
     }
 }

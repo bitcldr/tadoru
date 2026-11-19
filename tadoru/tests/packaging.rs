@@ -2124,7 +2124,8 @@ mod publish_job {
         let job = job();
         let first = seconds("publish.rs", "first:");
         let settle = seconds("publish.rs", "settle:");
-        let json = seconds("publish/write.rs", "const JSON_WRITE:");
+        let json = seconds("publish/write.rs", "pub(super) const JSON_WRITE:");
+        let prune = seconds("publish.rs", "prune:");
         let upload = seconds("publish/write.rs", "const UPLOAD:");
         let push = seconds("publish/write.rs", "const PUSH:");
         let payload = 15 * 60;
@@ -2137,8 +2138,14 @@ mod publish_job {
             + 3 * (3 * settle + upload)
             + (2 * settle + push);
         let release = start + (3 * settle + json) + settle;
+        // Pruning: the owner, the package and its versions, then its own time. A version starts
+        // only where its worst case is left: the read of its release, and per object a read, a
+        // wait, the deletion and a read after it, with one more read for the tag.
+        let version = settle + 3 * (3 * settle + json) + settle;
+        assert!(prune >= version, "pruning has no time for one version");
+        let pruning = 3 * first + prune;
         assert!(minutes(&step(&job, "Publish the draft")) * 60 >= draft + payload);
-        assert!(minutes(&step(&job, "Publish the release")) * 60 >= release + payload);
+        assert!(minutes(&step(&job, "Publish the release")) * 60 >= release + pruning + payload);
         let total: u64 = steps(&job).iter().map(|step| minutes(step)).sum();
         let limit: u64 = job
             .lines()
@@ -2250,7 +2257,7 @@ esac
     const FAKE_SUDO: &str = "#!/bin/sh\nexec env \"$@\"\n";
     const FAKE_APT_GET: &str = "#!/bin/sh\necho \"apt-get $*\" >> \"$FAKE/log\"\nfor arg; do case \"$arg\" in skopeo=*) printf '%s\\n' \"$FAKE_INSTALLED\" > \"$FAKE/skopeo\" ;; esac; done\n";
     const FAKE_APT_CACHE: &str = "#!/bin/sh\necho \"apt-cache $*\" >> \"$FAKE/log\"\nprintf 'skopeo:\\n  Installed: (none)\\n  Candidate: %s\\n' \"$FAKE_CANDIDATE\"\n";
-    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\" ;;\nesac\n";
+    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
 
     impl Runner {
         /// A runner where every gate passes, or None where a host other than Linux lacks a GNU
@@ -2332,7 +2339,10 @@ esac
                 ("FAKE_TARBALL", tarball.display().to_string()),
                 ("FAKE_CANDIDATE", "1.13.3+ds1-2ubuntu0.24.04.1".to_owned()),
                 ("FAKE_INSTALLED", "skopeo version 1.13.3".to_owned()),
-                ("FAKE_VERIFIED", "verified=v0.1.0-dev.7".to_owned()),
+                (
+                    "FAKE_VERIFIED",
+                    "verified=v0.1.0-dev.7\npruned_count=0\npruned_remaining=0".to_owned(),
+                ),
                 ("GH_SHA256", digest),
                 ("OS_RELEASE", format!("{fake_dir}/os-release")),
                 ("KEYRING", format!("{fake_dir}/keyring.gpg")),
@@ -2538,6 +2548,59 @@ esac
         let temp = runner.temp();
         let draft = format!("{} --stop-after-upload", stage("draft", &temp));
         assert_eq!(runner.helper(), [draft, stage("final", &temp)]);
+    }
+
+    #[test]
+    fn the_summary_names_what_pruning_deleted_and_left() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        let lines = [
+            "verified=v0.1.0-dev.30",
+            "pruned_version=v0.1.0-dev.8",
+            "pruned_version=v0.1.0-dev.9",
+            "kept_version=v0.1.0-dev.10 reason=download-limit",
+            "orphan_tag=v0.1.0-dev.5",
+            "orphan_image=0.1.0-dev.6",
+            "pruned_count=2",
+            "pruned_remaining=3",
+        ];
+        runner.set("FAKE_VERIFIED", &lines.join("\n"));
+        assert_eq!(runner.job(), None);
+        let summary = std::fs::read_to_string(runner.temp().join("summary")).expect("a summary");
+        assert_eq!(
+            summary,
+            "### Published v0.1.0-dev.30\nPruned 2 dev versions.\n- v0.1.0-dev.8\n- v0.1.0-dev.9\n\
+             3 dev versions wait for the next run.\nThese dev versions stay whole:\n\
+             - v0.1.0-dev.10 reason=download-limit\nThese tags and images are below the floor and \
+             have no release. Pruning never\ndeletes them. Delete them by hand:\n\
+             - tag v0.1.0-dev.5\n- image 0.1.0-dev.6\n"
+        );
+        // A pruning that fails after a deletion: the step fails, and its summary names the
+        // release and what pruning deleted.
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set(
+            "FAKE_VERIFIED",
+            "verified=v0.1.0-dev.30\norphan_tag=v0.1.0-dev.5\npruned_version=v0.1.0-dev.8",
+        );
+        runner.set("FAKE_FINAL_EXIT", "1");
+        assert_eq!(runner.job().as_deref(), Some("Publish the release"));
+        let summary = std::fs::read_to_string(runner.temp().join("summary")).expect("a summary");
+        assert_eq!(
+            summary,
+            "### Published v0.1.0-dev.30\nPruning failed; the log of this step says why. \
+             Before that, it deleted:\n- v0.1.0-dev.8\nThese tags and images are below the \
+             floor and have no release. Pruning never\ndeletes them. Delete them by hand:\n\
+             - tag v0.1.0-dev.5\n"
+        );
+        // Without the counts of pruning, the step fails.
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("FAKE_VERIFIED", "verified=v0.1.0-dev.30");
+        assert_eq!(runner.job().as_deref(), Some("Publish the release"));
     }
 
     #[test]

@@ -365,9 +365,9 @@ jobs:
     # input `publish`, which the other events do not carry.
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (244), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (289), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 250
+    timeout-minutes: 295
     # The release, its assets and its tag, and the image. No OIDC token until the attestations
     # have a design of their own ("Limits while the repository is private").
     permissions:
@@ -570,22 +570,63 @@ jobs:
       # The attestation steps go here once the repository is public. They need a design of their
       # own first ("Limits while the repository is private").
 
-      # The publication and the check after it. The limit: the first read 300 s, two comparisons
-      # of 300 s, the publication (120 + 120 + 60 + 120) and the check 120 s: 1440 s, and 15
-      # minutes for the payload.
+      # The publication, the check after it, and pruning. The limit: the first read 300 s, two
+      # comparisons of 300 s, the publication (120 + 120 + 60 + 120) and the check 120 s: 1440 s.
+      # Pruning: three reads of 300 s (the owner, the package, its versions) and its time of
+      # 1800 s, in which a version starts only with its worst case of 1500 s left: 2700 s. And
+      # 15 minutes for the payload.
       - name: Publish the release
-        timeout-minutes: 40
+        timeout-minutes: 85
         env:
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
         run: |
           set -euo pipefail
+          out="$RUNNER_TEMP/final.out"
+          # A failure of pruning comes after the check: the summary still names the release and
+          # what pruning deleted before it failed, then the step fails.
+          status=0
           "$HELPER" release publish --stage final --plan "$PLAN" --payload "$PAYLOAD" \
-            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" | tee "$RUNNER_TEMP/final.out"
-          verified=$(sed -n 's/^verified=//p' "$RUNNER_TEMP/final.out")
-          [ -n "$verified" ] || { echo "::error::the helper printed no verified= line"; exit 1; }
-          echo "### Published $verified" >> "$GITHUB_STEP_SUMMARY"
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" | tee "$out" || status=$?
+          verified=$(sed -n 's/^verified=//p' "$out")
+          if [ -z "$verified" ]; then
+            [ "$status" != 0 ] || echo "::error::the helper printed no verified= line"
+            exit $((status == 0 ? 1 : status))
+          fi
+          count=$(sed -n 's/^pruned_count=//p' "$out")
+          remaining=$(sed -n 's/^pruned_remaining=//p' "$out")
+          if [ "$status" = 0 ] && { [ -z "$count" ] || [ -z "$remaining" ]; }; then
+            echo "::error::the helper printed no pruned_count= or pruned_remaining= line"
+            exit 1
+          fi
+          {
+            echo "### Published $verified"
+            if [ "$status" = 0 ]; then
+              echo "Pruned $count dev versions."
+            else
+              echo "Pruning failed; the log of this step says why. Before that, it deleted:"
+            fi
+            sed -n 's/^pruned_version=/- /p' "$out"
+            if [ -n "$remaining" ] && [ "$remaining" != 0 ]; then
+              echo "$remaining dev versions wait for the next run."
+            fi
+            if grep -q '^kept_version=' "$out"; then
+              echo "These dev versions stay whole:"
+              sed -n 's/^kept_version=/- /p' "$out"
+            fi
+            if grep -q '^orphan_' "$out"; then
+              echo "These tags and images are below the floor and have no release. Pruning never"
+              echo "deletes them. Delete them by hand:"
+              sed -n 's/^orphan_tag=/- tag /p; s/^orphan_image=/- image /p' "$out"
+            fi
+            if grep -q '^shared_image=' "$out"; then
+              echo "These images have another tag beside an old dev tag, so they stay. Deleting one"
+              echo "deletes its other tag too:"
+              sed -n 's/^shared_image=/- /p' "$out"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       # After a failure, a cancel or a timeout of a step too. A runner that is lost or stopped by
       # force skips it, and then the virtual machine of the hosted runner goes, with the file.
