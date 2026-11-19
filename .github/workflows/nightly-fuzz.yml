@@ -84,6 +84,7 @@ jobs:
           - { crate: api, target: settings_body }
           - { crate: api, target: dns_client_reply }
           - { crate: api, target: secret_body }
+          - { crate: http3-quic, target: frame_read }
           # The binary has its own fuzz workspace, `tadoru/fuzz/`, so this row names its `dir`.
           - { crate: tadoru, dir: tadoru, target: feed_page }
     steps:
