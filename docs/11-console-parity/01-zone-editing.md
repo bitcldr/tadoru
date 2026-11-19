@@ -1902,8 +1902,10 @@ Notes for Zeus:
 - **The way back, at the check of a release.** `tadoru/tests/downgrade.rs` takes two older builds,
   and each of its tests fails where its variable is not set. Build each in a worktree of its
   commit: `git worktree add <dir> <commit>`, then `cargo build -p tadoru` there.
-  `TADORU_OLD_BINARY` is a build before schema 24, such as the parent of the commit that added
-  migration 24. `TADORU_OLD_BINARY_BEFORE_T24` is a build of schema 24 from before the merge of a
+  `TADORU_OLD_BINARY` is a build before schema 24. It must also come from before `b6dc7bf9c`, the
+  key `action` of a blocklist source, such as its parent, because the way back of the lists of
+  `02-allow-and-block-lists.md` takes the same variable (decision 808). One build then serves both
+  tests. `TADORU_OLD_BINARY_BEFORE_T24` is a build of schema 24 from before the merge of a
   zone file, the parent of task 24a1. Then run
   `cargo test -p tadoru --test downgrade -- --ignored` with both variables set.
 - **A comment comes back.** A record line with a comment in `records.zone` gives `comment` in the

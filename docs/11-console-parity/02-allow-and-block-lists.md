@@ -1126,7 +1126,8 @@ network. `manual/troubleshooting.md` holds the row (task 10).
 An older build refuses `action` and `enabled`, because `blocking.toml` refuses a key that it does
 not know (`deny_unknown_fields`). It refuses a list file past 4 MiB, because its bound of a
 configuration file is 4 MiB. So it does not start on a config root that holds either (review
-AB-P-013). The way back, as one revision before the older binary starts:
+AB-P-013). The way back makes these changes while the newer build runs, so that it takes each one
+as a revision and writes it into the config root:
 
 1. For each allow source: remove the whole `[[source]]`, and its id from each `sources = [...]`
    of `clients.toml`. Do not remove `action` alone: the older build reads the source as a block
@@ -1136,13 +1137,18 @@ AB-P-013). The way back, as one revision before the older binary starts:
    `action = "block"` that a hand edit wrote. A route writes no such line (decision 343).
 2. For each file under `blocklists/` past 4 MiB, whether or not a source reads it: remove the file
    and the source that reads it, with its group references. A source without its file serves
-   nothing. The newer build must take the removals as a revision before the binary is replaced.
-   A removal from the checkout alone leaves the file in the running generation, which the older
-   build refuses. The kept generations hold the file until ten later revisions prune them, so
-   until then the older build refuses a rollback to one of them, and a restore of a backup taken
-   before the removal (review LB-C-001, LB-A-001).
+   nothing.
 3. Remove `enabled`. Where it is `false`, the older build blocks after the downgrade. Turn the
    switch off after its start, or write `bypass = ["0.0.0.0/0", "::/0"]`.
+
+The way back cannot happen in place (decision 808). An older build from before allow lists is also
+from before schema 24 of `control.sqlite`, so it refuses the state root of the newer build at the
+open. So after the steps, stop the newer build and start the older one on a copy of the config root
+with a new, empty state root, as "Going back to an older build" of `manual/backup.md` says. That
+start is a first start. The accounts, the history of revisions, the journals and the rest of the
+state root of the newer build stay behind, apart and unchanged. The plan of v1 had the older build
+on the same state root, with a rollback and a restore that it refuses (reviews LB-C-001 and
+LB-A-001). Schema 24 came later and made that path impossible.
 
 Or restore an older archive, as for each change of a format. `manual/backup.md` says so. Task 29
 tests the start and the answers of the older build after these steps.
@@ -1886,7 +1892,7 @@ AB-A-021).
       `#[ignore]`, and the run of it in `extended-checks.yml`. The test reads each address of the
       catalog and compiles its body. It changes no code that runs. Check: the command of "The
       catalog", by hand, once.
-- [ ] 29. Tests and docs: the exit criteria of the phase through the routes, the backup boundary and
+- [x] 29. Tests and docs: the exit criteria of the phase through the routes, the backup boundary and
       the way back. It changes no code that runs. `manual/backup.md`. Tests:
       - an upload, then a query for one of its names: blocked after the pass of its revision
       - an allow source over a block source: the name answers normally
@@ -1895,6 +1901,22 @@ AB-A-021).
       - the way back of "A downgrade": the older build starts, an allow name is not blocked, and a
         source of a removed file is gone. The test is `#[ignore]`, and takes the older binary from
         `TADORU_OLD_BINARY`, as in feature 01.
+      As built: the first three tests are in `tadoru/tests/lists_exit.rs`. The fourth is in
+      `tadoru/tests/downgrade.rs`, so it runs with the tests of feature 01 at the check of a
+      release. They share the helpers of `tadoru/tests/lists/mod.rs`. The upload test asks each
+      name before the upload too. In the allow test, a client in a group of the block source alone
+      still gets the blocked answer. That client is at 127.0.0.2, so this part runs on Linux alone.
+      The restore test checks that the archive holds the list file in its generation and no
+      compiled set. Its forwarder is a port that answers nothing. Each build without `action` is
+      also from before schema 24 of `control.sqlite`, so it refuses the state root of this build.
+      So the way back of the test takes a fresh state root, as "Going back to an older build" of
+      `manual/backup.md` says. After the steps, the older build starts on a copy of the config root
+      of this build, as a first start. The steps are three revisions through the routes. Two
+      deletes remove the allow source and the large list, each with its file. One `PATCH` writes
+      the `[[allow]]` entry and sends `enabled` as `null`, which leaves its line as a comment.
+      First, the test checks that the older build refuses `action`, `enabled` and a list file past
+      4 MiB. So `TADORU_OLD_BINARY` must be from before task 5, the key `action` (`b6dc7bf9c`),
+      such as its parent. That build serves the tests of feature 01 too.
 - [x] 30. `blocklist-sources`: the test `a_damaged_list_file_waits_its_interval_and_warns_once` of
       `refresh.rs` found no warning in its capture of the log, where it wants one. It failed once
       in the full run of the landing of 11.07 task 5 and 11.05 tasks 22 and 23, and passed 8 of 8

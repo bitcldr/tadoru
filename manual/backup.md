@@ -208,6 +208,12 @@ server fetches again at no cost. A restore does not touch the file. The next sta
 where the part of the configuration that decides an answer did not change after the write. So a
 restore that changed that part starts with an empty cache.
 
+Each list file of a source with a `path` is in the archive, an uploaded list included, because it
+is a file of the generations. The compiled set of each source, `blocklists/<id>.bin` of the state
+root, and the body beside it are not. After a restore, the first pass compiles each list file again
+from the generation that runs, with no request to the network. A source with a URL waits for its
+host.
+
 The copies of overwritten edits, in `overwritten/` of the state root, are never in the archive.
 They are the text of saves that a change wrote over, and they belong to this machine. A restore
 neither replaces nor deletes them, so they are still there after it. `projected.toml`, the record
@@ -609,6 +615,14 @@ holds every zone until the next start. Such a build has no merge route, so a cha
 how a key meets it. So take the same way back for it: a fresh state root, never the one of this
 build. Nothing refuses the root of this build to that build, and its restore does not either, so
 step 1 is yours to keep.
+
+A build from before allow lists is also a build before schema 24, so the same way back holds. Such
+a build does not know `action` of a source or `enabled` of `blocking.toml`, and holds each file of
+the config root to 4 MiB. To take the configuration of this build along, rather than the one of an
+older archive, first make the changes that [Configuration](configuration.md) names for an older
+build while this build runs. Then start the older build on a copy of the config root with a new,
+empty state root. That start is a first start: the accounts, the history of revisions and the rest
+of the state root of this build stay behind.
 
 ## After a restore
 

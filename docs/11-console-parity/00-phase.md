@@ -16,7 +16,7 @@ engine of a later phase stays with that phase, and the list at the end of this f
       delegation (decision 496). After a jump of the clock or a restart, no record leaves before its time
       until the clock ends a quiet hour with a time client or the operator resumes it.
 - [x] A zone file imports through the API, as a new zone and into a zone that exists.
-- [ ] A list file uploads through the API and blocks its names in the next revision. A source of
+- [x] A list file uploads through the API and blocks its names in the next revision. A source of
       plain names allows those names.
 - [x] The DNS client of the API asks a named server over UDP, TCP, DoT (DNS over TLS), DoH
       (DNS over HTTPS) and DoQ (DNS over QUIC). It answers with the message and the time it took. `tadoru dig` does the same from the command line.
