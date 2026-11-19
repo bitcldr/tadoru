@@ -13,6 +13,10 @@
 //! store, the identity of each directory and file is kept from the listing: a file whose name
 //! names another file at its read, a directory or a lock that moved, and `pki/` or the store
 //! moved, each refuses the backup, which writes no archive.
+//!
+//! The ACME store, `pki/acme/`, is copied on its own, in tries, before the store of the certificate
+//! that the node makes, so no pause between its tries falls under the lock of that store
+//! ([`super::acme`]).
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
@@ -82,10 +86,20 @@ enum Snapshot {
     Loose,
 }
 
+/// What [`copy`] found that the caller tells the operator.
+#[derive(Debug, Default)]
+pub(super) struct Copied {
+    /// The paths of the names in `pki/` that spell the store in another case and are not the store,
+    /// which the archive does not carry.
+    pub left_out: Vec<PathBuf>,
+    /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which it
+    /// names no whole certificate ([`super::acme::copy`]).
+    pub acme_unserved: Option<PathBuf>,
+}
+
 /// Copy `pki/` of `state_root`: give `each` the path in the archive and the bytes of each regular
-/// file, those of the store last, with no file `lock` at the top of the store. The answer is the
-/// paths of the names in `pki/` that spell the store in another case and are not the store, which
-/// the archive does not carry.
+/// file, those of the ACME store after the rest, and those of the store last, with no file `lock`
+/// at the top of the store.
 ///
 /// The lock of the store is held shared from before its listing to after its last read, waiting
 /// for a change that holds it, and `waiting` runs once, before the first wait. A store with no lock
@@ -95,14 +109,15 @@ pub(super) fn copy(
     server: Server,
     waiting: &mut dyn FnMut(&Path),
     each: &mut Each<'_>,
-) -> Result<Vec<PathBuf>, StoreError> {
+) -> Result<Copied, StoreError> {
     let pki_path = state_root.join("pki");
     let store_path = pki_path.join(DIRECTORY);
     let root = crate::flock::directory(state_root)?;
     // The caller found `pki/`, so one that is gone now moved.
     let pki =
-        open_directory(&root, OsStr::new("pki"), &pki_path)?.ok_or_else(|| moved(&pki_path))?;
+        open_directory(&root, OsStr::new("pki"), &pki_path)?.ok_or_else(|| pki_moved(&pki_path))?;
     hooks::pki();
+    super::acme::hooks::walking();
     let mut secrets = vec![Directory {
         handle: pki,
         parent: None,
@@ -111,13 +126,26 @@ pub(super) fn copy(
     }];
     // The rest of `pki/` first. No lock holds it, so a file that a writer replaced since the
     // listing is read as it is now, as the backup always did.
-    let (files, skipped) = list(&mut secrets, state_root, DIRECTORY, Snapshot::Loose)?;
+    // The listing finds the ACME store, under any case of its name where the volume ignores case,
+    // skips it, and [`super::acme::copy`] copies it once, as `pki/acme`.
+    let mut acme = None;
+    let (files, skipped) = list(
+        &mut secrets,
+        state_root,
+        DIRECTORY,
+        Some(&mut acme),
+        Snapshot::Loose,
+    )?;
     for file in &files {
         let shown = state_root.join(&file.relative);
         let bytes = read(&secrets[file.directory].handle, &file.name, &shown)?;
         each(&file.relative, &bytes)?;
     }
     let pki = &secrets[0].handle;
+    let acme_unserved = match &acme {
+        Some(store) => super::acme::copy(pki, store, state_root, each)?,
+        None => None,
+    };
     hooks::store();
     let store = match open_directory(pki, OsStr::new(DIRECTORY), &store_path)? {
         Some(store) => Some(store),
@@ -127,13 +155,21 @@ pub(super) fn copy(
     };
     // A skipped name is the store where it is the same directory, as on a volume that ignores
     // case. Any other is a directory of its own, which the archive does not carry.
-    let left_out = skipped
+    let left_out: Vec<PathBuf> = skipped
         .iter()
         .filter(|name| !store.as_ref().is_some_and(|store| names(pki, name, store)))
         .map(|name| pki_path.join(name))
         .collect();
     let Some(store) = store else {
-        return Ok(left_out);
+        // With no store, `pki/` is still the directory that the copy read, as on a node with ACME
+        // alone (review AB-P-003).
+        if !names(&root, OsStr::new("pki"), pki) {
+            return Err(pki_moved(&pki_path));
+        }
+        return Ok(Copied {
+            left_out,
+            acme_unserved,
+        });
     };
     let lock_path = store_path.join(LOCK);
     let mut told = false;
@@ -167,7 +203,7 @@ pub(super) fn copy(
         name: OsString::from(DIRECTORY),
         relative: Path::new("pki").join(DIRECTORY),
     }];
-    let (files, _locks) = list(&mut directories, state_root, LOCK, Snapshot::Kept)?;
+    let (files, _locks) = list(&mut directories, state_root, LOCK, None, Snapshot::Kept)?;
     for file in &files {
         hooks::reading(&file.relative);
         // A lock that another file replaced holds no change off, so no read goes on past it
@@ -210,7 +246,10 @@ pub(super) fn copy(
         }
     }
     drop(held);
-    Ok(left_out)
+    Ok(Copied {
+        left_out,
+        acme_unserved,
+    })
 }
 
 /// Each regular file under `directories[0]`, sorted by its path, with the names at its top that
@@ -219,13 +258,16 @@ pub(super) fn copy(
 /// is neither a file nor a directory are skipped, as the walk of the other secrets skips them.
 ///
 /// For `pki/`, `top` is the store, which the caller copies under its lock. For the store, it is the
-/// lock, because a volume that ignores case takes `LOCK` as the lock (review BL-P-005). With
+/// lock, because a volume that ignores case takes `LOCK` as the lock (review BL-P-005). A directory
+/// at the top that is the ACME store ([`super::acme::is_store`]) is not entered either, and where
+/// `acme` asks for it, its `stat` goes there. With
 /// [`Snapshot::Kept`], each entry is opened as it is found, and an open that finds another entry
 /// than the `stat` before it refuses (review BL-Y-002).
 fn list(
     directories: &mut Vec<Directory>,
     state_root: &Path,
     top: &str,
+    mut acme: Option<&mut Option<Stat>>,
     snapshot: Snapshot,
 ) -> Result<(Vec<File>, Vec<OsString>), StoreError> {
     use rustix::fs::FileType;
@@ -258,6 +300,19 @@ fn list(
             )
             .map_err(|error| StoreError::unopenable(&shown, &error))?;
             let kind = FileType::from_raw_mode(stat.st_mode);
+            if next == 0
+                && kind == FileType::Directory
+                && let Some(acme) = acme.as_deref_mut()
+                && super::acme::is_store(
+                    &directories[0].handle,
+                    &name,
+                    &stat,
+                    &state_root.join(&directories[0].relative),
+                )?
+            {
+                *acme = Some(stat);
+                continue;
+            }
             if snapshot == Snapshot::Kept {
                 hooks::opening(&relative);
             }
@@ -364,7 +419,7 @@ fn open_file(
 }
 
 /// Why [`open_regular`] gave no file.
-enum Opened {
+pub(super) enum Opened {
     /// The name is a link, or nothing.
     Link,
     /// The name is not a regular file.
@@ -374,7 +429,11 @@ enum Opened {
 }
 
 /// The regular file `name` of `directory`, opened with no link followed and no wait.
-fn open_regular(directory: &OwnedFd, name: &OsStr, shown: &Path) -> Result<OwnedFd, Opened> {
+pub(super) fn open_regular(
+    directory: &OwnedFd,
+    name: &OsStr,
+    shown: &Path,
+) -> Result<OwnedFd, Opened> {
     use rustix::fs::{FileType, Mode, OFlags};
     let handle = rustix::fs::openat(
         directory,
@@ -395,22 +454,22 @@ fn open_regular(directory: &OwnedFd, name: &OsStr, shown: &Path) -> Result<Owned
 }
 
 /// Whether the open `handle` is the file of `found`.
-fn opens(handle: &impl std::os::fd::AsFd, found: &Stat) -> bool {
+pub(super) fn opens(handle: &impl std::os::fd::AsFd, found: &Stat) -> bool {
     rustix::fs::fstat(handle).is_ok_and(|opened| same(&opened, found))
 }
 
 /// The `stat` of `name` of `directory`, with no link followed, or `None` where it fails.
-fn statat(directory: &OwnedFd, name: &OsStr) -> Option<Stat> {
+pub(super) fn statat(directory: &OwnedFd, name: &OsStr) -> Option<Stat> {
     rustix::fs::statat(directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).ok()
 }
 
 /// Whether two `stat`s are of one file.
-fn same(a: &Stat, b: &Stat) -> bool {
+pub(super) fn same(a: &Stat, b: &Stat) -> bool {
     (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 }
 
 /// Whether `name` of `above`, with no link followed, is the open file `opened`.
-fn names(above: &OwnedFd, name: &OsStr, opened: &OwnedFd) -> bool {
+pub(super) fn names(above: &OwnedFd, name: &OsStr, opened: &OwnedFd) -> bool {
     match (statat(above, name), rustix::fs::fstat(opened)) {
         (Some(named), Ok(held)) => same(&named, &held),
         _ => false,
@@ -435,7 +494,7 @@ fn still(
     store_path: &Path,
 ) -> Result<(), StoreError> {
     if !names(root, OsStr::new("pki"), pki) {
-        return Err(moved(pki_path));
+        return Err(pki_moved(pki_path));
     }
     if !names(pki, OsStr::new(DIRECTORY), store) {
         return Err(moved(store_path));
@@ -451,6 +510,20 @@ fn moved(path: &Path) -> StoreError {
             "changed while the backup copied the certificate that the node makes, and only the \
              server changes it, under its lock. The archive would not hold one state of the \
              store, so none was written. Run the backup again",
+        ),
+    }
+}
+
+/// The refusal where `pki/` itself is no longer the directory that the backup opened, with the
+/// store of the certificate that the node makes or without it (review AB-A-101).
+fn pki_moved(path: &Path) -> StoreError {
+    StoreError::Unopenable {
+        path: path.to_path_buf(),
+        problem: String::from(
+            "changed while the backup copied it: pki/ under the state root is no longer the \
+             directory that the backup opened, and only the server changes what is in it. The \
+             archive would hold part of one directory and part of another, so none was written. \
+             Run the backup again",
         ),
     }
 }

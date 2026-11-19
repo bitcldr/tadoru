@@ -92,6 +92,12 @@ pub struct Backed {
     /// the node makes in another case, and that is not the store. The archive does not carry it
     /// (task 16a of `11-console-parity/07-web-service.md`).
     pub self_signed_left_out: Vec<PathBuf>,
+    /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which
+    /// `current` names no certificate whose files the copy holds: the last try of the copy that
+    /// held still so, where no try held whole. It says what the archive holds, as the store stood
+    /// when that try read it, and not what the node holds now (task 16b of
+    /// `11-console-parity/07-web-service.md`, review AB-Y-004).
+    pub acme_unserved: Option<PathBuf>,
 }
 
 /// What to put in the archive.
@@ -497,6 +503,7 @@ pub fn write_reporting(
         .collect();
     let mut encrypted_auth = false;
     let mut self_signed_left_out = Vec::new();
+    let mut acme_unserved = None;
     let mut encryption = if !secret_roots.is_empty() {
         let Some(passphrase) = what.passphrase.as_ref() else {
             return Err(StoreError::failed(
@@ -510,9 +517,9 @@ pub fn write_reporting(
         };
         let salt = tadoru_core::Secret::generate(16);
         let key = derive(passphrase, salt.expose())?;
-        // `pki/` is copied on its own, through descriptors, with the store of the certificate
-        // that the node makes under its lock ([`self_signed::copy`]), so this walk by the path
-        // never enters it (review BL-X-003).
+        // `pki/` is copied on its own, through descriptors, with the ACME store in tries
+        // ([`acme::copy`]) and the store of the certificate that the node makes under its lock
+        // ([`self_signed::copy`]), so this walk by the path never enters it (review BL-X-003).
         let pki = what.state_root.join("pki");
         let mut found = Vec::new();
         for root in secret_roots.iter().filter(|root| **root != pki) {
@@ -539,7 +546,7 @@ pub fn write_reporting(
                 Carry::These(_) => self_signed::Server::Running,
                 Carry::Everything => self_signed::Server::Stopped,
             };
-            self_signed_left_out =
+            let copied =
                 self_signed::copy(&what.state_root, server, waiting, &mut |relative, plain| {
                     let sealed = staging.path().join("sealed").join(relative);
                     if let Some(parent) = sealed.parent() {
@@ -551,6 +558,15 @@ pub fn write_reporting(
                     files.push((relative.to_path_buf(), sealed));
                     Ok(())
                 })?;
+            self_signed_left_out = copied.left_out;
+            acme_unserved = copied.acme_unserved;
+            if let Some(path) = &acme_unserved {
+                tracing::warn!(
+                    path = %path.display(),
+                    "the archive holds a copy of pki/acme whose current names no certificate that \
+                     the copy holds whole, as the store stood when the backup read it"
+                );
+            }
             for path in &self_signed_left_out {
                 tracing::warn!(
                     path = %path.display(),
@@ -716,6 +732,7 @@ pub fn write_reporting(
         witness_left_out,
         telemetry_left_out,
         self_signed_left_out,
+        acme_unserved,
     })
 }
 
@@ -3240,6 +3257,12 @@ mod telemetry_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod self_signed_tests;
 
+// Its tests run the points of the copy, which only a build with debug assertions has.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod acme_tests;
+
+pub mod acme;
 mod query_log;
 pub mod self_signed;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
