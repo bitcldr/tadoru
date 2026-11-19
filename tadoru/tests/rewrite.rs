@@ -30,6 +30,62 @@ fn rewrite(dir: &Path, args: &[&str]) -> Output {
         .expect("the binary runs")
 }
 
+/// The outer limit of a command that [`rewrite_within`] runs. It only stops a test that hangs.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// [`rewrite`] within [`LIMIT`]: past it the command is killed and reaped, and the test fails with
+/// what the command wrote (review SB-Y-001).
+fn rewrite_within(dir: &Path, args: &[&str]) -> Output {
+    let mut child = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .arg("rewrite")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary runs");
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let began = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("a status") {
+            break Some(status);
+        }
+        if began.elapsed() >= LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = stdout.join().expect("the output");
+    let stderr = stderr.join().expect("the errors");
+    match status {
+        Some(status) => Output {
+            status,
+            stdout,
+            stderr,
+        },
+        None => panic!(
+            "tadoru rewrite {args:?} did not end within {LIMIT:?}, so it was killed:\n{}\n{}",
+            text(&stdout),
+            text(&stderr)
+        ),
+    }
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -557,6 +613,8 @@ fn place_naming(state: &Path, root: state::telemetry::Root) {
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
             runtime_root: None,
+            state_root: (root == state::telemetry::Root::Runtime)
+                .then_some((metadata.dev(), metadata.ino())),
             cleanup: None,
         },
     )
@@ -583,6 +641,59 @@ fn query_log_files(state: &Path) -> Vec<(String, Vec<u8>)> {
         .collect();
     files.sort();
     files
+}
+
+/// Task 19a, reviews SB-X-103 and SB-Y-002. A record of a store in memory that is not bound to this
+/// state root, one written for another state root, as in a copy (version 3), and one of version 2
+/// or 1 that holds no state root, with a runtime root and with none: `tadoru rewrite` still reads
+/// the query log as in memory and refuses, and every file of the query log and `telemetry.place`
+/// stay byte for byte. The command runs within [`LIMIT`], and is killed and reaped past it (review
+/// SB-Y-001). Break: read a record that is not bound as the state root, and the old copy is
+/// rewritten.
+#[test]
+fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
+    for (state_root, runtime_root, version) in [
+        (Some((1, 1)), Some((1, 3)), 3),
+        (None, Some((1, 3)), 2),
+        (None, None, 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = stores(dir.path());
+        let record = state::telemetry::place_file::Recorded {
+            place: state::telemetry::Place::new(
+                state::telemetry::Root::Runtime,
+                state::telemetry::StoreId::from_bytes([0x42; 16]),
+            ),
+            identity: (1, 2),
+            boot: None,
+            runtime_root,
+            state_root,
+            cleanup: None,
+        };
+        assert!(
+            record.to_text().contains(&format!("version = {version}\n")),
+            "{version}"
+        );
+        state::telemetry::place_file::write(&state, &record).unwrap();
+        let before = query_log_files(&state);
+        let place = std::fs::read(state.join(state::telemetry::place_file::PLACE_FILE)).unwrap();
+        let refused = rewrite_within(dir.path(), &["--only", "telemetry"]);
+        assert!(!refused.status.success(), "{state_root:?}");
+        let said = text(&refused.stderr);
+        assert!(
+            said.contains(
+                "the query log is in memory, and tadoru rewrite takes only a query log in the \
+                 state root"
+            ),
+            "{state_root:?}: {said}"
+        );
+        assert_eq!(query_log_files(&state), before, "{state_root:?}");
+        assert_eq!(
+            std::fs::read(state.join(state::telemetry::place_file::PLACE_FILE)).unwrap(),
+            place,
+            "{state_root:?}"
+        );
+    }
 }
 
 /// Task 18b, decision 720. Where `telemetry.place` names the runtime root, the query log is in

@@ -22,6 +22,7 @@ fn plain() -> Recorded {
         identity: (64_768, 1_234_567),
         boot: Some(BOOT),
         runtime_root: None,
+        state_root: None,
         cleanup: None,
     }
 }
@@ -34,6 +35,7 @@ fn with_runtime_cleanup() -> Recorded {
         identity: (2049, 2),
         boot: None,
         runtime_root: None,
+        state_root: None,
         cleanup: Some(Cleanup {
             place: Place::new(Root::Runtime, ID),
             identity: (64_768, 1_234_567),
@@ -43,11 +45,21 @@ fn with_runtime_cleanup() -> Recorded {
     }
 }
 
-/// A store in memory with the runtime root that holds it, as a start in memory writes it.
+/// A store in memory with the runtime root that holds it, as a start in memory of task 17d wrote
+/// it: a text of version 2.
 fn in_memory() -> Recorded {
     Recorded {
         runtime_root: Some((64_768, 3)),
         ..plain()
+    }
+}
+
+/// A store in memory with its runtime root and the state root that wrote it, as a start in memory
+/// writes it now: a text of version 3 (task 19a).
+fn bound() -> Recorded {
+    Recorded {
+        state_root: Some((2049, 2)),
+        ..in_memory()
     }
 }
 
@@ -76,6 +88,7 @@ fn each_shape_reads_back_as_itself() {
             identity: (0, u64::MAX),
             boot: None,
             runtime_root: None,
+            state_root: None,
             cleanup: None,
         },
         in_memory(),
@@ -83,6 +96,15 @@ fn each_shape_reads_back_as_itself() {
         Recorded {
             cleanup: with_cleanup().cleanup,
             ..in_memory()
+        },
+        bound(),
+        Recorded {
+            cleanup: with_cleanup().cleanup,
+            ..bound()
+        },
+        Recorded {
+            state_root: Some((7, 7)),
+            ..plain()
         },
     ] {
         assert_eq!(parse(recorded.to_text().as_bytes()), Ok(recorded));
@@ -122,6 +144,62 @@ fn each_shape_reads_back_as_itself() {
          cleanup_runtime_root_device = 64768\ncleanup_runtime_root_inode = 3\n\
          complete = true\n"
     );
+    // The text of version 3: the state root that wrote the place in memory, after its runtime
+    // root, and before a cleanup (task 19a).
+    assert_eq!(
+        Recorded {
+            cleanup: with_cleanup().cleanup,
+            ..bound()
+        }
+        .to_text(),
+        "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
+         # each start where it changes. Delete it only with the server stopped.\n\
+         version = 3\nroot = \"runtime\"\nid = \"abababababababababababababababab\"\n\
+         device = 64768\ninode = 1234567\nboot = \"12121212-1212-1212-1212-121212121212\"\n\
+         runtime_root_device = 64768\nruntime_root_inode = 3\n\
+         state_root_device = 2049\nstate_root_inode = 2\n\
+         cleanup_root = \"state\"\ncleanup_id = \"abababababababababababababababab\"\n\
+         cleanup_device = 2049\ncleanup_inode = 2\ncleanup_boot = \"unknown\"\n\
+         complete = true\n"
+    );
+}
+
+/// The state root that a record is bound to: the identity of its directory for a place in the
+/// state root, and the state root that wrote a place in the runtime root, which a text of version
+/// 1 or 2 does not hold (review SB-P-001). Break: read a place in memory with no state root as
+/// bound, or compare the identity of its directory.
+#[test]
+fn a_record_is_bound_to_the_state_root_that_wrote_it() {
+    let disk = Recorded {
+        place: Place::new(Root::State, ID),
+        identity: (2049, 2),
+        ..plain()
+    };
+    assert!(disk.is_bound_to((2049, 2)));
+    assert!(!disk.is_bound_to((2049, 3)));
+    assert!(with_runtime_cleanup().is_bound_to((2049, 2)));
+    assert!(bound().is_bound_to((2049, 2)));
+    assert!(!bound().is_bound_to((2050, 2)));
+    assert!(!bound().is_bound_to(bound().identity));
+    for old in [plain(), in_memory(), with_cleanup()] {
+        assert!(!old.is_bound_to((2049, 2)));
+        assert!(!old.is_bound_to(old.identity));
+    }
+}
+
+/// A state root given for a place in the state root is not written: that place holds it as the
+/// identity of its directory, so the text keeps its lowest version. Break: write it for the state
+/// root, and the text reads as damage.
+#[test]
+fn a_state_root_of_a_place_in_the_state_root_is_not_written() {
+    let given = Recorded {
+        state_root: Some((1, 1)),
+        ..with_runtime_cleanup()
+    };
+    let text = given.to_text();
+    assert!(text.contains("version = 2\n"), "{text}");
+    assert!(!text.contains("state_root"), "{text}");
+    assert_eq!(parse(text.as_bytes()).unwrap().state_root, None);
 }
 
 /// A runtime root given for a place or a cleanup in the state root is not written, so the text is
@@ -134,6 +212,7 @@ fn a_runtime_root_of_the_state_root_is_not_written() {
         identity: (2049, 2),
         boot: None,
         runtime_root: Some((1, 1)),
+        state_root: None,
         cleanup: Some(Cleanup {
             place: Place::new(Root::State, ID),
             identity: (2049, 2),
@@ -207,6 +286,60 @@ fn each_damage_of_version_two_reads_as_damage() {
         ),
         (
             memory.replace("runtime_root_inode = 3", "runtime_root_inode = 03"),
+            "form",
+        ),
+    ];
+    for (text, why) in damaged {
+        let found = parse(text.as_bytes()).expect_err(why);
+        assert!(
+            matches!(found, PlaceUnread::Damaged(reason) if reason.contains(why)),
+            "{why}: {found:?}"
+        );
+    }
+}
+
+/// The damage of version 3: a version that does not match the keys, a state root for the state
+/// root, a state root before the runtime root, half of a state root, and one key twice. Break: drop
+/// the check of the one form, and the texts of the first four read; drop the check of a whole
+/// pair, and the half reads.
+#[test]
+fn each_damage_of_version_three_reads_as_damage() {
+    let three = bound().to_text();
+    let two = in_memory().to_text();
+    let pair = "state_root_device = 2049\nstate_root_inode = 2\n";
+    let damaged: Vec<(String, &str)> = vec![
+        (three.replace("version = 3", "version = 2"), "form"),
+        (two.replace("version = 2", "version = 3"), "form"),
+        (
+            with_runtime_cleanup()
+                .to_text()
+                .replace("version = 2", "version = 3")
+                .replace("cleanup_root", &format!("{pair}cleanup_root")),
+            "form",
+        ),
+        (
+            three
+                .replace(pair, "")
+                .replace("runtime_root_device", &format!("{pair}runtime_root_device")),
+            "form",
+        ),
+        (
+            three.replace("state_root_inode = 2\n", ""),
+            "state root is not whole",
+        ),
+        (
+            three.replace("state_root_device = 2049\n", ""),
+            "state root is not whole",
+        ),
+        (
+            three.replace(
+                "state_root_inode = 2\n",
+                "state_root_inode = 2\nstate_root_inode = 2\n",
+            ),
+            "twice",
+        ),
+        (
+            three.replace("state_root_inode = 2", "state_root_inode = 02"),
             "form",
         ),
     ];
@@ -293,7 +426,13 @@ fn each_damage_reads_as_damage() {
 /// Break: make `complete` optional.
 #[test]
 fn every_prefix_of_a_text_is_damage() {
-    for recorded in [plain(), with_cleanup(), in_memory(), with_runtime_cleanup()] {
+    for recorded in [
+        plain(),
+        with_cleanup(),
+        in_memory(),
+        with_runtime_cleanup(),
+        bound(),
+    ] {
         let text = recorded.to_text();
         for end in 0..text.len() {
             assert!(
@@ -304,24 +443,24 @@ fn every_prefix_of_a_text_is_damage() {
     }
 }
 
-/// A later version is named as one, whatever follows it, and the words name the two that read.
-/// Break: read the version after the rest, or take version 3.
+/// A later version is named as one, whatever follows it, and the words name the three that read.
+/// Break: read the version after the rest, or take version 4.
 #[test]
 fn a_later_version_is_named_as_one() {
-    let later = parse(b"version = 3\nwhatever comes next\x00\xff");
-    assert_eq!(later, Err(PlaceUnread::Version(3)));
+    let later = parse(b"version = 4\nwhatever comes next\x00\xff");
+    assert_eq!(later, Err(PlaceUnread::Version(4)));
     assert_eq!(
         later.unwrap_err().to_string(),
-        "telemetry.place has version 3, and this build reads versions 1 and 2"
+        "telemetry.place has version 4, and this build reads versions 1, 2 and 3"
     );
     assert_eq!(
         parse(
-            in_memory()
+            bound()
                 .to_text()
-                .replace("version = 2", "version = 3")
+                .replace("version = 3", "version = 4")
                 .as_bytes()
         ),
-        Err(PlaceUnread::Version(3))
+        Err(PlaceUnread::Version(4))
     );
     assert_eq!(
         parse(
@@ -357,6 +496,8 @@ fn random_recorded(rng: &mut rand::rngs::StdRng) -> Recorded {
         Root::Runtime => rng.random::<bool>().then(|| identity(rng)),
         Root::State => None,
     };
+    // A state root only for a place in the runtime root, and not from a file of version 1 or 2
+    // (task 19a).
     let at = place(rng);
     let cleanup = rng.random::<bool>().then(|| {
         let old = place(rng);
@@ -372,6 +513,7 @@ fn random_recorded(rng: &mut rand::rngs::StdRng) -> Recorded {
         identity: identity(rng),
         boot: boot(rng),
         runtime_root: runtime_root(rng, at),
+        state_root: runtime_root(rng, at),
         cleanup,
     }
 }
@@ -386,7 +528,7 @@ fn a_text_reads_only_as_the_text_of_its_values() {
         let recorded = random_recorded(&mut rng);
         assert_eq!(parse(recorded.to_text().as_bytes()), Ok(recorded));
     }
-    let alphabet = b"#= \n\"0123456789abcdefversionrootidcleanup_devicinodcompletrun_m";
+    let alphabet = b"#= \n\"0123456789abcdefversionrootidcleanup_devicinodcompletrun_ms";
     for _ in 0..10_000 {
         let length = rng.random_range(0..600);
         let bytes: Vec<u8> = (0..length)

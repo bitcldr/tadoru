@@ -27,6 +27,10 @@ fn place_naming(roots: &Roots, root: state::telemetry::Root) {
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
             runtime_root: None,
+            state_root: (root == state::telemetry::Root::Runtime).then(|| {
+                let state = std::fs::metadata(&roots.state.path).unwrap();
+                (state.dev(), state.ino())
+            }),
             cleanup: None,
         },
     )

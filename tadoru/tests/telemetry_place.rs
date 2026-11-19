@@ -365,6 +365,13 @@ fn a_damaged_place_deletes_nothing_and_the_log_runs_on_the_disk() {
     drop(server);
 }
 
+/// The device and the inode of the state root, which a record of a store in memory holds, so it is
+/// bound to that state root (task 19a).
+fn state_root_identity(state_root: &Path) -> (u64, u64) {
+    let metadata = std::fs::metadata(state_root).expect("the state root");
+    (metadata.dev(), metadata.ino())
+}
+
 /// Plant the record of a store in memory that a change to the disk leaves: `telemetry-<id>` in the
 /// runtime root with an old store in it, and `telemetry.place` that names it, with its identity
 /// and the boot of this machine, as a start in memory writes it. No key of `node.toml` asks for
@@ -389,6 +396,7 @@ fn plant_a_store_in_memory(roots: &Roots) -> PathBuf {
             identity: (directory.dev(), directory.ino()),
             boot: state::telemetry::place_file::BootId::current(),
             runtime_root: None,
+            state_root: Some(state_root_identity(&roots.state())),
             cleanup: None,
         },
     )
@@ -706,6 +714,7 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
                 identity: (directory.dev(), directory.ino()),
                 boot: state::telemetry::place_file::BootId::current(),
                 runtime_root: None,
+                state_root: Some(state_root_identity(&roots.state())),
                 cleanup: None,
             },
         )

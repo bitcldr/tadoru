@@ -64,6 +64,7 @@ fn place_naming(state_root: &Path, root: Root) {
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
             runtime_root: None,
+            state_root: (root == Root::Runtime).then_some((metadata.dev(), metadata.ino())),
             cleanup: None,
         },
     )
@@ -124,6 +125,64 @@ fn a_backup_carries_the_query_log_only_from_the_state_root() {
     let mut quiet = what.clone();
     quiet.telemetry = false;
     assert_eq!(write(&quiet, &archive).unwrap().telemetry_left_out, None);
+}
+
+/// A record of a store in memory that is not bound to this state root: one written for another
+/// state root, as in a copy (version 3), and one of version 2 or 1 that holds no state root, with
+/// a runtime root and with none (review SB-Y-002). A backup still
+/// reads the query log as in memory, leaves it out with why, and every file of the query log and
+/// `telemetry.place` stay byte for byte (task 19a, review SB-X-103). Break: read a record that is
+/// not bound as the state root, and the old copy goes into the archive.
+#[test]
+fn a_backup_leaves_out_the_query_log_under_a_record_in_memory_that_is_not_bound() {
+    for (state_root, runtime_root, version) in [
+        (Some((1, 1)), Some((1, 3)), 3),
+        (None, Some((1, 3)), 2),
+        (None, None, 1),
+    ] {
+        let (dir, what) = with_a_query_log("zqnotboundvx.example.");
+        let archive = dir.path().join("backup.tar.gz");
+        let record = Recorded {
+            place: Place::new(Root::Runtime, StoreId::from_bytes([0x42; 16])),
+            identity: (1, 2),
+            boot: None,
+            runtime_root,
+            state_root,
+            cleanup: None,
+        };
+        assert!(
+            record.to_text().contains(&format!("version = {version}\n")),
+            "{version}"
+        );
+        place_file::write(&what.state_root, &record).unwrap();
+        let files = |root: &Path| -> Vec<(String, Vec<u8>)> {
+            let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(root)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("telemetry"))
+                .map(|entry| {
+                    (
+                        entry.file_name().to_string_lossy().into_owned(),
+                        std::fs::read(entry.path()).unwrap(),
+                    )
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = files(&what.state_root);
+        let backed = write(&what, &archive).unwrap();
+        assert!(!carries_the_log(&backed), "{state_root:?}");
+        assert_eq!(archived_names(&archive, &what), None, "{state_root:?}");
+        assert_eq!(
+            backed.telemetry_left_out.as_deref(),
+            Some(
+                "the query log is in memory, and a backup carries only a query log in the state root"
+            ),
+            "{state_root:?}"
+        );
+        assert_eq!(files(&what.state_root), before, "{state_root:?}");
+    }
 }
 
 /// An archive that names the place of the query log, its `.new`, a file of `logs/`, the marker of
