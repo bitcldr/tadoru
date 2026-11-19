@@ -2331,8 +2331,24 @@ top. The estimate of each is in brackets.
         entry of compose, writable by uid 65532, never a named volume, and says that Docker empties
         it at a stop
       - [ ] 19g. Tests: DNS through the binary at each start in memory mode that turns telemetry
-        off, while the store is `full`, and while a read meets the guard of its memory. A test that
-        needs a mount is `#[ignore]` and fails where its variable is missing (review QP-P-007)
+        off, while the store is `full`, and while the largest read of the API runs. The guard of the
+        memory of a read is tested in `state` (task 16c), where a test sets its limit: no read of
+        the API passes a quarter of the room on demand, and the binary has no hook for it (Zeus
+        decision 796). A test that needs a mount is `#[ignore]` and fails where its variable is
+        missing (review QP-P-007)
+        As built: `tadoru/tests/telemetry_memory.rs`. In every suite: a runtime root on the disk
+        of `/var/tmp` (`not_memory`), the default counts at 64 MiB (`unfit`), and a
+        `telemetry.place` that does not read (`place_unread`, the old copy not known). Ignored, each
+        with its variable: ramfs (`TADORU_TEST_RAMFS`), a tmpfs with too little room and a store
+        that a filler file makes `full` (`TADORU_TEST_SMALL_TMPFS`), and on `TADORU_TEST_TMPFS` a
+        change of `stats_retention_days` over the socket that turns a running store off, and a
+        backup with `--include-telemetry` beside a server in memory, which leaves the query log out
+        and says why (Zeus decision 786), and DNS answers within 2 s each, while the largest read
+        of the API (a page of 1000 rows that `name_contains` filters and `duration` sorts) runs
+        again and again on a store in memory. The guard of the memory of a read has no binary test
+        (Zeus decision 796): no read of the API grows the process past a quarter of the room on
+        demand, and the child-process test of task 16c in `state` holds it with a limit that the
+        test sets
 - [ ] 19a. `state`: bind the id of the store to its state root, so a copied state root cannot
       report the live store of its original as an old copy, nor share it (decision 703, Q1 of the
       plan of task 17). Until then `manual/troubleshooting.md` tells a person to check the path
