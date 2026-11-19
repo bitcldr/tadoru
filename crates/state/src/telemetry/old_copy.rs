@@ -14,7 +14,10 @@
 //!   boot, a runtime root that is another directory than the one that held the copy keeps the
 //!   record, so a root renamed aside or swapped on the same mount is not taken for the old one
 //!   (task 17d, review PC-Y-002). A record of version 1 holds no such root, and keeps the rule of
-//!   before: the device alone.
+//!   before: the device alone. A start in memory under a runtime root that replaced the one of its
+//!   store keeps that store as its old copy, with the same id as the store that runs (task 17e), so
+//!   a report names a directory in the runtime root only where the look proved it the one of the
+//!   record, apart from the store that runs (review RE-P-001).
 //! - The look never reports an old place that is, holds, or sits inside the state root or the
 //!   directory of the store that runs (reviews PC-X-001 and PC-A-005).
 //! - Only a name that is not found is absent. Any other refusal of the system is a place that does
@@ -65,7 +68,10 @@ pub enum OldCopy {
         place: Place,
         /// The old directory, or `None` where the runtime root is not the one that held the copy:
         /// the path under it is then known not to be the copy, and could even sit inside the state
-        /// root, so no report names it for a person to delete (task 17d, review PI-A-102).
+        /// root, so no report names it for a person to delete (task 17d, review PI-A-102). In the
+        /// runtime root it is named only where the look read the directory of the record there,
+        /// apart from the store that runs and the state root, since the store that runs can have
+        /// the same id (task 17e, review RE-P-001).
         directory: Option<PathBuf>,
         problem: String,
     },
@@ -102,8 +108,8 @@ pub(crate) enum Looked {
     /// runs, so the look reports nothing there. The record ends.
     Overlaps,
     Left(Left),
-    /// The old place does not read. The record stays. No directory where the runtime root is not
-    /// the one that held the copy ([`OldCopy::Unread`]).
+    /// The old place does not read. The record stays. A directory only where the look proved it
+    /// the one of the copy ([`OldCopy::Unread`]).
     Unread {
         place: Place,
         directory: Option<PathBuf>,
@@ -195,7 +201,7 @@ pub(crate) enum Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Moved {
     Missing,
-    /// It is on another device than the directory of the copy.
+    /// It is on another device than the directory of the copy, in the same boot.
     OtherMount,
     /// It is another directory on the same device (task 17d).
     OtherDirectory,
@@ -208,8 +214,8 @@ impl Moved {
                 "the runtime root is missing, so the copy can still be at its old path"
             }
             Self::OtherMount => {
-                "the runtime root is another mount than at the change, so the copy can still be \
-                 at its old path"
+                "the runtime root is another mount than the one that held the copy, so the copy \
+                 can still be at its old path"
             }
             Self::OtherDirectory => {
                 "the runtime root is another directory than the one that held the copy, so the \
@@ -310,15 +316,18 @@ impl Watch {
         // (reviews PC-X-002 and PC-A-006).
         let directory = std::path::absolute(&given).unwrap_or(given);
         let read = match cleanup.place.root() {
-            Root::State => self.state_facts(&directory),
+            Root::State => self.state_facts(&directory).map_err(|problem| Unreadable {
+                problem,
+                named: true,
+            }),
             Root::Runtime => self.runtime_facts(&cleanup),
         };
         let (facts, files) = match read {
             Ok(read) => read,
-            Err(problem) => {
+            Err(Unreadable { problem, named }) => {
                 return Looked::Unread {
                     place: cleanup.place,
-                    directory: Some(directory),
+                    directory: named.then_some(directory),
                     problem,
                 };
             }
@@ -363,7 +372,7 @@ impl Watch {
             if !is_store_name(&name) {
                 continue;
             }
-            hook::fail(&directory.join(&name)).map_err(shown)?;
+            hook::fail_at(&directory.join(&name), Read::Entry).map_err(shown)?;
             match std::fs::symlink_metadata(directory.join(&name)) {
                 Ok(metadata) => files.push(Found::of(&name, &metadata)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -384,17 +393,33 @@ impl Watch {
         ))
     }
 
-    fn runtime_facts(&self, cleanup: &Cleanup) -> Result<(Facts, Vec<Found>), String> {
+    /// The facts of an old copy in the runtime root. A read that fails names the directory at the
+    /// name only where the look proved it the directory that the record keeps, and apart from the
+    /// store that runs and the state root: that store can have the same id under another runtime
+    /// root, so a failure before that proof never offers its directory to a person to delete
+    /// (task 17e, review RE-P-001).
+    fn runtime_facts(&self, cleanup: &Cleanup) -> Result<(Facts, Vec<Found>), Unreadable> {
         let name = cleanup.place.id().directory_name();
+        let unnamed = |problem: String| Unreadable {
+            problem,
+            named: false,
+        };
         let shown = |error: rustix::io::Errno| std::io::Error::from(error).to_string();
+        let boot = super::placing::boot_at(&self.state_root);
         let facts = |root, at_name| Facts::Runtime {
             root,
             at_name,
             recorded: cleanup.identity,
             recorded_root: cleanup.runtime_root,
             recorded_boot: cleanup.boot,
-            boot: super::placing::boot_at(&self.state_root),
+            boot,
         };
+        // A reboot emptied every tmpfs, so a copy of another boot is judged gone before any read:
+        // no failure of a read, and no identity that the system gave again, can name a directory
+        // of this boot as that copy (review RE-X-101).
+        if cleanup.boot.is_some() && boot.is_some() && cleanup.boot != boot {
+            return Ok((facts(RuntimeRoot::Missing, AtName::Missing), Vec::new()));
+        }
         let runtime = match rustix::fs::open(
             &self.runtime_root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -404,11 +429,22 @@ impl Watch {
             Err(rustix::io::Errno::NOENT) => {
                 return Ok((facts(RuntimeRoot::Missing, AtName::Missing), Vec::new()));
             }
-            Err(error) => return Err(format!("{}: {}", self.runtime_root.display(), shown(error))),
+            Err(error) => {
+                return Err(unnamed(format!(
+                    "{}: {}",
+                    self.runtime_root.display(),
+                    shown(error)
+                )));
+            }
         };
         let root = rustix::fs::fstat(&runtime)
             .map(|stat| RuntimeRoot::On(super::mount::identity_of(&stat)))
-            .map_err(|error| format!("{}: {}", self.runtime_root.display(), shown(error)))?;
+            .map_err(|error| {
+                unnamed(format!("{}: {}", self.runtime_root.display(), shown(error)))
+            })?;
+        let directory = self.runtime_root.join(&name);
+        hook::fail_at(&directory, Read::Open)
+            .map_err(|error| unnamed(format!("{name}: {error}")))?;
         let held = match rustix::fs::openat(
             &runtime,
             name.as_str(),
@@ -422,41 +458,69 @@ impl Watch {
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
                 return Ok((facts(root, AtName::NotDirectory), Vec::new()));
             }
-            Err(error) => return Err(format!("{name}: {}", shown(error))),
+            Err(error) => return Err(unnamed(format!("{name}: {}", shown(error)))),
         };
-        let directory = self.runtime_root.join(&name);
-        let stat = rustix::fs::fstat(&held).map_err(|error| format!("{name}: {}", shown(error)))?;
+        let stat = rustix::fs::fstat(&held)
+            .map_err(|error| unnamed(format!("{name}: {}", shown(error))))?;
         let identity = super::mount::identity_of(&stat);
+        let overlaps = self.overlaps(&directory, identity, true).map_err(unnamed)?;
+        // Another directory at the name, or one that overlaps, is judged with no listing: what it
+        // holds says nothing of the copy (review RE-P-001).
+        if identity != cleanup.identity || overlaps {
+            return Ok((
+                facts(
+                    root,
+                    AtName::Directory {
+                        identity,
+                        empty: false,
+                        overlaps,
+                    },
+                ),
+                Vec::new(),
+            ));
+        }
+        // The directory of the record, apart from the store that runs and the state root: a read
+        // that fails now names it.
+        let named = |problem: String| Unreadable {
+            problem,
+            named: true,
+        };
         let mut files = Vec::new();
         let listing = rustix::fs::Dir::read_from(&held)
-            .map_err(|error| format!("listing {name}: {}", shown(error)))?;
+            .map_err(|error| named(format!("listing {name}: {}", shown(error))))?;
         for entry in listing {
-            let entry = entry.map_err(|error| format!("listing {name}: {}", shown(error)))?;
+            let entry =
+                entry.map_err(|error| named(format!("listing {name}: {}", shown(error))))?;
             let entry_name = entry.file_name().to_string_lossy().into_owned();
             if entry_name == "." || entry_name == ".." {
                 continue;
             }
+            hook::fail_at(&directory.join(&entry_name), Read::Entry).map_err(|error| {
+                named(format!(
+                    "{}: {error}",
+                    directory.join(&entry_name).display()
+                ))
+            })?;
             match rustix::fs::statat(&held, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => files.push(Found::of_stat(&entry_name, &stat)),
                 Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
-                    return Err(format!(
+                    return Err(named(format!(
                         "{}: {}",
                         directory.join(&entry_name).display(),
                         shown(error)
-                    ));
+                    )));
                 }
             }
         }
         files.sort_by(|a, b| a.name.cmp(&b.name));
-        let overlaps = self.overlaps(&directory, identity, true)?;
         Ok((
             facts(
                 root,
                 AtName::Directory {
                     identity,
                     empty: files.is_empty(),
-                    overlaps,
+                    overlaps: false,
                 },
             ),
             files,
@@ -473,7 +537,9 @@ impl Watch {
         with_state_root: bool,
     ) -> Result<bool, String> {
         let canonical = |path: &Path| {
-            std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+            hook::fail_at(path, Read::Overlap)
+                .and_then(|()| std::fs::canonicalize(path))
+                .map_err(|error| format!("{}: {error}", path.display()))
         };
         let up = |path: &Path| -> Result<Vec<Identity>, String> {
             path.ancestors()
@@ -570,6 +636,25 @@ impl Found {
     }
 }
 
+/// A read of an old place that failed: why, and whether the directory that the look read is proved
+/// to be the one of the copy, apart from the store that runs, so a report can name it.
+struct Unreadable {
+    problem: String,
+    named: bool,
+}
+
+/// The read of an old place that a test can fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// The open of the directory at the name, in the runtime root.
+    Open,
+    /// A name in the old place: a name of the store in the state root, or an entry in the runtime
+    /// root.
+    Entry,
+    /// The canonical path of a directory, for the check of an overlap.
+    Overlap,
+}
+
 /// The device and the inode of `directory`, links followed, as a root is.
 fn identity_of(directory: &Path) -> std::io::Result<Identity> {
     std::fs::metadata(directory).map(|metadata| (metadata.dev(), metadata.ino()))
@@ -662,35 +747,42 @@ pub(crate) fn kept(looked: &Looked) -> Option<OldCopy> {
     }
 }
 
-/// A read of the old place that a test fails, keyed by the path of a name, so a test shows that a
-/// refusal of the system is no absent name.
+/// A read of the old place that a test fails, keyed by the path and the read, so a test shows that
+/// a refusal of the system is no absent name.
 #[cfg(test)]
 pub(crate) mod hook {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
-    static FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    use super::Read;
 
+    static FAILED: Mutex<Vec<(PathBuf, Read)>> = Mutex::new(Vec::new());
+
+    fn failed() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Read)>> {
+        FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Fail the read of the name `path` in a listing.
     pub(crate) fn fail_read(path: &Path) {
-        FAILED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(path.to_path_buf());
+        fail_read_at(path, Read::Entry);
     }
 
+    /// Fail the read `read` of `path`, until [`clear`].
+    pub(crate) fn fail_read_at(path: &Path, read: Read) {
+        failed().push((path.to_path_buf(), read));
+    }
+
+    /// Every read of `path` works again.
     pub(crate) fn clear(path: &Path) {
-        FAILED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|armed| armed != path);
+        failed().retain(|(armed, _)| armed != path);
     }
 
-    pub(super) fn fail(path: &Path) -> std::io::Result<()> {
-        match FAILED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn fail_at(path: &Path, read: Read) -> std::io::Result<()> {
+        match failed()
             .iter()
-            .any(|armed| armed == path)
+            .any(|(armed, at)| armed == path && *at == read)
         {
             true => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
             false => Ok(()),
@@ -705,7 +797,7 @@ mod hook {
         clippy::unnecessary_wraps,
         reason = "the same shape as the hook of the tests, which can fail"
     )]
-    pub(super) fn fail(_: &std::path::Path) -> std::io::Result<()> {
+    pub(super) fn fail_at(_: &std::path::Path, _: super::Read) -> std::io::Result<()> {
         Ok(())
     }
 }

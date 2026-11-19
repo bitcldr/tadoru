@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Message, PinnedRoot, Staged, StoreError};
 use crate::telemetry::place_file::{self, PLACE_FILE_NEW, PlaceFile, Recorded};
-use crate::telemetry::placing::{boot_at, pending_record};
+use crate::telemetry::placing::{Runs, boot_at, pending_record};
 use crate::telemetry::{Place, Root, Storage, StoreId};
 
 /// What a restore does with the query log of an archive.
@@ -180,7 +180,16 @@ fn plan_for(
                     place: Place::new(Root::State, found.place.id()),
                     identity,
                     boot,
-                    cleanup: pending_record(Some(&found), Root::State),
+                    cleanup: pending_record(
+                        Some(&found),
+                        &Runs {
+                            root: Root::State,
+                            id: found.place.id(),
+                            memory: None,
+                            boot,
+                        },
+                    )
+                    .cleanup,
                     runtime_root: None,
                     state_root: None,
                 }),

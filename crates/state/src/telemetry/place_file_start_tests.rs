@@ -236,11 +236,14 @@ fn a_start_in_memory_records_its_place_and_a_restart_keeps_its_rows() {
 
 /// A reboot in memory: the runtime root is new, so the start makes the directory again with the
 /// same id, the store starts empty, and the file names the new identity. Nothing else changes
-/// (review LG-A-010). Break: draw a new id after a reboot.
+/// (review LG-A-010). The boot changes too: a runtime root made again in the same boot is one that
+/// replaced the old one, which keeps the record of its store (task 17e). Break: draw a new id after
+/// a reboot.
 #[test]
 fn after_a_reboot_the_store_in_memory_starts_empty_with_the_same_id() {
     let roots = roots();
     let _fake = tmpfs(&roots);
+    boot_for_tests::set(&roots.state, Some(BootId::from_bytes([5; 16])));
     let telemetry = started(asked(&roots, Storage::Memory));
     telemetry.log.record(named(1_000));
     assert_eq!(rows(&telemetry.store, 1), 1);
@@ -249,6 +252,7 @@ fn after_a_reboot_the_store_in_memory_starts_empty_with_the_same_id() {
     std::fs::remove_dir_all(&roots.runtime).unwrap();
     std::fs::create_dir(&roots.runtime).unwrap();
     std::fs::set_permissions(&roots.runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    boot_for_tests::set(&roots.state, Some(BootId::from_bytes([6; 16])));
 
     let telemetry = started(asked(&roots, Storage::Memory));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready);
