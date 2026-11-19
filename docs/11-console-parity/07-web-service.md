@@ -1667,16 +1667,24 @@ brackets.
       stream with its code and grows no memory; a cancel after the request ends is seen; a dropped
       resolver resets the stream, not FIN [about 600]
 
-  The plan pass of decision 771 split it into three commits, after ADR-367:
+  The plan pass of decision 771 split it into three commits, after ADR-367, and decisions 780
+  and 783 split the second in three:
   - [ ] 18a1. `http3-quic`: the crate, with its reader of the heads of frames alone, which is pure.
         A read never crosses the end of a frame, and each frame but DATA goes to `h3` whole. The
         bounds of each frame, and the payload of GOAWAY, CANCEL_PUSH and MAX_PUSH_ID that is one
         varint. The fuzz target `frame_read`. Tests: every split of the heads, and a harness that runs
         the real `FrameStream` of `h3` and measures the octets that it holds
-  - [ ] 18a2. `http3-quic`: the glue over quinn. Reads in place, a breach that ends both halves, the
-        registry of `stopped()` and of the drop codes, the count of heads abandoned, the budget of a
-        connection, and the end of the data from the count of empty DATA frames. Tests with raw peers
-        of quinn for each guard and each code
+  - [ ] 18a2a. `http3-quic`: the transport of the glue over quinn. The connection, the opener and
+        the streams, with reads in place, a breach that ends both halves and wakes a write that
+        waits, and a frame that cannot be read or that FIN cuts closing the connection with
+        `H3_FRAME_ERROR`. Tests with raw peers of quinn for each rule
+  - [ ] 18a2b. `http3-quic`: the budget of a connection, with one waker for each stream that waits,
+        the room of trailers, no buffer kept between two calls, and a yield after a streak of
+        handoffs. Tests with raw peers of quinn, floods of tiny frames among them
+  - [ ] 18a2c. `http3-quic`: the requests of the glue. The registry of `stopped()` and of the drop
+        codes, the 431 of `h3` ended with FIN, the count of heads abandoned, and the end of the
+        data from the count of empty DATA frames (`DataReader`). Tests with raw peers of quinn for
+        each code
   - [ ] 18a3. `server`: the DoH3 listener on the glue, with grease off, a deadline of 10 s for its
         setup and for each head, and `stopped()`. Every DoH3 test of today passes
 - [ ] 19. `api`: the adapter of HTTP/3 to the router, with a body that streams and a reset that

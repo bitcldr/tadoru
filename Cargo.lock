@@ -1294,6 +1294,12 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "h3",
+ "h3-quinn",
+ "http",
+ "quinn",
+ "rcgen",
+ "rustls",
+ "tokio",
 ]
 
 [[package]]

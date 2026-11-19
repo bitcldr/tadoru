@@ -79,6 +79,10 @@ pub enum Breach {
     /// The glue gave more octets than [`Reader::room`] allowed, which would let a read cross the
     /// end of a frame. A fault of the glue, never of the peer.
     Overread,
+    /// The stream ended inside a frame, or inside the type of a unidirectional stream (RFC 9114
+    /// section 7.1). `h3` 0.0.8 can reach an assert on a DATA frame cut so (review H3-X-101), so the
+    /// glue never hands such an end on.
+    Cut,
 }
 
 impl Breach {
@@ -91,7 +95,16 @@ impl Breach {
             Self::Long { .. } | Self::Raw => code::EXCESSIVE_LOAD,
             Self::Shape { .. } | Self::WebTransport => code::FRAME_ERROR,
             Self::Overread => code::INTERNAL_ERROR,
+            Self::Cut => code::FRAME_ERROR,
         }
+    }
+
+    /// Whether the breach ends the whole connection rather than one request stream. Every breach
+    /// but a frame past its bound does: a frame that cannot be read is an error of the connection
+    /// (RFC 9114 section 7.1), and so is a fault of the glue.
+    #[must_use]
+    pub const fn ends_the_connection(self) -> bool {
+        !matches!(self, Self::Long { .. })
     }
 }
 
@@ -283,6 +296,17 @@ impl Reader {
             }
         }
         taken
+    }
+
+    /// Whether an end of the stream here would cut a frame, or the type of a unidirectional
+    /// stream: the reader is past the first octet of one and before its last.
+    #[must_use]
+    pub const fn cut(&self) -> bool {
+        match self.part {
+            Part::Type(varint) | Part::Frame(varint) => varint.size > 0,
+            Part::Length { .. } | Part::Payload { .. } => true,
+            Part::Raw { .. } => false,
+        }
     }
 
     /// The peer ended the stream. The glue hands what it gathered, and `h3` judges a frame that

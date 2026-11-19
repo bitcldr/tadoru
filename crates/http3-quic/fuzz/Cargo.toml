@@ -15,8 +15,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 
+# The reader alone, with no glue, so the target takes neither quinn nor h3.
 [dependencies.http3-quic]
 path = ".."
+default-features = false
 
 [[bin]]
 name = "frame_read"

@@ -4,17 +4,36 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The reader of the heads of frames of HTTP/3 for a server, pure: it sees each octet of a stream of the peer before the h3 library does, holds each frame to its bound, and says how much to read. It has no IO and no network, and it opens no file."
+description = "The server side of HTTP/3 over QUIC: the glue that lets the h3 library run on quinn, with bounds on what h3 holds of each stream and connection. It holds no router, no setting, no listener and no DNS, and it opens no file."
 
 # Rule: no crate of the workspace, so `server` and `api` can both depend on it (ADR-367,
 # `docs/00-project/01-architecture.md`).
+[features]
+default = ["glue"]
+# The glue over quinn. The fuzz target needs the reader alone, so it builds with no default
+# features and takes neither quinn nor h3.
+glue = ["dep:quinn", "dep:h3", "dep:bytes"]
+
 [dependencies]
+# The library of QUIC (ADR-001).
+quinn = { workspace = true, optional = true }
+# The library of HTTP/3 (ADR-001). The feature shows the traits of `h3::quic` that this glue
+# implements, and the reader of frames that the harness of the tests runs.
+h3 = { workspace = true, optional = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The harness runs the real reader of frames of `h3`, which the feature makes public, over the
-# reader of this crate, and measures what it holds (ADR-367 point 2).
+# The harness runs the real reader of frames of `h3` over the reader of this crate, with or without
+# the glue, and measures what it holds (ADR-367 point 2).
 h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 bytes.workspace = true
+quinn.workspace = true
+tokio = { workspace = true, features = ["full"] }
+rcgen.workspace = true
+rustls.workspace = true
+http.workspace = true
+# The client of the tests, which knows no bound of a server.
+h3-quinn.workspace = true
 
 [lints]
 workspace = true
