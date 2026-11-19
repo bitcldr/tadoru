@@ -1,0 +1,26 @@
+[package]
+name = "http3-quic-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+description = "The fuzz target frame_read of http3-quic: the reader of the heads of frames of HTTP/3, held to a second reader of the whole stream. It needs nightly and runs apart from the workspace."
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.http3-quic]
+path = ".."
+
+[[bin]]
+name = "frame_read"
+path = "fuzz_targets/frame_read.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,20 @@
+[package]
+name = "http3-quic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The reader of the heads of frames of HTTP/3 for a server, pure: it sees each octet of a stream of the peer before the h3 library does, holds each frame to its bound, and says how much to read. It has no IO and no network, and it opens no file."
+
+# Rule: no crate of the workspace, so `server` and `api` can both depend on it (ADR-367,
+# `docs/00-project/01-architecture.md`).
+[dependencies]
+
+[dev-dependencies]
+# The harness runs the real reader of frames of `h3`, which the feature makes public, over the
+# reader of this crate, and measures what it holds (ADR-367 point 2).
+h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+bytes.workspace = true
+
+[lints]
+workspace = true
