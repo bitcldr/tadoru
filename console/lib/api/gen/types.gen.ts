@@ -888,12 +888,30 @@ export type CatalogFormat = 'auto' | 'abp';
 export type CatalogTopic = 'ads' | 'privacy' | 'security' | 'adult' | 'gambling' | 'social' | 'fixes';
 
 /**
+ * The two SHA-256 fingerprints of a certificate that the server made. A renewal keeps the key, so
+ * `public_key_sha256` stays and `certificate_sha256` changes.
+ */
+export type CertificateFingerprints = {
+    /**
+     * SHA-256 over the DER of the leaf, as pairs of uppercase hexadecimal digits split by colons,
+     * the form in which a browser shows it.
+     */
+    certificate_sha256: string;
+    /**
+     * SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64, the form of
+     * a pin of the key (RFC 7469 section 2.4).
+     */
+    public_key_sha256: string;
+};
+
+/**
  * One certificate that the encrypted listeners serve, or wait for.
  *
  * The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
  * a certificate that certbot renews reaches the listeners within about a minute, without a
- * revision. A certificate from ACME is ordered and renewed by the server. A
- * dashboard alerts on `ok` going false.
+ * revision. A certificate from ACME is ordered and renewed by the server, and so is one that the
+ * server makes with `tls_self_signed`, which carries its fingerprints. A dashboard alerts on `ok`
+ * going false.
  */
 export type CertificateHealth = {
     /**
@@ -902,9 +920,11 @@ export type CertificateHealth = {
      */
     expires_at?: number | null;
     /**
-     * The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
+     * The certificate file that `node.toml` names, `pki/acme/current` for ACME, or
+     * `pki/self-signed/current` for the certificate that the server makes.
      */
     file: string;
+    fingerprints?: null | CertificateFingerprints;
     /**
      * Whether `state` is `ok`.
      */
@@ -919,9 +939,12 @@ export type CertificateHealth = {
      */
     problem?: string | null;
     /**
-     * `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
+     * `ok`; `expires_soon`, inside 14 days for files and for a certificate that the server made,
+     * and inside a sixth of the lifetime for ACME;
      * `reload_failed` where the last read of the files was refused; `renewal_failing`
-     * where the last ACME order failed; `waiting_for_acme` before the first ACME certificate;
+     * where the last ACME order failed, or where the server could not make, store or serve the
+     * certificate of `tls_self_signed`, or cannot renew it before the clock is trusted, before or
+     * after its first certificate; `waiting_for_acme` before the first ACME certificate;
      * `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused
      * yet, a problem like `waiting_for_acme`, because every handshake fails until then; or
      * `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
@@ -3684,6 +3707,17 @@ export type Node = {
      */
     tls_private_key_file?: string | null;
     /**
+     * Whether the server makes a certificate of its own and keeps it in `pki/self-signed/` of
+     * the state root, for a node with no other source, such as one on a private network with no
+     * name in public DNS. `false` by default. It cannot go with `tls_certificate_file`,
+     * `tls_private_key_file`, `tls_pkcs12_file` or `acme_names`. The certificate names
+     * `tls_server_name`, `localhost` and each address of the encrypted listeners and of the doors,
+     * lasts 397 days, and is made again with the same key 30 days before its end, at a change of
+     * those names, and once the clock is trusted. A browser warns at the first visit, and the
+     * health gives its fingerprints to compare.
+     */
+    tls_self_signed?: boolean | null;
+    /**
      * The host name that this node names when a client asks for its encrypted endpoints, at
      * `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
      * An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by
@@ -4112,6 +4146,17 @@ export type NodePatch = {
      * server does not carry it.
      */
     tls_private_key_file?: string | null;
+    /**
+     * Whether the server makes a certificate of its own and keeps it in `pki/self-signed/` of
+     * the state root, for a node with no other source, such as one on a private network with no
+     * name in public DNS. `false` by default. It cannot go with `tls_certificate_file`,
+     * `tls_private_key_file`, `tls_pkcs12_file` or `acme_names`. The certificate names
+     * `tls_server_name`, `localhost` and each address of the encrypted listeners and of the doors,
+     * lasts 397 days, and is made again with the same key 30 days before its end, at a change of
+     * those names, and once the clock is trusted. A browser warns at the first visit, and the
+     * health gives its fingerprints to compare.
+     */
+    tls_self_signed?: boolean | null;
     /**
      * The host name that this node names when a client asks for its encrypted endpoints, at
      * `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.

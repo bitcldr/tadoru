@@ -169,6 +169,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "tls_certificate_file",
       "tls_private_key_file",
       "tls_pkcs12_file",
+      "tls_self_signed",
       "tls_server_name",
       "advertise_encrypted",
       "http_help_page",
@@ -845,6 +846,22 @@ test("tls_pkcs12_file is a text field right after tls_private_key_file, and its 
   const keys = fieldsOf("node").map((field) => field.key)
   assert.equal(keys[keys.indexOf("tls_private_key_file") + 1], "tls_pkcs12_file")
   assert.equal(fieldsOf("node").find((field) => field.key === "tls_pkcs12_file")?.kind, "text")
+  assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
+})
+
+// 07.01 task 13a: tls_self_signed is a switch of the server 11.07 task 18, off by default, with no
+// restart. It is the last source of the certificate, so it follows the PKCS #12 file, and the
+// password of that file still comes right after the file.
+test("tls_self_signed is a switch that is off by default, right after tls_pkcs12_file", () => {
+  const field = fieldOf("tls_self_signed")
+  assert.equal(field.file, "node")
+  assert.equal(field.section, "encrypted")
+  assert.equal(field.kind, "switch")
+  assert.equal(field.initial, false)
+  assert.equal(field.restart, false)
+  assert.equal(field.onIsDefault, undefined)
+  const keys = fieldsOf("node").map((entry) => entry.key)
+  assert.equal(keys.indexOf("tls_self_signed"), keys.indexOf("tls_pkcs12_file") + 1)
   assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
 })
 

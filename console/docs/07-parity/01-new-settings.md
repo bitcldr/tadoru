@@ -51,9 +51,10 @@ Out of scope, each with the place that takes it:
   `02-forwarders.md`. The forwarders field stays a list.
 - The Server log page of 11.04 goes to `05-server-log.md`. The notice of a newer release of 11.09
   goes to `06-update-notice.md`.
-- The new parts of the full health, such as `telemetry`, the state of a secret and the
-  fingerprints of a self-signed certificate. The status icon names each problem of the health
-  already. The console does not show the fingerprints of a self-signed certificate (decision 362).
+- The new parts of the full health, such as `telemetry` and the state of a secret. The status
+  icon names each problem of the health already. The console does not show the fingerprints of a
+  self-signed certificate (decision 362). Task 13c gives a problem of such a certificate its own
+  help on the Overview.
 - A new tab. The DNS page keeps its five tabs, and the This node page its four (ADR-024).
 
 ## Routes
@@ -125,8 +126,8 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.07          | `http_listen` and `acme_http_listen` share an address, new help                                                                  | 5            | Yes            |
 | 11.07          | The three secret routes, and `tls_pkcs12_password`                                                                               | 7, 8         | Yes            |
 | 11.07          | `tls_pkcs12_file`                                                                                                                | 15           | Yes            |
-| 11.07          | A wider check of `tls_server_name`, new help                                                                                     | 17           | No             |
-| 11.07          | `tls_self_signed`                                                                                                                | 18           | No             |
+| 11.07          | A wider check of `tls_server_name`, new help                                                                                     | 17           | Yes            |
+| 11.07          | `tls_self_signed`                                                                                                                | 18           | Yes            |
 | 11.07          | `console_http3`                                                                                                                  | 20, 21       | No             |
 | 11.08          | `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass`, `outbound_proxy_user`, and the secret `outbound_proxy_password` | 13, 14, 15   | Yes            |
 | 11.09          | `update_check`, `update_prereleases`                                                                                             | 7            | No             |
@@ -1123,10 +1124,43 @@ Server feature 11.07:
   - Tests: `tests/lib/places/table.test.ts`, `tests/features/settings/find.test.ts`,
     `tests/lib/api/keys.test.ts`, and a test that the value leaves the cache of changes after the
     answer
-- [ ] 13. `tls_self_signed` and the new help of `tls_server_name`, after 11.07 tasks 17 and 18.
-      `console_http3`, after tasks 20 and 21, because the browser finds HTTP/3 only through the
-      `Alt-Svc` of task 21. About 80 lines. Tests:
+- [x] 13a. `tls_self_signed` and the new help of `tls_server_name`, after 11.07 tasks 17 and 18.
+      The maintainer split task 13 in two (decision 832). About 80 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the sections and their keys
+  - As built: the fixture and `lib/api/gen/` come from the document of server c14bbc47c, which
+    holds task 18 and the description of `tls_server_name` from task 17. The document also gives
+    the health of a certificate the fingerprints of one that the server makes, which the console
+    does not show (decision 362). `tls_self_signed` is a switch after `tls_pkcs12_file`, off by
+    default, with no restart mark. The password of the PKCS #12 file still comes right after its
+    file, so the switch follows the password on the page. The help of the switch names the four
+    other sources by their labels, the names on the certificate, its 397 days and its renewal, and
+    says to compare its SHA-256 fingerprint with `tadoru health` on the machine. The help of
+    "Server name" names "Make a certificate", "DoH help page" and the six lists of its check by
+    their labels. The help of `tls_pkcs12_file` names "Make a certificate" among the other
+    sources. `tests/features/settings/words.test.ts` holds those labels. The row "Encrypted DNS"
+    of the sections table of `docs/04-server/03-this-node.md` gains `tls_pkcs12_file`, the secret
+    `tls_pkcs12_password` and `tls_self_signed`. `manual/settings.md` gains "A certificate that
+    the server makes".
+  - As built, after the review (SS-A-001 to SS-A-006): the help of each of the four encrypted
+    listeners names every source of the certificate that it needs, and the help of
+    "Certificate names" names the three that it cannot go with. The help of the switch and the
+    manual say to compare the fingerprint before the warning of the browser is accepted, and that
+    a fingerprint that changed with no renewal, no change of the names and no first trusted clock
+    is the sign of an attack. The help of "Server name" says that the name has no dot at the end.
+    The rows of `tls_self_signed` and of the two fingerprints leave
+    `docs/99-reference/server-requests.md`: the first is met, and the console does not show the
+    second (decision 362). The Overview help of a problem of a self-signed certificate is task
+    13c (decision 836).
+- [ ] 13b. `console_http3` after `console_listen`, after 11.07 tasks 20 and 21, because the browser
+      finds HTTP/3 only through the `Alt-Svc` of task 21. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section and its keys
+- [ ] 13c. The Overview help of `expired`, `expires_soon` and `renewal_failing` for a certificate
+      with `file: "pki/self-signed/current"` names the source that the server makes, not ACME
+      (decision 836). It says that the server tries again every minute, that a busy store, such
+      as a backup, or a clock that is not trusted yet can stop a new certificate, and links to
+      the troubleshooting entry of the server. About 30 lines. Tests:
+  - `tests/features/overview/health.test.ts`: the help of each of the three states for a
+    self-signed certificate, and the help of ACME for `pki/acme/current`
 
 Server feature 11.08:
 

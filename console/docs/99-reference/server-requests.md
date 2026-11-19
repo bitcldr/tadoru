@@ -39,9 +39,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | A member `command` in the `500` of `PUT /api/blocking/sources/{id}/list` whose outcome is not known (11.02)                              | none   | The Blocklists page, Add a list                     |
 | A refusal of an access list names the entry by its index in `setting`, such as `allow_recursion[2]` (decision 393)                       | none   | This node, the access lists                         |
 | A refusal of a listen entry at the bind of its device names its list in `setting`, such as `listen`, in place of `configuration` (11.06) | none   | This node, the row of the listen list in the review |
-| `tls_self_signed` in `/api/node`, a source of the certificate (11.07)                                                                    | none   | This node, Encryption tab                           |
 | `console_http3` in `/api/node` (11.07)                                                                                                   | none   | This node, Disk and API tab                         |
-| The two fingerprints of a self-signed certificate in the full health (11.07)                                                             | none   | This node                                           |
 | The refusals of a PKCS #12 file, of a secret, and of a listener (11.07)                                                                  | none   | This node, the review list and each field           |
 | An encrypted forwarder with no addresses, and an `.onion` name, through a SOCKS5 proxy (11.08)                                           | none   | DNS, the forwarders field                           |
 | The profile of the hidden resolver in the catalog of forwarders, with `needs: "socks5"` (11.08)                                          | none   | DNS, the forwarders field, the picker               |
