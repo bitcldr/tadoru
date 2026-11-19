@@ -52,6 +52,11 @@ Round out operational features and take on the deferred learning projects.
     own entries, client groups, the bypass list, each blocked answer mode, and the switch that
     turns blocking off. Each runs over the plain and the encrypted transports where they differ.
     The fakes live in the tests and answer from fixtures, so no test reaches the internet.
+12. `12-onion-resolver.md` - the profile of the hidden resolver, an encrypted forwarder that is an
+    onion service, in the catalog of public forwarders, with `needs: "socks5"`. It moved here from
+    task 16 of `11-console-parity/08-outbound-proxy.md` (decision 830), whose design it keeps. It
+    waits for the evidence of the operator and a check of TLS through Tor. The route of the catalog
+    marks it, and `manual/encrypted-dns.md` gains its example. [about 100]
 
 ## Key design notes
 

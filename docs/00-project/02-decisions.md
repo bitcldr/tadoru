@@ -12100,7 +12100,7 @@ the reviews H3-X-202 and H3-A-211. The landing fixes the number.
 ## ADR-370: The commit of a self-signed certificate only tries its lock, and the renewal task finishes it (amends ADR-344 points 3 and 4)
 
 Decided 2026-11-19 by Zeus (decisions 810 and 818), for task 18 of `11-console-parity/07-web-service.md`, after the
-reviews SR-P-001 to SR-P-009, SR-X-101 and SR-A-101. The maintainer confirms it later. The landing fixes the number.
+reviews SR-P-001 to SR-P-009, SR-X-101 and SR-A-101. The maintainer confirmed it on 2026-11-19 (decision 833).
 
 - **Context:**
   - ADR-344 point 3 makes the first certificate in the preflight of the revision that turns the source on, and point 4
@@ -12149,8 +12149,8 @@ reviews SR-P-001 to SR-P-009, SR-X-101 and SR-A-101. The maintainer confirms it 
 ## ADR-371: The record of a store in memory is bound to its state root by the identity of the state root (carries out ADR-340 point 5, amends the last consequence of ADR-363, and amends points 1 and 2 of ADR-368)
 
 Decided 2026-11-19 by Zeus (decisions 703, 820 and 821), for task 19a of
-`11-console-parity/04-logs-and-stats.md`, and waiting for the confirmation of the maintainer. The review is the
-plan pass SB-P-001 to SB-P-005. The landing fixes the number.
+`11-console-parity/04-logs-and-stats.md`. The maintainer confirmed it on 2026-11-19 (decision 833). The review is
+the plan pass SB-P-001 to SB-P-005.
 
 - **Context:**
   - `telemetry.place` names `telemetry-<id>` of the runtime root, and a copy of a state root carries the file. So

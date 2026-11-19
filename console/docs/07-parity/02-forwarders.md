@@ -56,8 +56,8 @@ Each profile of the answer holds these members (server `11-console-parity/05-res
   `YYYY-MM-DD`.
 - `in_use`: the transports whose entries the running revision holds already, in `forwarders` or in
   the `to` of one `[[forward]]`. The order does not count, and a part of the list is not in use.
-- `needs`: `"socks5"` on the profile of the onion resolver, which server feature 11.08 adds (its
-  task 16). The server reaches that service only through a SOCKS5 proxy, such as the SOCKS port
+- `needs`: `"socks5"` on the profile of the onion resolver, which server feature 12 of phase 18
+  adds (11.08 task 16 before decision 830). The server reaches that service only through a SOCKS5 proxy, such as the SOCKS port
   of a Tor client.
 - A mark of each profile that this node can reach now, such as `usable`. No server task makes it
   yet. Decision 360 asks for it, and the server chooses its name. The sixth row below names it.
@@ -468,16 +468,16 @@ Each task but tasks 3a and 4 waits for server feature 11.05 task 20, the route o
 Where a task waits for more, it says so. Task 3a waits for no server task. Tasks 4 and 5 can land
 before task 3b, as their server tasks land.
 
-| Task | Server tasks                                         | On the server main now |
-| ---- | ---------------------------------------------------- | ---------------------- |
-| 1    | 11.05 tasks 19 and 20                                | Yes                    |
-| 2a   | 11.05 task 20                                        | Yes                    |
-| 2b   | 11.05 task 20                                        | Yes                    |
-| 3a   | None                                                 | -                      |
-| 3b   | 11.05 task 20, and C3 of 10.03                       | Yes                    |
-| 4    | 11.05 tasks 14, 16 and 17                            | Yes                    |
-| 5    | 11.08 tasks 15 and 16, and the mark of the sixth row | No                     |
-| 6    | 11.05 task 25                                        | Yes                    |
+| Task | Server tasks                                                                | On the server main now |
+| ---- | --------------------------------------------------------------------------- | ---------------------- |
+| 1    | 11.05 tasks 19 and 20                                                       | Yes                    |
+| 2a   | 11.05 task 20                                                               | Yes                    |
+| 2b   | 11.05 task 20                                                               | Yes                    |
+| 3a   | None                                                                        | -                      |
+| 3b   | 11.05 task 20, and C3 of 10.03                                              | Yes                    |
+| 4    | 11.05 tasks 14, 16 and 17                                                   | Yes                    |
+| 5    | 11.08 task 15, feature 12 of server phase 18, and the mark of the sixth row | No                     |
+| 6    | 11.05 task 25                                                               | Yes                    |
 
 Feature 1 of this phase (`01-new-settings.md`) also changes `features/settings/field.tsx` and
 `features/settings/table-field.tsx`, for its rows with "Allow" or "Deny". Its tasks on those two
@@ -531,7 +531,7 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
       `server-requests.md`.
 - [ ] 5. The onion resolver: the server's mark in `shownProfiles`, the lines "Needs Tor" and
       "Needs {{value}}", and the sentence of task 5 in the help of "Forwarders". It waits for 11.08
-      tasks 15 and 16, and for the mark of the sixth row. Update `manual/settings.md`. Remove the
+      task 15, for feature 12 of server phase 18 (decision 830), and for the mark of the sixth row. Update `manual/settings.md`. Remove the
       two rows of 11.08 for the forwarders field and the sixth row from `server-requests.md`. About
       120 lines. Tests of `shownProfiles`: a profile that the mark excludes, one that it keeps, an
       answer with no mark, and an unknown value of `needs`. The row of the
@@ -622,7 +622,7 @@ design recommended. The maintainer reviews each of them.
    nothing changes in silence. A pick that the dry run refuses, with no hint, was rejected.
 3. The console learns that a SOCKS5 proxy covers the forwarders from a mark of the server on each
    profile, such as `usable` (decision 360). The server owns every rule, and its bypass list and
-   its routes decide where a request goes. Server 11.08 task 16 adds only `needs: "socks5"`, and
+   its routes decide where a request goes. Server feature 12 of phase 18 adds only `needs: "socks5"`, and
    11.08 leaves the offer of the profile to the console. No server task makes the mark yet, so it
    is a new server request, the sixth row. The maintainer chooses the server phase that takes it.
    A console rule that reads `outbound_proxy` and `outbound_proxy_for` of `GET /api/node` was

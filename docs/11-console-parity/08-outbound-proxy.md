@@ -1308,7 +1308,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         SQLite opens the lock of the claim and the ledger by a path that it resolves, so after
         those opens the command checks that the path still names the held directory, and refuses
         where it does not (`Held::verify`, PW-Z-001). A swap away and back between the open and
-        the check is not caught: the open task 15a closes it. The stopped `tadoru secret
+        the check is not caught, a documented limit (decision 829). The stopped `tadoru secret
         set` of `outbound_proxy_password` holds the value to the kind of the active generation,
         read through the descriptor of the state root that it locked, as the manifest records the
         file (Q3, PW-P-006, PW-X-102). The refusal
@@ -1318,21 +1318,14 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         lists, where a host of the bypass list is the control, the update check, and the crates of
         ACME and the resolver. The stopped rotation counts the connections of the two proxies and
         reads the refusal, because the lookup fixture of `acme` is private to that crate (PW-P-005).
-- [ ] 15a. `state`, `config` and `tadoru`: database opens that keep the identity of the
-      descriptor of the state root, so a swap of the state root during the open cannot pass. The
-      stopped `tadoru acme rotate-account-key` and `tadoru blocklist refresh` hold the root by a
-      descriptor, and SQLite resolves it to a path before it opens the lock of the claim and the
-      ledger; `Held::verify` checks the path after the opens alone (review PW-Z-001, decision
-      811). The opens also write before that check: the sweep of interrupted staging, a
-      migration, the modes of the files and the record of a first boot, so a swapped root can be
-      changed before the command refuses (review PW-V-001, decision 812). The fix sets the
-      identity of each database before any change, and a refusal leaves both roots as they were.
-      Tests: a swap between the resolution and the open, at a hook in `state::open`, a swap away
-      and back, and each root unchanged after a refusal. [about 250]
-- [ ] 16. `config`: the profile of the hidden resolver in the catalog of feature 05, with
-      `needs: "socks5"`, after the evidence of the operator and a check of TLS through Tor. The
-      route of the catalog marks it, and `manual/encrypted-dns.md` gains its example. Tests: the
-      profile reads, and its entry passes the checks of task 14 under a SOCKS5 proxy. [about 100]
+- Task 15a, database opens that keep the identity of the descriptor of the state root, is closed
+  as a documented limit (decision 829 of the maintainer, 2026-11-19). Its plan pass found that SQLite
+  reaches the side files of a database by path (DI-P-001), so no design without a file layer of our
+  own binds those opens to the held root. The check of `Held::verify` after the opens stays, and
+  `manual/troubleshooting.md` says that a swap during the opens is not caught.
+- Task 16, the profile of the hidden resolver in the catalog of feature 05, moved to feature 12 of
+  phase 18 (decision 830 of the maintainer, 2026-11-19). It waits there for the evidence of the
+  operator and a check of TLS through Tor. The design above stays its source.
 
 Notes for Zeus:
 
@@ -1347,7 +1340,7 @@ Notes for Zeus:
   16 needs the catalog of feature 05. Each waits where its need has not landed.
 - The update check of feature 09 calls the connector with the kind `updates`, from its first
   request.
-- The console needs task 15 for the fields, task 13 for the password, and task 16 for the profile.
+- The console needs task 15 for the fields, task 13 for the password, and task 12 of phase 18 for the profile.
 
 ## Testing
 
