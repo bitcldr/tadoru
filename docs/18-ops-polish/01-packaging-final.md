@@ -289,10 +289,13 @@ The update check reads the 150 newest releases, so dev releases past the newest 
   that reads 404 counts as done. The tag goes only where no published release holds it, and only as a
   lightweight tag at the listed commit. An annotated tag stops the run.
 - **P5.** `/users/<owner>/packages/container/tadoru/versions/<id>`, or `/orgs/...`. The package must be linked
-  to this repository, or pruning deletes nothing and stops. An image version with any other tag stays, and
-  the run lists it as shared. A version that GitHub refuses for its downloads (more than 5000) stays whole,
-  and every later run tries it again. The untagged platform images of a deleted index stay, because a
-  retained index can share them.
+  to no other repository, or pruning deletes nothing and stops. GitHub names no repository at all in its
+  answer to the `GITHUB_TOKEN` of a run, so a missing link passes (task 23), and the refusal works only for
+  a token that reads the link. What keeps a run to its own package is the owner of the repository, the
+  image name of the plan, and DELETE, which needs the admin role on the package. An image version with
+  any other tag stays, and the run lists it as shared. A version that GitHub refuses for its downloads
+  (more than 5000) stays whole, and every later run tries it again. The untagged platform images of a
+  deleted index stay, because a retained index can share them.
 - **P6.** At most 50 versions per run, the lowest first. A version starts only while 1500 s of the 1800 s
   of pruning are left. The next run takes the rest.
 - **P7.** A pruning error fails the job, with a message that the release is published and checked. Each line
@@ -408,19 +411,35 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       a draft that the list misses, an annotated tag, a package of another repository. [about 1000]
 - [x] 22b. `xtask`: the step in `publish --stage final`, the time box and the report of P7; `release.yml`
       with the step limit and the summary; `manual/install.md`. [about 560]
-- [ ] 23. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:
+- [x] 23. The go-live steps and the first release. One proof by hand on a payload that passed `check-payload`:
       push its image archive with the command of publication to a throwaway tag, read it back by tag and by
       digest, require both to hash to `image_digest=` and that digest to differ from both platform digests and
       from the archive's `index.json`, then delete the tag. Before pruning runs, prove on the hosted runner
       with the real `GITHUB_TOKEN`, against the private user-owned package `ghcr.io/bitcldr/tadoru` with the
-      admin role given to the repository: the package read gives `repository.full_name` = `bitcldr/tadoru`;
+      admin role given to the repository: what the package read gives as `repository.full_name`;
       `versions?per_page=100&state=active` pages through more than 30 versions with a `Link` header and
       `metadata.container.tags`; a version reads by its ID; DELETE of a throwaway tagged version answers 204,
       and the version then reads 404 by its ID and leaves the active list. Say whether the two platform
       manifests of a deleted index stay as untagged versions, and whether a retained image that shares them
       still pulls. Record the refusal text and status for a version with more than 5000 downloads, which the
-      code matches on `more than 5000 downloads`. The code supports `/orgs/` owners, but they are unproven.
-      [about 60]
+      code matches on `more than 5000 downloads`, or say why it cannot. The code supports `/orgs/` owners,
+      but they are unproven. [about 60]
+
+      Done on 2026-11-19. Run 44476802074 passed with `publish` false. Run 44540266571 published
+      `0.1.0-dev.31`: attempt 1 stopped after the asset uploads, attempt 2 pushed the image and published,
+      and attempt 3, `publish` alone, only checked. The proof ran as run 44549500349 of a one-off workflow on
+      the branch `proof/package-api`, on the payload of run 44476802074:
+      - The tag and the digest both hashed to `sha256:bba48d01…`, which differs from both platform digests
+        and from `index.json`.
+      - The package read answers 200 with no `repository` key to `GITHUB_TOKEN`, while a token of the owner
+        reads `bitcldr/tadoru`. The list of the owner's packages answers 400, and GraphQL lists no package.
+        So P5 now refuses only a link to another repository.
+      - The list of 110 versions came in pages of 100, with a `Link` header to page 2 and the tags in
+        `metadata.container.tags`. A version read by its ID. Its DELETE answered 204, it then read 404 by
+        its ID, and it left the active list.
+      - The two platform manifests of a deleted index stay as untagged versions. A second index that shares
+        them still pulls with both platforms.
+      - No version of a private package reaches 5000 downloads, so that refusal stays unproven.
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (not designed yet).
 - [ ] A Debian package (not designed yet).
