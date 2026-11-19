@@ -20,7 +20,7 @@ engine of a later phase stays with that phase, and the list at the end of this f
       plain names allows those names.
 - [x] The DNS client of the API asks a named server over UDP, TCP, DoT (DNS over TLS), DoH
       (DNS over HTTPS) and DoQ (DNS over QUIC). It answers with the message and the time it took. `tadoru dig` does the same from the command line.
-- [ ] The console reads the recent lines of the server log through the API, by level and by time.
+- [x] The console reads the recent lines of the server log through the API, by level and by time.
 - [ ] The downloads of blocklists, the requests of ACME, the update check and the encrypted
       forwarders go through an HTTP or [SOCKS5](https://datatracker.ietf.org/doc/html/rfc1928) proxy. A name of the bypass list goes direct. A
       request that the proxy cannot carry fails, and does not go direct.

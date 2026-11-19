@@ -2407,13 +2407,46 @@ top. The estimate of each is in brackets.
       plan of task 17). Until then `manual/troubleshooting.md` tells a person to check the path
       before they delete.
 - [ ] 20. Tests and docs: the exit criterion of the phase, and the checks of a release. It changes
-      no code that runs. Tests:
+      no code that runs. Tests (three of them wait for a run with root by the maintainer):
       - a server writes lines at each level, `GET /api/logs` gives them by level and by time, and a
         poll by `after` reads the new lines alone
       - an `#[ignore]` test of the packaged service: a restart and a stop and a start in memory mode
         keep the query log, through systemd [about 250]
       - each `#[ignore]` test of task 19g runs, on the mounts that it names, and the run is
         recorded with the commit (review QP-P-007)
+      As built: `tadoru/tests/log_exit.rs` runs the binary at `log_level = "trace"`, and each line
+      has a real cause. An error comes where `metrics_listen` names a port that the test holds. Each
+      commit tries that port again, so the test tells the lines apart by their seqs. A warning comes
+      where `PATCH /api/node` asks for a longer `clock_grace_minutes` than the start had. The start
+      writes lines at `info` and `debug`, and each query writes the line `routing` at `trace`. Each
+      level gives no quieter line and at least one line of its own. A read with no level gives
+      `info` and louder, with lines at `info`. `since` and `until` split the lines at a whole
+      second. An error and a query come before it, and a warning and a query after it. A poll starts
+      from the cursor of a first read. It gives each later line once, oldest first, with no hole in
+      the seqs, until the line of a new query comes. A poll at `warn` does not give the line of a
+      query after its cursor, and moves its cursor past it. Then it gives the warning.
+      `tadoru/tests/service_memory.rs` is the test of the packaged service. It is `#[ignore]`, and
+      it changes the service, so it runs only on a host that is there for tests (decision 822). It
+      needs root, `TADORU_TEST_SYSTEMD` with the DNS listener of the service, and the file
+      `/etc/tadoru-disposable-test-host`, which the operator makes by hand. It changes nothing where
+      the query log is not on the disk, or a store in memory is in `/run/tadoru`. It also changes
+      nothing where the store on the disk holds counts. Its head says how to run it, and what it
+      changes and puts back. It stops the service. Then it applies memory mode as the user of the
+      service, with `tadoru config apply`, so the files stay that user's. A row of the query log
+      stays across `systemctl restart`. It stays across `systemctl stop` and `systemctl start` too,
+      and the store stays in `/run/tadoru` while the service is stopped. At its end, the test
+      removes its own account and stops the service. Once systemd says that the service is stopped,
+      it puts the two files back. Once both are back, it removes the store that `telemetry.place`
+      names, and starts the service. A step that fails stops the steps after it. On a pass, the
+      health must ask for the storage of before the test. Each command runs in a process group of
+      its own, which a time limit ends. The ignored tests of task 19g ran on 2026-11-19, on `main`
+      at 0e2b3e94c with the tests of this task beside it. The three tests of `TADORU_TEST_TMPFS`
+      passed on `/dev/shm`, a tmpfs, as the user of the lane, with `--test-threads=1`. The test of
+      ramfs passed in a user and mount namespace (`unshare -rm`), on a ramfs that the namespace
+      mounted. The two tests of `TADORU_TEST_SMALL_TMPFS` cannot run in such a namespace. There the
+      directories of the real root belong to user 65534, so the trusted path refuses the store with
+      `open_path` before it measures the room. Those two tests wait for a run with root, and so does
+      the test of the packaged service.
 - [x] 21. `state`, `api` and `tadoru`: `name_contains` on `GET /api/queries`, a match of part of the
       name (decision 620, plan pass NC-P, decision 627). `state::NamePart` holds 1 to 255 bytes from `!`
       to `~`, folded, and `Filter::name_contains` reads `instr(name, ?) > 0`, with no wildcard, inside
