@@ -23,7 +23,9 @@ pub struct QueryPath {
 /// One exchange with one server.
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct QueryStep {
-    /// The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`.
+    /// The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its
+    /// name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5
+    /// proxy reaches by its name.
     pub server: String,
     /// The transport of the last query of the exchange.
     pub protocol: QueryStepProtocol,

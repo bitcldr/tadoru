@@ -45,7 +45,7 @@ because every setting in it is about this machine's own network.
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
 | `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener. A list of every public address is refused ([Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)) |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
-| `outbound_proxy`    | `""`                 | `http://` or `socks5://`, an IP address and a port | The proxy of the requests of the server for itself. This version refuses a proxy that is not empty ([Requests through a proxy](#requests-through-a-proxy)) |
+| `outbound_proxy`    | `""`                 | `http://` or `socks5://`, an IP address and a port | The proxy of the requests of the server for itself. A request through it never falls back to direct ([Requests through a proxy](#requests-through-a-proxy)) |
 | `outbound_proxy_for` | `["blocklists", "acme", "updates"]` | Any of `blocklists`, `acme`, `updates`, `forwarders`, each once | Which requests use the proxy |
 | `outbound_proxy_bypass` | `[]`              | Up to 64 entries   | Host suffixes, addresses and subnets that go direct            |
 | `outbound_proxy_user` | none               | 1 to 255 bytes     | The user of the proxy. Its password is the node secret `outbound_proxy_password` |
@@ -642,10 +642,15 @@ line per query that fell back.
 ### Requests through a proxy
 
 Four settings name a proxy for the requests that the server makes for itself, and which requests
-use it. This version reads them and checks them, and it sends no request through a proxy yet. So
-it refuses a value of `outbound_proxy` that is not empty, with "is not served yet", and every
-request connects direct. A later version serves it. The other three settings are checked already,
-with `outbound_proxy` empty, so a mistake in them is found now.
+use it. A request through the proxy never falls back to a direct connection: where the proxy fails,
+the request fails, and its words name the proxy. The proxy looks up the name of each request, and
+this machine looks up nothing for it. A change of the four settings applies with no restart: at
+the next request of ACME and of a forwarder, and for the lists at their next download. A pass
+over the lists looks at the configuration last just before each download: where a change came in
+by then, the download does not start, and that list is read again after the delay of a retry,
+about half a minute. A change after that look does not reach a download that started, which keeps
+the routes it started with. The walk from the root, the stub zones,
+NOTIFY, the probes of DNS-01 and the DNS client always go direct.
 
 ```toml
 outbound_proxy = "socks5://127.0.0.1:9050"
@@ -661,9 +666,16 @@ outbound_proxy_user = "dns"
   never sits in the file. A path, a query and a fragment are refused too. A refusal never repeats
   the value.
 - `outbound_proxy_for` names the requests that use the proxy: `blocklists` for the downloads of the
-  lists, `acme` for the requests of ACME, `updates` for the update check, and `forwarders` for the
-  forwarders. Each word goes once, in lower case. The forwarders are left out by default. An empty
-  list beside a proxy is refused, because the proxy would carry nothing.
+  lists, `acme` for the requests of ACME, `updates` for the update check, which a later version
+  turns on, and `forwarders` for the
+  forwarders. Each word goes once, in lower case. An empty list beside a proxy is refused, because
+  the proxy would carry nothing.
+
+  The forwarders are left out by default. Many HTTP proxies tunnel to port 443 alone, so a
+  forwarder of DNS over TLS on port 853, or a plain one on port 53, fails through them, and every
+  query with it. Add `forwarders` only where the proxy carries those ports, as a SOCKS5 proxy such
+  as Tor does. Through a proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or
+  HTTP/3 is refused, because a proxy carries TCP alone.
 - `outbound_proxy_bypass` names what goes direct. A host suffix such as `lan` holds `lan` and every
   name under it, by whole labels, so `nas.lan` goes direct and `plan` does not. An address or a
   subnet holds the addresses in it. A name is never looked up to test it against a subnet. Case, a
@@ -677,9 +689,16 @@ outbound_proxy_user = "dns"
   `outbound_proxy_password`, which [Accounts](accounts.md) sets. Both kinds of proxy send the user
   and the password with no encryption on the network to the proxy.
 
-An encrypted forwarder that names no addresses, such as `tls://dns.example`, is still refused with
-"names no addresses", because no proxy is served yet. The forwarders go through a proxy only in a
-later version.
+An encrypted forwarder that names no addresses, such as `tls://dns.example`, is taken only where
+its route is a SOCKS5 proxy with `forwarders` in `outbound_proxy_for`: the proxy looks the name up.
+A name under `onion`, such as the hidden resolver of a public resolver, takes that form alone. On any
+other route the entry is refused with "names no addresses", and so is a change of `node.toml` that
+takes the SOCKS5 route away from such an entry ([Troubleshooting](troubleshooting.md)).
+
+A change of the route of a forwarder, such as another proxy, or a user set or taken away, empties
+the cache of answers, because an answer or a failure that came through one proxy is not one of
+another. The routes of the lists, of ACME and of the update check leave the cache as it is, and so
+do a new password and another user.
 
 ### Who gets recursion
 

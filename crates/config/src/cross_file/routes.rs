@@ -145,7 +145,7 @@ fn entry_routed(
             Routing::Deferred => named_deferred(&text),
         };
         return named.map_err(|why| match why {
-            Why::Today => entry_refused(file, &setting, &text, &ForwarderError::NoAddressList),
+            Why::Today => today(file, &setting, &text),
             Why::Entry(error) => entry_refused(file, &setting, &text, &error),
             Why::Said(problem) => refuse(problem),
         });
@@ -155,9 +155,9 @@ fn entry_routed(
         (true, Judged::New) if !older_build::on() => {
             return Err(refuse(format!(
                 "{shown} is a name under onion with addresses, and a name under onion is reached \
-                 through Tor alone, so the addresses would go past Tor. Take the entry out: only \
-                 the form with no addresses goes through Tor, by a SOCKS5 proxy, which a later \
-                 version serves"
+                 through Tor alone, so the addresses would go past Tor. Write it with no \
+                 addresses, and send the forwarders through a SOCKS5 proxy: outbound_proxy and \
+                 forwarders in outbound_proxy_for of node.toml"
             )));
         }
         (true, Judged::Running) => {
@@ -231,6 +231,23 @@ fn named(routes: &Routes, text: &str) -> Result<Forwarder, Why> {
         ))),
         Ok(_) => Err(Why::Today),
     }
+}
+
+/// The refusal of today of an entry with no list of addresses, where its route is not a SOCKS5
+/// proxy. Where the entry names a host, the words add the other way out, which a change of
+/// `node.toml` can have taken away: a SOCKS5 proxy for the forwarders looks the name up (task 15
+/// of `08-outbound-proxy.md`, decision 798).
+fn today(file: &Path, setting: &str, text: &str) -> ConfigError {
+    let mut refused = entry_refused(file, setting, text, &ForwarderError::NoAddressList);
+    let host =
+        Target::of_named(text).is_ok_and(|target| matches!(target.identity(), PeerName::Host(_)));
+    if host {
+        refused.problem.push_str(
+            ". Or send the forwarders through a SOCKS5 proxy, which looks the name up: \
+             outbound_proxy and forwarders in outbound_proxy_for of node.toml",
+        );
+    }
+    refused
 }
 
 /// The named form of `text` where the routes are left to the check of the set: its text is read

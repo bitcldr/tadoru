@@ -268,8 +268,8 @@ pub struct Node {
     /// The proxy that the requests of the server for itself go through: `http://` or
     /// `socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address
     /// goes in brackets. No user part, path or name, and no default port. Empty by default, and
-    /// then every request connects direct. This version refuses a proxy that is not empty: a later
-    /// one serves it.
+    /// then every request connects direct. A request through the proxy never falls back to a
+    /// direct connection.
     pub outbound_proxy: Option<String>,
     /// Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
     /// once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is

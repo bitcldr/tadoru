@@ -882,6 +882,26 @@ new one. The query log names the step `h3`.
 The DNS client asks an `h3://` server over HTTP/3 too, with the transport `h3`, and never falls
 back to HTTP/2 either.
 
+### Through a SOCKS5 proxy, by its name
+
+Where the forwarders go through a SOCKS5 proxy, such as the SOCKS5 port of Tor, an encrypted
+entry can leave out its addresses. The proxy looks the name up, and this machine looks up nothing:
+
+```toml
+# node.toml
+outbound_proxy = "socks5://127.0.0.1:9050"
+outbound_proxy_for = ["blocklists", "acme", "updates", "forwarders"]
+
+# server.toml
+forwarders = ["tls://dns.quad9.net"]
+```
+
+A name under `onion` takes this form alone, and only through a SOCKS5 proxy. DNS over QUIC and
+HTTP/3 are refused through any proxy, which carries TCP alone. On any other route an entry with no
+addresses is refused, and so is a change of `node.toml` that takes the route away
+([Requests through a proxy](configuration.md#requests-through-a-proxy)). The query log and the
+metrics then name the upstream by its name and port.
+
 ### No plain fallback
 
 An encrypted query never goes out in plain text. If every encrypted upstream fails, the query

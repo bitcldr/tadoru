@@ -29,7 +29,10 @@ column a blocked query's row carries, so `hagezi-pro` in a row is the source you
 
 A source is a `url` or a `path`, never both. A `url` is `https` only. A list over plain HTTP
 is a list anybody on the path can edit, and what they edit is which names this server
-refuses. A `path` is a file inside the config root, for the names you keep yourself. Its name
+refuses. A `url` goes through the outbound proxy where `outbound_proxy_for` names
+`blocklists`, which it does by default, and never direct where the proxy fails
+([Configuration](configuration.md#requests-through-a-proxy)). A `path` is a file inside the config
+root, for the names you keep yourself. Its name
 cannot be one that the config root skips, such as `.local-list`, `names.tmp` or `notes~`, because
 no revision holds such a file. [Troubleshooting](troubleshooting.md#a-blocklist-this-server-will-not-take)
 says what to do with one. A file under

@@ -51,19 +51,31 @@ Where the log fills its room with counts and lists and has no row left to remove
 `the query log is over its size limit and has no row left to remove` once, and it tries again
 each minute. Raise `retention_mib`, or lower `stats_retention_days`.
 
-### A proxy that this version does not serve yet
+### A request that fails through the proxy
+
+A request that goes through the proxy of `outbound_proxy` never falls back to a direct
+connection. Where the proxy refuses it, does not answer, or cannot carry it, the request fails, and
+its words name the proxy, such as `through the proxy socks5://127.0.0.1:9050: ...`. A list keeps
+the body that it had, an ACME order waits for its next try, and a query of a forwarder through the
+proxy answers SERVFAIL.
+
+A commit of a configuration whose proxy sends `outbound_proxy_user`, where the stored
+`outbound_proxy_password` cannot go with it, logs one warning, with the kind of the proxy and the
+reason, and never the password:
 
 ```
-tadoru: ./data/config/node.toml, setting outbound_proxy: is not served yet. This version reads and checks the settings of the proxy, and sends no request through one, so outbound_proxy stays empty for now
+WARN tadoru::outbound_ways: each request through the proxy of this revision fails, and none goes direct, until outbound_proxy_password fits it: write it again with tadoru secret or the API setting="outbound_proxy_password" kind="socks5" reason="the password is longer than SOCKS5 carries, which is 255 bytes"
 ```
 
-This version reads `outbound_proxy` and checks it, and then refuses every value that is not
-empty. A later version sends requests through it. Leave `outbound_proxy` empty, or write `""`.
-With it empty, `outbound_proxy_for`, `outbound_proxy_bypass` and `outbound_proxy_user` are still
-checked, so a mistake in them is refused now. A value of `outbound_proxy` that is not an address
-and a port is refused with its own reason first, and the message never repeats the value, which
-can hold a password. [Configuration](configuration.md#requests-through-a-proxy) gives the form of
-each setting.
+The reasons are a password that SOCKS5 cannot carry (empty, or past 255 bytes) or that Basic
+cannot carry (a control character), no password for a SOCKS5 proxy, and a password file that does
+not read. Write the password again, as [Accounts](accounts.md) says, or change the proxy.
+
+After you repair the password or move to a working proxy, a name that failed through the proxy
+before can still answer SERVFAIL for up to `failure_ttl`, 60 seconds by default, because the
+server holds a failure that long. A move of the forwarders to another proxy, or a user set or
+taken away, empties the cache of answers at once. A new password, or another user, does not. Run `tadoru cache flush` to
+clear the held failures at once ([Command line](cli.md)).
 
 ## A file or a value that does not read as TOML
 
@@ -2041,15 +2053,27 @@ next lookup, which starts at once.
 ## A forwarder under onion with addresses
 
 ```
-tadoru: ./data/config/server.toml, setting forwarders[0]: tls://resolver.onion is a name under onion with addresses, and a name under onion is reached through Tor alone, so the addresses would go past Tor. Take the entry out: only the form with no addresses goes through Tor, by a SOCKS5 proxy, which a later version serves
+tadoru: ./data/config/server.toml, setting forwarders[0]: tls://resolver.onion is a name under onion with addresses, and a name under onion is reached through Tor alone, so the addresses would go past Tor. Write it with no addresses, and send the forwarders through a SOCKS5 proxy: outbound_proxy and forwarders in outbound_proxy_for of node.toml
 ```
 
 A name under `onion` is an onion service, which only a Tor client reaches (RFC 7686). An entry of
 `forwarders`, or of the `to` of a `[[forward]]`, that names such a name with a list of addresses
 would connect to the addresses, past Tor, so it is refused on every route. The same holds for the
-check of one file. This version serves no proxy yet, so it has no way to reach such a name: take
-the entry out. A later version reaches it through the SOCKS5 port of Tor, in the form with no
-addresses.
+check of one file. Write the entry with no addresses, such as `tls://resolver.onion`, and send the
+forwarders through the SOCKS5 port of Tor, with `forwarders` in `outbound_proxy_for`
+([Configuration](configuration.md#requests-through-a-proxy)).
+
+### A forwarder with no addresses after a change of the proxy
+
+```
+tadoru: ./data/config/server.toml, setting forwarders[0]: tls://dns.example names no addresses. The server never looks a forwarder up, because at a cold start the forwarder is the resolver it would ask. Write the addresses after the name, as in tls://dns.quad9.net (9.9.9.9, 149.112.112.112). Or send the forwarders through a SOCKS5 proxy, which looks the name up: outbound_proxy and forwarders in outbound_proxy_for of node.toml
+```
+
+An encrypted forwarder with no addresses is taken only where its route is a SOCKS5 proxy for the
+forwarders. A change of `node.toml` that takes that route away is refused with these words, naming
+the entry of `server.toml`: an empty `outbound_proxy`, `forwarders` taken out of
+`outbound_proxy_for`, the name put in `outbound_proxy_bypass`, or an HTTP proxy. Write the
+addresses of the entry first, or keep the SOCKS5 route.
 
 An older version took such an entry. A server whose running configuration holds one still starts,
 and serves the entry as before, with this warning in the log:

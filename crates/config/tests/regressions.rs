@@ -171,8 +171,8 @@ const PROXY_USER: &str = "outbound_proxy_bypass = [\"lan\"]\noutbound_proxy_user
 
 /// The seeds of the proxy edit the four settings, and the `node.toml` that each gives reads as
 /// its edit says: the bypass list in its normal form, the kinds in their order, the user set and
-/// then gone, and the proxy refused until a later version serves it (review PS-P-008). Break:
-/// drop a setting from the write-back of the node, or the refusal of the proxy.
+/// then gone, and the proxy read (review PS-P-008, task 15). Break: drop a setting from the
+/// write-back of the node, or refuse the proxy.
 #[test]
 fn the_seeds_of_the_proxy_read_as_their_edits() {
     let read = |name: &str| {
@@ -181,8 +181,8 @@ fn the_seeds_of_the_proxy_read_as_their_edits() {
         let written = setting_write::check(&input).expect("the edit gives a text");
         setting_write::read_node(&written).expect("a node.toml in its shape")
     };
-    let refused = read("node-set-proxy").expect_err("a proxy is not served yet");
-    assert_eq!(refused.setting.as_deref(), Some("outbound_proxy"));
+    let proxied = read("node-set-proxy").expect("the proxy reads");
+    assert!(proxied.routes().proxy().is_some());
     let kinds = read("node-set-proxy-for").expect("the kinds read");
     assert_eq!(
         kinds.routes().kinds(),

@@ -4893,6 +4893,132 @@ pub fn acme(command: AcmeCommand, roots: &Roots) -> std::process::ExitCode {
     }
 }
 
+/// The state root of a command with the server stopped, held by a descriptor of its own: the
+/// directory that the path names when the command starts, opened once, and named from then on
+/// through the descriptor, so the configuration files, the password and the stores of files of
+/// the command are those of one installation, whatever the path names later (review PW-X-101).
+///
+/// SQLite resolves the name through the descriptor to a path before it opens a database, the lock
+/// of the claim and the ledger of the manager among them, so those two opens go by a path after
+/// all. [`Held::verify`] checks, after them, that the path still names the directory of the
+/// descriptor, and refuses before any request where it does not (review PW-Z-001). The opens can
+/// already have written to the databases of the root that the path named, and a path that is
+/// swapped away and back between the open and the check is not caught; the open task 15a of
+/// `08-outbound-proxy.md` closes both (review PW-V-001).
+struct Held {
+    root: std::os::fd::OwnedFd,
+    /// `roots`, with the state root named through the descriptor.
+    roots: Roots,
+    /// The state root as the command was given it, which its words name.
+    given: std::path::PathBuf,
+}
+
+impl Held {
+    fn open(roots: &Roots) -> Result<Self, String> {
+        use std::os::fd::AsRawFd as _;
+        // The roots are judged and made by their paths, as every command makes them, before the
+        // one open of the state root that the command keeps.
+        config::make_roots(roots).map_err(|error| error.to_string())?;
+        let root = rustix::fs::open(
+            &roots.state.path,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|errno| {
+            format!(
+                "{}: {}",
+                roots.state.path.display(),
+                std::io::Error::from(errno)
+            )
+        })?;
+        let mut held = roots.clone();
+        held.state.path = std::path::PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
+        Ok(Self {
+            root,
+            roots: held,
+            given: roots.state.path.clone(),
+        })
+    }
+
+    /// Refuse where the path that the command was given no longer names the directory of the
+    /// descriptor, after the opens of the databases that SQLite makes by a resolved path.
+    fn verify(&self) -> Result<(), String> {
+        let held = rustix::fs::fstat(&self.root)
+            .map_err(|errno| format!("the state root: {}", std::io::Error::from(errno)))?;
+        let named = rustix::fs::stat(&self.given).ok();
+        match named {
+            Some(named) if (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino) => Ok(()),
+            _ => Err(format!(
+                "the state root moved while this ran: {} no longer names the directory that was \
+                 opened, so its databases may be those of another installation. Nothing was sent",
+                self.given.display()
+            )),
+        }
+    }
+
+    /// The files of the secrets of the held root, through a descriptor of their own.
+    fn files(&self) -> Result<crate::secrets::Files, String> {
+        rustix::io::fcntl_dupfd_cloexec(&self.root, 0)
+            .map(crate::secrets::Files::at)
+            .map_err(|errno| {
+                format!(
+                    "the state root could not be held: {}",
+                    std::io::Error::from(errno)
+                )
+            })
+    }
+
+    /// `result`, with each path through the descriptor named by the path that the command was
+    /// given.
+    fn shown<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        let through = self.roots.state.path.display().to_string();
+        result.map_err(|problem| problem.replace(&through, &self.given.display().to_string()))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs after a stopped command read the routes of its proxy, and before it reads
+    /// the password.
+    pub(crate) static AFTER_THE_ROUTES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs after a stopped command opened its databases, and before it checks that
+    /// the path of the state root still names the held directory.
+    pub(crate) static AFTER_THE_OPENS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_the_opens() {
+    if let Some(hook) = AFTER_THE_OPENS.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+}
+
+#[cfg(test)]
+fn after_the_routes() {
+    if let Some(hook) = AFTER_THE_ROUTES.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+}
+
+/// The password of the outbound proxy in `secrets/node/` of the state root, as a request through
+/// the proxy takes it: none where none is set, and unreadable where the file does not read, so no
+/// request tries an empty password in its place. A command with the server stopped reads it under
+/// the claim of the state root.
+fn stored_proxy_password(held: &Held) -> Result<Option<outbound::Credential>, String> {
+    let files = held.files()?;
+    Ok(crate::outbound_ways::credential(
+        &files.read(tadoru_core::NodeSecret::OutboundProxyPassword),
+    ))
+}
+
 /// What an ACME command says when something holds the state root.
 const ACME_WAY_OUT: &str = "Stop the server, run this again, and start the server afterwards. \
                             The server's renewal task writes the account, so the two cannot run \
@@ -4901,18 +5027,32 @@ const ACME_WAY_OUT: &str = "Stop the server, run this again, and start the serve
 /// Rotate the account key of the authority that the running configuration names, under the
 /// state root's lock.
 fn rotate_account_key(roots: &Roots) -> Result<(), String> {
+    let held = Held::open(roots)?;
+    held.shown(rotate_held(&held))
+}
+
+/// [`rotate_account_key`] over the state root that `held` holds.
+fn rotate_held(held: &Held) -> Result<(), String> {
+    let roots = &held.roots;
     let _claim = claim(roots, ACME_WAY_OUT)?;
-    let node = running_node(roots)?;
+    let manager = open_made(roots)?;
+    #[cfg(test)]
+    after_the_opens();
+    held.verify()?;
+    let node = running_node(&manager, roots)?;
+    #[cfg(test)]
+    after_the_routes();
     let Some(entries) = node.acme() else {
         return Err(String::from(
             "node.toml names no acme_names, so this server has no ACME account to rotate",
         ));
     };
     let trust = crate::trust_store::TrustStore::load();
-    // Every request goes direct until task 15 of `08-outbound-proxy.md`. It builds the way from
-    // the routes of `node`, the revision that runs, and from the password in `secrets/node/`,
-    // read under the claim above.
-    let way = acme::client::Way::direct();
+    // The routes of `node`, the revision that runs and not the checkout, and the password in
+    // `secrets/node/`, read under the claim above, so each request of the rotation leaves this
+    // machine as a request of the renewal task would (`08-outbound-proxy.md`, task 15, review
+    // AR-P-001).
+    let way = acme::client::Way::new(node.routes().clone(), stored_proxy_password(held)?);
     let client = acme::client::Client::new(trust.roots(), crate::RELEASE_VERSION, way);
     let store = acme::store::Store::new(&roots.state.path);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4941,9 +5081,8 @@ fn rotate_account_key(roots: &Roots) -> Result<(), String> {
 /// The config root only where no revision runs. Every revision holds a `node.toml`, so a running
 /// one without it is damaged, and the checkout is not what runs. Review found the checkout read
 /// in its place.
-fn running_node(roots: &Roots) -> Result<config::Node, String> {
-    let manager = open(roots)?;
-    let running = running_bytes(&manager, config::node::FILE)?;
+fn running_node(manager: &ConfigManager, roots: &Roots) -> Result<config::Node, String> {
+    let running = running_bytes(manager, config::node::FILE)?;
     let current = manager
         .generations()
         .current()
@@ -6589,8 +6728,22 @@ fn pass_over_offline(
     id: &blocklist::SourceId,
     accept: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let held = Held::open(roots)?;
+    held.shown(pass_over_held(&held, id, accept))
+}
+
+/// [`pass_over_offline`] over the state root that `held` holds.
+fn pass_over_held(
+    held: &Held,
+    id: &blocklist::SourceId,
+    accept: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let roots = &held.roots;
     let _claim = claim(roots, PASS_WAY_OUT)?;
-    let manager = std::sync::Arc::new(open(roots)?);
+    let manager = std::sync::Arc::new(open_made(roots)?);
+    #[cfg(test)]
+    after_the_opens();
+    held.verify()?;
     let blocking = configured_in(&manager, roots)?;
     let Some(source) = blocking.sources().iter().find(|source| source.id() == id) else {
         return Err(format!(
@@ -6618,11 +6771,23 @@ fn pass_over_offline(
     for line in &said {
         eprintln!("{line}");
     }
-    // The rest of the configuration is the defaults, because a pass reads nothing else from it. The
-    // snapshot is the running revision, whose list files the pass reads.
+    // The node settings of the running revision, whose routes of the outbound proxy each fetch of
+    // the pass takes, as the server's would, and not those of the checkout (task 15 of
+    // `08-outbound-proxy.md`, review PW-P-002). The rest of the configuration is the defaults,
+    // because a pass reads nothing else from it. The snapshot is the running revision, whose list
+    // files the pass reads.
+    // Before the first start, the `node.toml` of the config root, which that start takes, and the
+    // defaults where it holds none.
+    let file = roots.config.path.join(config::node::FILE);
+    let node = match (running, file.exists()) {
+        (None, false) => config::Node::default(),
+        _ => node_of(running_bytes(&manager, config::node::FILE)?, running, &file)?,
+    };
+    #[cfg(test)]
+    after_the_routes();
     let live = std::sync::Arc::new(config::Live::new(config::Snapshot::new(
         running.unwrap_or_default(),
-        config::Node::default(),
+        node,
         config::Server::default(),
         blocking,
         config::clients::Checked::default(),
@@ -6654,7 +6819,8 @@ fn pass_over_offline(
             blocklist::record::Records::new(),
         )),
         std::sync::Arc::new(blocklist_sources::Passing::new()),
-        blocklist_sources::Way::direct(),
+        // The password in `secrets/node/`, read under the claim above.
+        blocklist_sources::Password::new(stored_proxy_password(held)?),
     ));
 
     let accepting = accept.and_then(blocklist::Checksum::parse);
@@ -8694,6 +8860,12 @@ fn skipped_names_at_restore(found: Option<&config::SkippedFiles>, recorded: u64)
 /// build (`07-dnssec-validation/04-trust-anchors.md`).
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
+    open_made(roots)
+}
+
+/// [`open`] over roots that are made already, such as those of [`Held`], whose state root is
+/// named through a descriptor, which the judge of a new root reads as a link.
+fn open_made(roots: &Roots) -> Result<ConfigManager, String> {
     let root = roots.config.path.clone();
     let trust = crate::trust_store::TrustStore::load();
     Ok(ConfigManager::open(roots)
@@ -13760,7 +13932,7 @@ mod tests {
 
         let (_dir, roots) = adopted();
         damage_running(&roots, config::node::FILE);
-        damaged(&running_node(&roots).expect_err("node.toml"));
+        damaged(&running_node(&open(&roots).unwrap(), &roots).expect_err("node.toml"));
 
         let (_dir, roots) = adopted();
         damage_running(&roots, config::blocking::FILE);

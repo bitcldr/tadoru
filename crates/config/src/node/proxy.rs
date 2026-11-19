@@ -43,8 +43,7 @@ pub(super) struct Written {
 }
 
 /// The four settings, read and checked, in the order of the file: the proxy, the kinds, the bypass
-/// list and the user. A proxy that is not empty is refused last, until the binary serves it (task
-/// 15), so each check before it can be reached.
+/// list and the user.
 pub(super) fn routes(file: &Path, raw: Written) -> Result<Routes, ConfigError> {
     let proxy = match raw.proxy.as_deref() {
         None | Some("") => None,
@@ -81,14 +80,6 @@ pub(super) fn routes(file: &Path, raw: Written) -> Result<Routes, ConfigError> {
             "outbound_proxy_for",
             "is empty, so the proxy carries no request. Name the requests that use it, such as \
              [\"blocklists\", \"acme\", \"updates\"], or leave outbound_proxy empty",
-        ));
-    }
-    if proxy.is_some() && !gate::served() {
-        return Err(ConfigError::invalid(
-            file,
-            "outbound_proxy",
-            "is not served yet. This version reads and checks the settings of the proxy, and \
-             sends no request through one, so outbound_proxy stays empty for now",
         ));
     }
     Routes::new(proxy, kinds, bypass, user).map_err(|problem| bypass_refused(file, &problem))
@@ -159,38 +150,6 @@ fn bypass(file: &Path, entries: &[String]) -> Result<Vec<Bypass>, ConfigError> {
 /// The refusal of an entry of `outbound_proxy_bypass`, in the words of `tadoru_core`.
 fn bypass_refused(file: &Path, problem: &BypassProblem) -> ConfigError {
     ConfigError::invalid(file, "outbound_proxy_bypass", problem.to_string())
-}
-
-/// Whether this build sends requests through a proxy: not before task 15 of
-/// `08-outbound-proxy.md`, which deletes this gate with the refusal above. A test of this crate can
-/// open the gate on its own thread, so the checks across the files can be tested through every
-/// reader of a set with a proxy set. Nothing outside the tests of this crate opens it.
-pub(crate) mod gate {
-    /// Whether a proxy is served.
-    #[cfg(not(test))]
-    pub(crate) fn served() -> bool {
-        false
-    }
-
-    /// Whether a proxy is served: on this thread, inside [`open`] alone.
-    #[cfg(test)]
-    pub(crate) fn served() -> bool {
-        OPEN.with(std::cell::Cell::get)
-    }
-
-    #[cfg(test)]
-    thread_local! {
-        static OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    /// Run `body` with the gate open on this thread, and close it after.
-    #[cfg(test)]
-    pub(crate) fn open<T>(body: impl FnOnce() -> T) -> T {
-        OPEN.with(|open| open.set(true));
-        let given = body();
-        OPEN.with(|open| open.set(false));
-        given
-    }
 }
 
 #[cfg(test)]
