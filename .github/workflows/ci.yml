@@ -48,7 +48,7 @@ jobs:
       # of tadoru/tests/log_stuck.rs reads `tadoru::start` in a backtrace.
       CARGO_PROFILE_DEV_DEBUG: limited
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -228,7 +228,7 @@ jobs:
             targets: >-
               feed_page
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -341,7 +341,7 @@ jobs:
       # logs say which target was still running.
       - name: Keep whatever crashed
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crash-${{ matrix.crate }}
           path: |
@@ -369,7 +369,7 @@ jobs:
       SHELLCHECK_VERSION: 0.10.0
       SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

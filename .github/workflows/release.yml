@@ -88,7 +88,7 @@ jobs:
 
       # The full history: the helper refuses a shallow checkout, and reads the ancestry of main.
       # It fetches through `gh` with GH_TOKEN, so the checkout keeps no credentials.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
@@ -126,7 +126,7 @@ jobs:
       # W1: the later jobs take each file by the ID of its artifact, kept 30 days for a re-run.
       - name: Upload the plan
         id: upload-plan
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-plan
           path: ${{ runner.temp }}/release-plan/plan.json
@@ -135,7 +135,7 @@ jobs:
 
       - name: Upload the helper
         id: upload-helper
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-helper
           path: target/release/xtask
@@ -166,7 +166,7 @@ jobs:
       image-digest: ${{ steps.check.outputs.image_digest }}
       payload-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
@@ -207,14 +207,14 @@ jobs:
       # `merge-multiple` puts the files of the artifact in `path` itself, not in a directory named
       # after it.
       - name: Download the plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
           path: ${{ runner.temp }}/release-plan
           merge-multiple: true
 
       - name: Download the helper
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
           path: ${{ runner.temp }}/release-helper
@@ -333,7 +333,7 @@ jobs:
       # The archives are gzip and the image layers too, so the upload does not compress again.
       - name: Upload the payload
         id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-payload
           path: ${{ runner.temp }}/release-payload/
@@ -494,7 +494,7 @@ jobs:
       # of `plan` and `build` make the helper and the payload that this job trusts.
       - name: Download the plan
         timeout-minutes: 10
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
           path: ${{ runner.temp }}/release-plan
@@ -502,7 +502,7 @@ jobs:
 
       - name: Download the helper
         timeout-minutes: 10
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
           path: ${{ runner.temp }}/release-helper
@@ -510,7 +510,7 @@ jobs:
 
       - name: Download the payload
         timeout-minutes: 10
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
           path: ${{ runner.temp }}/release-payload
