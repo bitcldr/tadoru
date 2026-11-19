@@ -89,7 +89,7 @@ jobs:
           # The binary has its own fuzz workspace, `tadoru/fuzz/`, so this row names its `dir`.
           - { crate: tadoru, dir: tadoru, target: feed_page }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install nightly
         run: rustup toolchain install nightly
@@ -108,7 +108,7 @@ jobs:
       # is worth keeping.
       - name: Restore the corpus
         id: corpus
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/corpus/${{ matrix.target }}
           key: corpus-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -148,14 +148,14 @@ jobs:
       # found on the way to the crash.
       - name: Save the corpus
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/corpus/${{ matrix.target }}
           key: ${{ steps.corpus.outputs.cache-primary-key }}
 
       - name: Keep whatever crashed
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crash-${{ matrix.crate }}-${{ matrix.target }}
           path: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/artifacts/
