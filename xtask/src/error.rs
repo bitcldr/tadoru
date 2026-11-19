@@ -584,6 +584,16 @@ pub enum Error {
     },
 
     #[error(
+        "the list of releases gives the release with the id {id} twice, so it is not one picture of GitHub, and the floor of pruning cannot be read from it; re-run the failed jobs"
+    )]
+    ReleaseIdTwice { id: crate::publication::ReleaseId },
+
+    #[error(
+        "pruning stops before any deletion: {detail}, so the lists are not one picture of GitHub; re-run the failed jobs"
+    )]
+    PruneList { detail: String },
+
+    #[error(
         "the list of tags names {tag} twice, so it does not say which commit the tag names; re-run the failed jobs, and if this stays, check the tags of the repository on GitHub"
     )]
     TagTwice { tag: String },

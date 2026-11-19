@@ -280,6 +280,21 @@ pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'
     }
 }
 
+/// Refuses a list of releases that gives one release ID twice. A list that shifts while its pages
+/// are read can repeat an item, and a repeated published dev release raises the floor of C8 and
+/// of pruning. It is refused, never cut to one, so a list that is not one picture of GitHub is
+/// never read as one.
+pub fn once_each(releases: &[Release]) -> Result<(), Error> {
+    let twice = releases
+        .iter()
+        .enumerate()
+        .find(|(at, release)| releases[..*at].iter().any(|seen| seen.id == release.id));
+    match twice {
+        Some((_, release)) => Err(Error::ReleaseIdTwice { id: release.id }),
+        None => Ok(()),
+    }
+}
+
 /// C0 to C6 and C8, and V5 and G8 again: the writes still missing for the release of `plan`, the
 /// relation that G8 still needs, or the rule that refuses it.
 pub fn decide(
@@ -292,6 +307,7 @@ pub fn decide(
 ) -> Result<Decision, Error> {
     let sha = plan.sha.as_str();
     let marks = marks(plan)?;
+    once_each(history.releases)?;
     // C8, before every other rule: a pruned dev version never comes back (ADR-366).
     let releases = history
         .releases
@@ -687,7 +703,11 @@ mod tests {
     }
 
     fn release_of(tag: &str, draft: bool, prerelease: bool, target: &str) -> Release {
-        let release = json!({ "id": 5, "tag_name": tag, "draft": draft,
+        with_id(5, tag, draft, prerelease, target)
+    }
+
+    fn with_id(id: u64, tag: &str, draft: bool, prerelease: bool, target: &str) -> Release {
+        let release = json!({ "id": id, "tag_name": tag, "draft": draft,
             "prerelease": prerelease, "target_commitish": target, "name": "x" });
         serde_json::from_value(release).expect("release")
     }
@@ -1331,7 +1351,7 @@ mod tests {
     fn devs(runs: impl DoubleEndedIterator<Item = u64>) -> Vec<Release> {
         let tag = |n| format!("v0.1.0-dev.{n}");
         runs.rev()
-            .map(|n| release_of(&tag(n), false, true, OTHER))
+            .map(|n| with_id(1000 + n, &tag(n), false, true, OTHER))
             .collect()
     }
 
@@ -1424,9 +1444,9 @@ mod tests {
         assert_eq!(found.ok(), Some(compare(OTHER)));
         // The run number decides, not SemVer: the 20 highest N are 42 to 61.
         let mut mixed: Vec<Release> = (41..=60)
-            .map(|n| release_of(&format!("v0.2.0-dev.{n}"), false, true, OTHER))
+            .map(|n| with_id(2000 + n, &format!("v0.2.0-dev.{n}"), false, true, OTHER))
             .collect();
-        mixed.push(release_of("v0.2.0-beta.1.dev.61", false, true, OTHER));
+        mixed.push(with_id(2061, "v0.2.0-beta.1.dev.61", false, true, OTHER));
         let newest = tag_at("v0.2.0-beta.1.dev.61", OTHER);
         let beta = |n: u64| {
             let mut planned = plan(Kind::Main, &format!("0.2.0-beta.1.dev.{n}"));
@@ -1510,7 +1530,10 @@ mod tests {
     #[test]
     fn a_dev_rerun_after_a_newer_tag_or_dev_release_writes_nothing_new() {
         let own = release(false, true, SHA);
-        let releases = [release_of("v0.1.0-dev.50", false, true, OTHER), own.clone()];
+        let releases = [
+            with_id(50, "v0.1.0-dev.50", false, true, OTHER),
+            own.clone(),
+        ];
         let newer = tags(&[
             ("v0.1.0-dev.42", SHA),
             ("v0.1.0", OTHER),
@@ -1574,9 +1597,9 @@ mod tests {
     fn g8_asks_for_the_relation_and_refuses_an_older_commit() {
         let planned = dev(51);
         let releases = [
-            release_of("v0.1.0-dev.60", true, true, THIRD),
-            release_of("v0.1.0-dev.50", false, true, OTHER),
-            release_of("v0.0.9", false, false, THIRD),
+            with_id(60, "v0.1.0-dev.60", true, true, THIRD),
+            with_id(50, "v0.1.0-dev.50", false, true, OTHER),
+            with_id(9, "v0.0.9", false, false, THIRD),
         ];
         let listed = tags(&[("v0.0.9", THIRD), ("v0.1.0-dev.50", OTHER)]);
         let decide_with = |tags: &[TagAt], ancestry: Option<&Ancestry>| {
@@ -1708,6 +1731,35 @@ mod tests {
             &tags,
             &image(None),
             history(&releases, None),
+        );
+        assert_eq!(found.ok(), Some(compare(OTHER)));
+    }
+
+    #[test]
+    fn a_release_listed_twice_is_refused_before_c8() {
+        // 19 dev releases, 31 to 49, and 49 again: read as 20, the floor would be 31 and refuse
+        // run 30. Read as 19, there is no floor.
+        let mut repeated = devs(31..=49);
+        repeated.push(repeated[0].clone());
+        let newest = tag_at("v0.1.0-dev.49", OTHER);
+        let found = run_in(
+            &dev(30),
+            None,
+            &newest,
+            &image(None),
+            history(&repeated, None),
+        );
+        assert!(
+            matches!(found, Err(Error::ReleaseIdTwice { id }) if id == ReleaseId(1049)),
+            "{found:?}"
+        );
+        // The control: the same list without the repeat has no floor, and asks for G8.
+        let found = run_in(
+            &dev(30),
+            None,
+            &newest,
+            &image(None),
+            history(&repeated[..19], None),
         );
         assert_eq!(found.ok(), Some(compare(OTHER)));
     }
