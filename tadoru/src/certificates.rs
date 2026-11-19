@@ -274,7 +274,7 @@ impl<'a> Source<'a> {
         match node.certificate_source()? {
             config::CertificateSource::Files(files) => Some(Self::Pem(files)),
             config::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12(file)),
-            config::CertificateSource::Acme(_) => None,
+            config::CertificateSource::Acme(_) | config::CertificateSource::SelfSigned => None,
         }
     }
 

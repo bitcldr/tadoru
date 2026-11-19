@@ -17,7 +17,7 @@ const INJECTED: Errno = Errno::IO;
 
 /// What an injected fault does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub(crate) enum Fault {
     /// The step fails, and the store cleans up as it does after a real failure.
     Fail,
     /// The process stops at the step: it fails, every later step fails, and no clean-up runs, not
@@ -39,7 +39,7 @@ struct Strike {
 
 /// The faults of one store.
 #[derive(Debug, Default)]
-pub(super) struct Faults {
+pub(crate) struct Faults {
     failing: Mutex<Vec<Strike>>,
     dead: AtomicBool,
     /// Told when a change finds the flock of `lock` held, before it waits for it.
@@ -52,7 +52,7 @@ pub(super) struct Faults {
 type Paused = (Step, mpsc::Sender<()>, mpsc::Receiver<()>);
 
 impl Faults {
-    fn strike(&self, step: Step, fault: Fault, times: Option<u32>) {
+    pub(crate) fn strike(&self, step: Step, fault: Fault, times: Option<u32>) {
         self.strike_after(step, fault, 0, times);
     }
 
@@ -82,7 +82,7 @@ impl Faults {
         Some(strike.fault)
     }
 
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.failing.lock().unwrap().clear();
     }
 
@@ -136,7 +136,7 @@ impl Faults {
     }
 
     /// Told once, when the next change finds the flock of `lock` held.
-    fn tell_locked(&self) -> mpsc::Receiver<()> {
+    pub(crate) fn tell_locked(&self) -> mpsc::Receiver<()> {
         let (locked, told) = mpsc::channel();
         *self.locked.lock().unwrap() = Some(locked);
         told
@@ -144,7 +144,7 @@ impl Faults {
 
     /// Hold the next run of `step` after it did its work: the first receiver tells when it is
     /// reached, and a send on the sender lets it go.
-    fn pause(&self, step: Step) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    pub(crate) fn pause(&self, step: Step) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (reached, told) = mpsc::channel();
         let (release, held) = mpsc::channel();
         *self.paused.lock().unwrap() = Some((step, reached, held));
@@ -215,7 +215,7 @@ fn leave(root: &Path, key: &rcgen::KeyPair, serials: &[&[u8]]) {
 }
 
 /// Every entry under `pki/self-signed/`, one level into each directory, sorted.
-fn listing(root: &Path) -> Vec<String> {
+pub(crate) fn listing(root: &Path) -> Vec<String> {
     let store = store_of(root);
     let mut names = Vec::new();
     let Ok(entries) = std::fs::read_dir(&store) else {
@@ -257,7 +257,7 @@ fn tree(parts: &[&[String]], more: &[&str]) -> Vec<String> {
     names
 }
 
-fn pointer_text(root: &Path) -> Option<String> {
+pub(crate) fn pointer_text(root: &Path) -> Option<String> {
     std::fs::read_to_string(store_of(root).join("current")).ok()
 }
 
@@ -1191,7 +1191,7 @@ fn a_link_anywhere_in_the_store_is_refused_and_its_target_stays() {
 }
 
 /// Every file under `root` with its bytes.
-fn listing_of(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn listing_of(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
     let mut steps = vec![root.to_path_buf()];
     while let Some(step) = steps.pop() {
@@ -1433,7 +1433,7 @@ fn a_start_syncs_the_store_before_it_trusts_current_or_removes_anything() {
     let before = listing(root.path());
     let faults = Faults::default();
     faults.strike(Step::SyncOpen, Fault::Fail, None);
-    match Store::open_with(root.path(), faults) {
+    match Store::open_with(root.path(), LOCK_BOUND, faults) {
         Err(StoreError::Failed {
             step: Step::SyncOpen,
             ..

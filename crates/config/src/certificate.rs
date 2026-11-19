@@ -39,6 +39,8 @@ pub enum CertificateSource<'a> {
     Pkcs12(&'a Path),
     /// An ACME authority, which the server orders the certificate from and renews it with.
     Acme(&'a Acme),
+    /// A certificate that the server makes and keeps itself (`tls_self_signed`, ADR-344).
+    SelfSigned,
 }
 
 /// The ACME entries of `node.toml` as the file writes them, each checked on its own. They are kept

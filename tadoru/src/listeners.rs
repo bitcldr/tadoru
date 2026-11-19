@@ -33,11 +33,17 @@ mod device;
 mod dns_leases;
 mod gate;
 mod help;
+mod self_signed;
 mod watch;
 
 use dns_leases::{DnsLeases, Hold, Lease, Leased};
 
 pub(crate) use device::watch_devices;
+#[expect(
+    unused_imports,
+    reason = "task 18.6 of 11-console-parity/07-web-service.md starts the task"
+)]
+pub(crate) use self_signed::watch as watch_self_signed;
 pub(crate) use watch::watch_certificates;
 
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
@@ -175,6 +181,9 @@ enum Certificate {
     /// what serves stays. Otherwise every slot empties, and the listeners refuse every handshake
     /// until an order for the new entries finishes (`08-encrypted-transports/06-acme.md`).
     Acme(AcmeEntries),
+    /// The certificate that the server makes (`tls_self_signed`): the names of the check half, or
+    /// what the bind half chose.
+    SelfSigned(self_signed::Plan),
 }
 
 /// What a preflight built of the files that it read, which its commit can install.
@@ -289,6 +298,10 @@ struct Slots {
     generation: u64,
     /// The source the generation belongs to.
     source: Option<SourceKey>,
+    /// A generation of the certificate that the server makes, which a commit wrote and could not
+    /// make the one that serves, for the renewal task. Kept here, under the source generation, so
+    /// the task takes it out under the slots alone.
+    deferred: Option<self_signed::Deferred>,
 }
 
 /// What names a source of the certificate: the two PEM paths, the PKCS #12 path, or the ACME
@@ -304,6 +317,9 @@ enum SourceKey {
         file: std::path::PathBuf,
     },
     Acme(AcmeEntries),
+    /// The certificate that the server makes, for these names. A change of the names is a new
+    /// source generation, so a renewal for the old names is stale.
+    SelfSigned(crate::self_signed::names::Names),
 }
 
 impl SourceKey {
@@ -321,6 +337,9 @@ impl SourceKey {
                 names: acme.names().to_vec(),
                 directory: acme.directory().to_owned(),
             })),
+            config::CertificateSource::SelfSigned => Some(Self::SelfSigned(
+                crate::self_signed::names::Names::of_node(node),
+            )),
         }
     }
 }
@@ -349,6 +368,8 @@ struct Served {
     /// A test holds the publish here, before the first QUIC endpoint takes the certificate.
     #[cfg(test)]
     gate: Option<std::sync::mpsc::Receiver<()>>,
+    /// What the slots serve of the certificate that the server makes, where that is the source.
+    self_signed: Option<self_signed::Signed>,
     /// The PKCS #12 file whose first certificate waits for a read with the password of now,
     /// because the password moved before the commit of its revision and nothing served before.
     /// The watch reads it, and its store makes the first `Current`.
@@ -390,6 +411,7 @@ impl Served {
             endpoints: Vec::new(),
             #[cfg(test)]
             gate: None,
+            self_signed: None,
             awaiting: None,
         }
     }
@@ -694,6 +716,8 @@ pub struct Listeners {
     secrets: Arc<crate::secrets::SecretBook>,
     /// One read of a PKCS #12 file at a time.
     pkcs12: gate::Gate,
+    /// The certificate that the server makes: its store and its renewal task.
+    self_signed: self_signed::Maker,
     /// The number of the next read of a file source. A result writes the certificate or the
     /// health only where its number is greater than that of the result that wrote last, so an
     /// older read never writes over a newer one.
@@ -765,6 +789,7 @@ impl Listeners {
                 dns: DnsLeases::new(),
                 secrets,
                 pkcs12: gate::Gate::new(gate::PRIORITY),
+                self_signed: self_signed::Maker::default(),
                 attempts: std::sync::atomic::AtomicU64::new(1),
                 read_now: tokio::sync::Notify::new(),
                 read_after: std::sync::atomic::AtomicU64::new(0),
@@ -952,6 +977,14 @@ impl Listeners {
             });
         }
 
+        // The bind half of the certificate that the server makes, after every bind worked, so a
+        // refused bind writes no generation.
+        let certificate = match certificate {
+            Certificate::SelfSigned(self_signed::Plan::Wanted(names)) => {
+                Certificate::SelfSigned(self.prepare_self_signed(names, snapshot.revision)?)
+            }
+            certificate => certificate,
+        };
         let candidate = Candidate {
             revision: snapshot.revision,
             sockets: prepared,
@@ -1017,6 +1050,11 @@ impl Listeners {
         snapshot: &Snapshot,
         seen: Option<certificates::Seen>,
     ) -> Result<Certificate, String> {
+        if snapshot.node.tls_self_signed() {
+            return Ok(Certificate::SelfSigned(self_signed::Plan::Wanted(
+                crate::self_signed::names::Names::of_node(&snapshot.node),
+            )));
+        }
         if let Some(acme) = snapshot.node.acme() {
             return Ok(Certificate::Acme(AcmeEntries {
                 names: acme.names().to_vec(),
@@ -1444,6 +1482,16 @@ impl Listeners {
             slots.generation += 1;
             slots.source = source;
         }
+        if matches!(slots.source, Some(SourceKey::SelfSigned(_))) {
+            self.publish_self_signed(&mut slots, certificate);
+            self.report_on(slots.served.as_ref());
+            return slots.served.as_ref().map(|served| served.lives.clone());
+        }
+        // Another source: no generation of the certificate that the server makes waits or serves.
+        slots.deferred = None;
+        if let Some(served) = slots.served.as_mut() {
+            served.self_signed = None;
+        }
         let served = &mut slots.served;
         match (certificate, file) {
             // The same ACME entries keep what serves. Other entries, or a change from files, empty
@@ -1465,7 +1513,8 @@ impl Listeners {
                     server::tls::clear_sessions();
                 }
             }
-            (Certificate::Unread, Some(_)) => {}
+            // A plan of the certificate that the server makes goes with its own source, above.
+            (Certificate::Unread | Certificate::SelfSigned(_), Some(_)) => {}
             (Certificate::Read { read, ready }, Some(file)) => {
                 let Some(generation) = read.password_generation else {
                     install_read(served, read, *ready, file, same_source);
@@ -1715,36 +1764,41 @@ impl Listeners {
             served.is_some_and(|served| served.current.is_some()),
             std::sync::atomic::Ordering::Release,
         );
-        let report = served.and_then(|served| match (&served.acme, &served.current) {
-            // A source of ACME has an entry before its first certificate, which says it waits.
-            (Some(_), current) => Some(tadoru_core::CertificateReport {
-                origin: tadoru_core::CertificateOrigin::Acme,
-                file: std::path::PathBuf::from(ACME_CURRENT),
-                validity: current.as_ref().map(|current| current.validity),
-                problem: served.acme_problem.clone(),
-                fingerprints: None,
-            }),
-            (None, Some(current)) => Some(tadoru_core::CertificateReport {
-                origin: tadoru_core::CertificateOrigin::Files,
-                file: current.file.clone(),
-                validity: Some(current.validity),
-                problem: current.problem.clone(),
-                fingerprints: None,
-            }),
-            // A slot that waits for the first read of its PKCS #12 file, with the refusal of that
-            // read, so the health names the file while every handshake fails (PS-A-006). It reads
-            // `waiting_for_files`, or `reload_failed` after a refusal (PS-Y-003).
-            (None, None) => {
-                served
-                    .awaiting
-                    .as_ref()
-                    .map(|awaiting| tadoru_core::CertificateReport {
-                        origin: tadoru_core::CertificateOrigin::Files,
-                        file: awaiting.file.clone(),
-                        validity: None,
-                        problem: awaiting.problem.clone(),
-                        fingerprints: None,
-                    })
+        let report = served.and_then(|served| {
+            if served.self_signed.is_some() {
+                return Self::self_signed_report(served);
+            }
+            match (&served.acme, &served.current) {
+                // A source of ACME has an entry before its first certificate, which says it waits.
+                (Some(_), current) => Some(tadoru_core::CertificateReport {
+                    origin: tadoru_core::CertificateOrigin::Acme,
+                    file: std::path::PathBuf::from(ACME_CURRENT),
+                    validity: current.as_ref().map(|current| current.validity),
+                    problem: served.acme_problem.clone(),
+                    fingerprints: None,
+                }),
+                (None, Some(current)) => Some(tadoru_core::CertificateReport {
+                    origin: tadoru_core::CertificateOrigin::Files,
+                    file: current.file.clone(),
+                    validity: Some(current.validity),
+                    problem: current.problem.clone(),
+                    fingerprints: None,
+                }),
+                // A slot that waits for the first read of its PKCS #12 file, with the refusal of that
+                // read, so the health names the file while every handshake fails (PS-A-006). It reads
+                // `waiting_for_files`, or `reload_failed` after a refusal (PS-Y-003).
+                (None, None) => {
+                    served
+                        .awaiting
+                        .as_ref()
+                        .map(|awaiting| tadoru_core::CertificateReport {
+                            origin: tadoru_core::CertificateOrigin::Files,
+                            file: awaiting.file.clone(),
+                            validity: None,
+                            problem: awaiting.problem.clone(),
+                            fingerprints: None,
+                        })
+                }
             }
         });
         if let Some(validity) = report.as_ref().and_then(|report| report.validity) {
