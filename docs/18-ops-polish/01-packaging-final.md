@@ -441,7 +441,10 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
         them still pulls with both platforms.
       - No version of a private package reaches 5000 downloads, so that refusal stays unproven.
 - [ ] An install script that downloads and checks a release (not designed yet).
-- [ ] A Homebrew formula (not designed yet).
+- [ ] A Homebrew formula (postponed by the maintainer on 2026-11-19). It goes to the tap
+      `bitcldr/homebrew-tap`. It waits for a public repository, because Homebrew cannot download
+      a release asset of a private one. The design must also choose macOS builds or Linux alone, the
+      token that writes to the tap, and whether the formula follows each `dev.N` release.
 - [ ] A Debian package (not designed yet).
 - [ ] A seccomp profile in the systemd unit (not designed yet).
 
