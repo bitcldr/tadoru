@@ -14,6 +14,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use super::body::{Event, Length, Outcome};
 use super::*;
 
+mod layers;
+
 /// The name of the certificate of the doors of the tests.
 const NAME: &str = "console.example.test";
 
