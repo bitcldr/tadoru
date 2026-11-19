@@ -536,7 +536,8 @@
       "logging": "Logging and metrics",
       "logFile": "Log file",
       "clock": "Clock",
-      "diskAndApi": "Disk and API"
+      "diskAndApi": "Disk and API",
+      "store": "Query log store"
     },
     "blocking": {
       "enabled": "Blocking",
@@ -851,7 +852,7 @@
       "stats_retention_days": {
         "label": "Keep the hourly counts for",
         "short": "How long the server keeps the counts of each hour, which the overview shows.",
-        "help": "How long the server keeps the counts of each hour, which the overview shows. At about 60 KiB a day, the counts must fit a quarter of the room for the query log, or the server refuses the change."
+        "help": "How long the server keeps the counts of each hour, which the overview shows. They take about 60 KiB a day. They must fit a quarter of \"Room for the query log\", or the server refuses the change. A node that keeps its query log in memory, with \"memory\" in \"Where the query log lives\" on the This node page, has less room: there the counts must also fit in its \"Memory for the query log\", beside the rows of the query log. So 64 MiB of memory holds 204 days, and the 1826 days by default need 571 MiB. The server refuses no change of the days for the memory of a node. Where the days outgrow it, the query log and the statistics of that node turn off at their next write, until a restart of the server with days that fit, and its health says why. For example, before you raise the days, raise the memory of each node that keeps its query log in memory, and restart it."
       },
       "zones": {
         "default_ttl": {
@@ -1208,6 +1209,16 @@
         "label": "API client header",
         "short": "The header in which a trusted API proxy names the client.",
         "help": "The header in which a trusted API proxy names the client."
+      },
+      "telemetry_storage": {
+        "label": "Where the query log lives",
+        "short": "On the disk of the state root, or in memory that a reboot empties.",
+        "help": "Where the query log and the statistics live. With \"disk\", they are files in the state root, the directory where the server keeps its data. With \"memory\", they live on a tmpfs, a file system in memory, at the runtime root, such as /run/tadoru, and never in a file on a disk. A reboot empties them, and a stop and a start of the packaged service keep them. The kernel can still move their pages to a swap device. Memory works on Linux alone. It needs a tmpfs with a size at the runtime root, such as the shared /run of the machine, or a tmpfs of its own for room of its own. Its free room, with the store that it holds already, must hold \"Memory for the query log\". Where that is not so, DNS still answers, the query log and the statistics are off, and the health says why. Nothing goes to the disk in their place. \"disk\" by default. A change waits for a restart of the server. After the change, the copy at the old place stays until you delete it, and the health reports it. A backup carries no query log in memory. For example, choose \"memory\" on a small computer whose SD card should not take a write for each query."
+      },
+      "telemetry_memory_mib": {
+        "label": "Memory for the query log",
+        "short": "The room that the query log and the statistics can take in memory.",
+        "help": "The room that a query log in memory can take on its tmpfs, in MiB (1 MiB is 1,048,576 bytes): its file, its write-ahead log and its free pages. The rows and the counts take three quarters of it, or \"Room for the query log\" where that is smaller. The hourly counts of \"Keep the hourly counts for\" take a quarter of that, at about 60 KiB a day. So 64 MiB holds 204 days of counts, and the 1826 days by default need 571 MiB. The server refuses a change to memory, or to another room, where the days do not fit, and the refusal names the room that the days need and the days that fit. The tmpfs needs this much free room, with the store that it holds already, and a few MiB more. With \"disk\" in \"Where the query log lives\", it does nothing. 64 by default. A change waits for a restart of the server."
       }
     },
     "blocking": {

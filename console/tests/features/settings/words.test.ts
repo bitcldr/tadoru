@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 56, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 58, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -212,6 +212,7 @@ const LANDED_FRAME = [
   "settingsSections.server.payload",
   "settingsSections.node.sockets",
   "settingsSections.node.logFile",
+  "settingsSections.node.store",
   "settings.unit.KiB",
   "settings.secret.set",
   "settings.secret.notSet",
@@ -280,6 +281,8 @@ const LANDED_FIELDS = [
   "node.log_local_time",
   "node.log_file_days",
   "node.log_file_mib",
+  "node.telemetry_storage",
+  "node.telemetry_memory_mib",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -417,6 +420,42 @@ test("the help of each log setting holds the facts of its row", () => {
   assert.ok(help("log_file_days").includes("logs"))
   assert.ok(help("log_file_days").includes(label("log_local_time")))
   assert.ok(help("log_file_mib").includes(label("log_file_days")))
+})
+
+// 07.01 task 2: the help of the query log store holds the facts of "Words on
+// the screen" of docs/07-parity/01-new-settings.md and of the section "The
+// query log in memory" of the server manual of configuration. Memory needs a
+// tmpfs, a reboot empties it, DNS answers where it is missing, and a change of
+// either setting waits for a restart. A room of 64 MiB holds 204 days of
+// counts and the 1826 days by default need 571 MiB, so the help of the room
+// and of "Keep the hourly counts for" each give both numbers and quote the
+// label of the other. The DNS page refuses no change of the days for the
+// memory of a node (11.04 task 19).
+test("the help of the query log store and of the days of counts say how the two fit", () => {
+  const node = (key: string) => String(english(`settingsFields.node.${key}.help`))
+  const days = String(english("settingsFields.server.stats_retention_days.help"))
+  const label = (file: string, key: string) => `"${english(`settingsFields.${file}.${key}.label`)}"`
+  for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
+    assert.ok(node(key).includes("A change waits for a restart"), key)
+  }
+  assert.ok(node("telemetry_storage").includes("tmpfs"))
+  assert.ok(node("telemetry_storage").includes("A reboot empties them"))
+  assert.ok(node("telemetry_storage").includes("swap device"))
+  assert.ok(node("telemetry_storage").includes("the shared /run"))
+  for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
+    assert.ok(node(key).includes("with the store that it holds already"), key)
+  }
+  assert.ok(node("telemetry_storage").includes("DNS still answers"))
+  assert.ok(node("telemetry_storage").includes(label("node", "telemetry_memory_mib")))
+  for (const help of [node("telemetry_memory_mib"), days]) {
+    assert.ok(help.includes("64 MiB") && help.includes("204 days"), help)
+    assert.ok(help.includes("1826 days") && help.includes("571 MiB"), help)
+  }
+  assert.ok(node("telemetry_memory_mib").includes(label("server", "stats_retention_days")))
+  assert.ok(node("telemetry_memory_mib").includes(label("node", "telemetry_storage")))
+  assert.ok(days.includes(label("node", "telemetry_memory_mib")))
+  assert.ok(days.includes("refuses no change of the days for the memory of a node"))
+  assert.ok(days.includes("until a restart of the server with days that fit"))
 })
 
 // 07.01 task 5: with 2 or 3 parallel queries, the hedge of a walk that a

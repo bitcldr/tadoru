@@ -1924,6 +1924,28 @@ export type DnssecHealth = {
 };
 
 /**
+ * Where the store runs.
+ */
+export type EffectivePlace = {
+    /**
+     * The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a
+     * program to parse.
+     */
+    directory: string;
+    /**
+     * The room of a store in memory, which only a restart changes. Absent on the disk.
+     */
+    memory_mib?: number;
+    storage: TelemetryStorage;
+};
+
+/**
+ * Why a store in memory started empty. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type EmptiedReason = 'room' | 'marker_unread';
+
+/**
  * One source that is serving nothing, and why.
  */
 export type EmptySource = {
@@ -2260,6 +2282,12 @@ export type Frozen = {
 };
 
 /**
+ * Why a store in memory is full. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type FullReason = 'allowance' | 'mount' | 'sqlite' | 'checkpoint';
+
+/**
  * The verdict of the clock gate.
  */
 export type GateWord = 'wrong' | 'unconfirmed';
@@ -2318,6 +2346,12 @@ export type Health = {
      * every secret is set or not set, and on the answer that needs no credential.
      */
     secrets?: Array<SecretHealth>;
+    /**
+     * Where the query log is asked to run and where it runs, and why it is off, full,
+     * unmeasured, started empty or beside an old copy (`11-console-parity/04-logs-and-stats.md`).
+     * Absent on the answer that needs no credential, and where this build has no query log.
+     */
+    telemetry?: TelemetryHealth;
     /**
      * How many upstreams are configured.
      */
@@ -3518,6 +3552,32 @@ export type Node = {
      */
     outbound_addresses?: Array<string> | null;
     /**
+     * The proxy that the requests of the server for itself go through: `http://` or
+     * `socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address
+     * goes in brackets. No user part, path or name, and no default port. Empty by default, and
+     * then every request connects direct. This version refuses a proxy that is not empty: a later
+     * one serves it.
+     */
+    outbound_proxy?: string | null;
+    /**
+     * The hosts and networks that go direct, not through the proxy: a host suffix such as `lan`,
+     * which holds every name under it, an address, or a subnet. Up to 64 entries, each once after
+     * its normal form. Empty by default. A suffix with a leading dot or under `onion` is refused.
+     */
+    outbound_proxy_bypass?: Array<string> | null;
+    /**
+     * Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
+     * once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is
+     * refused.
+     */
+    outbound_proxy_for?: Array<'blocklists' | 'acme' | 'updates' | 'forwarders'> | null;
+    /**
+     * The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds
+     * no colon and no control character. Not set by default. The node secret
+     * `outbound_proxy_password` holds its password.
+     */
+    outbound_proxy_user?: string | null;
+    /**
      * Load balancers that put a PROXY protocol header in front of what they relay, to name the
      * client behind them. A source in the list must send the header on every DNS listener, and a
      * source outside it never has one read. An address or a subnet per entry, up to 64, and empty
@@ -3579,6 +3639,21 @@ export type Node = {
      */
     tcp_write_timeout_seconds?: number | null;
     /**
+     * The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
+     * by default. Its data takes three quarters of it, and the hourly counts of
+     * `stats_retention_days` must fit a quarter of that. A change waits for a restart. With
+     * `telemetry_storage = "disk"` it does nothing.
+     */
+    telemetry_memory_mib?: number | null;
+    /**
+     * Where the query log and the statistics live: `"disk"`, in the state root, or `"memory"`, in
+     * the runtime root on a tmpfs with a size, which a reboot empties. The default is `"disk"`.
+     * Where memory is asked for and the runtime root is not such a tmpfs, or has too little room,
+     * DNS answers and the query log is off, with the reason in the health. A change waits for a
+     * restart, and the copy at the old place stays until a person deletes it.
+     */
+    telemetry_storage?: 'disk' | 'memory' | null;
+    /**
      * The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
      * absolute path. None by default. It goes with `tls_private_key_file`, and one without the
      * other is refused.
@@ -3613,7 +3688,9 @@ export type Node = {
      * `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
      * An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by
      * default, which answers that question with no endpoint. A name here needs an address in
-     * `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
+     * `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or
+     * `api_listen`. A node with none in the first four answers with no endpoint, whatever the
+     * name.
      */
     tls_server_name?: string | null;
     /**
@@ -3904,6 +3981,32 @@ export type NodePatch = {
      */
     outbound_addresses?: Array<string> | null;
     /**
+     * The proxy that the requests of the server for itself go through: `http://` or
+     * `socks5://`, an IP address and a port, such as `socks5://127.0.0.1:9050`. An IPv6 address
+     * goes in brackets. No user part, path or name, and no default port. Empty by default, and
+     * then every request connects direct. This version refuses a proxy that is not empty: a later
+     * one serves it.
+     */
+    outbound_proxy?: string | null;
+    /**
+     * The hosts and networks that go direct, not through the proxy: a host suffix such as `lan`,
+     * which holds every name under it, an address, or a subnet. Up to 64 entries, each once after
+     * its normal form. Empty by default. A suffix with a leading dot or under `onion` is refused.
+     */
+    outbound_proxy_bypass?: Array<string> | null;
+    /**
+     * Which requests use the proxy: any of `blocklists`, `acme`, `updates` and `forwarders`, each
+     * once. `["blocklists", "acme", "updates"]` by default. An empty list beside a proxy is
+     * refused.
+     */
+    outbound_proxy_for?: Array<'blocklists' | 'acme' | 'updates' | 'forwarders'> | null;
+    /**
+     * The user of the proxy, where it asks for one. 1 to 255 bytes. Through an HTTP proxy it holds
+     * no colon and no control character. Not set by default. The node secret
+     * `outbound_proxy_password` holds its password.
+     */
+    outbound_proxy_user?: string | null;
+    /**
      * Load balancers that put a PROXY protocol header in front of what they relay, to name the
      * client behind them. A source in the list must send the header on every DNS listener, and a
      * source outside it never has one read. An address or a subnet per entry, up to 64, and empty
@@ -3965,6 +4068,21 @@ export type NodePatch = {
      */
     tcp_write_timeout_seconds?: number | null;
     /**
+     * The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
+     * by default. Its data takes three quarters of it, and the hourly counts of
+     * `stats_retention_days` must fit a quarter of that. A change waits for a restart. With
+     * `telemetry_storage = "disk"` it does nothing.
+     */
+    telemetry_memory_mib?: number | null;
+    /**
+     * Where the query log and the statistics live: `"disk"`, in the state root, or `"memory"`, in
+     * the runtime root on a tmpfs with a size, which a reboot empties. The default is `"disk"`.
+     * Where memory is asked for and the runtime root is not such a tmpfs, or has too little room,
+     * DNS answers and the query log is off, with the reason in the health. A change waits for a
+     * restart, and the copy at the old place stays until a person deletes it.
+     */
+    telemetry_storage?: 'disk' | 'memory' | null;
+    /**
      * The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
      * absolute path. None by default. It goes with `tls_private_key_file`, and one without the
      * other is refused.
@@ -3999,7 +4117,9 @@ export type NodePatch = {
      * `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
      * An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by
      * default, which answers that question with no endpoint. A name here needs an address in
-     * `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
+     * `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or
+     * `api_listen`. A node with none in the first four answers with no endpoint, whatever the
+     * name.
      */
     tls_server_name?: string | null;
     /**
@@ -4095,6 +4215,51 @@ export type NsTtlRow = {
      */
     set: number | null;
 };
+
+/**
+ * Why telemetry is off. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type OffReason = 'not_linux' | 'no_store_id' | 'place_unread' | 'place_unwritten' | 'place_unrecorded' | 'unfit' | 'unreachable' | 'not_memory' | 'ramfs' | 'unbounded' | 'one_directory' | 'open_path' | 'directory' | 'store_file' | 'no_room' | 'moved' | 'unopenable' | 'unmeasured' | 'no_thread' | 'panicked';
+
+/**
+ * A copy of the store at another place.
+ */
+export type OldCopyHealth = {
+    /**
+     * Where the state is `left`: a boot is not known, so the server cannot show that this is
+     * the copy that it left. Check the directory before you delete it.
+     */
+    boot_unknown?: boolean;
+    /**
+     * Where the state is `left`: the octets that its regular files take.
+     */
+    bytes?: number;
+    /**
+     * The absolute directory of the old place: a path of this server for a person to read, not
+     * for a program to parse. Absent where it is not known.
+     */
+    directory?: string;
+    /**
+     * Where the state is `left`: how many names are there. The log names each file.
+     */
+    files?: number;
+    /**
+     * Where the state is `unknown` or `unread`: what went wrong, for a person.
+     */
+    problem?: string;
+    state: OldCopyState;
+    /**
+     * Where the old place is: the disk or memory. Absent where it is not known.
+     */
+    storage?: TelemetryStorage;
+};
+
+/**
+ * What is known of an old copy. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type OldCopyState = 'unknown' | 'left' | 'unread';
 
 /**
  * A state of a zone that the expiry sweep passes over.
@@ -4924,6 +5089,20 @@ export type ReplicationRow = {
 };
 
 /**
+ * What `node.toml` asks for.
+ */
+export type RequestedPlace = {
+    /**
+     * `telemetry_memory_mib`.
+     */
+    memory_mib: number;
+    /**
+     * `telemetry_storage`.
+     */
+    storage: TelemetryStorage;
+};
+
+/**
  * One revision, as the history shows it.
  */
 export type Revision = {
@@ -5150,7 +5329,7 @@ export type SecretHealthReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_
 /**
  * A secret of the node, by its name. The set is closed.
  */
-export type SecretName = 'tls_pkcs12_password';
+export type SecretName = 'tls_pkcs12_password' | 'outbound_proxy_password';
 
 /**
  * What the reload after a change did.
@@ -6512,6 +6691,102 @@ export type TailoredTotals = {
 };
 
 /**
+ * Why a store in memory started empty.
+ */
+export type TelemetryEmptied = {
+    /**
+     * The figures of the upgrade that did not fit, for a person.
+     */
+    problem: string;
+    reason: EmptiedReason;
+};
+
+/**
+ * Why a store in memory writes no row now.
+ */
+export type TelemetryFull = {
+    /**
+     * What the store measured, for a person.
+     */
+    problem: string;
+    reason: FullReason;
+};
+
+/**
+ * The state of the telemetry store.
+ */
+export type TelemetryHealth = {
+    /**
+     * Where the store runs, once it was ready at this start. It stays after the store turns off
+     * at a pass. Absent while it opens, and where it never got ready.
+     */
+    effective?: EffectivePlace;
+    /**
+     * Why a store in memory started empty at this start.
+     */
+    emptied?: TelemetryEmptied;
+    /**
+     * Why a store in memory writes no row now, for want of room. It ends once a checkpoint
+     * gives the room back.
+     */
+    full?: TelemetryFull;
+    /**
+     * Why no query and no statistic is recorded. Absent while the store runs or opens.
+     */
+    off?: TelemetryOff;
+    /**
+     * A copy of the store at another place than the one that runs, which the server never
+     * deletes, or the reason why where one is cannot be known.
+     */
+    old_copy?: OldCopyHealth;
+    /**
+     * What `node.toml` of the running revision asks for. A change waits for a restart, so it can
+     * differ from `effective`.
+     */
+    requested: RequestedPlace;
+    /**
+     * Why a store in memory could not measure its room, and so writes no row now.
+     */
+    unmeasured?: TelemetryUnmeasured;
+};
+
+/**
+ * Why telemetry is off.
+ */
+export type TelemetryOff = {
+    /**
+     * What went wrong, for a person.
+     */
+    problem: string;
+    reason: OffReason;
+    /**
+     * Where the reason is `unfit`: the days of counts that are asked for, the most that fit, and
+     * the room in MiB that the days need.
+     */
+    unfit?: UnfitHealth;
+};
+
+/**
+ * Where a store lives. The set is closed.
+ * A client that meets a word that it does not know, from a later build, shows it as other.
+ */
+export type TelemetryStorage = 'disk' | 'memory';
+
+/**
+ * A measure of the room that failed.
+ */
+export type TelemetryUnmeasured = {
+    /**
+     * The call that failed.
+     */
+    call: string;
+    /**
+     * Its error, for a person.
+     */
+    problem: string;
+};
+
+/**
  * What a thaw asks. The body is optional: no body is a thaw at the serial of the files.
  */
 export type ThawAsked = {
@@ -6674,6 +6949,24 @@ export type TransferRuleRow = {
      * alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`.
      */
     from: Array<string>;
+};
+
+/**
+ * The figures of counts that do not fit the room of a store in memory.
+ */
+export type UnfitHealth = {
+    /**
+     * The days of hourly counts that `stats_retention_days` asks for.
+     */
+    days: number;
+    /**
+     * The most whole days of counts that the room holds.
+     */
+    days_that_fit: number;
+    /**
+     * The room in MiB whose data holds the counts of `days`. It can pass 4096.
+     */
+    room_needed_mib: number;
 };
 
 /**
@@ -9521,7 +9814,7 @@ export type ReadNodeSecretsErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
     /**
@@ -9567,7 +9860,7 @@ export type ClearNodeSecretErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
     /**
@@ -9632,7 +9925,7 @@ export type WriteNodeSecretErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
     /**
@@ -9656,7 +9949,7 @@ export type WriteNodeSecretErrors = {
      */
     415: Problem;
     /**
-     * `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, and the value of before stays
+     * `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, or the kind of the running proxy cannot carry it (more than 255 bytes for SOCKS5, or a control character for HTTP Basic), and the value of before stays
      */
     422: Problem;
     /**
