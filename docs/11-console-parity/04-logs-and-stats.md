@@ -1407,8 +1407,8 @@ As built (task 18b, decisions 720, 721 and 725, ADR-365):
   a person resets the file.
 - `place_file::query_log_root` reads the file alone. `backup::write` carries the query log only for
   `QueryLogRoot::State`, and `Backed::telemetry_left_out` says why it carries none, which `tadoru
-  backup` prints. Beside a running server the same read holds, by the record above. No test runs a
-  backup beside a running server for this yet (task 18d). `tadoru rewrite` refuses the
+  backup` prints. Beside a running server the same read holds, by the record above, and the tests
+  of task 18d run such a backup. `tadoru rewrite` refuses the
   query log before any sweep, look or write where the file names the runtime root or does not read,
   so the files of an old copy in the state root stay as they are (ADR-363 point 1).
 - `telemetry.place`, its `.new`, `logs`, `telemetry.reset` and the names `telemetry-*` join
@@ -1448,6 +1448,21 @@ As built (task 18c, decisions 717, 720 and 722, ADR-368):
   PB-X-201); the line of an old copy comes only where the plan found a store in memory in this boot
   (reviews PB-X-204 and PB-A-203); and a run with --yes says its lines of the query log after its
   mark, so none says that a restore goes on that a later check refuses (review PB-A-202).
+
+As built (task 18d, review PB-A-107, ADR-365):
+
+- `tadoru/tests/backup_live.rs` runs the built server, records rows of names under `test.`, and
+  runs `tadoru backup --include-telemetry` beside it. Each backup says that it was taken beside a
+  running server, so none passes on the path of the lock.
+- Where `telemetry.place` names the state root, the archive carries the rows that the running store
+  committed, read back from the archive. A second backup, after a second row, carries both, which a
+  copy of the file alone misses while the row is still in the write-ahead log.
+- Where the file names the runtime root, or does not read, the archive carries no query log, and
+  the backup prints why. A file that does not read stays byte for byte.
+- No `node.toml` asks for memory before task 19, so no server of these tests runs its store in
+  memory. The test of the runtime root writes the record of a store in memory beside a server on
+  the disk, as `telemetry_place.rs` plants one. The backup reads only the file, so the test takes
+  the path that a start in memory gives it. A test with a real start in memory waits for task 19.
 
 `retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
 places.
@@ -2194,7 +2209,7 @@ top. The estimate of each is in brackets.
       - [x] 18c. `state` and `tadoru`: a restore installs the query log only into the state root, and
         a restore whose configuration keeps the log in memory leaves it as it is (decisions 717 and
         722) [about 330]
-- [ ] 18d. Tests: a `tadoru backup --include-telemetry` beside a running server, in each place that
+- [x] 18d. Tests: a `tadoru backup --include-telemetry` beside a running server, in each place that
       `telemetry.place` names, which carries the rows of the running store or leaves the log out
       (review PB-A-107)
 - [ ] 19. `config`, `api`, `tadoru` and `packaging`: the public settings `telemetry_storage` and
