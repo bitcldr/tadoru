@@ -1186,7 +1186,7 @@ console (`10-web-console/01-console-listener.md`):
 | Handshakes at once                            | 64. Past it, every new client gets a Retry first                    |
 | Streams of a request on one connection        | 100                                                                |
 | Requests of HTTP/3 that run at once, in all   | 1024. A stream past it gets `H3_REQUEST_REJECTED`                   |
-| Receive window of a stream, of a connection   | 64 KiB, 256 KiB, so 256 connections hold at most 64 MiB, as the TCP doors |
+| Receive window of a stream, of a connection   | 64 KiB, 256 KiB, so 256 connections hold at most 64 MiB, as the TCP doors. What the glue gathers, and the trailers that `h3` keeps, take a budget of 256 KiB more per connection, and a frame of up to 17 KiB in the call that decodes it (ADR-367), so about 132 MiB in all |
 | Decoded header section of a request           | 16 KiB                                                             |
 | Unidirectional streams that the peer opens    | 8, as `server::quic`: the control and QPACK streams, and room for the reserved types of RFC 9114 section 6.2.3 |
 | Idle timeout                                  | 30 seconds                                                         |
@@ -1660,6 +1660,25 @@ brackets.
         writes a generation
       - a rename or a sync of `current` that fails keeps the old certificate serving, and the
         commit of the revision fails, `Unresolved` included [about 400]
+- [ ] 18a. `server`, `api` and `Cargo.toml`: our own glue between `h3` and `quinn` (decision 768,
+      ADR-367), with a bound on each frame that is not DATA, the `stopped()` event of a stream, and a
+      reset when a request is dropped. The DoH3 listener of `crates/server/src/http3.rs` moves onto
+      it, which closes its buffer of a frame with no bound. Tests: a frame past the bound ends its
+      stream with its code and grows no memory; a cancel after the request ends is seen; a dropped
+      resolver resets the stream, not FIN [about 600]
+
+  The plan pass of decision 771 split it into three commits, after ADR-367:
+  - [ ] 18a1. `http3-quic`: the crate, with its reader of the heads of frames alone, which is pure.
+        A read never crosses the end of a frame, and each frame but DATA goes to `h3` whole. The
+        bounds of each frame, and the payload of GOAWAY, CANCEL_PUSH and MAX_PUSH_ID that is one
+        varint. The fuzz target `frame_read`. Tests: every split of the heads, and a harness that runs
+        the real `FrameStream` of `h3` and measures the octets that it holds
+  - [ ] 18a2. `http3-quic`: the glue over quinn. Reads in place, a breach that ends both halves, the
+        registry of `stopped()` and of the drop codes, the count of heads abandoned, the budget of a
+        connection, and the end of the data from the count of empty DATA frames. Tests with raw peers
+        of quinn for each guard and each code
+  - [ ] 18a3. `server`: the DoH3 listener on the glue, with grease off, a deadline of 10 s for its
+        setup and for each head, and `stopped()`. Every DoH3 test of today passes
 - [ ] 19. `api`: the adapter of HTTP/3 to the router, with a body that streams and a reset that
       drops the request, and no listener yet. The peer goes into each request before the router, so
       the remote layer of today reads it, with the header of a trusted proxy. Tests with a client of

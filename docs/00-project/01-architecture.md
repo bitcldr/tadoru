@@ -24,6 +24,7 @@ tadoru/
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry, serials, record times. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
+│   ├── http3-quic/   # The server side of h3 over quinn, with bounds on what h3 holds. No crate of the project.
 │   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.
 │   ├── outbound/     # The connector of the requests of the server: direct, or through an HTTP or SOCKS5 proxy.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
@@ -53,8 +54,11 @@ Dependency rules that prevent cycles (from external review):
   Neither depends on the other. `resolver` reads no file: the binary reads the trust store of the
   machine and hands the roots to `resolver::TlsClients`
   (`08-encrypted-transports/04-encrypted-forwarders.md`). Both speak HTTP/3 with `h3` and QUIC
-  with quinn. `server` runs `h3` on `h3-quinn`, and `resolver` on a glue of its own,
-  `resolver/src/http3_quic.rs` (ADR-360).
+  with quinn. `server` runs `h3` on the glue of `http3-quic`, and `resolver` on a glue of its own,
+  `resolver/src/http3_quic.rs` (ADR-360, ADR-367).
+- `http3-quic` is the server side of the traits of `h3::quic` over quinn. It depends on `quinn`, `h3`
+  and `bytes` alone, and on no crate of the project, so `server` and `api` can both depend on it. It
+  holds no router, no setting, no listener and no DNS (ADR-367).
 - `zone` takes master file text and answers from what it compiled. It never opens a file
   or a database. `config` reads the two files of a zone and compiles them while it checks a
   generation. The query path then holds zones that already parsed
@@ -92,8 +96,8 @@ Dependency rules that prevent cycles (from external review):
   The binary depends on `api` already, so no edge is new (ADR-339,
   `11-console-parity/04-logs-and-stats.md`).
 - `api` also serves the doors of `console_listen` over HTTP/3 where `console_http3` is on, with
-  `quinn`, `h3` and `h3-quinn`, which the workspace holds for the DoH3 listener of `server`. The
-  rule above holds: `api` never depends on `server` (ADR-345,
+  `quinn`, `h3` and the glue of `http3-quic`, which the DoH3 listener of `server` runs on too. The
+  rule above holds: `api` never depends on `server` (ADR-345, ADR-367,
   `11-console-parity/07-web-service.md`).
 - The routes of a secret of the node, under `/api/node/secrets`, send the value to the secret task
   of the binary over a channel, so `api` writes no file. That task is the one writer of

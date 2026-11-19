@@ -10809,6 +10809,9 @@ A343-017. The landing fixes the number.
 
 ## ADR-345: The doors of the console can answer over HTTP/3 (extends ADR-088, ADR-100, ADR-175 and ADR-305)
 
+**Point 2 and the Consequences are amended by ADR-367**: the doors run `h3` on the glue of
+`http3-quic`, not on `h3-quinn`. Kept as written, because this log is append-only.
+
 Decided 2026-11-07 by the maintainer (decision 326) and by Zeus (decision 348), for
 `11-console-parity/07-web-service.md`. Zeus listed decision 348 for the maintainer's review. The
 reviews are WS-P-001 to WS-P-019, WS-A-001 to WS-A-022, WS-C-001 to WS-C-005 and A343-001 to
@@ -11617,6 +11620,9 @@ Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`
 
 ## ADR-360: The client of HTTP/3 runs `h3` on a glue of its own over quinn (supersedes ADR-341 point 7)
 
+**The clause of point 7 on the listener of `server` is superseded by ADR-367**: the listener runs `h3`
+on the glue of `http3-quic`. Kept as written, because this log is append-only.
+
 Decided 2026-11-16 by the maintainer (decision 660), with task 17 of
 `11-console-parity/05-resolver-and-forwarders.md`, after the plan pass of Codex (reviews H3C-P-001
 to H3C-P-003). The landing fixes the number.
@@ -11936,6 +11942,93 @@ Codex.
     hand.
 - **Rejected:** a floor kept in a file or a variable of its own. It is a second source of truth that pruning must
   write, and the releases already hold it.
+
+## ADR-367: The listeners of HTTP/3 run `h3` on a glue of our own, `http3-quic`, with bounds on what `h3` holds (extends ADR-001, amends ADR-345 point 2 and its Consequences, and supersedes the clause of ADR-360 point 7 on the listener of `server`)
+
+Decided 2026-11-18 by the maintainer (decisions 768, 769, 771, 772 and 774), for tasks 18a and 19 of
+`11-console-parity/07-web-service.md`, after two plan passes of Codex (reviews H3-P-001 to H3-P-010 and
+H3-Q-001 to H3-Q-009). The landing fixes the number.
+
+- **Context:**
+  - ADR-345 point 2 gives the doors of the console `quinn`, `h3` and `h3-quinn`. ADR-360 point 7 keeps
+    `h3-quinn` for the DoH3 listener of `server`.
+  - `h3` 0.0.8 keeps a whole frame other than DATA before it decodes it, and `h3-quinn` 0.0.10 reads with
+    no limit and gives the peer more credit at each read. So one client with no login can make a server
+    keep a frame of any size. Small known frames do it too: `h3` reads before it decodes, so a flood of
+    them grows its buffer (H3-Q-001).
+  - `h3` reads one varint from GOAWAY, CANCEL_PUSH and MAX_PUSH_ID and reads the rest of their length as
+    frames, so a bound on each frame alone does not hold (H3-Q-002).
+  - `h3` keeps the ID of each request stream until it decodes its first HEADERS frame. A stream that
+    drops before that stays in its set for the life of the connection (H3-Q-003).
+  - `h3-quinn` hides `stopped()`, so a server cannot see a client that cancels its answer after its
+    request ended. Its stream finishes with FIN on a drop, so a request dropped before its head reads
+    as an empty answer.
+- **Decision:**
+  1. A new crate, `crates/http3-quic`, holds the server side of the traits of `h3::quic` over quinn. It
+     depends on `quinn`, `h3` and `bytes` alone, and on no crate of the project. It holds no router, no
+     setting and no listener. `server` and `api` depend on it. `resolver` keeps its client glue
+     (ADR-360). The crates of the project no longer depend on `h3-quinn`. The h3 clients of the tests
+     use it as a dev dependency.
+  2. A reader of the heads of frames, our own, sees every octet before `h3` does. A read never crosses
+     the end of a frame. The glue gathers each frame but DATA and hands it to `h3` whole, and hands the
+     head of DATA alone and its payload in parts of at most 16 KiB. `h3` decodes after each read
+     (`FrameStream::poll_next`) and takes a part of DATA in the call that read it
+     (`FrameStream::poll_data`), so it holds no undecoded octet of a stream between two calls. It can
+     keep the decoded trailers of a request while it waits for the end of the stream. The glue holds
+     at most one frame of each stream, and no buffer between two calls. A stream lets its task go
+     once after 64 handoffs or 64 KiB with no pause, so a flood of tiny frames cannot keep one poll
+     of `h3` busy and every deadline of the caller fires.
+  3. The bounds of a frame:
+     - On a request stream: HEADERS at most 17 KiB, DATA of any length up to 4 GiB less one octet, and any other frame
+       at most 16 KiB. A frame past its bound ends the stream with `H3_EXCESSIVE_LOAD`.
+     - On the control stream: every frame at most 16 KiB, of any type. A frame past it closes the
+       connection with `H3_EXCESSIVE_LOAD`.
+     - A stream of QPACK, of push or of an unknown type takes 16 KiB in its life.
+     - The type of a WebTransport stream (0x41) is refused with `H3_FRAME_ERROR`.
+  4. The payload of GOAWAY, CANCEL_PUSH and MAX_PUSH_ID is exactly one varint. Any other length closes
+     the connection with `H3_FRAME_ERROR` (RFC 9114 section 7.1), on any stream. So does a stream that
+     ends inside a frame: `h3` 0.0.8 can reach an assert on a DATA frame cut by FIN, so the glue never
+     hands such an end on.
+  5. A request stream counts as taken once its head resolved. A connection on which more than twice
+     its limit of streams were abandoned before that closes with `H3_EXCESSIVE_LOAD`.
+  6. The frames that the glue gathers on one connection take a budget of 256 KiB (decision 774). A
+     frame takes room for its whole length before its payload is read, so a stream that holds room
+     always ends its frame, and its room goes back when the frame goes to `h3`. Trailers keep their
+     room until the stream ends, because `h3` can keep them. A stream that finds no room waits,
+     holding none, until a stream gives room back. The head of a frame and DATA take none.
+  7. A breach of a request stream is final for both halves: its send side resets with the code of the
+     breach, and no FIN follows.
+  8. The caller gets `stopped()` of each request stream. A stream that drops before its end resets and
+     stops with `H3_REQUEST_REJECTED` while its head has not resolved, and with
+     `H3_REQUEST_CANCELLED` after it. A late head gets `H3_REQUEST_REJECTED`, a setup past its deadline
+     `H3_EXCESSIVE_LOAD`, a malformed message `H3_MESSAGE_ERROR`, and a cancel or the deadline of a
+     write `H3_REQUEST_CANCELLED`.
+  9. The end of the data of a request comes from the reader's count of empty DATA frames, not from a
+     count of the empty results of `h3`.
+  10. Both builders of a server turn grease off, so a peer that holds back the credit of a stream cannot
+      make `h3` lose a frame of the control stream (H3-Q-007).
+- **What it changes of older rules:**
+  - ADR-001 names `h3` and quinn. This ADR adds a crate of our own between them for the listeners, as
+    ADR-360 point 1 did for the client: the protocol logic that it holds is the reading of the heads of
+    frames, which ADR-001 asks to be hand-rolled.
+  - ADR-345 point 2 named `h3-quinn` for the doors of the console, and its Consequences said that the
+    architecture names `h3-quinn` for `api`. They run on `http3-quic`, and the architecture names it.
+  - The clause of ADR-360 point 7 that keeps `h3-quinn` for the listener of `server` no longer holds:
+    the listener runs on `http3-quic`. ADR-360 point 1 stands: `resolver` keeps its own glue for the
+    client. The rest of both ADRs stands.
+- **Rejected:**
+  - `h3-quinn` with its limits written down: a client with no login can grow the memory of a server
+    without bound, a request dropped before its head ends with FIN, and a cancel after the request is
+    not seen.
+  - Two copies of the glue, in `server` and in `api`: one fix, twice, at each update of `h3`.
+  - The glue in `server`, with `api` depending on `server`: it breaks ADR-088 point 9.
+  - A patch of `h3`, vendored: kept as the fallback if a guard cannot be proven.
+- **Consequences:**
+  - An update of `h3` can change the places where it reads. The guards then change in the commit of the
+    update, and the tests of the harness, which run the real `FrameStream` and count what it holds
+    between two calls, pin what they rely on.
+  - After a GOAWAY of the client, `h3` waits for the IDs it keeps. The listeners do not wait on that:
+    they close on their own deadlines.
 
 ## ADR-368: A restore installs the query log only into the state root (amends ADR-365)
 
