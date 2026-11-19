@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { ColumnLayout } from "@/components/forms/column-layout"
 import { HelpTip } from "@/components/forms/help-tip"
 import { Button } from "@/components/ui/button"
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
@@ -112,11 +113,12 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
       {/* The main fields read across, as Options does: from 56rem of the form, Name and Server fill
           the first row, and Transport and Type the second, with Ask at its end. The source keeps
           the order Name, Server, Transport, Type, Ask, which is the order of the keyboard and of a
-          screen reader, and no class moves a field out of it. The columns are as wide as those of
+          screen reader, and no class moves a field out of it. The two columns share the full width
+          of the form, as the answer under them does (ADR-085). They are as wide as those of
           Options, and the second column starts where the second column of Options starts: the gap
           of 3rem is the gap of Options and its indent. Narrower, the fields and Ask stand in one
-          column, and Options opens under them, so Ask never moves (ADR-083). */}
-      <div className="grid max-w-2xl items-start gap-5 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-12">
+          column, at most 42rem wide, and Options opens under them, so Ask never moves (ADR-083). */}
+      <ColumnLayout columns={2} className="max-w-2xl @4xl:gap-x-12">
         <Field data-invalid={invalid("name")}>
           <FieldHead id={fieldId(id, "name")} label={t("dnsClient.name")} help={t("dnsClient.nameHelp")} />
           <Input
@@ -202,10 +204,10 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             </Button>
           </div>
         </div>
-      </div>
+      </ColumnLayout>
       {/* The options read across: from 56rem of the form, they fill two columns row by row, in the
-          order of the source, which is the order of the keyboard and of a screen reader. The grid
-          stops at 64rem, so the two fields of a row stay close on a wide screen. "Ask for DNSSEC
+          order of the source, which is the order of the keyboard and of a screen reader. The two
+          columns share the full width of the form, as the main fields do (ADR-085). "Ask for DNSSEC
           records" and "Payload size" share one row, so a switch of EDNS adds or takes a whole row,
           and no field moves to the other column. Narrower, they stand in one column (ADR-082). */}
       <div className="flex flex-col gap-4">
@@ -223,11 +225,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           />
           {changed === 0 ? t("dnsClient.options.title") : t("dnsClient.options.changed", { count: changed })}
         </Button>
-        <div
-          id={optionsId}
-          hidden={!opened}
-          className="grid max-w-2xl items-start gap-5 border-l pl-4 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-8"
-        >
+        <ColumnLayout columns={2} id={optionsId} hidden={!opened} className="max-w-2xl border-l pl-4 @4xl:gap-x-8">
           <Field data-invalid={invalid("class")}>
             <FieldHead id={fieldId(id, "class")} label={t("dnsClient.options.class")} help={t("dnsClient.classHelp")} />
             <ChoiceBox
@@ -235,7 +233,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
               value={fields.class}
               choices={classes}
               onValueChange={(value) => set("class", value as QueryClass)}
-              className="w-full sm:w-80"
+              className="w-full sm:w-80 @4xl:w-full"
               aria-invalid={invalid("class")}
               aria-describedby={describedBy("class", true)}
             />
@@ -308,7 +306,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             onChange={(text) => set("timeout", text)}
             error={error("timeout")}
           />
-        </div>
+        </ColumnLayout>
       </div>
     </form>
   )
@@ -396,7 +394,7 @@ function NumberField({ id, label, short, help, value, placeholder, onChange, err
         inputMode="numeric"
         placeholder={placeholder}
         autoComplete="off"
-        className="w-full tabular-nums sm:w-40"
+        className="w-full tabular-nums sm:w-40 @4xl:w-full"
         aria-invalid={error === null ? undefined : true}
         aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
       />

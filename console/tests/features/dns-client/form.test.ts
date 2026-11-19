@@ -69,8 +69,8 @@ test("the source keeps the order Name, Server, Transport, Type, Ask, Options", (
   )
 })
 
-// From 56rem of the form, the options fill two columns row by row, at most 64rem wide, and
-// narrower they stand in one column (ADR-082). The grid places them in the order of the source, so
+// From 56rem of the form, the options fill two columns row by row, across the full width of the
+// form, and narrower they stand in one column at most 42rem wide (ADR-082, ADR-085). The grid places them in the order of the source, so
 // the eye, the Tab key and a screen reader meet them in one order: no class of the panel, or of
 // the parts that draw its fields, moves a field out of it.
 const MOVES_A_FIELD = /grid-flow-(col|dense|row-dense)|columns-\d|["\s:]order-|(col|row)-(start|end|span)-|-reverse\b/
@@ -85,16 +85,13 @@ function bodyOf(name: string): string {
 }
 
 test("from 56rem of the form, the options fill two columns, row by row, in the order of the source", () => {
-  const start = SOURCE.indexOf("<div\n          id={optionsId}")
-  const end = SOURCE.indexOf("\n        </div>\n      </div>\n    </form>")
+  const start = SOURCE.indexOf("<ColumnLayout columns={2} id={optionsId}")
+  const end = SOURCE.indexOf("\n        </ColumnLayout>\n      </div>\n    </form>")
   assert.ok(start >= 0 && end > start, "form.tsx has no panel of Options")
   const panel = SOURCE.slice(start, end)
   assert.match(SOURCE, /<form onSubmit=\{onSubmit\} noValidate className="@container flex flex-col gap-5">/)
   assert.match(SOURCE, /<div className="flex flex-col gap-4">/)
-  assert.match(
-    panel,
-    /className="grid max-w-2xl items-start gap-5 border-l pl-4 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-8"/,
-  )
+  assert.match(panel, /className="max-w-2xl border-l pl-4 @4xl:gap-x-8"/)
   for (const [part, text] of [
     ["the panel of Options", panel],
     ["Toggle", bodyOf("Toggle")],
@@ -117,15 +114,16 @@ test("from 56rem of the form, the options fill two columns, row by row, in the o
 })
 
 // From 56rem of the form, the main fields fill two columns row by row, as Options does: Name and
-// Server, then Transport and Type, with Ask at the end of the second row (ADR-083). The grid has
-// the cap of Options, and its gap is the gap of Options and its indent, so its columns are as wide
-// as those of Options, and the second columns start on one line. The first column of Options starts
+// Server, then Transport and Type, with Ask at the end of the second row (ADR-083). Both are a
+// ColumnLayout of two columns across the full width of the form, with no cap from 56rem (ADR-085).
+// The gap of the main fields is the gap of Options and its indent, so their columns are as wide as
+// those of Options, and the second columns start on one line. The first column of Options starts
 // after its border and its indent. No class moves a field out of the
 // order of the source, and Options opens under the grid, so its opening never moves Ask.
 test("from 56rem of the form, the main fields fill two rows of two columns, with Ask at the end", () => {
-  const grid = SOURCE.indexOf('<div className="grid max-w-2xl items-start gap-5 @4xl:max-w-5xl @4xl:grid-cols-2')
+  const grid = SOURCE.indexOf('<ColumnLayout columns={2} className="max-w-2xl @4xl:gap-x-12">')
   const options = SOURCE.indexOf("aria-expanded={opened}")
-  const gridEnd = SOURCE.lastIndexOf("</div>\n      </div>\n      {/* The options read across", options)
+  const gridEnd = SOURCE.lastIndexOf("</div>\n      </ColumnLayout>\n      {/* The options read across", options)
   assert.ok(grid >= 0 && gridEnd > grid && gridEnd < options, "Options is inside the grid of the main fields")
   const part = SOURCE.slice(grid, gridEnd)
   assert.doesNotMatch(part, MOVES_A_FIELD, "the grid of the main fields moves a field out of the order of the source")
@@ -142,19 +140,36 @@ test("from 56rem of the form, the main fields fill two rows of two columns, with
   // Ask sits on the line of the input of Type, under an empty line as high as a label.
   assert.match(cell, /<span aria-hidden="true" className="hidden min-h-6 @4xl:block" \/>/)
   // The columns are as wide as those of Options, and the second columns start on one line: one
-  // cap, and the gap of Options with its indent.
+  // layout of two columns, one cap of the one column that stops at 56rem, and the gap of Options
+  // with its indent.
   const classes = (text: string) => {
     const start = text.indexOf('className="') + 'className="'.length
     return text.slice(start, text.indexOf('"', start))
   }
   const mainClasses = classes(part)
-  const panelClasses = classes(SOURCE.slice(SOURCE.indexOf("<div\n          id={optionsId}")))
+  const panelClasses = classes(SOURCE.slice(SOURCE.indexOf("<ColumnLayout columns={2} id={optionsId}")))
   const number = (text: string, pattern: RegExp) => Number(pattern.exec(text)?.[1] ?? Number.NaN)
-  for (const text of [mainClasses, panelClasses]) assert.match(text, /\bmax-w-2xl\b.*@4xl:max-w-5xl\b/)
+  for (const text of [mainClasses, panelClasses]) {
+    assert.match(text, /\bmax-w-2xl\b/)
+    assert.doesNotMatch(text, /@4xl:max-w-(?!none)/, "a cap from 56rem")
+  }
+  assert.equal([...SOURCE.matchAll(/<ColumnLayout columns=\{2\}/g)].length, 2)
   assert.equal(
     number(mainClasses, /@4xl:gap-x-(\d+)/),
     number(panelClasses, /@4xl:gap-x-(\d+)/) + number(panelClasses, /\bpl-(\d+)/),
   )
+})
+
+// From 56rem of the form, each field fills its column (ADR-085): the inputs of the main fields at
+// every width, and the class and the two numbers of Options, which stay short in the one column.
+test("from 56rem of the form, each field fills its column", () => {
+  assert.match(partOf("class"), /className="w-full sm:w-80 @4xl:w-full"/)
+  assert.match(bodyOf("NumberField"), /className="w-full tabular-nums sm:w-40 @4xl:w-full"/)
+  // The Input of components/ui is w-full, and the main fields add no width of their own.
+  for (const field of ["name", "type"]) {
+    assert.match(partOf(field), /<Input\n(?:(?!\/>)[\s\S])*\n\s+className="font-mono"\n/)
+  }
+  assert.match(partOf("transport"), /<ChoiceBox\n(?:(?!\/>)[\s\S])*\n\s+className="w-full"\n/)
 })
 
 // The head of a field is as high as the empty line above Ask, so Ask starts on the line of the input

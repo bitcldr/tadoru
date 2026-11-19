@@ -611,24 +611,33 @@ the text of "Server" and these three fields as it treats a password that the use
   "Type", with "Ask" at its end (decision 787). "Options" opens under the two rows, so "Ask" never
   moves. Task 8e replaced the rows of decision 740, where "Transport", "Name", "Type" and "Ask"
   filled the first row and "Server" the second.
-- The grid of the main fields is at most 64rem wide, as Options is. Its gap is 3rem: the gap of
-  Options and its indent. So the columns of the main fields are as wide as those of Options, and
-  the second column starts on the line of the second column of Options. The first columns do
-  not, because Options has a border and an indent.
+- The main fields and Options are each a `ColumnLayout` of two columns
+  (`components/forms/column-layout.tsx`, ADR-085). From 56rem of the form, the two columns are
+  equal and share the full width of the form, as the answer under them does, so the right edge
+  of "Server", "Ask" and Options is the right edge of the answer (the maintainer, 2026-11-18,
+  decisions 800 and 802). Each field fills its column. Task 8g removed the cap of 64rem.
+- "Class" fills the first column of Options too. That column starts and ends 1rem and 1 px to the
+  right of the first main column, because of the border and the indent of Options, so the right
+  edge of "Class" is not on the line of the right edge of "Name" and "Transport" (ADR-085).
+- The gap of the main fields is 3rem: the gap of Options and its indent. So the columns of the
+  main fields are as wide as those of Options, and the second column starts on the line of the
+  second column of Options. The first columns do not, because Options has a border and an
+  indent.
 - "Ask" shares the second column with "Type", and "Type" takes the rest of it. "Ask" sits on the
   line of the input of "Type", not on the line of its label. The order of the source is Name,
   Server, Transport, Type, Ask, Options, so the eye, the keyboard and a screen reader meet the
   four fields before "Ask", in one order. No class moves a field out of it.
 - "Options" opens in two columns where the form is 56rem wide or more, so the page uses its width
   (the maintainer, 2026-11-18, ADR-082). 56rem is the width of the two columns of the settings
-  forms (ADR-025), and the longest label of a switch fits on one line there. The grid stops at
-  64rem, so the two fields of a row stay close on a wide screen.
+  forms (ADR-025), and the longest label of a switch fits on one line there.
 - The width that counts is the width of the form, not of the screen. The form is a container, so
   the columns of the main fields and of Options follow the width of the content area. At 1280 px
-  with the sidebar open, both have two columns. At 1024 px with the sidebar open, both have one
-  column, at most 42rem wide. A phone has one column, also held sideways: at 932 px with the
-  sidebar folded to its rail, the form is about 49rem wide. A tablet held sideways can reach
-  56rem, such as at 1180 px with the rail, and then both have two columns.
+  with the sidebar open, both have two columns of about 28rem, at 1920 px of about 48rem, and at
+  2560 px of about 68rem. At 1024 px with the sidebar open, both have one column, at most 42rem
+  wide, and there "Class" is 20rem wide and the two numbers 10rem. A phone has one column, also
+  held sideways: at 932 px with the sidebar folded to its rail, the form is about 49rem wide. A
+  tablet held sideways can reach 56rem, such as at 1180 px with the rail, and then both have two
+  columns.
 - The options read across. The grid fills each row from left to right, in the order of the source,
   so the eye, the Tab key and a screen reader meet them in one order: "Class" and RD, CD and "Send
   EDNS", DO and "Payload size", then the switch of TCP and "Time of one attempt". A grid that
@@ -1021,7 +1030,8 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
 - `features/dns-client/reply.ts`: the phrases of the result. `features/dns-client/zone-pick.ts`:
   the records that the drawer offers, the reasons, and `zoneFor(names, zones)`.
 - `features/dns-client/page.tsx`: the page and its states. `form.tsx`: the form and its
-  options. `path.tsx`: the outcome and the stops. `message.tsx`: the header, EDNS and the
+  options, in two `ColumnLayout` of `components/forms/column-layout.tsx`, with the classes of
+  `columnClasses` of `lib/columns.ts`. `path.tsx`: the outcome and the stops. `message.tsx`: the header, EDNS and the
   sections. `add-drawer.tsx`: "Add to a zone".
 - The feature imports no other feature (ADR-048). `canChangeRecords` and `canChangeZone` move from
   `features/zones/view.ts` to `lib/zone-rights.ts`, so both features read one rule.
@@ -1412,6 +1422,32 @@ build it. "The form of the DNS client" and "The known servers" give the design.
     because `ChoiceBox` takes no `aria-disabled`, and the manual says so. ADR-084 records the
     exception to "the console does not read the text". The review (decision 795) asked for the
     pick that keeps the choice, the transport in the line, and the words of the Tab key.
+- [x] 8g. Let the two columns of the main fields, and of Options, stretch evenly to the width of the
+      form, as the answer below them does, with no cap of 64rem (the maintainer, 2026-11-18: the
+      space at the right of Server and Ask stays empty). Build the columns as a shared
+      `ColumnLayout` of `components/forms/`, which takes a count of columns, makes them equal,
+      lets each field fill its column, falls back to one column under a width of the container
+      (56rem for two columns), and keeps the order of the source (decision 802). The columns keep their line-up with Options,
+      and "Ask" stays at the end of the second row. The short help stays under the input. Write a
+      new ADR that amends ADR-082 and ADR-083, say in `03-design-system.md` when a form may use
+      the layout, and update the sketch and `manual/dns-client.md`. About 150 lines.
+  - As built: `ColumnLayout` of `components/forms/column-layout.tsx` takes 2, 3 or 4 columns, and
+    `columnClasses(count)` of `lib/columns.ts` gives its classes from one table, so a test reaches
+    them: a grid, the columns, and `max-w-none`, which lifts the cap of the one column that the
+    caller sets. Each count has its own width: two from `@4xl` (56rem), three from `@6xl` (72rem)
+    and four from `@7xl` (80rem). The review asked for those widths, a test that each file that
+    renders the layout has a container, and a test that the classes of the DNS client leave the
+    columns and the lifted cap in place (decision 803). The layout reads the width of the form, which is the container, so the main
+    fields and Options change at one width. Both are a `ColumnLayout` of two columns now, with
+    their gaps and their cap of 42rem in one column, as before. "Class" and the two numbers of
+    Options fill their column from 56rem (`@4xl:w-full`), and keep 20rem and 10rem in one column
+    from 40rem of the screen. The first column of Options starts and ends 1rem and 1 px to the
+    right of the first main column, so "Class" does not end on the line of "Name".
+    At 1920 px, the columns are 772 px wide in place of 488 px, and the right edge of the fields
+    is the right edge of the answer, at every width from 56rem up. The labels of the switches
+    stay on one line. ADR-085 records the layout and supersedes the cap of ADR-082 and ADR-083.
+    The sketch needed no change, because it drew the fields to the right edge already. No field,
+    word or help changed.
 
 ## Testing
 
@@ -1500,19 +1536,33 @@ The tests of the DNS client:
   `firstError`. Options is outside the grid of the main fields, and the button "Options" gives
   `changedOptions`. The placeholders show the two defaults.
 - The same file (task 8d): the form is a container, and the panel of Options has its classes: one
-  column at most 42rem wide, and two columns from `@4xl`, at most 64rem wide. No class of the
-  panel, of `Toggle`, of `NumberField` or of `FieldHead` moves a field out of the order of the
-  source: no flow by column or dense flow, no CSS columns, no `order-`, no start, end or span of
+  column at most 42rem wide, and two columns from `@4xl`, across the full width since task 8g. No
+  class of the panel, of `Toggle`, of `NumberField` or of `FieldHead` moves a field out of the
+  order of the source: no flow by column or dense flow, no CSS columns, no `order-`, no start, end or span of
   a column or a row, and no reverse. "Ask for DNSSEC records" and "Payload size" are the fifth
   and sixth options and the only two that hide without EDNS, so they hide as one row.
 - The same file (task 8e): the source keeps the order Name, Server, Transport, Type, Ask,
   Options. The grid of the main fields holds the four fields in that order, with "Type" and
   "Ask" in its last cell, and the empty line above "Ask" shows from `@4xl`. The grid has the
-  widths of Options: one column at most 42rem wide, and two from `@4xl`, at most 64rem wide. Its
-  gap of columns is the gap of Options and its indent, so the columns are as wide as those of
-  Options and the second columns start on one line. No class of the grid moves a field out of the
-  order of the source. `FieldHead` is as high as the empty line above "Ask": its line is
+  widths of Options: one column at most 42rem wide, and two from `@4xl`, across the full width
+  since task 8g. Its gap of columns is the gap of Options and its indent, so the columns are as
+  wide as those of Options and the second columns start on one line. No class of the grid moves a
+  field out of the order of the source. `FieldHead` is as high as the empty line above "Ask": its line is
   `min-h-6 leading-6`, and the label and the button sit at the top of it (`align-top`).
+- `tests/lib/columns.test.ts` (task 8g): `columnClasses` gives a grid as wide as its container,
+  with 2 equal columns from `@4xl`, 3 from `@6xl` and 4 from `@7xl` and no other count, one
+  column under that width, no cap from it (`max-w-none` at the same width), and no class that
+  moves a cell out of the order of the source. `cn` of `columnClasses(2)` with each set of
+  classes of the DNS client keeps `@4xl:max-w-none`, `@4xl:grid-cols-2` and `max-w-2xl`.
+  `ColumnLayout` takes its classes from `columnClasses`, with the classes of the caller last. Each
+  `.tsx` file that renders `<ColumnLayout` has `@container` or a `FieldGroup`.
+- `tests/features/dns-client/form.test.ts` (task 8g): the main fields and Options are the two
+  `ColumnLayout` of two columns of the form, each with the cap `max-w-2xl` of one column and no
+  cap from `@4xl`. "Class" and the two numbers of Options fill their column from `@4xl`, and the
+  inputs of "Name", "Type" and "Transport" add no width of their own.
+- By hand (task 8g): at 1280, 1440, 1920 and 2560 px with the sidebar open, in both themes, the
+  right edge of "Server", "Ask" and Options is the right edge of the answer, the second columns
+  start on one line, and each label of a switch is one line. At 360 px, the form is one column.
 - `tests/features/dns-client/ask.test.ts` (task 8e): `FORM_ORDER` starts with Name, Server,
   Transport and Type, so an error of Server comes before one of Transport, and one of Transport
   before one of Type.
@@ -1646,3 +1696,10 @@ Zeus decided it (decisions 792 and 794).
 24. The scheme locks "Transport" only where the server reads it: `tcp://`, `tls://`, `https://`,
     `quic://` and `h3://`, in lower case. The console never says that a scheme sets the transport
     where the server refuses that scheme.
+
+The maintainer found on 2026-11-18 that the space at the right of "Server" and "Ask" stays empty
+on a wide screen, and asked for the layout of task 8g. Decisions 800 and 802 record it.
+
+25. The main fields and Options stretch evenly to the width of the form, with no cap, in a shared
+    `ColumnLayout` where each field fills its column. The short help stays under the input. A
+    wider cap was the other option (ADR-085).

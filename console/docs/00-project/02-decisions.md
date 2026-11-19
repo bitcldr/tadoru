@@ -2572,7 +2572,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
 - **Consequences:** A later field of free text with suggestions, such as a name, follows this
   pattern. If the shadcn registry adds an `Autocomplete`, a new ADR can move the field to it.
 
-## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025, the container of point 1 and point 6 superseded by ADR-083)
+## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025, the container of point 1 and point 6 superseded by ADR-083, the cap of point 1 superseded by ADR-085)
 
 - **Context:** ADR-025 says that a form other than the settings forms stays one column, and
   `03-design-system.md` says that a form is one column. "Options" of the DNS client holds eight
@@ -2619,7 +2619,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - A new field of Options goes in the order of the source. Where it hides with another field, the
     two go in one row, or a field changes its column when they hide.
 
-## ADR-083: The main fields of the DNS client take two rows of two columns on a wide form (supersedes point 6 of ADR-082, replaces the rows of decision 740)
+## ADR-083: The main fields of the DNS client take two rows of two columns on a wide form (supersedes point 6 of ADR-082, replaces the rows of decision 740, the cap of point 1 superseded by ADR-085)
 
 - **Context:** Decision 740 put "Transport", "Name", "Type" and "Ask" in the first row of the DNS
   client form, and "Server" alone in the second row, at the full width. ADR-082 put the fields of
@@ -2710,3 +2710,70 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     in any case, such as `TCP://` (`Forwarder::parse`, decision 794)".
   - No other part of the console reads the text of a target. A later need to read more of it
     needs its own ADR.
+
+## ADR-085: A form can lay out its fields in equal columns that stretch to its width, and the DNS client does (supersedes the cap of 64rem of point 1 of ADR-082 and of point 1 of ADR-083)
+
+- **Context:** ADR-082 and ADR-083 put the main fields and the Options of the DNS client in two
+  columns from 56rem of the form, in a grid at most 64rem wide (`@4xl:max-w-5xl`). The answer
+  under the form takes the full width of the content area. So at 1920 px the right edge of the
+  fields stops about 36rem before the right edge of the answer, and at 2560 px about 76rem
+  before it. On 2026-11-18 the maintainer found the space at the right of "Server" and of "Ask"
+  empty, and asked that the fields "stretch to it evenly" (decision 800). The maintainer then
+  asked for a shared layout of columns, where each field fills its column, as a form of two
+  fields side by side does in a common design system of the web (decision 802).
+- **Decision:**
+  1. `ColumnLayout` of `components/forms/column-layout.tsx` takes a count of columns: 2, 3 or 4.
+     Each count starts at its own width of the nearest container, so more columns wait for more
+     width: two from 56rem (`@4xl`), the width of the two columns of the settings forms
+     (ADR-025), three from 72rem (`@6xl`) and four from 80rem (`@7xl`). From that width, the
+     fields stand in that many equal columns, which share the full width of the layout. A column
+     is `minmax(0, 1fr)`, so a long word does not make it wider than the others. Under that width,
+     the fields stand in one column. `columnClasses(count)` of `lib/columns.ts` gives the classes
+     from one table, so a test reaches them.
+  2. The layout reads the width of the nearest element with `@container`, such as the form or a
+     `FieldGroup`, not the width of the screen. Two layouts of one count in one container change
+     their count of columns at one width. A test finds each file that renders `ColumnLayout`, and
+     fails where the file has no `@container` and no `FieldGroup`.
+  3. The layout fills each row from left to right, in the order of the source. No class of the
+     layout moves a field out of that order, so the eye, the Tab key and a screen reader meet the
+     fields in one order. Each cell starts at the top of its row.
+  4. The caller can add classes: a cap of the one column, such as `max-w-2xl`, a gap of the
+     columns, or a border. From the width of its count, the layout lifts a cap of the one column,
+     such as `@4xl:max-w-none`, so the columns reach the full width. `cn` keeps the last of two
+     classes of one property at one width, so a caller that sets `@4xl:max-w-*` or
+     `@4xl:grid-cols-*` replaces the cap or the columns of the layout. The caller must not set
+     them, and a test holds the classes of the DNS client to it.
+  5. Each field keeps its label, its info button, its input, its short help and its error, in
+     that order, as `03-design-system.md` says. The short help stays under the input.
+  6. The main fields and the Options of the DNS client are each a `ColumnLayout` of two columns.
+     Both lose the cap of 64rem, so their right edge is the right edge of the answer. Their gaps
+     stay, so their columns keep the line-up of point 3 of ADR-083. Under 56rem, both stay one
+     column, at most 42rem wide.
+  7. From 56rem, each field of the DNS client fills its column. "Class", "Payload size" and "Time
+     of one attempt" were 20rem and 10rem wide, and fill their column too. Under 56rem of the
+     form, they keep those widths from 40rem of the screen (`sm:`), and fill the one column on a
+     narrower screen.
+  8. "Class" fills the first column of Options. That column starts and ends 1rem and 1 px to the
+     right of the first main column, because of the border and the indent of Options. So the
+     right edge of "Class" is not on the line of the right edge of "Name" and "Transport". The
+     maintainer asked for an even stretch, so "Class" fills its column all the same.
+  9. A form other than the settings forms and the DNS client still stays one column (ADR-025). A
+     new form that puts fields side by side uses `ColumnLayout`, and an ADR names the form.
+- **Options rejected:**
+  - A wider cap, such as 80rem. The space at the right of the fields then comes back at 2560 px.
+  - The short help above the input, as in the example of the maintainer. It changes every form of
+    the console, so it waits for a decision of the maintainer.
+  - A layout that is its own container. The Options then read a width that is narrower by their
+    border and their indent, and they change their count of columns at another width than the
+    main fields.
+  - A layout with any count of columns. Tailwind finds only whole class names, so each count
+    needs its class in the source. Two, three and four cover a form.
+  - One width for every count, 56rem. Four columns of a form of 56rem are then about 13rem each,
+    too narrow for a label and its input.
+- **Consequences:**
+  - At 1920 px with the sidebar open, a column of the DNS client is about 48rem wide, and at
+    2560 px about 68rem. The input of "Type" and the box of "Payload size" are long for a short
+    value. The maintainer chose the even stretch.
+  - "Ask" stays at the end of the second row, so on a wide screen it sits at the right edge of
+    the form, on the line of the right edge of the answer.
+  - The labels of the switches fit on one line in their column at every width from 56rem up.

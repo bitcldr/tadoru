@@ -122,7 +122,12 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   A settings form puts the label and the input of each setting side by side from 56rem
   (ADR-025). The DNS client form puts two fields in each row from 56rem of the form, read across:
   Name and Server, then Transport and Type with Ask at the end, then the Options (ADR-082,
-  ADR-083).
+  ADR-083). A form that puts fields side by side uses `ColumnLayout` of
+  `components/forms/column-layout.tsx`, and only where an ADR names the form. It goes inside an
+  element with `@container`, such as the form, or inside a `FieldGroup`. Its columns are equal
+  and share the full width of the form, two from 56rem, three from 72rem and four from 80rem,
+  each field fills its column, and narrower it is one column (ADR-085). The short help stays
+  under the input.
 - A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of
   `components/forms/choice-box.tsx`, never a native select (ADR-076). The list follows the theme,
   and the choice in its button is the text of a field, at 400.

@@ -16,11 +16,13 @@ password.
 
 ## Ask a server
 
-The first row holds "Name", what you test, and "Server", the server that you test it against.
-The second row holds "Transport" and "Type", and the button "Ask" at its end. The Tab key goes
-through them in that order. Where the form is narrower than about 900 pixels, and on a phone, the
-fields stand one under the other in the same order, and "Ask" comes under "Type". Each field has
-a short help under it. To read the whole help of a field, click the info button beside its label.
+The first row holds "Name", what you test, and "Server", the server that you test it against. The
+second row holds "Transport" and "Type", and the button "Ask" at its end. The Tab key goes through
+them in that order. The two columns are equal and share the whole width of the form, as the answer
+under it does, so on a wide screen the fields grow wider. Where the form is narrower than about 900
+pixels, and on a phone, the fields stand one under the other in the same order, and "Ask" comes
+under "Type". Each field has a short help under it. To read the whole help of a field, click the
+info button beside its label.
 
 1. In "Name", type the name, for example `example.com`.
 2. In "Server", pick a known server from the list, or type the server. The forms are the forms
@@ -87,13 +89,14 @@ The list is the same for every user. It never holds a server that you typed.
 
 ### Options
 
-Click "Options" to open the other fields under the two rows. Where the form is about 900 pixels
-wide or more, they stand in two columns, and you read them across, row by row. The Tab key goes
-through them in that order too. The width of the form counts, not the width of the screen, and
-the sidebar takes part of the screen. With less width, and on a phone, they stand in one column.
-A tablet held sideways can show two columns, most often with the sidebar folded. Each option
-starts at the value that the server takes when you leave it alone. The button says how many
-options differ from their start value, such as "Options (2 changed)".
+Click "Options" to open the other fields under the two rows. Where the form is about 900 pixels wide
+or more, they stand in two columns, and you read them across, row by row. The Tab key goes through
+them in that order too. The second column starts on the line of the second column of the fields
+above. The width of the form counts, not the width of the screen, and the sidebar takes part of the
+screen. With less width, and on a phone, they stand in one column. A tablet held sideways can show
+two columns, most often with the sidebar folded. Each option starts at the value that the server
+takes when you leave it alone. The button says how many options differ from their start value, such
+as "Options (2 changed)".
 
 | Field                                            | What it does                                                 | Start |
 | ------------------------------------------------ | ------------------------------------------------------------ | ----- |
