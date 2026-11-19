@@ -29,6 +29,9 @@ certbot, the forward on your router, and a phone. Each setting has its row in "D
 - A certificate for that name, and its private key, as two PEM files. certbot makes both, and the
   next part shows how. A PKCS #12 file serves too, as "A certificate from a PKCS #12 file" below
   shows. The server can also get the certificate itself, as "A certificate from ACME" below shows.
+  On a private network with no name in public DNS, the server can make one of its own, as "A
+  certificate that the server makes" below shows. A client then trusts it only where you set it by
+  hand.
 - Port 853 over TCP forwarded from your router to the machine that runs the server.
 
 ## The settings
@@ -166,6 +169,62 @@ open it is refused with 422, so the old one stays. Where the file and the passwo
 the password after the new file is in place. The answer says what the reload did, as
 [A change of a secret of the node that is refused](troubleshooting.md#a-change-of-a-secret-of-the-node-that-is-refused)
 explains.
+
+## A certificate that the server makes
+
+On a node with no other way to get a certificate, the server can make one of its own:
+
+```toml
+tls_listen = ["192.168.1.2"]
+console_listen = ["192.168.1.2:5343"]
+tls_self_signed = true
+```
+
+The certificate names `tls_server_name` where it is set, `localhost`, and each address of the
+encrypted listeners and of the doors of the console and the API. It signs itself, with a key of
+ECDSA P-256, and lasts 397 days. It lives in `pki/self-signed/` of the state root, which a backup
+carries and a backup with no passphrase refuses.
+
+The server makes a new one, with the same key, in three cases:
+
+- 30 days before the end of the old one. The server looks at each start and every hour.
+- At a revision that changes the names. The revision serves the new one from its commit. Where
+  something holds the store at that moment, such as a backup, the old certificate keeps serving a
+  short time after the revision is in force, with the old names. The server tries again every
+  minute, and a backup that holds the store at each try delays it each time.
+- Once the clock is trusted, after a start with no trusted clock: a time client set it, or the
+  grace window of the clock ended. A board with no clock of
+  its own starts that way. The first certificate then starts at the date of the build, so a client
+  with a true clock does not find it from the future, and its subject says `dates from the clock
+  floor`. The server cannot renew such a certificate until the clock is trusted, and the health
+  says so as the end comes near.
+
+Where the store is busy at the first revision that turns it on, no certificate serves until the
+server can take the store, and the health says `renewal_failing` with the reason.
+
+Each new certificate gets a new fingerprint, so a browser that accepted the old one warns again.
+The key stays, so a pin of the key survives. `tadoru health` gives both, over the socket that no
+one on the network can reach:
+
+```console
+$ tadoru health
+ok, revision 12, self-signed certificate ok, SHA-256 3F:9A:...:C1, key SHA-256 mN2v...Ps8=
+```
+
+Compare the first with the SHA-256 fingerprint that the browser shows at the first visit, and after
+each new certificate. The log line of each new certificate gives both too. `tadoru health --json`
+gives them under `certificates`, as `fingerprints.certificate_sha256` and
+`fingerprints.public_key_sha256`.
+
+A browser that accepts the certificate makes no client of DoT or DoH trust it. Each client needs
+the certificate, or a pin of its key, set by hand. The pin is the key SHA-256 above, in the
+`pin-sha256` form of RFC 7469.
+
+A start whose store does not read, such as a key that does not match its certificate, stops. To
+start again, remove `pki/self-signed/` with the server stopped: the next start makes a new
+certificate, with a new key and new fingerprints.
+[A self-signed certificate that does not serve](troubleshooting.md#a-self-signed-certificate-that-does-not-serve)
+lists each refusal and each problem.
 
 ## A certificate from ACME
 

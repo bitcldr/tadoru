@@ -1040,6 +1040,8 @@ dependency of the tests alone (review A343-002).
 
 **The first certificate (decision 330).** Take a revision that turns the source on. Its preflight
 makes the first certificate at once, before the commit. So the listeners have it at their start.
+Where something holds the store at the commit, such as a backup, no certificate serves until the
+renewal task can take it (as built, ADR-370).
 
 - It is made even while the clock gate does not trust the clock (ADR-053). A Raspberry Pi with no
   clock of its own starts that way. Its `notBefore` is then the clock floor, the earliest time that
@@ -1057,18 +1059,22 @@ makes the first certificate at once, before the commit. So the listeners have it
   to a temporary name, renames it into place, and syncs `pki/self-signed/`. The rename of `current`
   is the commit.
 - A preflight writes only the directory of its generation. The commit of its revision renames
-  `current`. A revision that a later check refuses drops its generation, and the drop removes the
-  directory. After a crash the next start removes it. So its fingerprint never serves (review
-  A343-012 and SS-P-001).
+  `current`. A revision that a later check refuses drops its generation. The drop does no work on
+  the tree, so it waits for no backup, and the directory goes at the next run of the renewal task,
+  at the prune of the next commit, or at the next start. After a crash the next start removes it.
+  So its fingerprint never serves (review A343-012 and SS-P-001; as built, ADR-370).
 - `current` is written under the lock of the certificate slots of the listeners, with the guard of
   the revision and the source generation, as the `current` of ACME is. So a stale renewal cannot
   rename `current` after a newer one.
 - The certificate that serves is always the one that the durable `current` names. The server never
   serves a generation from memory alone. A rename of `current` that fails, or a sync after it that
-  fails, puts the old pointer back, and the commit of the revision fails. The commit of the same
-  generation can run again later, under the same checks of its stamp and of the source
-  generation. Where the old pointer cannot be put back either, the store is unresolved, and the
-  commit answers `Unresolved`: the old pair keeps serving, and the revision is refused. Each later
+  fails, puts the old pointer back, and the certificate part of the commit fails. The revision is
+  in force already, because its generation of the configuration became active before its commit:
+  the old pair keeps serving, the health names the failure, and the renewal task commits the same
+  generation later, under the same checks of its stamp and of the source generation. Where the old
+  pointer cannot be put back either, the store is unresolved: the old pair keeps serving, and each
+  revision that needs a new generation is refused at its preflight until the store works (as
+  built, ADR-370). Each later
   call of the store puts the old pointer back first, and does nothing else until that works. Until
   a sync of `current` works, the store removes no generation that a pointer which a crash could
   leave names (reviews SS-P-002, SS-P-004 and SS-X-004).
@@ -1092,7 +1098,17 @@ makes the first certificate at once, before the commit. So the listeners have it
   listeners, for the write of a preflight, the commit and the drop of a candidate, then does the
   checks of the stamp and of the source generation under them. Where a step cannot take the flock
   first, a bounded wait fails it. So no wait for a backup happens under them (reviews BL-P-003 and
-  BL-A-001).
+  BL-A-001). As built (ADR-370): the bind half of the preflight waits for the flock within one
+  deadline of 30 seconds for the open of the store and its write together, and the renewal task
+  within one of its own at each run, under no lock of the listeners, and a wait past it is "the
+  store is busy". The commit of a revision only tries it. A try that fails leaves the generation
+  waiting in the slots, and the renewal task commits it, with the flock first and the slots after,
+  every minute until it can. After a change of names, the old names then serve for that time.
+  Whatever path commits, the slots serve the generation that the durable `current` names, so a
+  preflight that kept an older one never rolls back a renewal (review SR-P-001). The task writes
+  `current` under the slots alone, never under the publishing mutex, so a disk that stalls in
+  that write delays the commit of a revision until the write ends, and nothing serves a
+  certificate that `current` does not name meanwhile (decision 823).
 - `<serial>` is the serial number of the certificate, in hexadecimal.
   `manual/troubleshooting.md` gives the way out: remove `pki/self-signed/`, and start again. The
   server then makes a new certificate, with a new fingerprint.
@@ -1106,7 +1122,13 @@ new certificate keeps the key of the old one.
 - A pin of the certificate, and the exception that a browser keeps, do not survive. The operator
   checks the fingerprint again after each renewal, about once a year, and after a change of names.
   The log line of each new certificate says so, and gives both fingerprints.
-- The check of the end runs at each start and every hour.
+- The check of the end runs at each start and every hour. A renewal comes only where its new end
+  is later than the old one. While the clock gate does not trust the clock, the dates of a new
+  certificate are those of the floor, so a certificate from the floor near its end stays, and the
+  health says why, as `renewal_failing`, or `expired` once it ended (as built, review SR-P-004).
+- A certificate from the floor carries `dates from the clock floor` as an organizational unit of
+  its subject, so a restart and an upgrade, whose floor differs, still know it (as built, review
+  SR-P-003).
 - A renewal that fails, such as a state root that cannot be written, leaves the old certificate
   serving, with a warning, and tries again at the next hour.
 
@@ -1732,7 +1754,7 @@ brackets.
 - [x] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
       problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
       console-only node with a name loads, and its health holds no problem of discovery. [about 150]
-- [ ] 18. `config`, `api` and `tadoru`: `tls_self_signed` as a source. The first certificate in the
+- [x] 18. `config`, `api` and `tadoru`: `tls_self_signed` as a source. The first certificate in the
       preflight, from the clock floor. A new one once the clock is trusted, and a new one at a
       change of names. Renewal with the same key, and the fingerprints in the health and in
       `tadoru health`. The flock of the store comes before the publishing mutex and the slots of
@@ -1759,6 +1781,35 @@ brackets.
         BL-A-001)
       - a rename or a sync of `current` that fails keeps the old certificate serving, and the
         commit of the revision fails, `Unresolved` included [about 400]
+
+  The plan pass of decision 810 split it into five commits, and the review of decision 818 into
+  six, with ADR-370. The setting turns on in the last one, which carries the manual pages:
+  - [x] 18.1. `acme`: the writer of the certificate of the node, with IP names, a given key, a
+        short fixed subject where the first name does not fit, the floor mark, and `keyUsage` as
+        `03 02 07 80` (decision 347, review SR-P-006). Tests read each field with `x509-parser`
+        and `openssl x509`, and 500 random sets of names read back
+  - [x] 18.2. `tadoru`: the store takes its flock before the locks of its callers, as `Locked`,
+        within one deadline or with no wait; a commit checks the pair against what its write put
+        there before `current` moves (review SR-P-002); the drop of a pending generation does no
+        work on the tree, and a sweep removes it
+  - [x] 18.3. `core`, `api` and `tadoru`: the origin `SelfSigned`, the fingerprints of the health
+        (`certificate_sha256` in colon hexadecimal, `public_key_sha256` in padded base64) and
+        their part in `tadoru health`, with the matrix of the states, before anything makes one
+  - [x] 18.4. `tadoru`: the names of a node in one spelling, the dates from the gate, the floor
+        mark, and the reasons of a new certificate, with no renewal that cannot end later (review
+        SR-P-004), before anything calls them
+  - [x] 18.5. `config` and `tadoru`: the source in the listeners, with nothing that turns it on
+        yet: the check half names the names, the bind half writes, the commit tries the flock
+        under the slots and leaves what it cannot commit waiting in the slots, and the renewal
+        task takes the flock and then the slots, never the publishing mutex, and decides by the
+        slots (reviews SR-X-101 and SR-Y-001). A disk that stalls in its write delays the commit of
+        a revision until the write ends (decision 823). Tests with real handshakes by name, by IPv4
+        and by IPv6, and the interleavings of reviews SR-P-005, SR-X-101, SR-X-102, SR-Y-001 and
+        SR-Z-002
+  - [x] 18.6. `config`, `api` and `tadoru`: `tls_self_signed` in `node.toml`, refused beside each
+        other source and each PEM file alone, the start that runs the renewal task at once, then
+        every minute while something waits or a certificate from the floor serves on a clock that
+        is not trusted, and every hour otherwise. ADR-370, and the manual pages
 - [x] 18a. `server`, `api` and `Cargo.toml`: our own glue between `h3` and `quinn` (decision 768,
       ADR-367), with a bound on each frame that is not DATA, the `stopped()` event of a stream, and a
       reset when a request is dropped. The DoH3 listener of `crates/server/src/http3.rs` moves onto

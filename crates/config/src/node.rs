@@ -347,22 +347,9 @@ impl Node {
     }
 
     /// Whether the server makes the certificate of its encrypted listeners itself
-    /// (`11-console-parity/07-web-service.md`, ADR-344). No file turns it on yet: task 18.6 adds
-    /// the setting.
+    /// (`11-console-parity/07-web-service.md`, ADR-344).
     pub fn tls_self_signed(&self) -> bool {
         self.tls_self_signed
-    }
-
-    /// This node with the certificate that the server makes as its one source, for the tests of
-    /// the binary before the setting reads it (task 18.5 of `11-console-parity/07-web-service.md`).
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn self_signed_for_tests(mut self) -> Self {
-        self.tls_files = None;
-        self.tls_pkcs12_file = None;
-        self.acme = None;
-        self.tls_self_signed = true;
-        self
     }
 
     /// The ACME entries, where `acme_names` names a name and every rule between the entries holds.
@@ -778,6 +765,7 @@ impl Node {
         Rule::of("tls_certificate_file", &[]),
         Rule::of("tls_private_key_file", &[]),
         Rule::of("tls_pkcs12_file", &[]),
+        Rule::of("tls_self_signed", &[]),
         Rule::of(
             "acme_names",
             &[Limit::MostItems(crate::certificate::MAX_NAMES)],
@@ -1162,6 +1150,22 @@ impl Node {
         };
         let http_help_page = raw.http_help_page.unwrap_or(defaults.http_help_page);
         let pem_named = raw.tls_certificate_file.is_some() || raw.tls_private_key_file.is_some();
+        // The setting of each refusal of a certificate that the server makes is tls_self_signed,
+        // so the console puts the words under that input (ADR-344 point 1). Before the checks of
+        // the PEM pair, so one PEM file alone beside it reads as two sources (review SR-X-104).
+        let tls_self_signed = raw.tls_self_signed.unwrap_or(defaults.tls_self_signed);
+        if tls_self_signed && pem_named {
+            return Err(self_signed_beside(
+                file,
+                "tls_certificate_file or tls_private_key_file names a PEM file",
+            ));
+        }
+        if tls_self_signed && raw.tls_pkcs12_file.is_some() {
+            return Err(self_signed_beside(
+                file,
+                "tls_pkcs12_file names a PKCS #12 file",
+            ));
+        }
         let tls_pkcs12_file = match raw.tls_pkcs12_file {
             None => None,
             Some(_) if pem_named => {
@@ -1219,6 +1223,12 @@ impl Node {
                 ("api_listen", &api_listen),
             ],
         )?;
+        if tls_self_signed && !acme_settings.names.is_empty() {
+            return Err(self_signed_beside(
+                file,
+                "acme_names names a certificate to order",
+            ));
+        }
         // The setting of the refusal is tls_pkcs12_file, as beside a PEM file, so the console puts
         // the words under that input.
         if tls_pkcs12_file.is_some() && !acme_settings.names.is_empty() {
@@ -1252,7 +1262,8 @@ impl Node {
                     .find(|door| door.port() == HTTPS_PORT),
             },
         )?;
-        let certified = tls_files.is_some() || tls_pkcs12_file.is_some() || acme.is_some();
+        let certified =
+            tls_files.is_some() || tls_pkcs12_file.is_some() || acme.is_some() || tls_self_signed;
         for (setting, addresses, protocol) in [
             ("tls_listen", &tls_at, "DNS over TLS"),
             ("https_listen", &https_at, "DNS over HTTPS"),
@@ -1271,8 +1282,8 @@ impl Node {
                     setting,
                     format!(
                         "names an address, and {protocol} needs a certificate. Name \
-                         tls_certificate_file and tls_private_key_file, tls_pkcs12_file, or \
-                         acme_names"
+                         tls_certificate_file and tls_private_key_file, tls_pkcs12_file, \
+                         acme_names, or tls_self_signed = true"
                     ),
                 ));
             }
@@ -1490,7 +1501,7 @@ impl Node {
             tls_listen,
             tls_files,
             tls_pkcs12_file,
-            tls_self_signed: false,
+            tls_self_signed,
             acme_settings,
             acme,
             https_listen,
@@ -1758,6 +1769,18 @@ fn witness_file(file: &Path, text: &str) -> Result<Option<std::path::PathBuf>, C
 /// A path that `setting` holds, refused where it is relative.
 ///
 /// What a relative path names depends on the working directory of the process.
+/// The refusal of `tls_self_signed` beside another source of the certificate, which `other` names.
+fn self_signed_beside(file: &Path, other: &str) -> ConfigError {
+    ConfigError::invalid(
+        file,
+        "tls_self_signed",
+        format!(
+            "asks the server to make its certificate, and {other}. One certificate serves every \
+             name, so name one source of the certificate"
+        ),
+    )
+}
+
 fn absolute_path(
     file: &Path,
     setting: &str,
@@ -2618,6 +2641,7 @@ impl From<&Node> for raw::Node {
                 .tls_pkcs12_file
                 .as_ref()
                 .map(|file| file.display().to_string()),
+            tls_self_signed: Some(node.tls_self_signed),
             acme_names: Some(node.acme_settings.names.clone()),
             acme_directory: Some(node.acme_settings.directory.clone()),
             acme_terms_agreed: Some(node.acme_settings.terms_agreed),
@@ -3223,6 +3247,64 @@ mod tests {
         assert_eq!(relative.setting.as_deref(), Some("tls_pkcs12_file"));
     }
 
+    /// `tls_self_signed = true` is a source of its own: it serves a listener and a door alone,
+    /// with a name on a node that has only doors (task 17), reads back as written, and is off by
+    /// default. Beside each other source it is refused on its own setting, and an address with no
+    /// source names it among the ways out (ADR-344 point 1). Break: leave it out of `certified`,
+    /// of `raw::Node::from`, or of one of the three checks.
+    #[test]
+    fn a_self_signed_certificate_is_a_source_of_its_own() {
+        let text = "tls_listen = [\"192.168.1.2\"]\napi_listen = [\"192.168.1.2:8443\"]\n\
+                    tls_self_signed = true\n";
+        let node = parse(text).unwrap();
+        assert!(node.tls_self_signed());
+        assert_eq!(
+            node.certificate_source(),
+            Some(crate::CertificateSource::SelfSigned)
+        );
+        let written = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(written.contains("tls_self_signed = true"), "{written}");
+        assert_eq!(parse(&written).unwrap(), node);
+        let doors = parse(
+            "console_listen = [\"192.168.1.2:8443\"]\ntls_server_name = \"dns.example.net\"\n\
+             tls_self_signed = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            doors.certificate_source(),
+            Some(crate::CertificateSource::SelfSigned)
+        );
+        let off = parse("").unwrap();
+        assert!(!off.tls_self_signed());
+        assert_eq!(off.certificate_source(), None);
+        for other in [
+            "tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
+             tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
+            "tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n",
+            "tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
+            "tls_pkcs12_file = \"/etc/tadoru/tls/server.p12\"\n",
+            "acme_names = [\"dns.example.net\"]\nacme_terms_agreed = true\n",
+        ] {
+            let refused = parse(&format!("{text}{other}")).unwrap_err();
+            assert_eq!(
+                refused.setting.as_deref(),
+                Some("tls_self_signed"),
+                "{other}: {refused}"
+            );
+            assert!(
+                refused
+                    .to_string()
+                    .contains("name one source of the certificate"),
+                "{refused}"
+            );
+        }
+        let missing = parse("tls_listen = [\"192.168.1.2\"]\n").unwrap_err();
+        assert!(
+            missing.to_string().contains("tls_self_signed = true"),
+            "{missing}"
+        );
+    }
+
     /// One revision names one source, so a PKCS #12 file beside either PEM file, or beside
     /// `acme_names`, is refused, and each refusal names the setting to edit.
     /// Break: drop the check of the PEM files, or name no file to `certificate::active`.
@@ -3585,7 +3667,10 @@ mod tests {
             "also in console_listen",
         );
         // A listener needs a certificate from one source or the other.
-        refused("tls_listen = [\"192.168.1.2\"]\n", "or acme_names");
+        refused(
+            "tls_listen = [\"192.168.1.2\"]\n",
+            "or tls_self_signed = true",
+        );
     }
 
     /// One address of `http_listen` and of `acme_http_listen` reads, and serves both
@@ -5290,6 +5375,7 @@ mod tests {
         "tls_certificate_file = \"/etc/tadoru/tls/other.pem\"",
         "tls_private_key_file = \"/etc/tadoru/tls/other.pem\"",
         "tls_pkcs12_file = \"/etc/tadoru/tls/other.p12\"",
+        "tls_self_signed = true",
         "acme_names = [\"doh.example.com\"]",
         "acme_directory = \"letsencrypt-staging\"",
         "acme_terms_agreed = true",

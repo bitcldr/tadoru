@@ -15,11 +15,6 @@
 //! The lock order is that of the store: the flock, the publishing mutex, the slots, the mutex of
 //! the store. No wait for the flock happens under the publishing mutex or the slots.
 
-#![expect(
-    dead_code,
-    reason = "task 18.6 of 11-console-parity/07-web-service.md turns on the source and starts the task"
-)]
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};

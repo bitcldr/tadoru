@@ -156,6 +156,12 @@ Every other path is a page or a file of the console. An address and port cannot 
 A binary built without the console refuses a revision that names an address in `console_listen`. It says that this
 build holds no console, so build it with the console or use `api_listen`.
 
+With no other source of a certificate, `tls_self_signed = true` makes the server create one of its own, as
+[Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) explains. A browser then warns at the first visit
+and after each new certificate. Before you accept the warning, compare the SHA-256 fingerprint that the browser shows with
+the one that `tadoru health` gives over the socket. A fingerprint that changed with no renewal, no change of names and no
+first trusted clock is the sign of an attack.
+
 Give the console a host name that no other web service shares. A browser sends the session cookie to every HTTPS service
 on that host name, whatever the port. So a page of another service on the same name, such as a router page on port 443,
 gets the cookie of the console.

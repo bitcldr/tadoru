@@ -159,6 +159,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 7517](https://datatracker.ietf.org/doc/html/rfc7517)                     | JSON Web Key (JWK)                                  | 08     | partial |
 | [RFC 7518](https://datatracker.ietf.org/doc/html/rfc7518)                     | JSON Web Algorithms (JWA)                           | 08     | partial |
 | [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280)                     | Internet X.509 Public Key Infrastructure Certificate and CRL Profile | 08 | partial |
+| [RFC 7468](https://datatracker.ietf.org/doc/html/rfc7468)                     | Textual Encodings of PKIX, PKCS, and CMS Structures (PEM) | 11 | partial |
+| [RFC 7469](https://datatracker.ietf.org/doc/html/rfc7469)                     | Public Key Pinning Extension for HTTP               | 11     | partial |
 | [RFC 5322](https://datatracker.ietf.org/doc/html/rfc5322)                     | Internet Message Format                             | 09     | partial |
 | [RFC 8259](https://datatracker.ietf.org/doc/html/rfc8259)                     | The JavaScript Object Notation (JSON) Data Interchange Format | 08 | done |
 | [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)                     | TLS Session Resumption without Server-Side State    | 08     | partial |

@@ -3266,6 +3266,28 @@ certificate whose files the copy holds. This rests on the server alone writing `
 | `the archive holds a copy of .../pki/acme/current that names no ACME certificate whose files the copy holds`, in the report of `tadoru backup` | The copy of the ACME store in the archive has a `current` that names no whole certificate, as the store stood when the backup read it. A server restored from this archive serves no ACME certificate until its next order works. The node may have mended its store since: run the backup again, and where the line comes again, the next order of the server makes a new certificate |
 | `pki: changed while the backup copied it: pki/ under the state root is no longer the directory that the backup opened` | Something other than the server renamed or replaced `pki/` while the backup ran. Find what does it, stop it, and run the backup again |
 
+## A self-signed certificate that does not serve
+
+With `tls_self_signed = true`, the server keeps its certificate in `pki/self-signed/` of the state
+root. Each line below starts with `tls_self_signed:`.
+
+| The line says | What it means, and what to do |
+| ------------- | ----------------------------- |
+| `the store of the certificate is busy: ...`, or `the new certificate cannot be stored: ... is busy: another process, such as a backup, held it past 30 seconds` | A backup, or another change of the store, held it for 30 seconds. Nothing is wrong with the store. Apply the revision again once the backup ends. At a start, start again |
+| `the store of the certificate could not be read: ...` | A call of the system failed, such as a read of a disk that failed for a moment. Nothing is removed. Apply the revision again, or start again. Where it keeps failing, look at the disk and at the modes of `pki/self-signed/` |
+| `the store of the certificate does not read: ...`, at a start | `current` names a pair that does not read, a key that does not match its certificate, a file of another mode or owner, or a link. The start stops. To start again, stop the server, remove `pki/self-signed/`, and start it: the server makes a new certificate, with a new key and new fingerprints. Clients that pinned the old key need the new one |
+| the same, at a revision | The revision is refused, and the old one keeps serving. Fix or remove the store as above, then apply the revision again |
+| `the new certificate cannot be stored: the store of the self-signed certificate cannot put current back: ...` | An earlier commit could not write `current` back, such as on a disk that fails or is full. The old certificate keeps serving. Make room or fix the disk. The server tries every minute to put `current` back, and the revision stays refused: apply it again once the health has no problem |
+
+The health report says the rest under `certificates`, as `renewal_failing` with a `problem`, while
+the certificate before it keeps serving:
+
+| The problem says | What it means |
+| ---------------- | ------------- |
+| `the store of the certificate is busy, such as with a backup` | The revision is in force, and its new certificate waits. The server tries each minute, and the old certificate serves with the old names until then. At the first revision that turns the source on, nothing serves until then |
+| `the new certificate did not become current: ...` | A write of `current` failed. The server tries again each minute |
+| `the certificate ends at ... seconds since 1970, and the server cannot make one that ends later until the clock is trusted` | The clock gate does not trust the clock, so a new certificate gets the same dates, and the server makes none. Set up a time client, or wait for the grace window to end. `expired` follows once the date passes |
+
 ## A restore that the serial witness refuses
 
 A restore merges the copy of the serial witness that the archive carries into `serials.sqlite` of

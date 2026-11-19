@@ -68,6 +68,15 @@ pub struct Node {
     /// node, which `PUT /api/node/secrets/tls_pkcs12_password` sets, never this file. Where no
     /// password is set, the server tries the empty one.
     pub tls_pkcs12_file: Option<String>,
+    /// Whether the server makes a certificate of its own and keeps it in `pki/self-signed/` of
+    /// the state root, for a node with no other source, such as one on a private network with no
+    /// name in public DNS. `false` by default. It cannot go with `tls_certificate_file`,
+    /// `tls_private_key_file`, `tls_pkcs12_file` or `acme_names`. The certificate names
+    /// `tls_server_name`, `localhost` and each address of the encrypted listeners and of the doors,
+    /// lasts 397 days, and is made again with the same key 30 days before its end, at a change of
+    /// those names, and once the clock is trusted. A browser warns at the first visit, and the
+    /// health gives its fingerprints to compare.
+    pub tls_self_signed: Option<bool>,
     /// The names on the certificate that the server gets and renews from an ACME authority, such
     /// as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice
     /// are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be

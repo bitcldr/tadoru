@@ -39,10 +39,6 @@ mod watch;
 use dns_leases::{DnsLeases, Hold, Lease, Leased};
 
 pub(crate) use device::watch_devices;
-#[expect(
-    unused_imports,
-    reason = "task 18.6 of 11-console-parity/07-web-service.md starts the task"
-)]
 pub(crate) use self_signed::watch as watch_self_signed;
 pub(crate) use watch::watch_certificates;
 

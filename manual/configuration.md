@@ -285,6 +285,7 @@ the revision that adds it is applied, and stops when a revision removes it. No r
 | `tls_certificate_file` | none    | An absolute path | The certificate chain as a PEM file, the leaf first  |
 | `tls_private_key_file` | none    | An absolute path | The private key of that leaf as a PEM file           |
 | `tls_pkcs12_file`      | none    | An absolute path | A PKCS #12 file with the chain and its key, in place of the two files |
+| `tls_self_signed`      | `false` | `true`, `false` | Make a certificate of the server's own, in place of the files |
 
 An entry of `tls_listen` follows the rules of `listen`, and a port left out defaults to 853.
 Port 53 is refused, because it carries plain DNS. An address and port that `listen` also names is
@@ -324,6 +325,18 @@ open is refused. [Encrypted DNS](encrypted-dns.md#a-certificate-from-a-pkcs-12-f
 steps, and [Troubleshooting](troubleshooting.md#a-pkcs-12-file-the-server-will-not-take) each
 refusal. The server reads the file at each revision, at the look every 30 seconds where it changed,
 and every hour. A change of the password reads it again at once.
+
+`tls_self_signed = true` makes the server create a certificate of its own, for a node with no
+other source, such as one on a private network with no name in public DNS. It cannot go with
+either PEM file, `tls_pkcs12_file` or `acme_names`: such a revision is refused on
+`tls_self_signed`. The certificate names `tls_server_name`, `localhost`, and each address of
+`tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` and `api_listen`.
+It lasts 397 days, and lives in `pki/self-signed/` of the state root. The server makes it again,
+with the same key, 30 days before its end, at a revision that changes those names, and once the
+clock is trusted after a start with no trusted clock: a time client set it, or the grace window of
+the clock ended. A browser warns at the first visit and
+after each new certificate. [Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes)
+says how to check its fingerprint.
 
 The expiry date is not a rule. A server with an expired certificate serves it, and the client
 refuses it.

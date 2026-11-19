@@ -414,7 +414,11 @@ certificate.
 
 A change of the certificate waits while a backup holds the lock, and checks after its hold that
 the name still names the file that it locked. Task 18 takes the lock before the publishing mutex of
-`config::Live` and the slots of the listeners, so no wait for a backup happens under them.
+`config::Live` and the slots of the listeners, so no wait for a backup happens under them
+(ADR-370). The bind half of a preflight waits at most 30 seconds in all, for the open of the store
+and its write together, and the renewal task at most 30 seconds at each run. A wait past it is
+"the store is busy": the revision is refused, or the task tries again a minute later. The commit of a revision only tries the lock under the slots, and leaves what
+it cannot commit to the renewal task, which takes the lock first.
 
 ### A backup copies the ACME store in tries
 

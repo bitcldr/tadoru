@@ -12093,3 +12093,52 @@ the reviews H3-X-202 and H3-A-211. The landing fixes the number.
   - The fuzz target `head_read` holds the reader, and its tests hold the Huffman code to the examples of RFC 7541.
   - An update of `h3` that checks these fields itself leaves this reader as a second check, which a later task can
     remove.
+
+## ADR-370: The commit of a self-signed certificate only tries its lock, and the renewal task finishes it (amends ADR-344 points 3 and 4)
+
+Decided 2026-11-19 by Zeus (decisions 810 and 818), for task 18 of `11-console-parity/07-web-service.md`, after the
+reviews SR-P-001 to SR-P-009, SR-X-101 and SR-A-101. The maintainer confirms it later. The landing fixes the number.
+
+- **Context:**
+  - ADR-344 point 3 makes the first certificate in the preflight of the revision that turns the source on, and point 4
+    renames `current` at the commit of that revision, under the slots of the listeners.
+  - A backup holds the `flock` of `pki/self-signed/lock` shared while it copies the store, and waits for nothing
+    bounded (task 16a). A change of the store must not wait for it under the publishing mutex of `config::Live` or the
+    slots, because every revision, the health and the reload of a certificate wait behind them (BL-P-003, BL-A-001).
+  - The generation of the configuration of a revision is active before its commit runs, and no hook runs between the
+    preflight and the publishing mutex. So the commit cannot take the flock first, and the revision cannot be refused
+    once the certificate part of its commit fails.
+- **Decision:**
+  1. The bind half of the preflight writes the new generation, with the flock taken first, under no lock of the
+     listeners. The open of the store and the hold of its write share one deadline of 30 seconds, so the preflight
+     waits for a backup at most that long in all. A wait past it refuses the revision: the store is busy. The renewal
+     task waits on a deadline of its own, of 30 seconds too, at each run.
+  2. The commit of the revision only tries the flock, under the publishing mutex and the slots. Where the try or the
+     commit of the store fails, the generation waits in the slots, and the renewal task commits it. The task takes
+     the flock and then the slots, never the publishing mutex. It decides by the slots, which the commit of a
+     revision moves before it wakes the task: it commits what waits only where the source generation of the slots is
+     still the one that the generation was made under. Its rename of `current`, the sync and the prune run under the
+     slots, the boundary of ADR-344 point 4. So a disk that stalls in that write delays the commit of a revision,
+     which waits for the slots, until the write ends, as the write of a revision under the publishing mutex does
+     already. It never serves a certificate that the durable `current` does not name (decision 823).
+  3. Until then the certificate before it keeps serving, with the old names after a change of names. At the first
+     revision that turns the source on, no certificate serves until then. The health says `renewal_failing` with the
+     reason, or `expired` where the certificate that serves has ended, and the task tries every minute.
+  4. Every path serves the generation that the durable `current` names, so no path serves an older one.
+  5. The drop of a generation that nothing committed does no work on the tree. The next run of the task, the prune of
+     the next commit or the next start removes its directory.
+  6. A certificate from the clock floor carries the organizational unit `dates from the clock floor` in its subject,
+     and a renewal before the clock is trusted comes only where it ends later than the old one.
+- **What it changes of older ADRs:** ADR-344 point 3, which had the first certificate serve at the start of the
+  listeners in every case, and point 4, which renamed `current` at the commit of its revision in every case and
+  removed a refused generation at the next start alone. The rest of ADR-344 stands.
+- **Rejected:**
+  - The flock held from the preflight to the commit: a save whose preflight passed and whose stage or activation then
+    failed leaves the hold with no bound, and every backup waits for it.
+  - A bounded wait for the flock under the publishing mutex and the slots: a backup then holds every revision and the
+    health for that bound.
+  - Every commit through the task: the first certificate then always serves a moment after the listeners start.
+- **Consequences:**
+  - A backup that runs at a change of names makes the old names serve for its length, and one that runs at each try
+    of the task delays the new certificate each time.
+  - `manual/encrypted-dns.md` and `manual/troubleshooting.md` say so.
