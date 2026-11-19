@@ -218,6 +218,7 @@ pub(crate) mod gate {
         AfterRemovals,
         AfterRecord,
         AfterBounds,
+        MoveOff,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -1441,6 +1442,24 @@ pub struct TelemetryStore {
     live: Arc<Live>,
 }
 
+/// The lifecycle of a store and each of its reports, read in one step ([`TelemetryStore::reports`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reports {
+    pub lifecycle: Lifecycle,
+    /// [`TelemetryStore::effective`].
+    pub effective: Option<Effective>,
+    /// [`TelemetryStore::off`].
+    pub off: Option<Off>,
+    /// [`TelemetryStore::full`].
+    pub full: Option<Full>,
+    /// [`TelemetryStore::unmeasured`].
+    pub unmeasured: Option<Unmeasured>,
+    /// [`TelemetryStore::emptied`].
+    pub emptied: Option<Emptied>,
+    /// [`TelemetryStore::old_copy`].
+    pub old_copy: Option<OldCopy>,
+}
+
 /// Where the query log's database is.
 ///
 /// Only the writer thread moves it, and only forward: from `Opening` to `Ready` or to `Failed`, and
@@ -1493,6 +1512,10 @@ struct Stage {
     emptied: std::sync::OnceLock<Emptied>,
     /// Where the store runs, set in the same step as `Ready` and kept after it (task 19b).
     effective: std::sync::OnceLock<Effective>,
+    /// The lifecycle and every report as one value, published again under the lock of `now` at
+    /// each change, which [`TelemetryStore::reports`] reads with no wait for that lock (task 19e,
+    /// reviews QP-X-101 and QP-Z-001). Its own lock is held only to swap or clone the value.
+    published: std::sync::Mutex<Arc<Reports>>,
 }
 
 impl Stage {
@@ -1510,7 +1533,55 @@ impl Stage {
             lines: AtomicU64::new(0),
             emptied: std::sync::OnceLock::new(),
             effective: std::sync::OnceLock::new(),
+            published: std::sync::Mutex::new(Arc::new(Reports {
+                lifecycle: now,
+                effective: None,
+                off: None,
+                full: None,
+                unmeasured: None,
+                emptied: None,
+                old_copy: None,
+            })),
         }
+    }
+
+    /// Publish the lifecycle `now` and every report as one value. The caller holds the lock of
+    /// `now`, so a change of the lifecycle, of its reason or of the stall that it clears is
+    /// published in the step that makes it.
+    fn publish_at(&self, now: Lifecycle) {
+        let stall = self
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let (full, unmeasured) = match stall {
+            Some(admit::Stall::Full(full)) => (Some(full), None),
+            Some(admit::Stall::Unmeasured(unmeasured)) => (None, Some(unmeasured)),
+            None => (None, None),
+        };
+        let reports = Reports {
+            lifecycle: now,
+            effective: self.effective.get().cloned(),
+            off: self.off.get().cloned(),
+            full,
+            unmeasured,
+            emptied: self.emptied.get().copied(),
+            old_copy: self
+                .old_copy
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        };
+        *self
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(reports);
+    }
+
+    /// [`Self::publish_at`] for a stage made `Ready` at once, which no other thread sees yet.
+    fn publish(&self) {
+        let now = self.locked();
+        self.publish_at(*now);
     }
 
     /// A stage that is `Ready` at once, for a store that opened before its writer: `effective`
@@ -1518,6 +1589,7 @@ impl Stage {
     fn ready_at(effective: Effective) -> Self {
         let stage = Self::new(Lifecycle::Ready);
         let _ = stage.effective.set(effective);
+        stage.publish();
         stage
     }
 
@@ -1536,6 +1608,7 @@ impl Stage {
                 Lifecycle::Ready
             }
         };
+        self.publish_at(*now);
         self.moved.notify_all();
         *now == Lifecycle::Ready
     }
@@ -1544,19 +1617,23 @@ impl Stage {
     /// `Ready` (task 19b, review QP-P-003). The reason is set before the move, under the lock, so
     /// whoever reads `Failed` reads its reason too. The report of a stall goes: a log that is off
     /// is not full. Answers whether the move happened.
-    fn turn_off_running(&self, off: Off) -> bool {
+    /// `path` names the store for the gate `move-off` of the tests.
+    fn turn_off_running(&self, off: Off, path: &Path) -> bool {
         let mut now = self.locked();
         if *now != Lifecycle::Ready {
             return false;
         }
         let _ = self.off.set(off);
         *now = Lifecycle::Failed;
-        self.moved.notify_all();
-        drop(now);
+        gate::reach(gate::Point::MoveOff, path);
+        // Under the same lock, and before the publication, so the reports never give a log that
+        // is off and full (reviews QP-A-103 and QP-Z-001).
         *self
             .stall
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.publish_at(*now);
+        self.moved.notify_all();
         true
     }
 
@@ -1572,6 +1649,9 @@ impl Stage {
     /// Each of the two lines comes once a minute at most, so a store at the edge of its room does
     /// not log at each pass (review SR-A-005).
     fn stall(&self, next: Option<admit::Stall>) {
+        // The lock of `now` first, held through the publication, so the change and its value are
+        // one step (review QP-V-001).
+        let now = self.locked();
         let mut stall = self
             .stall
             .lock()
@@ -1601,6 +1681,9 @@ impl Stage {
             _ => {}
         }
         *stall = next;
+        drop(told);
+        drop(stall);
+        self.publish_at(*now);
     }
 
     /// Whether the writer of a store in memory writes no row now.
@@ -1612,10 +1695,20 @@ impl Stage {
     }
 
     fn keep_old_copy(&self, old_copy: Option<OldCopy>) {
+        let now = self.locked();
         *self
             .old_copy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = old_copy;
+        self.publish_at(*now);
+    }
+
+    /// Keep why a store in memory started empty, and publish it in the same step (review
+    /// QP-V-001).
+    fn keep_emptied(&self, emptied: Emptied) {
+        let now = self.locked();
+        let _ = self.emptied.set(emptied);
+        self.publish_at(*now);
     }
 
     /// Look at the old copy of `watch`, say what changed, and keep the report for the health
@@ -1720,6 +1813,7 @@ impl Stage {
                 Lifecycle::Ready if self.cancelled.load(Ordering::Relaxed) => Lifecycle::Failed,
                 next => next,
             };
+            self.publish_at(*now);
             self.moved.notify_all();
         }
         *now == next
@@ -2556,6 +2650,24 @@ impl TelemetryStore {
         self.file.get().map(mount::StoreFile::path)
     }
 
+    /// The lifecycle and every report of the store as one value, which the stage publishes again
+    /// under its lock at each change, so the health never gives a log that is ready beside a
+    /// reason why it is off, nor a log that is off and full, nor one full and unmeasured at once
+    /// (task 19e, reviews QP-X-101, QP-A-103 and QP-Z-001). It never waits for the lock of the
+    /// stage, which the commit of a migration holds, and gives the lifecycle as it is.
+    pub fn reports(&self) -> Reports {
+        // The `Arc` under the lock, and the copy of the value after it, so a reader never holds
+        // the lock while it copies (review QP-V-002).
+        let value = Arc::clone(
+            &self
+                .stage
+                .published
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        Reports::clone(&value)
+    }
+
     /// Why the log is off, where it is `Failed` for a reason other than a stop: a place that did
     /// not settle, a directory that moved, an open that failed, a writer that did not start, or
     /// counts that no longer fit the room of a store in memory at a pass (task 19b).
@@ -2935,7 +3047,7 @@ fn close_pass(
     }
     let bounds = match bounds {
         Some(Err(unfit)) => {
-            if sink.stage.turn_off_running(Off::Unfit(unfit)) {
+            if sink.stage.turn_off_running(Off::Unfit(unfit), path) {
                 tracing::error!(
                     reason = %unfit,
                     "telemetry is off from this pass until a restart, so no query and no statistic \
@@ -3479,7 +3591,7 @@ fn open_in_thread(
                 "the query log in memory starts empty at the new version, and its rows and \
                  statistics are gone"
             );
-            let _ = stage.emptied.set(reason);
+            stage.keep_emptied(reason);
             // A store that reaches `Ready` never has a marker: the next start would drop the rows
             // that it took. So a marker that does not go turns telemetry off for this start
             // (reviews SR-X-001 and SR-A-006).

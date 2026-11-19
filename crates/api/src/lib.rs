@@ -48,6 +48,7 @@ mod settings_file;
 pub mod setup;
 pub mod tcp;
 pub mod telemetry;
+pub mod telemetry_health;
 pub mod tls;
 pub mod zone_changes;
 pub mod zone_checkpoint;

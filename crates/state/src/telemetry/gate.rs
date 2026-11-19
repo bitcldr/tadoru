@@ -89,6 +89,9 @@ pub enum Point {
     /// In memory, at the end of a pass of the writer, right after it read the bounds of the pass
     /// and before it judges them (task 19b): a reload here comes after the read.
     AfterBounds,
+    /// In the move off of a store at a pass, with `Failed` and its reason set under the lock of
+    /// the stage, before the stall is cleared and the reports are published (task 19e).
+    MoveOff,
 }
 
 impl Point {
@@ -110,6 +113,7 @@ impl Point {
             Self::AfterRemovals => "after-removals",
             Self::AfterRecord => "after-record",
             Self::AfterBounds => "after-bounds",
+            Self::MoveOff => "move-off",
         }
     }
 
@@ -132,6 +136,7 @@ impl Point {
             "after-removals" => Some(Self::AfterRemovals),
             "after-record" => Some(Self::AfterRecord),
             "after-bounds" => Some(Self::AfterBounds),
+            "move-off" => Some(Self::MoveOff),
             _ => None,
         }
     }

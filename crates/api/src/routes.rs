@@ -328,6 +328,12 @@ pub struct Health {
     /// (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
     /// fails after `ready` shows as lost rows in the server log, not in this field.
     pub query_log: QueryLogHealth,
+    /// Where the query log is asked to run and where it runs, and why it is off, full,
+    /// unmeasured, started empty or beside an old copy (`11-console-parity/04-logs-and-stats.md`).
+    /// Absent on the answer that needs no credential, and where this build has no query log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub telemetry: Option<crate::telemetry_health::TelemetryHealth>,
 }
 
 /// A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
@@ -437,8 +443,8 @@ pub enum QueryLogHealth {
 
 impl QueryLogHealth {
     /// The state of a store, where there is one. `Failed` and no store are both `off`.
-    fn of(store: Option<&state::TelemetryStore>) -> Self {
-        match store.map(state::TelemetryStore::lifecycle_without_waiting) {
+    fn of(lifecycle: Option<state::telemetry::Lifecycle>) -> Self {
+        match lifecycle {
             Some(state::telemetry::Lifecycle::Opening) => Self::Opening,
             Some(state::telemetry::Lifecycle::Ready) => Self::Ready,
             Some(state::telemetry::Lifecycle::Failed) | None => Self::Off,
@@ -954,6 +960,9 @@ async fn health(
         .as_ref()
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
+    // The state of the query log and its reports in one read, so `query_log` and `telemetry`
+    // never disagree (review QP-X-101).
+    let reports = state.queries.as_deref().map(state::TelemetryStore::reports);
     Json(Health {
         live: true,
         revision: snapshot.revision,
@@ -964,7 +973,10 @@ async fn health(
             .map(ToString::to_string)
             .collect(),
         upstreams: snapshot.server.forwarders().len(),
-        query_log: QueryLogHealth::of(state.queries.as_deref()),
+        query_log: QueryLogHealth::of(reports.as_ref().map(|reports| reports.lifecycle)),
+        telemetry: reports
+            .as_ref()
+            .map(|reports| crate::telemetry_health::TelemetryHealth::of(&snapshot.node, reports)),
         last_failure,
         blocking: state
             .blocking
@@ -8223,6 +8235,11 @@ pub(crate) fn now_seconds() -> i64 {
         ZoneState,
         ZoneHealthState,
         QueryLogHealth,
+        crate::telemetry_health::TelemetryStorage,
+        crate::telemetry_health::OffReason,
+        crate::telemetry_health::FullReason,
+        crate::telemetry_health::EmptiedReason,
+        crate::telemetry_health::OldCopyState,
         DiscoveryUpgradeKind,
         CertificateHealthState,
         ClockHealthState,
@@ -8351,6 +8368,11 @@ mod place_settings_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/secret_health_tests.rs"]
 mod secret_health_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/telemetry_health_tests.rs"]
+mod telemetry_health_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
