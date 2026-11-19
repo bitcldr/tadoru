@@ -1,0 +1,1 @@
+{"outbound_proxy_for": ["acme", "forwarders"], "outbound_proxy_bypass": ["LAN.", "::ffff:10.0.0.0/104"], "outbound_proxy_user": "dns"}

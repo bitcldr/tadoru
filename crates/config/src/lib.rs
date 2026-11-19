@@ -557,7 +557,8 @@ pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigErr
 
 /// The comment that `setting_of` prints for a setting that [`setting_value_of`] gives as `None`:
 /// what the server does in place of a value. `zones.ns_ttl` has no one value of its own, because a
-/// zone can set `default_ttl` of its own, and every other such setting is `root_hints`.
+/// zone can set `default_ttl` of its own. `outbound_proxy_user` not set asks the proxy for no user.
+/// Every other such setting is `root_hints`.
 fn unset_text(key: &str) -> &'static str {
     let keys: Vec<String> = toml_edit::Key::parse(key)
         .map(|keys| keys.iter().map(|key| key.get().to_string()).collect())
@@ -566,6 +567,7 @@ fn unset_text(key: &str) -> &'static str {
         [table, inner] if table == "zones" && inner == "ns_ttl" => {
             "# not set: an NS set takes default_ttl"
         }
+        [key] if key == "outbound_proxy_user" => "# not set: the proxy is asked for no user",
         _ => "# not set: the list built into the server",
     }
 }
@@ -575,7 +577,8 @@ fn unset_text(key: &str) -> &'static str {
 /// reaches into the `[zones]` table, parsed the way the writer of a setting parses one. `None` for
 /// `root_hints` where the file sets none: its default is the list built into the server, which has
 /// no spelling in the file. `None` for `zones.ns_ttl` too, where the file sets none: an NS set then
-/// takes the `default_ttl` of its zone, which is no one value. `forwarder_timeout_ms` and
+/// takes the `default_ttl` of its zone, which is no one value. `None` for `outbound_proxy_user`
+/// of `node.toml` where the file sets none: the proxy is asked for no user. `forwarder_timeout_ms` and
 /// `forwarder_retries` where the file sets none give the value that a forwarder takes:
 /// `upstream_timeout_ms` and `max_retries`. `rate_udp_queries_per_minute` where the file sets
 /// none gives the bar that UDP takes, `rate_queries_per_minute`.
@@ -631,6 +634,15 @@ pub fn setting_value_of(
         && let [only] = keys.as_slice()
         && only.get() == "root_hints"
         && !table.contains_key("root_hints")
+    {
+        return Ok(None);
+    }
+    // The user of the proxy has no default either, and left out, the proxy is asked for no user
+    // (review PS-P-007).
+    if name == node::FILE
+        && let [only] = keys.as_slice()
+        && only.get() == "outbound_proxy_user"
+        && !table.contains_key("outbound_proxy_user")
     {
         return Ok(None);
     }

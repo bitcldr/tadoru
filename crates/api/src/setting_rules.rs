@@ -307,6 +307,22 @@ fn keywords_of(node: &mut Map<String, Value>, limit: &Limit, takes_null: bool) {
         Limit::Pattern(pattern) => set("pattern", pattern.into()),
         Limit::LeastItems(least) => set("minItems", least.into()),
         Limit::MostItems(most) | Limit::Tables(most) => set("maxItems", most.into()),
+        // The words go on each entry, and each entry once, so `enum` never holds the list.
+        Limit::ItemChoices(words) => {
+            let choices: Vec<Value> = words.iter().map(|word| (*word).into()).collect();
+            match node.get_mut("items").and_then(Value::as_object_mut) {
+                Some(items) => {
+                    items.insert(String::from("enum"), Value::Array(choices));
+                }
+                None => {
+                    let mut items = Map::new();
+                    items.insert(String::from("type"), Value::from("string"));
+                    items.insert(String::from("enum"), Value::Array(choices));
+                    node.insert(String::from("items"), Value::Object(items));
+                }
+            }
+            node.insert(String::from("uniqueItems"), Value::Bool(true));
+        }
     }
 }
 
@@ -889,10 +905,11 @@ mod tests {
             Limit::Pattern(pattern) => vec![("pattern", Some(pattern.into()))],
             Limit::LeastItems(least) => vec![("minItems", Some(least.into()))],
             Limit::MostItems(most) | Limit::Tables(most) => vec![("maxItems", Some(most.into()))],
+            Limit::ItemChoices(_) => vec![("uniqueItems", Some(true.into()))],
         }
     }
 
-    const KEYWORDS: [&str; 10] = [
+    const KEYWORDS: [&str; 11] = [
         "minimum",
         "maximum",
         "enum",
@@ -903,6 +920,7 @@ mod tests {
         "maxItems",
         "x-max-bytes",
         "x-restart",
+        "uniqueItems",
     ];
 
     /// Each limit of each rule lands on its property, as the keyword with the value of the rule. A
@@ -974,6 +992,21 @@ mod tests {
                         "{component}.{key}: enum"
                     );
                 }
+                // The words of a list are on its entries, each entry once, and the list holds no
+                // `enum` of its own. Only a list of closed words has an `enum` on its entries.
+                let item_words = rule.and_then(|rule| {
+                    rule.limits.iter().find_map(|limit| match limit {
+                        Limit::ItemChoices(words) => Some(*words),
+                        _ => None,
+                    })
+                });
+                let wanted: Option<Value> = item_words
+                    .map(|words| Value::Array(words.iter().map(|word| json!(word)).collect()));
+                assert_eq!(
+                    held.get("items").and_then(|items| items.get("enum")),
+                    wanted.as_ref(),
+                    "{component}.{key}: items.enum"
+                );
                 // The branch of `null` of a `oneOf` takes no keyword of a rule.
                 if let Some(branches) = properties[key].get("oneOf").and_then(Value::as_array) {
                     for branch in branches.iter().filter(|branch| branch["type"] == "null") {
@@ -1406,5 +1439,55 @@ mod tests {
         );
         assert_eq!(required_of(&schemas["ClientsClient"]), ["name"]);
         assert_eq!(required_of(&schemas["ClientsGroup"]), ["name", "sources"]);
+    }
+
+    /// The four settings of the proxy in the read of the node and in its body: the words of
+    /// `outbound_proxy_for` on its entries, each once, with the three kinds of the default in the
+    /// read alone, and a user of 1 to 255 bytes that a body can clear with `null`. None waits for
+    /// a restart (review PS-P-003). Break: put `enum` on the list, or a default in the body.
+    #[test]
+    fn the_settings_of_the_proxy_reach_the_schema() {
+        let document = document();
+        let words = json!(["blocklists", "acme", "updates", "forwarders"]);
+        for component in ["Node", "NodePatch"] {
+            let kinds = node(&document, component, "outbound_proxy_for");
+            assert_eq!(kinds["items"]["enum"], words, "{component}");
+            assert_eq!(kinds["uniqueItems"], json!(true), "{component}");
+            assert_eq!(kinds["maxItems"], json!(4), "{component}");
+            assert!(kinds.get("enum").is_none(), "{component}");
+            let user = node(&document, component, "outbound_proxy_user");
+            assert_eq!(user["minLength"], json!(1), "{component}");
+            assert_eq!(user["x-max-bytes"], json!(255), "{component}");
+            let bypass = node(&document, component, "outbound_proxy_bypass");
+            assert_eq!(bypass["maxItems"], json!(64), "{component}");
+            for key in [
+                "outbound_proxy",
+                "outbound_proxy_for",
+                "outbound_proxy_bypass",
+                "outbound_proxy_user",
+            ] {
+                let held = node(&document, component, key);
+                assert!(held.get("x-restart").is_none(), "{component}.{key}");
+            }
+        }
+        assert_eq!(
+            node(&document, "Node", "outbound_proxy_for")["default"],
+            json!(["blocklists", "acme", "updates"])
+        );
+        assert!(
+            node(&document, "NodePatch", "outbound_proxy_for")
+                .get("default")
+                .is_none()
+        );
+        assert_eq!(
+            node(&document, "Node", "outbound_proxy")["default"],
+            json!("")
+        );
+        let patched =
+            &document["components"]["schemas"]["NodePatch"]["properties"]["outbound_proxy_user"];
+        assert!(
+            patched.to_string().contains("\"null\""),
+            "a body clears the user with null: {patched}"
+        );
     }
 }

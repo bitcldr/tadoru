@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 47] = [
+const SEEDS: [Seed; 50] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed(
         "denial-without-soa-ttl",
@@ -125,6 +125,24 @@ const SEEDS: [Seed; 47] = [
     ),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
+    seed(
+        "proxy-settings",
+        NODE,
+        r#"{"outbound_proxy_for": ["acme", "forwarders"], "outbound_proxy_bypass": ["LAN.", "::ffff:10.0.0.0/104"], "outbound_proxy_user": "dns"}"#,
+        None,
+    ),
+    seed(
+        "proxy-user-null",
+        NODE,
+        r#"{"outbound_proxy_user": null}"#,
+        None,
+    ),
+    seed(
+        "proxy-address",
+        NODE,
+        r#"{"outbound_proxy": "socks5://127.0.0.1:9050"}"#,
+        None,
+    ),
     seed(
         "pkcs12-file",
         NODE,

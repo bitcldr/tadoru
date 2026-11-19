@@ -772,3 +772,171 @@ fn each_kind_carries_its_own_passwords() {
         assert_eq!(crate::Refusal::Proxy(misfit).to_string(), text);
     }
 }
+
+/// The user of each kind, counted in bytes, with the rules of Basic for HTTP alone. Task 13 planned
+/// these cases. Break: count characters in place of bytes, take an empty user, test only the
+/// controls of ASCII, or refuse a colon for SOCKS5.
+#[test]
+fn each_kind_carries_its_own_users() {
+    for kind in [ProxyKind::Http, ProxyKind::Socks5] {
+        assert_eq!(kind.carries_user(""), Err(UserMisfit::Empty), "{kind:?}");
+        assert_eq!(kind.carries_user("a"), Ok(()), "{kind:?}");
+        assert_eq!(kind.carries_user(&"a".repeat(255)), Ok(()), "{kind:?}");
+        assert_eq!(
+            kind.carries_user(&"a".repeat(256)),
+            Err(UserMisfit::TooLong),
+            "{kind:?}"
+        );
+        // 128 characters of two bytes: 256 bytes, though only 128 characters. 127 of them and an
+        // `a` are 255 bytes, which fit.
+        assert_eq!(
+            kind.carries_user(&"é".repeat(128)),
+            Err(UserMisfit::TooLong),
+            "{kind:?}"
+        );
+        assert_eq!(
+            kind.carries_user(&format!("{}a", "é".repeat(127))),
+            Ok(()),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        ProxyKind::Http.carries_user("us:er"),
+        Err(UserMisfit::BasicColon)
+    );
+    assert_eq!(ProxyKind::Socks5.carries_user("us:er"), Ok(()));
+    for control in ["us\ter", "us\u{7f}er", "us\u{85}er"] {
+        assert_eq!(
+            ProxyKind::Http.carries_user(control),
+            Err(UserMisfit::BasicControl),
+            "{control:?}"
+        );
+        assert_eq!(
+            ProxyKind::Socks5.carries_user(control),
+            Ok(()),
+            "{control:?}"
+        );
+    }
+    // The bounds that both kinds share, for a user with no proxy.
+    assert_eq!(user_bounds(""), Err(UserMisfit::Empty));
+    assert_eq!(user_bounds("us:er\t"), Ok(()));
+    assert_eq!(user_bounds(&"é".repeat(128)), Err(UserMisfit::TooLong));
+    let words = [
+        (
+            UserMisfit::Empty,
+            "the user is empty, and a proxy takes 1 to 255 bytes",
+        ),
+        (
+            UserMisfit::TooLong,
+            "the user is longer than a proxy takes, which is 255 bytes",
+        ),
+        (
+            UserMisfit::BasicColon,
+            "the user holds a colon, which Basic reads as the end of the user",
+        ),
+        (
+            UserMisfit::BasicControl,
+            "the user holds a character that Basic does not carry",
+        ),
+    ];
+    for (misfit, text) in words {
+        assert_eq!(misfit.to_string(), text);
+    }
+}
+
+/// The value of `outbound_proxy` is a scheme, an IP address and a port, and nothing else. No
+/// refusal holds a byte of the user, the password or the path that the value holds: each is a
+/// marker that the words of no refusal contain. Break: give a port by default, read a name, drop
+/// the check of `@`, or put the value in a refusal.
+#[test]
+fn a_proxy_is_a_scheme_an_address_and_a_port() {
+    let read = |text: &str| Proxy::parse(text);
+    assert_eq!(
+        read("socks5://127.0.0.1:9050"),
+        Ok(proxy_at(ProxyKind::Socks5, "127.0.0.1:9050"))
+    );
+    assert_eq!(
+        read("http://[2001:db8::1]:3128"),
+        Ok(proxy_at(ProxyKind::Http, "[2001:db8::1]:3128"))
+    );
+    assert_eq!(
+        read("http://[::ffff:192.0.2.1]:3128"),
+        Ok(proxy_at(ProxyKind::Http, "192.0.2.1:3128"))
+    );
+    let refused = [
+        ("127.0.0.1:9050", ProxyProblem::NoScheme),
+        ("", ProxyProblem::NoScheme),
+        ("HTTP://192.0.2.1:3128", ProxyProblem::Scheme),
+        ("https://192.0.2.1:3128", ProxyProblem::Scheme),
+        ("socks4://192.0.2.1:1080", ProxyProblem::Scheme),
+        (
+            "http://USERMARK:PASSMARK@192.0.2.1:3128",
+            ProxyProblem::UserPart,
+        ),
+        ("socks5://USERMARK@127.0.0.1:9050", ProxyProblem::UserPart),
+        ("http://192.0.2.1:3128/PATHMARK", ProxyProblem::Path),
+        ("http://192.0.2.1:3128/", ProxyProblem::Path),
+        ("http://192.0.2.1:3128?PATHMARK", ProxyProblem::Path),
+        ("http://192.0.2.1:3128#PATHMARK", ProxyProblem::Path),
+        ("socks5://127.0.0.1", ProxyProblem::NoPort),
+        ("socks5://[::1]", ProxyProblem::NoPort),
+        ("socks5://::1", ProxyProblem::NoPort),
+        ("socks5://127.0.0.1:0", ProxyProblem::Port),
+        ("socks5://127.0.0.1:65536", ProxyProblem::Port),
+        ("socks5://127.0.0.1:port", ProxyProblem::Port),
+        ("socks5://[::1]:", ProxyProblem::Port),
+        ("http://proxy.lan:3128", ProxyProblem::Name),
+        ("http://proxy.lan", ProxyProblem::Name),
+        ("http://", ProxyProblem::Name),
+        ("socks5://0.0.0.0:9050", ProxyProblem::Wildcard),
+        ("socks5://[::]:9050", ProxyProblem::Wildcard),
+    ];
+    for (text, problem) in refused {
+        assert_eq!(read(text), Err(problem), "{text:?}");
+        let shown = format!("{problem} {problem:?}");
+        for marker in ["USERMARK", "PASSMARK", "PATHMARK", "proxy.lan"] {
+            assert!(!shown.contains(marker), "{text:?}: {shown}");
+        }
+    }
+}
+
+fn proxy_at(kind: ProxyKind, address: &str) -> Proxy {
+    Proxy::new(kind, socket(address)).unwrap()
+}
+
+/// Property: the form of a proxy reads back to the same proxy, for drawn addresses of each family
+/// and each port. Break: write the IPv6 form without brackets, or drop the port in the display.
+#[test]
+fn the_form_of_a_proxy_reads_back_to_itself() {
+    let mut draws = Draws(0x2545_f491_4f6c_dd1d);
+    for _ in 0..2000 {
+        let kind = match draws.chance() {
+            true => ProxyKind::Http,
+            false => ProxyKind::Socks5,
+        };
+        let address = match draws.chance() {
+            true => IpAddr::V4(Ipv4Addr::from(draws.next() as u32)),
+            false => IpAddr::V6(Ipv6Addr::from(
+                (u128::from(draws.next()) << 64) | u128::from(draws.next()),
+            )),
+        };
+        let port = 1 + draws.below(65535) as u16;
+        let Some(proxy) = Proxy::new(kind, SocketAddr::new(address, port)) else {
+            continue;
+        };
+        assert_eq!(Proxy::parse(&proxy.to_string()), Ok(proxy), "{proxy}");
+    }
+}
+
+/// The words of `outbound_proxy_for` read to their kinds, in lower case alone. Break: read a word
+/// in any case, or let two kinds share a word.
+#[test]
+fn each_kind_of_request_has_one_word() {
+    for (kind, word) in RequestKind::ALL.into_iter().zip(RequestKind::WORDS) {
+        assert_eq!(kind.word(), word);
+        assert_eq!(RequestKind::parse(word), Some(kind));
+    }
+    for word in ["Acme", "ACME", "forwarder", "", "dns"] {
+        assert_eq!(RequestKind::parse(word), None, "{word:?}");
+    }
+}

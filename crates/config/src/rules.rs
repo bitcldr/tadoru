@@ -49,6 +49,9 @@ pub enum Limit {
     MostItems(usize),
     /// An array of tables, such as `[[forward]]`, of at most this many entries.
     Tables(usize),
+    /// A list whose entries are the closed words of a setting, each at most once, such as
+    /// `outbound_proxy_for`. [`Limit::Choices`] holds the whole value, so a list takes this.
+    ItemChoices(&'static [&'static str]),
 }
 
 /// When a change of a setting takes effect.
@@ -769,6 +772,7 @@ mod tests {
             | "proxy_protocol_from"
             | "api_trust"
             | "bypass"
+            | "outbound_proxy_bypass"
             | "subnets"
             | "from" => format!("\"10.{at}.0.0/16\""),
             "addresses" => format!("\"192.0.2.{}\"", at + 1),
@@ -787,6 +791,11 @@ mod tests {
                 format!("[[group]]\nname = \"{name}\"\nsources = \"all\"\n")
             }
             "qtype" => format!("\"{}\"", TYPES[at]),
+            // Past the fourth word, the first again, which is named twice.
+            "outbound_proxy_for" => format!(
+                "\"{}\"",
+                tadoru_core::RequestKind::WORDS[at % tadoru_core::RequestKind::WORDS.len()]
+            ),
             "groups" => format!("\"g{at}\""),
             "source" => {
                 format!("[[source]]\nid = \"s{at}\"\nurl = \"https://lists.example/{at}\"\n")
@@ -1074,6 +1083,21 @@ mod tests {
                             holds(table, setting, &of(most), &of(most + 1));
                         }
                         Limit::Pattern(pattern) => matches_by_hand(table, setting, pattern),
+                        Limit::ItemChoices(words) => {
+                            let of = |entries: &[&str]| {
+                                let entries: Vec<String> =
+                                    entries.iter().map(|word| format!("{word:?}")).collect();
+                                table.file(&format!(
+                                    "{} = [{}]\n",
+                                    table.key(setting),
+                                    entries.join(", ")
+                                ))
+                            };
+                            holds(table, setting, &of(words), &of(&["no-such-word"]));
+                            for word in words {
+                                holds(table, setting, &of(&[word]), &of(&[word, word]));
+                            }
+                        }
                     }
                 }
             }

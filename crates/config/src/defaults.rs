@@ -478,6 +478,42 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # outbound_addresses = []
 
+#: The proxy that the requests of this server for itself go through, those that
+#: outbound_proxy_for names: the downloads of the lists, the requests of ACME,
+#: the update check, and the forwarders. http:// or socks5://, then an IP
+#: address and its port, such as "socks5://127.0.0.1:9050" for the SOCKS port of
+#: Tor. A name is refused, and so is a user part: the user goes in
+#: outbound_proxy_user, and its password in the node secret
+#: outbound_proxy_password. Empty means every request connects direct.
+#:
+#: This version reads and checks the settings of the proxy, and refuses a proxy
+#: that is not empty. A later version sends requests through it.
+#:
+#: outbound_proxy_user names the user of the proxy, where it asks for one: 1 to
+#: 255 bytes, and through an HTTP proxy no colon and no control character. It
+#: has no default. Both kinds of proxy send the user and the password with no
+#: encryption on the network to the proxy. For example:
+#:
+#:     outbound_proxy_user = "dns"
+
+# outbound_proxy = ""
+
+#: Which requests go through the proxy: any of "blocklists", "acme", "updates"
+#: and "forwarders", each once. The forwarders are left out by default, because
+#: many proxies tunnel to port 443 alone. An empty list beside a proxy is
+#: refused.
+
+# outbound_proxy_for = ["blocklists", "acme", "updates"]
+
+#: The hosts and networks that go direct rather than through the proxy: a host
+#: suffix such as "lan", which holds lan and every name under it, an address, or
+#: a subnet such as "10.0.0.0/8". A name is never looked up to test it against a
+#: subnet. A suffix with a leading dot or under onion is refused.
+#:
+#: Up to 64 entries.
+
+# outbound_proxy_bypass = []
+
 #: How often the answer cache is written to disk, in minutes, so a restart
 #: starts with the names the house already asked for. 0 turns this off and
 #: deletes the file. A longer interval writes less, which matters on an SD card.
@@ -1907,10 +1943,10 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name` and the two UDP
-        // buffers are not among the 49, for the reason `root_hints` gives below: they have no default, so the file names them
+        // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
+        // buffers are not among the 52, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 49);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 52);
         // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

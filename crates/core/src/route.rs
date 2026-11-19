@@ -3,8 +3,9 @@
 //! `11-console-parity/08-outbound-proxy.md`, "The pure types", and ADR-346 point 3. One selector,
 //! [`Routes::select`], gives one route for a whole [`Target`]. The check of a revision and each
 //! connection call it on the same target, so the two cannot disagree (plan review OP-P-005). This
-//! module does no IO and looks up no name. No setting reads it yet: task 14 of that file makes the
-//! settings of `node.toml` into a [`Routes`].
+//! module does no IO and looks up no name. The reader of `node.toml` in `config` makes its four
+//! settings into a [`Routes`] (task 14), with [`Proxy::parse`], [`Bypass::parse`] and
+//! [`ProxyKind::carries_user`].
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -47,10 +48,51 @@ impl ProxyKind {
             Self::Socks5 | Self::Http => Ok(()),
         }
     }
+
+    /// Whether this kind can carry `user` to the proxy (`08-outbound-proxy.md`, "The proxy and its
+    /// user"). Both kinds carry 1 to 255 bytes, [`user_bounds`], counted in bytes. Basic also
+    /// carries no colon, which ends the user in `user:password`, and no control character (RFC
+    /// 7617 section 2).
+    pub fn carries_user(self, user: &str) -> Result<(), UserMisfit> {
+        user_bounds(user)?;
+        match self {
+            Self::Http if user.contains(':') => Err(UserMisfit::BasicColon),
+            Self::Http if user.chars().any(char::is_control) => Err(UserMisfit::BasicControl),
+            Self::Socks5 | Self::Http => Ok(()),
+        }
+    }
 }
 
-/// The longest password that SOCKS5 carries, in bytes (RFC 1929).
+/// The bounds of `outbound_proxy_user` that both kinds hold: 1 to 255 bytes, counted in bytes. The
+/// one length byte of RFC 1929 counts 255, and Basic gets the same bound, so a change of kind
+/// keeps a user that fits. [`ProxyKind::carries_user`] adds the rules of Basic.
+pub fn user_bounds(user: &str) -> Result<(), UserMisfit> {
+    match user.len() {
+        0 => Err(UserMisfit::Empty),
+        length if length > SOCKS5_LARGEST => Err(UserMisfit::TooLong),
+        _ => Ok(()),
+    }
+}
+
+/// The longest password and user that SOCKS5 carries, in bytes (RFC 1929).
 const SOCKS5_LARGEST: usize = 255;
+
+/// Why a kind of proxy cannot carry a user. No variant holds a byte or a length of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UserMisfit {
+    /// An empty user, which neither kind sends.
+    #[error("the user is empty, and a proxy takes 1 to 255 bytes")]
+    Empty,
+    /// More than 255 bytes, which the one length byte of RFC 1929 cannot count.
+    #[error("the user is longer than a proxy takes, which is 255 bytes")]
+    TooLong,
+    /// A colon, which ends the user in the `user:password` of Basic.
+    #[error("the user holds a colon, which Basic reads as the end of the user")]
+    BasicColon,
+    /// A control character, which Basic does not carry.
+    #[error("the user holds a character that Basic does not carry")]
+    BasicControl,
+}
 
 /// Why a kind of proxy cannot carry a password. No variant holds a byte or a length of it.
 ///
@@ -102,6 +144,107 @@ impl Proxy {
     }
 }
 
+impl Proxy {
+    /// Read the value of `outbound_proxy`: `http://` or `socks5://`, in lower case, then an IP
+    /// address and a port, with an IPv6 address in brackets. Nothing else: no user part, so a
+    /// password never sits in the file, no path, no query and no fragment, and no default port.
+    /// A host name is refused, because a lookup of this machine can loop to this server at a cold
+    /// start (ADR-346 point 8). No refusal holds a byte of `text`, which can hold a password.
+    pub fn parse(text: &str) -> Result<Self, ProxyProblem> {
+        let Some((scheme, rest)) = text.split_once("://") else {
+            return Err(ProxyProblem::NoScheme);
+        };
+        let kind = match scheme {
+            "http" => ProxyKind::Http,
+            "socks5" => ProxyKind::Socks5,
+            _ => return Err(ProxyProblem::Scheme),
+        };
+        // The user part first: `user:password@host` holds a colon and a port-like tail, and it
+        // must be named for what it is, whatever else is wrong.
+        if rest.contains('@') {
+            return Err(ProxyProblem::UserPart);
+        }
+        if rest.contains(['/', '?', '#']) {
+            return Err(ProxyProblem::Path);
+        }
+        let address = rest
+            .parse::<SocketAddr>()
+            .map_err(|_| unread_authority(rest))?;
+        if address.port() == 0 {
+            return Err(ProxyProblem::Port);
+        }
+        Self::new(kind, address).ok_or(ProxyProblem::Wildcard)
+    }
+}
+
+/// Why an authority that is not a socket address is refused: an address with no port, a port that
+/// is not a number from 1 to 65535, or a name.
+fn unread_authority(rest: &str) -> ProxyProblem {
+    let bare = rest
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(rest);
+    if bare.parse::<IpAddr>().is_ok() {
+        return ProxyProblem::NoPort;
+    }
+    let host = match rest.strip_prefix('[') {
+        Some(inner) => inner.split_once(']').map(|(host, _)| host),
+        None => rest.rsplit_once(':').map(|(host, _)| host),
+    };
+    match host {
+        Some(host) if host.parse::<IpAddr>().is_ok() => ProxyProblem::Port,
+        _ => ProxyProblem::Name,
+    }
+}
+
+/// Why the value of `outbound_proxy` is refused. No variant holds a byte of the value, which can
+/// hold a user and a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ProxyProblem {
+    /// No `://`.
+    #[error(
+        "the proxy has no scheme. Write http:// or socks5:// and an IP address with its port, \
+         such as socks5://127.0.0.1:9050"
+    )]
+    NoScheme,
+    /// A scheme other than `http` and `socks5` in lower case.
+    #[error(
+        "the proxy has a scheme other than http and socks5. Write http:// or socks5://, in lower case"
+    )]
+    Scheme,
+    /// A user part, `user@` or `user:password@`.
+    #[error(
+        "the proxy holds a user part, and a password never sits in this file. Put the user in \
+         outbound_proxy_user and the password in the node secret outbound_proxy_password"
+    )]
+    UserPart,
+    /// A path, a query or a fragment.
+    #[error(
+        "the proxy holds a path, a query or a fragment, and a proxy is an IP address and a port \
+         alone"
+    )]
+    Path,
+    /// An address with no port.
+    #[error(
+        "the proxy names no port, and a proxy has no default port. Write it after the address, \
+         as 127.0.0.1:9050 or [2001:db8::1]:3128"
+    )]
+    NoPort,
+    /// A port that is not a number from 1 to 65535.
+    #[error("the proxy names a port that is not a number from 1 to 65535")]
+    Port,
+    /// A host name, or text that is not an address.
+    #[error(
+        "the proxy is not an IP address. Write an address, as 127.0.0.1:9050: a name needs a \
+         lookup, and the lookup of this machine can be this server, whose forwarders can go \
+         through the same proxy, so it loops at a cold start"
+    )]
+    Name,
+    /// The wildcard address, which as a destination means this machine.
+    #[error("the proxy names every address rather than one. Name the address of the proxy")]
+    Wildcard,
+}
+
 /// The form of the setting, as in `socks5://127.0.0.1:9050` or `http://[2001:db8::1]:3128`.
 impl fmt::Display for Proxy {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -120,6 +263,36 @@ pub enum RequestKind {
     Updates,
     /// A connection to a forwarder.
     Forwarders,
+}
+
+impl RequestKind {
+    /// Every kind, in the order of [`RequestKind::WORDS`].
+    pub const ALL: [Self; 4] = [
+        Self::Blocklists,
+        Self::Acme,
+        Self::Updates,
+        Self::Forwarders,
+    ];
+
+    /// Every word of `outbound_proxy_for`, for a refusal and a schema that offer the choices.
+    pub const WORDS: [&str; 4] = ["blocklists", "acme", "updates", "forwarders"];
+
+    /// The kind that `word` names, in lower case alone.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.word() == word)
+    }
+
+    /// The word of the setting.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Blocklists => "blocklists",
+            Self::Acme => "acme",
+            Self::Updates => "updates",
+            Self::Forwarders => "forwarders",
+        }
+    }
 }
 
 /// Where one connection goes: an address, or a name that a proxy resolves.

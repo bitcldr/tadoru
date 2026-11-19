@@ -45,6 +45,10 @@ because every setting in it is about this machine's own network.
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
 | `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener. A list of every public address is refused ([Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)) |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
+| `outbound_proxy`    | `""`                 | `http://` or `socks5://`, an IP address and a port | The proxy of the requests of the server for itself. This version refuses a proxy that is not empty ([Requests through a proxy](#requests-through-a-proxy)) |
+| `outbound_proxy_for` | `["blocklists", "acme", "updates"]` | Any of `blocklists`, `acme`, `updates`, `forwarders`, each once | Which requests use the proxy |
+| `outbound_proxy_bypass` | `[]`              | Up to 64 entries   | Host suffixes, addresses and subnets that go direct            |
+| `outbound_proxy_user` | none               | 1 to 255 bytes     | The user of the proxy. Its password is the node secret `outbound_proxy_password` |
 | `cache_snapshot_minutes` | `15`             | 0 to 1440 minutes | How often the cache is written to disk. `0` is off and deletes the file |
 | `clock_grace_names` | `["pool.ntp.org.", "ntp.ubuntu.com.", "time.cloudflare.com.", "time.google.com.", "time1.google.com.", "time2.google.com.", "time3.google.com.", "time4.google.com.", "time.apple.com.", "time.windows.com.", "time.nist.gov."]` | Up to 64 names | Names that answer while no time client has set the clock |
 | `clock_grace_minutes` | `10`             | 0 to 60 minutes | How long after a start the clock counts as unconfirmed |
@@ -632,6 +636,47 @@ The server refuses a revision that names an address this machine does not hold, 
 names the address. An address can go away while the server runs, because an interface went down.
 Then each query goes out from the address the system picks instead. The log then carries one
 line per query that fell back.
+
+### Requests through a proxy
+
+Four settings name a proxy for the requests that the server makes for itself, and which requests
+use it. This version reads them and checks them, and it sends no request through a proxy yet. So
+it refuses a value of `outbound_proxy` that is not empty, with "is not served yet", and every
+request connects direct. A later version serves it. The other three settings are checked already,
+with `outbound_proxy` empty, so a mistake in them is found now.
+
+```toml
+outbound_proxy = "socks5://127.0.0.1:9050"
+outbound_proxy_for = ["blocklists", "acme", "updates"]
+outbound_proxy_bypass = ["lan", "10.0.0.0/8"]
+outbound_proxy_user = "dns"
+```
+
+- `outbound_proxy` is `http://` or `socks5://`, in lower case, then an IP address and its port.
+  An IPv6 address goes in brackets, as in `http://[2001:db8::1]:3128`. The port has no default. A
+  host name is refused, because a lookup on this machine can reach this server, whose forwarders
+  can go through the same proxy. A user part, such as `user:password@`, is refused, so a password
+  never sits in the file. A path, a query and a fragment are refused too. A refusal never repeats
+  the value.
+- `outbound_proxy_for` names the requests that use the proxy: `blocklists` for the downloads of the
+  lists, `acme` for the requests of ACME, `updates` for the update check, and `forwarders` for the
+  forwarders. Each word goes once, in lower case. The forwarders are left out by default. An empty
+  list beside a proxy is refused, because the proxy would carry nothing.
+- `outbound_proxy_bypass` names what goes direct. A host suffix such as `lan` holds `lan` and every
+  name under it, by whole labels, so `nas.lan` goes direct and `plan` does not. An address or a
+  subnet holds the addresses in it. A name is never looked up to test it against a subnet. Case, a
+  final dot and the IPv6 form of an IPv4 address make no new entry, so `LAN.` and `lan` are one
+  entry, and the second is refused. A suffix with a leading dot, such as `.lan`, a suffix under
+  `onion`, and a subnet with a bit set past its prefix, such as `10.1.2.3/8`, are refused.
+- `outbound_proxy_user` is the user, where the proxy asks for one. It is 1 to 255 bytes, counted
+  in bytes, not characters. Through an HTTP proxy, it holds no colon and no control character,
+  because Basic authentication cannot carry them. With no proxy, the 1 to 255 bytes alone are
+  checked, so the user can stay while the proxy is off. Its password is the node secret
+  `outbound_proxy_password`, which [Accounts](accounts.md) sets. Both kinds of proxy send the user
+  and the password with no encryption on the network to the proxy.
+
+An encrypted forwarder that names no addresses, such as `tls://dns.example`, is still refused with
+"names no addresses". The forwarders go through a proxy only in a later version.
 
 ### Who gets recursion
 

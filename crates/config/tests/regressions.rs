@@ -166,6 +166,46 @@ fn a_listen_entry_with_a_device_reads_on_linux_alone() {
 /// A valid `server.toml` whose comments hold `# max_retries = =` and `# max_retries.a = 1`.
 const UNREAD_COMMENTS: &str = "max_retries = 3\n# max_retries = =\n# max_retries.a = 1\n";
 
+/// A `node.toml` that names a user of the proxy, which the seed `node-unset-proxy-user` takes out.
+const PROXY_USER: &str = "outbound_proxy_bypass = [\"lan\"]\noutbound_proxy_user = \"dns\"\n";
+
+/// The seeds of the proxy edit the four settings, and the `node.toml` that each gives reads as
+/// its edit says: the bypass list in its normal form, the kinds in their order, the user set and
+/// then gone, and the proxy refused until a later version serves it (review PS-P-008). Break:
+/// drop a setting from the write-back of the node, or the refusal of the proxy.
+#[test]
+fn the_seeds_of_the_proxy_read_as_their_edits() {
+    let read = |name: &str| {
+        let bytes = std::fs::read(fuzz_dir("seeds").join(name)).expect("the seed");
+        let input = setting_write::decode(&bytes).expect("it decodes");
+        let written = setting_write::check(&input).expect("the edit gives a text");
+        setting_write::read_node(&written).expect("a node.toml in its shape")
+    };
+    let refused = read("node-set-proxy").expect_err("a proxy is not served yet");
+    assert_eq!(refused.setting.as_deref(), Some("outbound_proxy"));
+    let kinds = read("node-set-proxy-for").expect("the kinds read");
+    assert_eq!(
+        kinds.routes().kinds(),
+        [
+            tadoru_core::RequestKind::Forwarders,
+            tadoru_core::RequestKind::Acme
+        ]
+    );
+    let bypass = read("node-set-proxy-bypass").expect("the bypass list reads");
+    let entries: Vec<String> = bypass
+        .routes()
+        .bypass()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(entries, ["nas.lan", "10.0.0.0/8"]);
+    let user = read("node-set-proxy-user").expect("the user reads");
+    assert_eq!(user.routes().user(), Some("dns"));
+    let unset = read("node-unset-proxy-user").expect("the node reads");
+    assert_eq!(unset.routes().user(), None);
+    assert_eq!(unset.routes().bypass().len(), 1);
+}
+
 /// The two crash files of `setting_write`, the input that the fuzzer found and the five bytes of
 /// text it comes down to, `==\n.=`, are each the refusal of the content of `clients.toml`. A
 /// dotted key over a value that does not read panicked `toml_edit` 0.23.10, and the strict read
@@ -260,6 +300,41 @@ fn seeds() -> Vec<Seed> {
             node,
             "http_trust",
             Some("[\"10.0.0.0/29\", \"!10.0.0.5\", \"fd00::/64\", \"!fd00::66\"]"),
+        ),
+        gives(
+            "node-set-proxy",
+            1,
+            node,
+            "outbound_proxy",
+            Some("\"socks5://127.0.0.1:9050\""),
+        ),
+        gives(
+            "node-set-proxy-for",
+            1,
+            node,
+            "outbound_proxy_for",
+            Some("[\"forwarders\", \"acme\"]"),
+        ),
+        gives(
+            "node-set-proxy-bypass",
+            1,
+            node,
+            "outbound_proxy_bypass",
+            Some("[\"NAS.Lan.\", \"::ffff:10.0.0.0/104\"]"),
+        ),
+        gives(
+            "node-set-proxy-user",
+            1,
+            node,
+            "outbound_proxy_user",
+            Some("\"dns\""),
+        ),
+        gives(
+            "node-unset-proxy-user",
+            1,
+            PROXY_USER,
+            "outbound_proxy_user",
+            None,
         ),
         gives("blocking-set", 2, blocking, "refresh_hours", Some("12")),
         gives(
