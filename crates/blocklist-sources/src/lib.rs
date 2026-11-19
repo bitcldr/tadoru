@@ -11,6 +11,8 @@
 //! What is here today is the fetch and the pass that reads what it fetched. The artifact on
 //! disk and the records an operator asks about are `02-atomic-list-compilation.md`.
 
+#[cfg(test)]
+mod catalog_check;
 mod fetch;
 mod refresh;
 mod store;

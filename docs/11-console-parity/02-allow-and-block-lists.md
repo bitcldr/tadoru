@@ -1888,10 +1888,21 @@ AB-A-021).
       bytes, the stale and unreachable sockets, a probe that never ends under a paused clock and a
       held root, and the built binary against a server, through a relay that drops the first answer, with and without a restart, and a
       relay that drops every answer, whose command to run again then lands with the server stopped.
-- [ ] 28. `blocklist-sources` and `ci`: the test `catalog_lists_answer`, kept out of `cargo test` by
+- [x] 28. `blocklist-sources` and `ci`: the test `catalog_lists_answer`, kept out of `cargo test` by
       `#[ignore]`, and the run of it in `extended-checks.yml`. The test reads each address of the
       catalog and compiles its body. It changes no code that runs. Check: the command of "The
-      catalog", by hand, once.
+      catalog", by hand, once. As built: the test is in `crates/blocklist-sources/src/catalog_check.rs`,
+      a module of the tests, because the fetch of the crate is not public. It fetches each entry at
+      once with the real fetcher and its 60 second deadline, and tries a failed fetch up to three
+      times, 5 seconds apart, keeping the cause of the last. It builds the source of the entry once
+      (`Blocking::from_text`), takes its limits with `limits_for`, and reads the body through the
+      gates of a first pass. The floor of a published list, 100 rules of its action, holds the
+      count. It stops before the write of the pair, so it leaves no file and needs no root. It
+      lists every list that failed, each as `id: cause`, before it fails. Two tests with no network
+      hold the refusal of a page of HTML and of an empty body by the variant of the gate. The step
+      is in the job `real-lists` of `extended-checks.yml`, runs even after a failed step, and fails
+      unless the output says `1 passed`. By hand on 2026-11-19 both entries passed
+      (`hagezi-pro` and `oisd-small`). With an address broken on purpose, the test named both.
 - [x] 29. Tests and docs: the exit criteria of the phase through the routes, the backup boundary and
       the way back. It changes no code that runs. `manual/backup.md`. Tests:
       - an upload, then a query for one of its names: blocked after the pass of its revision
