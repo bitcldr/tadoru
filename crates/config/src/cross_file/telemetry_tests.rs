@@ -168,20 +168,3 @@ fn the_check_judges_the_requested_place_of_the_revision() {
     // A room that moves on the disk changes nothing that the rule reads.
     assert!(judged(DISK, &node(Storage::Disk, 16), &server(None)).is_ok());
 }
-
-/// Every `node.toml` asks for the disk and 64 MiB until task 19 reads the keys, and the keys are
-/// not settings yet: a file that writes one is refused as an unknown key. Break: add the key to
-/// `raw::Node`.
-#[test]
-fn node_toml_asks_for_the_disk_until_its_keys_come() {
-    let raw: crate::raw::Node = toml::from_str("log_level = \"debug\"\n").unwrap();
-    let read = Node::validate(raw, Path::new(crate::node::FILE)).unwrap();
-    assert_eq!(read.telemetry_storage(), Storage::Disk);
-    assert_eq!(read.telemetry_memory_mib(), room(64));
-    for key in [
-        "telemetry_storage = \"memory\"\n",
-        "telemetry_memory_mib = 128\n",
-    ] {
-        assert!(toml::from_str::<crate::raw::Node>(key).is_err(), "{key}");
-    }
-}

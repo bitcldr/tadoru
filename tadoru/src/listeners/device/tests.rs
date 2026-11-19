@@ -457,6 +457,7 @@ async fn a_new_device_of_a_served_address_keeps_the_socket() {
         udp_workers: listeners.udp_workers(),
         devices: listeners.devices(),
         clock_grace: Duration::from_secs(600),
+        telemetry: None,
     };
     let first = snapshot(1, &format!("listen = [\"{plain}\", \"{on_lo}@lo\"]"));
     apply(&listeners, &first, &service).unwrap();

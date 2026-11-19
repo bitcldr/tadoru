@@ -1037,6 +1037,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()).in_zone(log.zone()),
         log,
         serving: nothing_served(&clock),
+        telemetry: std::sync::OnceLock::new(),
         auth: Some(Arc::clone(&auth)),
     });
 
@@ -1256,9 +1257,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // listeners bound and answering, so a query can come first: its row waits in the queue. This
     // comes before the load of the blocklists and the replay and the publish of the running
     // revision below.
-    telemetry
-        .writer
-        .place(telemetry_place::asked(&roots, &held.node, &held.server)?);
+    let asked = telemetry_place::asked(&roots, &held.node, &held.server)?;
+    reload.serve_telemetry(telemetry_place::served(&asked));
+    telemetry.writer.place(asked);
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
     // A signal cuts it, since it writes nothing.
@@ -2636,6 +2637,7 @@ fn nothing_served(clock: &tadoru_core::ClockGate) -> Arc<arc_swap::ArcSwap<tador
         udp_workers: std::collections::BTreeMap::new(),
         devices: std::collections::BTreeMap::new(),
         clock_grace: clock.window(),
+        telemetry: None,
     }))
 }
 
@@ -2694,6 +2696,12 @@ fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Servi
             setting, asked = ?node.clock_grace(), window = ?serving.clock_grace,
             "the grace window of the clock only shortens, and a longer one needs a restart"
         ),
+        ("telemetry_storage" | "telemetry_memory_mib", ..) => tracing::warn!(
+            setting,
+            asked = %node.telemetry_storage().word(),
+            mib = node.telemetry_memory_mib().mib(),
+            "the query log keeps the place and the room of its start, and a new one needs a restart"
+        ),
         _ => tracing::warn!(setting, "this change needs a restart"),
     }
 }
@@ -2747,6 +2755,10 @@ struct Reload {
     /// What the process serves that only a restart moves, which each commit writes and the API
     /// reads for `waits_for_restart` (`10-web-console/03-settings-forms.md`).
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
+    /// The place of the query log that the start asked for, set once after the reconcile of the
+    /// start. Each commit serves it as it is, so a revision that changes the place waits for a
+    /// restart (`11-console-parity/04-logs-and-stats.md`, task 19d, review QP-P-004).
+    telemetry: std::sync::OnceLock<tadoru_core::TelemetryServed>,
     /// The store of the accounts, whose gauge of the cut of its log is set again once the recorder
     /// of metrics is installed (ADR-328 point 3). `None` in the tests that build no store.
     auth: Option<Arc<state::AuthStore>>,
@@ -2862,6 +2874,24 @@ impl Reload {
             certificate_serves: Some(self.listeners.certificate_serves()),
             ..settings
         }
+    }
+
+    /// Keep the place of the query log that the start asked for, once, and serve it from now on.
+    fn serve_telemetry(&self, asked: tadoru_core::TelemetryServed) {
+        let _ = self.telemetry.set(asked);
+        self.keep_telemetry();
+    }
+
+    /// Put the place that the start asked for into what is served, where a commit stored a value
+    /// built before the start asked. Nothing else ever changes it.
+    fn keep_telemetry(&self) {
+        let Some(asked) = self.telemetry.get().copied() else {
+            return;
+        };
+        self.serving.rcu(|serving| tadoru_core::Serving {
+            telemetry: Some(asked),
+            ..(**serving).clone()
+        });
     }
 
     /// Whether `/metrics` is being served, for the start to check.
@@ -3002,11 +3032,14 @@ impl Reload {
             udp_workers: self.listeners.udp_workers(),
             devices: self.listeners.devices(),
             clock_grace: self.clock.window(),
+            telemetry: self.telemetry.get().copied(),
         };
         for setting in snapshot.node.waits_for_restart(&serving) {
             warn_restart(setting, &snapshot.node, &serving);
         }
         self.serving.store(Arc::new(serving));
+        // A start that asked for its place while this commit built its value.
+        self.keep_telemetry();
 
         // Nothing about the accounts here. A configuration change cannot touch one
         // since ADR-021, so the setup token is settled at a start and after an account
@@ -6260,6 +6293,7 @@ mod tests {
             walking: std::sync::Mutex::default(),
             metrics: std::sync::OnceLock::new(),
             serving: nothing_served(&clock),
+            telemetry: std::sync::OnceLock::new(),
             auth: None,
             clock,
             signatures: Arc::default(),
@@ -6650,6 +6684,7 @@ mod tests {
             udp_workers: [(address, 1)].into(),
             devices: [((tadoru_core::ListenList::Listen, address), None)].into(),
             clock_grace: minutes(10),
+            telemetry: None,
         };
         assert_eq!(**reload.serving.load(), first);
         let at_once = "udp_workers = 1\nclock_grace_minutes = 10\nname = \"dns1\"";
@@ -6672,6 +6707,67 @@ mod tests {
         assert_eq!(grace.len(), 1, "{grace:?}");
         assert!(grace[0].contains("clock_grace_minutes"), "{grace:?}");
         assert_eq!(**reload.serving.load(), first, "the window only shortens");
+    }
+
+    /// QP-P-004: the place of the query log that the start asked for stays in what is served across
+    /// every commit: one that changes the place warns and keeps it, an unrelated one keeps it, and
+    /// a commit before the start asked serves none. Break: build it from the revision at each
+    /// commit.
+    #[test]
+    fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let address = listeners::tests::free_address();
+        let kept = aname::tests::Kept::default();
+        let commit = |revision: u64, lines: &str| {
+            let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
+            let raw: config::raw::Node = toml::from_str(&text).unwrap();
+            let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                revision,
+                node,
+                config::Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                Arc::default(),
+            );
+            reload.listeners.bind_for(&snapshot, None).unwrap();
+            let before = kept.text().len();
+            tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+                reload.commit(&snapshot);
+            });
+            kept.text()[before..].to_string()
+        };
+        let served = || reload.serving.load().telemetry;
+
+        commit(1, "telemetry_storage = \"memory\"\n");
+        assert_eq!(served(), None, "before the start asks");
+        reload.serve_telemetry(tadoru_core::TelemetryServed::Disk);
+        assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
+        let logged = commit(
+            2,
+            "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n",
+        );
+        assert!(
+            logged.contains("the query log keeps the place and the room of its start"),
+            "{logged}"
+        );
+        assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
+        commit(3, "telemetry_storage = \"memory\"\nname = \"dns1\"\n");
+        assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
+        // A second ask of the same process changes nothing.
+        reload.serve_telemetry(tadoru_core::TelemetryServed::Memory { mib: 128 });
+        assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
+        let logged = commit(4, "");
+        assert!(
+            !logged.contains("the query log keeps the place"),
+            "back to the start: {logged}"
+        );
     }
 
     /// A commit that gives a served address another device warns once, with each address that is

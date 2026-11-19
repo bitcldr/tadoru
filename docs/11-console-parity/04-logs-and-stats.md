@@ -914,10 +914,12 @@ no temporary file elsewhere.
 
 The mount (Zeus decision 289). The shared `/run` of a machine holds the files of every service, and
 is often a small share of the memory. `manual/install.md` recommends a `tmpfs` of its own for the
-store, sized past `telemetry_memory_mib`, at `/run/tadoru` or below it, and says how to mount one.
+store, sized past `telemetry_memory_mib`, and says how to mount one. It is mounted at the runtime
+root itself, `/run/tadoru`, not below it: the directory of the store must be on the device of the
+runtime root (task 15a1), so a mount below it is refused (decision 785, Q7).
 
 **The room (reviews LG-P-010, LG-P-011 and LG-A-004).** `telemetry_memory_mib` in `node.toml` is 16
-to 4096 MiB, and 64 by default. It is the room of the mount that the store can take: its file, its
+to 4096 MiB, and 64 by default, and a change of it waits for a restart. It is the room of the mount that the store can take: its file, its
 `-wal`, its `-shm` and its free pages. The data that the prune keeps takes three quarters of it: the
 bound of the data is the smaller of `retention_mib` and three quarters of `telemetry_memory_mib`.
 
@@ -2284,6 +2286,21 @@ top. The estimate of each is in brackets.
       - [ ] 19d. `core`, `config`, `api` and `tadoru`: the two settings, both waiting for a
         restart, with the request of the start kept across every reload (review QP-P-004), the
         template, the seeds and `manual/configuration.md` [about 450]
+        As built: `raw::Node` gains the two keys, and `node::requested_place(raw, file)` answers
+        `Result<(Storage, Room), ConfigError>`, each refusal by its key. `Node::validate_held`
+        passes it on, and `ConfigManager::place_asked_by` reads a refusal as a place not known.
+        Both rules have `SometimesAfterRestart`. `tadoru_core::Serving` gains
+        `telemetry: Option<TelemetryServed>` (`Disk`, `Memory { mib }`): `None` until the start
+        asks for the place, then the value of that ask, which `Reload::serve_telemetry` keeps in a
+        `OnceLock` and each commit copies, never from the revision or the store.
+        `Node::waits_for_restart` names `telemetry_storage` where the storage differs from the
+        start, and `telemetry_memory_mib` only where both ask for memory with two rooms: a move to
+        memory takes its room with the storage. The commit warns with the line `the query log keeps
+        the place and the room of its start, and a new one needs a restart`. The template gains the
+        section `Query log store`, and the ten node seeds of `setting_write` are written again.
+        Tests: `config/src/node/telemetry_tests.rs`, `api/src/routes/place_settings_tests.rs`,
+        the schema in `setting_rules.rs`, and `a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for`
+        in `tadoru/src/main.rs`
       - [ ] 19e. `api` and `tadoru`: the field `telemetry` of the full health, its role tests, and
         `tadoru health`, with `manual/cli.md`, `manual/observability.md` and
         `manual/troubleshooting.md` [about 450]

@@ -267,3 +267,24 @@ fn the_place_of_a_running_node_reads_from_its_toml_alone() {
     assert_eq!(manager.place_asked_by(b"not toml ="), None);
     assert_eq!(manager.place_asked_by(b"log_level = \"\xff\xfe\"\n"), None);
 }
+
+/// SP-A-004: a value of `telemetry_storage` or `telemetry_memory_mib` that does not validate makes
+/// the place of the running node not known, while the keys that validate name it. Break: read a bad
+/// value of the two as the default.
+#[test]
+fn a_bad_value_of_the_place_makes_the_running_place_not_known() {
+    let (_dir, manager) = manager();
+    assert_eq!(
+        manager.place_asked_by(b"telemetry_storage = \"ram\"\n"),
+        None
+    );
+    assert_eq!(manager.place_asked_by(b"telemetry_memory_mib = 15\n"), None);
+    assert_eq!(
+        manager.place_asked_by(b"telemetry_memory_mib = 4097\n"),
+        None
+    );
+    assert_eq!(
+        manager.place_asked_by(b"telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n"),
+        Some((Storage::Memory, Room::new(128).unwrap()))
+    );
+}

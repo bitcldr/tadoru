@@ -323,6 +323,17 @@ pub struct Node {
     /// `true`. With `false` they are dropped, and the lines about the server itself stay. The
     /// environment variable `TADORU_LOG` wins where it is set. A new value takes effect at once.
     pub log_resolution_errors: Option<bool>,
+    /// Where the query log and the statistics live: `"disk"`, in the state root, or `"memory"`, in
+    /// the runtime root on a tmpfs with a size, which a reboot empties. The default is `"disk"`.
+    /// Where memory is asked for and the runtime root is not such a tmpfs, or has too little room,
+    /// DNS answers and the query log is off, with the reason in the health. A change waits for a
+    /// restart, and the copy at the old place stays until a person deletes it.
+    pub telemetry_storage: Option<String>,
+    /// The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
+    /// by default. Its data takes three quarters of it, and the hourly counts of
+    /// `stats_retention_days` must fit a quarter of that. A change waits for a restart. With
+    /// `telemetry_storage = "disk"` it does nothing.
+    pub telemetry_memory_mib: Option<u32>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.

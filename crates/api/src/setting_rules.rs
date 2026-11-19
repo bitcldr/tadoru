@@ -589,6 +589,48 @@ mod tests {
         }
     }
 
+    /// `telemetry_storage` is `disk` or `memory`, `disk` by default, and `telemetry_memory_mib` is
+    /// 16 to 4096, 64 by default, in the read; a body keeps the words and the bounds alone. Both wait
+    /// for a restart (11.04 task 19d, decision 785). Break: a default of `"memory"`, or a room that
+    /// applies at once.
+    #[test]
+    fn the_schema_of_the_place_of_the_query_log() {
+        let document = document();
+        let at = |component: &str, key: &str, keyword: &str| {
+            node(&document, component, key).get(keyword).cloned()
+        };
+        for component in ["Node", "NodePatch"] {
+            assert_eq!(
+                at(component, "telemetry_storage", "enum"),
+                Some(json!(["disk", "memory", null])),
+                "{component}"
+            );
+            assert_eq!(
+                at(component, "telemetry_memory_mib", "minimum"),
+                Some(json!(16)),
+                "{component}"
+            );
+            assert_eq!(
+                at(component, "telemetry_memory_mib", "maximum"),
+                Some(json!(4096)),
+                "{component}"
+            );
+            for key in ["telemetry_storage", "telemetry_memory_mib"] {
+                assert_eq!(at(component, key, "x-restart"), Some(json!(true)), "{key}");
+            }
+        }
+        assert_eq!(
+            at("Node", "telemetry_storage", "default"),
+            Some(json!("disk"))
+        );
+        assert_eq!(
+            at("Node", "telemetry_memory_mib", "default"),
+            Some(json!(64))
+        );
+        assert_eq!(at("NodePatch", "telemetry_storage", "default"), None);
+        assert_eq!(at("NodePatch", "telemetry_memory_mib", "default"), None);
+    }
+
     /// `log_local_time` is off by default in the schema that the console reads, and it does not wait
     /// for a restart (11.04 task 12). Break: a default of `true`, or an `x-restart`.
     #[test]
@@ -1313,8 +1355,9 @@ mod tests {
         }
     }
 
-    /// `x-restart` is on exactly the nine settings that `03-settings-forms.md` names, in the read
-    /// of `node.toml` and in its body, and on no other property of any component.
+    /// `x-restart` is on exactly the eleven settings that `03-settings-forms.md` and task 19d of
+    /// `11-console-parity/04-logs-and-stats.md` name, in the read of `node.toml` and in its body,
+    /// and on no other property of any component.
     #[test]
     fn a_restart_is_named_on_exactly_its_settings() {
         let document = document();
@@ -1339,6 +1382,8 @@ mod tests {
                     "listen",
                     "metrics_listen",
                     "quic_listen",
+                    "telemetry_memory_mib",
+                    "telemetry_storage",
                     "tls_listen",
                     "udp_workers",
                 ],

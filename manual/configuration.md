@@ -59,6 +59,8 @@ because every setting in it is about this machine's own network.
 | `log_file_mib`      | `256`                | 16 to 65536 MiB    | The most room that the log files take in all. Past it, the server deletes the oldest file other than that of the day. A new value takes effect at once |
 | `log_local_time`    | `false`              | `true`, `false`    | Write the time of each log line in the time zone of the machine, with its offset, such as `2026-11-06T17:02:03.123456+01:00`, in place of UTC with a `Z`. The day of a log file follows the same zone. A new value takes effect at once. A change of the zone of the machine shows after a restart. A machine with no zone gives UTC with a warning. [Logs and metrics](observability.md) says more |
 | `log_resolution_errors` | `true`           | `true`, `false`    | Keep the four log lines that report a fault of one resolution: three about an alias chain, and one about a reply that changed the case of the question. `false` drops them, and the lines about the server itself stay. A new value takes effect at once. `TADORU_LOG` wins where it is set. [Logs and metrics](observability.md) names the lines |
+| `telemetry_storage` | `"disk"`             | `"disk"`, `"memory"` | Where the query log and the statistics live: in the state root, or on a tmpfs at the runtime root that a reboot empties ([The query log in memory](#the-query-log-in-memory)). A change waits for a restart |
+| `telemetry_memory_mib` | `64`              | 16 to 4096 MiB     | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
 level for every part of the server, and the HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of
@@ -944,6 +946,33 @@ answers it holds were placed for the old one.
 as a resolver in front of this one. The option then also picks the client in `clients.toml`, by
 the subnet it names. An option from any other sender is read and not used, and the answer says
 it covers every client.
+
+### The query log in memory
+
+With `telemetry_storage = "memory"`, the query log and the statistics live in
+`RUNTIME_ROOT/telemetry-<id>/`, on a tmpfs, and never in a file on a disk. A reboot empties them.
+The kernel can still write the pages of a tmpfs to a swap device, which the server cannot stop.
+
+The start checks the runtime root first. It must be a tmpfs with a size, not `ramfs`, and not the
+state root, and its free room with the store that it holds already must hold
+`telemetry_memory_mib`. Where a check fails, DNS answers and the query log is off. The health and
+the log say why, and nothing is written to the disk in its place.
+
+`telemetry_memory_mib` is the room that the store takes: its file, its write-ahead log, its
+shared memory and its free pages. The data that the prune keeps takes three quarters of it, the
+smaller of that and `retention_mib`. The hourly counts of `stats_retention_days` take a quarter of
+the data, at 60 KiB a day: 204 days at 64 MiB, and 571 MiB for the default 1826 days. So a change
+of `node.toml` to memory, or to another room, whose days do not fit is refused, and the refusal
+names the room that the days need and the days that fit. A change of `stats_retention_days` in
+`server.toml` is never refused for one node: where its days outgrow the room of a node that runs in
+memory, telemetry on that node turns off at the next pass of the writer, until a restart
+([Troubleshooting](troubleshooting.md#the-query-log-in-memory)).
+
+Both settings wait for a restart, so the place and the room that run are those of the start, and
+`waits_for_restart` names a change of either. After a change of `telemetry_storage`, the copy at
+the old place stays, and the server reports it until a person deletes it
+([Troubleshooting](troubleshooting.md#the-place-file-of-the-query-log)). `tadoru backup` carries
+no query log in memory, and `tadoru rewrite` refuses it ([Backup](backup.md)).
 
 ## `server.toml`: how this server resolves
 

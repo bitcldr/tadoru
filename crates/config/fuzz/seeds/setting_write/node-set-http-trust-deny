@@ -509,4 +509,24 @@
 # log_resolution_errors = true
 
 #: }}}
+
+#: Query log store {{{
+
+#: Where the query log and the statistics live. "disk" keeps them in the state
+#: root. "memory" keeps them in the runtime root, on a tmpfs with a size, so no
+#: query is written to a disk, and a reboot empties them. Where the runtime
+#: root is no such tmpfs, or has too little room, DNS answers and the query log
+#: is off, with the reason in the health. A change waits for a restart, and the
+#: copy at the old place stays until you delete it.
+
+# telemetry_storage = "disk"
+
+#: The room of a query log in memory on its tmpfs, in MiB, from 16 to 4096. Its
+#: data takes three quarters of it, and the hourly counts of
+#: stats_retention_days must fit a quarter of that: 204 days at 64 MiB. A
+#: change waits for a restart.
+
+# telemetry_memory_mib = 64
+
+#: }}}
  http_trust ["10.0.0.0/29", "!10.0.0.5", "fd00::/64", "!fd00::66"]
