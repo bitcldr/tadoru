@@ -8,6 +8,14 @@ Writing is batched through a bounded queue, so a burst larger than the queue dro
 rather than slowing the answers down. The read says how many it dropped inside the range
 you asked for.
 
+With `telemetry_storage = "memory"` in `node.toml`, the query log and the statistics live on a
+tmpfs at the runtime root, and no file of them is on a disk. A reboot empties them, and a restart of
+the packaged service keeps them. Its room, `telemetry_memory_mib`, holds the data, the hourly
+counts of `stats_retention_days` among them, and a change of the days that no longer fit turns the
+log off at the next pass of its writer, until a restart. Both settings wait for a restart
+([Configuration](configuration.md#the-query-log-in-memory)). The `telemetry` field of the health
+says where the log is asked to run and where it runs, and why it is off or full.
+
 A query log kept in memory, on a tmpfs, has a guard of memory. While the log runs a statement, the
 guard reads the resident size of the whole server process. Where that size grew by more than a
 quarter of the room of the log since the pass of the writer or the open of the reader began, the

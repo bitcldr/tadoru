@@ -557,16 +557,37 @@ jobs:
           sudo journalctl -u tadoru --no-pager -n 50
           exit 1
 
-      # systemd removes the runtime directory at every stop, which is what keeps a stale socket
-      # from outliving a stopped server.
-      - name: A stop takes the runtime directory with it
+      # The unit keeps the runtime directory from a stop to the next start
+      # (RuntimeDirectoryPreserve=yes), so a query log in memory survives a restart. The socket of
+      # the stopped server stays in it, and the next start takes it over.
+      - name: A stop keeps /run/tadoru, and a start takes the stale socket
         run: |
           sudo systemctl stop tadoru
-          [ ! -e /run/tadoru ] || {
-            echo "/run/tadoru is still there after a stop" >&2
+          [ -d /run/tadoru ] || {
+            echo "/run/tadoru is gone after a stop" >&2
+            exit 1
+          }
+          # The directory is tadoru:tadoru 0750, so only root or the account looks inside it.
+          sudo test -S /run/tadoru/api.sock || {
+            echo "the socket of the stopped server is not in /run/tadoru" >&2
             sudo ls -la /run/tadoru
             exit 1
           }
+          if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
+            echo "a stopped server answered its health" >&2
+            exit 1
+          fi
+          sudo systemctl start tadoru
+          for _ in $(seq 1 30); do
+            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
+              echo "the start took the stale socket"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the server did not answer through /run/tadoru/api.sock within 30 s" >&2
+          sudo journalctl -u tadoru --no-pager -n 50
+          exit 1
 
       # Why AF_NETLINK is in the unit, settled on the platform rather than argued about. A blocklist
       # fetch resolves a name through the system C library, and that library reads the local
