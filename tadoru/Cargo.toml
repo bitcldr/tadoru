@@ -59,6 +59,8 @@ dns-proto.workspace = true
 # read without a lock (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 arc-swap.workspace = true
 sha2.workspace = true
+# The PEM of the key and of the certificate that the node makes (RFC 7468), in its store.
+base64.workspace = true
 # `raw_value`: the reader of a page of the release feed skips each element by the grammar alone,
 # and builds no tree of it (`11-console-parity/09-update-check.md`, "The request and the answer").
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -109,8 +111,6 @@ api = { workspace = true, features = ["test-support"] }
 # A paused clock, for the tests of the plan of the NOTIFY rounds and of its task
 # (`12-zone-replication/04-notify.md`).
 tokio = { workspace = true, features = ["test-util"] }
-# The hash of an inline script of the console, as the policy names it (`tests/console.rs`).
-base64.workspace = true
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
 log.workspace = true
 # The bridge itself, so a test can send a record of the `log` crate through it.
