@@ -159,6 +159,8 @@ mod stall_tests;
 mod start_tests;
 #[cfg(test)]
 mod tallies_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod unfit_tests;
 mod upkeep;
 
 /// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 14)
@@ -213,6 +215,7 @@ pub(crate) mod gate {
         BeforeMarker,
         AfterRemovals,
         AfterRecord,
+        AfterBounds,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -235,7 +238,7 @@ pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use mount::{Asked, IdFrom, Off};
 pub use old_copy::{Left, LeftFile, OldCopy};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
-pub use place::{BadStoreId, Place, Room, Root, Storage, StoreId, Unfit};
+pub use place::{BadStoreId, Effective, Place, Room, Root, Storage, StoreId, Unfit};
 pub use reset::Emptied;
 
 /// The file name inside the state root.
@@ -453,10 +456,19 @@ impl Current {
     /// The retention asked, with `max_bytes` held to the bound of a store in memory.
     fn bounded(self) -> Retention {
         Retention {
-            max_bytes: self.bound.map_or(self.retention.max_bytes, |bound| {
-                self.retention.max_bytes.min(bound)
+            max_bytes: self.room.map_or(self.retention.max_bytes, |room| {
+                self.retention.max_bytes.min(room.data_bytes())
             }),
             ..self.retention
+        }
+    }
+
+    /// [`Self::bounded`], or why the counts of `stats_max_age` do not fit the room of a store in
+    /// memory ([`Retention::at`]).
+    fn judged(self) -> Result<Retention, Unfit> {
+        match self.room {
+            None => Ok(self.retention),
+            Some(room) => self.retention.at(Storage::Memory, room),
         }
     }
 }
@@ -465,9 +477,10 @@ impl Current {
 #[derive(Debug, Clone, Copy)]
 struct Current {
     retention: Retention,
-    /// Three quarters of the room of a store in memory, which bounds `max_bytes` from its place on
-    /// (ADR-340 point 3). `None` on the disk.
-    bound: Option<u64>,
+    /// The room of a store in memory, from its place on, fixed until a restart. Three quarters of
+    /// it bound `max_bytes`, and the counts of `stats_max_age` must fit a quarter of that (ADR-340
+    /// point 3). `None` on the disk.
+    room: Option<Room>,
     /// False until the first [`Limits::set`]. The store opens before the configuration is read,
     /// with bounds that stand in for it, and a prune with those could delete what a larger
     /// configured bound keeps (plan pass RET-P-002).
@@ -479,7 +492,7 @@ impl Limits {
         Self {
             current: std::sync::Mutex::new(Current {
                 retention,
-                bound: None,
+                room: None,
                 given: false,
             }),
         }
@@ -493,9 +506,9 @@ impl Limits {
     }
 
     /// Bound the data to three quarters of `room` from now on, whatever a later [`Self::set`]
-    /// asks: the store is in memory.
+    /// asks: the store is in memory, and `room` stays its room until a restart.
     fn bound(&self, room: Room) {
-        self.locked().bound = Some(room.data_bytes());
+        self.locked().room = Some(room);
     }
 
     fn get(&self) -> Retention {
@@ -503,10 +516,20 @@ impl Limits {
     }
 
     /// The bounds of one pass, read once, or `None` while no generation has given any. No pass
-    /// prunes with the bounds that stand in until then.
+    /// prunes with the bounds that stand in until then. The writer reads
+    /// [`Self::judged_for_a_pass`], and the tests that prune by hand this.
+    #[cfg(test)]
     fn for_a_pass(&self) -> Option<Retention> {
         let current = *self.locked();
         current.given.then_some(current.bounded())
+    }
+
+    /// [`Self::for_a_pass`] with the judgment of the counts on the room of a store in memory, from
+    /// the same read, so the check of a pass and its prune use one set of bounds (review
+    /// QP-P-002). On the disk the counts always fit.
+    fn judged_for_a_pass(&self) -> Option<Result<Retention, Unfit>> {
+        let current = *self.locked();
+        current.given.then(|| current.judged())
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Current> {
@@ -1418,17 +1441,20 @@ pub struct TelemetryStore {
 
 /// Where the query log's database is.
 ///
-/// Only the writer thread moves it, and only forward: from `Opening` to `Ready` or to `Failed`.
-/// [`TelemetryStore::start`] begins at `Opening`, so a long migration runs beside the start of
-/// the server rather than in front of it. [`TelemetryStore::open`] begins at `Ready`, because it
-/// opens before it returns (`10-web-console/06-query-log.md`).
+/// Only the writer thread moves it, and only forward: from `Opening` to `Ready` or to `Failed`, and
+/// from `Ready` to `Failed` where the counts of a store in memory no longer fit its room (task 19b
+/// of `11-console-parity/04-logs-and-stats.md`). [`TelemetryStore::start`] begins at `Opening`, so
+/// a long migration runs beside the start of the server rather than in front of it.
+/// [`TelemetryStore::open`] begins at `Ready`, because it opens before it returns
+/// (`10-web-console/06-query-log.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifecycle {
     /// The writer is opening the database and running its migrations. Rows wait in the queue.
     Opening,
     /// The database is open, and the writer writes.
     Ready,
-    /// The database did not open. The writer counts each row as lost until the stop.
+    /// The database did not open, or a store in memory turned off at a pass. The writer counts
+    /// each row as lost until the stop.
     Failed,
 }
 
@@ -1463,6 +1489,8 @@ struct Stage {
     lines: AtomicU64,
     /// Why a store in memory started empty at this start (task 16e).
     emptied: std::sync::OnceLock<Emptied>,
+    /// Where the store runs, set in the same step as `Ready` and kept after it (task 19b).
+    effective: std::sync::OnceLock<Effective>,
 }
 
 impl Stage {
@@ -1479,7 +1507,55 @@ impl Stage {
             #[cfg(test)]
             lines: AtomicU64::new(0),
             emptied: std::sync::OnceLock::new(),
+            effective: std::sync::OnceLock::new(),
         }
+    }
+
+    /// A stage that is `Ready` at once, for a store that opened before its writer: `effective`
+    /// is where.
+    fn ready_at(effective: Effective) -> Self {
+        let stage = Self::new(Lifecycle::Ready);
+        let _ = stage.effective.set(effective);
+        stage
+    }
+
+    /// [`Self::reach`] of `Ready`, which keeps `effective` under the same lock, so the health
+    /// never reads a store as ready with no place, nor a place of a store that is not ready
+    /// (review QP-P-005).
+    fn reach_ready(&self, effective: Effective) -> bool {
+        let mut now = self.locked();
+        if *now != Lifecycle::Opening {
+            return false;
+        }
+        *now = match self.cancelled.load(Ordering::Relaxed) {
+            true => Lifecycle::Failed,
+            false => {
+                let _ = self.effective.set(effective);
+                Lifecycle::Ready
+            }
+        };
+        self.moved.notify_all();
+        *now == Lifecycle::Ready
+    }
+
+    /// Keep why a store that is `Ready` turns off, and move it to `Failed`, the one move out of
+    /// `Ready` (task 19b, review QP-P-003). The reason is set before the move, under the lock, so
+    /// whoever reads `Failed` reads its reason too. The report of a stall goes: a log that is off
+    /// is not full. Answers whether the move happened.
+    fn turn_off_running(&self, off: Off) -> bool {
+        let mut now = self.locked();
+        if *now != Lifecycle::Ready {
+            return false;
+        }
+        let _ = self.off.set(off);
+        *now = Lifecycle::Failed;
+        self.moved.notify_all();
+        drop(now);
+        *self
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        true
     }
 
     /// Keep why the log is off, and move it to `Failed`.
@@ -2382,10 +2458,10 @@ impl TelemetryStore {
         let limits = Arc::new(Limits::new(retention));
         let privacy = Arc::new(Privacy::default());
         let live = Arc::new(Live::default());
-        let stage = Arc::new(Stage::new(match opened {
-            Opened::Now(..) => Lifecycle::Ready,
-            Opened::InThread(_) => Lifecycle::Opening,
-        }));
+        let stage = Arc::new(match &opened {
+            Opened::Now(_, at) => Stage::ready_at(at.effective()),
+            Opened::InThread(_) => Stage::new(Lifecycle::Opening),
+        });
         let file = Arc::new(std::sync::OnceLock::new());
         if let Opened::Now(_, at) = &opened {
             let _ = file.set(at.clone());
@@ -2419,10 +2495,13 @@ impl TelemetryStore {
                             }
                         }
                     };
-                    write_rows(
+                    let ended = write_rows(
                         connection, &waiting, &dropped, &limits, &privacy, &live, &at, &stopping,
                         &stage,
                     );
+                    if ended == Ended::Off {
+                        count_while_off(&waiting, &dropped, &stopping, &stage);
+                    }
                 })
         };
         let (thread, spawned) = match thread {
@@ -2476,7 +2555,8 @@ impl TelemetryStore {
     }
 
     /// Why the log is off, where it is `Failed` for a reason other than a stop: a place that did
-    /// not settle, a directory that moved, an open that failed, or a writer that did not start.
+    /// not settle, a directory that moved, an open that failed, a writer that did not start, or
+    /// counts that no longer fit the room of a store in memory at a pass (task 19b).
     pub fn off(&self) -> Option<Off> {
         self.stage.off.get().cloned()
     }
@@ -2515,6 +2595,12 @@ impl TelemetryStore {
     /// gives it beside `ready`.
     pub fn emptied(&self) -> Option<Emptied> {
         self.stage.emptied.get().copied()
+    }
+
+    /// Where the store runs: set with `Ready`, and kept after the store turns off at a prune
+    /// (task 19b). `None` for a store that never got to `Ready`.
+    pub fn effective(&self) -> Option<Effective> {
+        self.stage.effective.get().cloned()
     }
 
     /// Why a copy of the store may be at another place than the one that runs: a
@@ -2781,10 +2867,27 @@ enum FoldTurnIn {
     LeftOut,
 }
 
-/// The end of a pass of the writer, after its batch is written: the record of drops, the bound of
-/// the fold, the prune where it is due, the turn of the fold, the scrub, the checkpoint of a stall,
-/// the look at an old copy and the line of a slow turn. `write_rows` and the test helper `Turns` of
-/// `admit_tests.rs` both call it, so that helper cannot drift from the order of the writer (task 16f). `wrote` is the rows of the batch, for a test that asks for a prune.
+/// How the end of a pass left the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+enum Pass {
+    /// The writer goes on.
+    On,
+    /// The counts of a store in memory do not fit its room any more: the store turned off, and
+    /// the pass did nothing after the read of its bounds (task 19b).
+    Off,
+}
+
+/// The end of a pass of the writer, after its batch is written: the record of drops, the read of
+/// its bounds, the bound of the fold, the prune where it is due, the turn of the fold, the scrub, the
+/// checkpoint of a stall, the look at an old copy and the line of a slow turn. `write_rows` and the
+/// test helper `Turns` of `admit_tests.rs` both call it, so that helper cannot drift from the order
+/// of the writer (task 16f). `wrote` is the rows of the batch, for a test that asks for a prune.
+///
+/// The bounds are read once, after the record of drops, and the prune of the pass takes the same
+/// read (review QP-P-002). Where the counts of a store in memory no longer fit its room, the store
+/// turns off there, and nothing else of the pass runs (review QP-P-003): a reload after the read
+/// does not undo it, and one before the read is judged.
 fn close_pass(
     sink: &Sink<'_>,
     retention: &Arc<Limits>,
@@ -2793,7 +2896,7 @@ fn close_pass(
     timing: &mut upkeep::Timing,
     #[cfg(test)] wrote: usize,
     fold_turn: FoldTurnIn,
-) {
+) -> Pass {
     let PassState {
         pruning,
         folding,
@@ -2822,6 +2925,27 @@ fn close_pass(
 
     timing.lap(upkeep::Part::Drops);
 
+    // The bounds of the pass, read once, after the record of the drops of the pass, so a store
+    // that turns off here keeps the record of the rows that it lost (review QP-A-002).
+    let bounds = retention.judged_for_a_pass();
+    if sink.memory.is_some() {
+        gate::reach(gate::Point::AfterBounds, path);
+    }
+    let bounds = match bounds {
+        Some(Err(unfit)) => {
+            if sink.stage.turn_off_running(Off::Unfit(unfit)) {
+                tracing::error!(
+                    reason = %unfit,
+                    "telemetry is off from this pass until a restart, so no query and no statistic \
+                     is recorded. The rows of the store stay. DNS answers"
+                );
+            }
+            return Pass::Off;
+        }
+        Some(Ok(bounds)) => Some(bounds),
+        None => None,
+    };
+
     // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
     // prune counts none of its log (review A-FS-002).
     folding.bound(connection);
@@ -2838,16 +2962,15 @@ fn close_pass(
     let due = pruning.due();
     // In memory the prune is due at each pass where the data passes its bound, not once a
     // minute: a minute of rows can fill a small room (review SR-A-001).
+    let max_bytes = bounds.map_or_else(|| retention.get().max_bytes, |bounds| bounds.max_bytes);
     let due = due
         || (sink.memory.is_some()
             && live_bytes(connection, path)
-                > admit::writer::data_aim().map_or(retention.get().max_bytes, |aim| {
-                    aim.min(retention.get().max_bytes)
-                }));
+                > admit::writer::data_aim().map_or(max_bytes, |aim| aim.min(max_bytes)));
     let pruned = due && sink.may_give_room_back(path);
     timing.lap(upkeep::Part::Other);
     if pruned {
-        pruning.run_beside(connection, retention, path, folding.held_log());
+        pruning.run_with(connection, bounds, path, folding.held_log());
     }
     timing.lap(upkeep::Part::Prune);
     // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
@@ -2894,12 +3017,27 @@ fn close_pass(
         },
         path,
     );
+    Pass::On
+}
+
+/// How the writer of an open store ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// A stop, or a queue that closed: everything owed is written.
+    Stopped,
+    /// The store turned off at a pass, and its connection is let go: the queue is counted from
+    /// here until the stop (task 19b).
+    Off,
 }
 
 /// The writer thread: batch, write, prune, repeat.
 ///
 /// It owns the connection for its whole life, which is what makes "one writer"
-/// true by construction rather than by agreement.
+/// true by construction rather than by agreement. Where a pass turns the store off, the writer
+/// ends the pass there, stops the fold and drops what it read, leaves a scrub that is owed to the
+/// next start, lets go of its room, its held directory, the guard of its memory and its connection, and answers
+/// [`Ended::Off`], so its thread counts the queue (review QP-P-003). A reader that was given a connection before the move
+/// finishes on its snapshot. Each read after it answers `Off`.
 // One more than the lint allows: the live read needs the rows that the writer writes, and each
 // argument is a part of the store of its own.
 #[allow(clippy::too_many_arguments)]
@@ -2913,7 +3051,7 @@ fn write_rows(
     file: &mount::StoreFile,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
     stage: &Stage,
-) {
+) -> Ended {
     let path = file.path();
     admit::steps::hold(file.held_shared());
     let sink = Sink {
@@ -2986,7 +3124,7 @@ fn write_rows(
         sink.write(&mut batch);
         timing.lap(upkeep::Part::Write);
 
-        close_pass(
+        let passed = close_pass(
             &sink,
             retention,
             path,
@@ -3001,6 +3139,15 @@ fn write_rows(
             wrote,
             FoldTurnIn::Runs,
         );
+        if passed == Pass::Off {
+            folding.stop();
+            // A scrub that is owed waits for the next start, and its gauge goes to 0 (reviews
+            // QP-A-003 and QP-Y-001).
+            scrub.leave_at_off(path);
+            let_go_of_the_room();
+            drop(connection);
+            return Ended::Off;
+        }
 
         if stopping.load(Ordering::Relaxed) {
             // Told to stop. Whatever is already on the queue is written first, in
@@ -3015,15 +3162,23 @@ fn write_rows(
             // The pass that reads ends first, so no thread of this writer outlives it.
             folding.stop();
             drain(&sink, waiting, &mut scrub, &mut folding, path);
-            return;
+            return Ended::Stopped;
         }
 
         if !open {
             // The queue is closed and drained. Everything above ran one last
             // time, so what was in flight is on disk.
-            return;
+            return Ended::Stopped;
         }
     }
+}
+
+/// Empty what the writer's thread keeps of a store in memory: its room, its held directory and the
+/// watch of the guard of its memory, once the store turned off.
+fn let_go_of_the_room() {
+    admit::steps::hold(None);
+    admit::writer::let_go();
+    guard::writer::let_go();
 }
 
 /// Once the query log is open, say how many rows were lost while it opened, because its queue
@@ -3071,6 +3226,13 @@ fn place_in_thread(
     let prepared = match placing::prepare(&asked) {
         Ok(prepared) => prepared,
         Err(off) => {
+            // In memory a file that does not read leaves the place of an older copy not known,
+            // as on the disk, where the store still runs (review QP-P-006).
+            if let Off::PlaceUnread { problem } = &off {
+                stage.keep_old_copy(Some(OldCopy::Unknown {
+                    problem: problem.clone(),
+                }));
+            }
             turned_off(stage, off);
             return None;
         }
@@ -3304,7 +3466,7 @@ fn open_in_thread(
         }
     }
     match opened {
-        Ok(connection) if stage.reach(Lifecycle::Ready) => {
+        Ok(connection) if stage.reach_ready(file.effective()) => {
             tracing::info!(
                 took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
                 directory = %path.parent().unwrap_or(path).display(),
@@ -3478,7 +3640,8 @@ fn turned_off(stage: &Stage, off: Off) -> Option<Connection> {
     None
 }
 
-/// The writer of a log whose database did not open: count each row as lost, until the stop.
+/// The writer of a log whose database did not open, or of a store in memory that turned off at a
+/// pass: count each row as lost, until the stop.
 ///
 /// The thread stays, and the queue with it. Closing the queue let a row go in between the last
 /// read and the close, and the close then freed it with no count: every row has to be written

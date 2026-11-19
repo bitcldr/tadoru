@@ -3894,6 +3894,16 @@ server answers DNS with each of them but the last, which stops the start.
 | `planning the query log of the restore: .../telemetry.place.new is no file` | Something that is no file, such as a directory, stands at the name of the new copy of `telemetry.place`, so the restore could not write the place of the query log after its mark. The restore changed nothing | Remove it by hand, and run the restore again |
 | `the files are not restored yet, and writing telemetry.place for the restored query log: ... Run the same archive again` | The restore wrote its mark, and the write of `telemetry.place` for the state root failed, before any file was put in place. The server does not start under the mark | Free space on the disk of the state root, or fix its owner, and run the same archive again |
 
+## The query log in memory turns off
+
+A query log in memory keeps its room, `telemetry_memory_mib`, from its start to the next one. Its
+data takes three quarters of the room, and the hourly counts of `stats_retention_days` must fit a
+quarter of that. DNS answers with the line below.
+
+| The line | What it means | What to do |
+| --- | --- | --- |
+| `telemetry is off from this pass until a restart, so no query and no statistic is recorded. The rows of the store stay. DNS answers` | A change of `stats_retention_days` asks for more days of counts than the room of the query log in memory holds. `reason` names the days, the days that fit and the room that the days need. The store takes no row from then on, and the query log and the statistics answer that they are off. A later change that fits does not turn it on again | Lower `stats_retention_days` to the days that fit, or raise `telemetry_memory_mib` to the room that the line names, then restart the server. The rows of before stay where the runtime root stays: a start after it opens them again, and a reboot, or a container that drops its tmpfs at a stop, empties them |
+
 ## The scrub of the query log does not end
 
 After a redaction, and at each start, the server scrubs the files of the query log, as
@@ -3908,6 +3918,10 @@ After a redaction, and at each start, the server scrubs the files of the query l
 
 A redaction that fails changes no row, and says `could not clear a column` with its error. Its
 scrub still runs, and cuts the write-ahead log that it grew.
+
+A query log in memory that turns off at a pass, with the line `telemetry is off from this pass
+until a restart`, stops its scrub there: `dns_querylog_scrub_pending` reads 0, and the bytes that a
+redaction cleared can stay in the files of the store until the next start scrubs them.
 
 ## A redaction answers privacy-not-read
 

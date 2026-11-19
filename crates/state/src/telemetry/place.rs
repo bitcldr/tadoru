@@ -229,6 +229,43 @@ impl Place {
     }
 }
 
+/// Where the store that reached `Ready` runs at this start: the health gives it as the effective
+/// place (task 19b of `11-console-parity/04-logs-and-stats.md`, review QP-P-005). It is set in the
+/// same step as `Ready`, so a store that never got there has none, and it stays after the store
+/// turns off at a prune. A store in memory keeps its room, which only a restart changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effective {
+    /// In the state root, `directory`.
+    Disk { directory: PathBuf },
+    /// In `directory`, `RUNTIME_ROOT/telemetry-<id>`, with `room`.
+    Memory { directory: PathBuf, room: Room },
+}
+
+impl Effective {
+    /// The storage that holds the store.
+    pub const fn storage(&self) -> Storage {
+        match self {
+            Self::Disk { .. } => Storage::Disk,
+            Self::Memory { .. } => Storage::Memory,
+        }
+    }
+
+    /// The directory of `telemetry.sqlite`.
+    pub fn directory(&self) -> &Path {
+        match self {
+            Self::Disk { directory } | Self::Memory { directory, .. } => directory,
+        }
+    }
+
+    /// The room of a store in memory.
+    pub const fn room(&self) -> Option<Room> {
+        match self {
+            Self::Disk { .. } => None,
+            Self::Memory { room, .. } => Some(*room),
+        }
+    }
+}
+
 impl Retention {
     /// The retention of a store at `storage`, with `room` for a store in memory.
     ///

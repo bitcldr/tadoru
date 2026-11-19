@@ -343,6 +343,18 @@ impl StoreFile {
         }
     }
 
+    /// Where the store runs, for the health once it is ready.
+    pub(crate) fn effective(&self) -> super::Effective {
+        let directory = self.directory().to_path_buf();
+        match &self.held {
+            Some(held) => super::Effective::Memory {
+                directory,
+                room: held.room,
+            },
+            None => super::Effective::Disk { directory },
+        }
+    }
+
     /// The guard of the memory of its statements, where the store is in memory.
     pub(crate) fn guard(&self) -> Option<Guard> {
         self.held.as_ref().map(|held| Guard::of(held.room))

@@ -1764,3 +1764,21 @@ fn the_cost_of_a_redaction_and_its_scrub() {
         std::fs::remove_dir_all(&place).unwrap();
     }
 }
+
+/// QP-Y-001: the move off of a store runs no step of an owed scrub: the free pages stay, and the
+/// gauge reads 0. The move through the writer is in `unfit_tests.rs`. Break: run a step there.
+#[test]
+fn a_scrub_left_at_the_move_off_runs_no_step_and_reads_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = with_free_pages(&path, 60);
+    let before = free_pages(&connection);
+    assert!(before > 1, "the file has free pages");
+    let counted = Counted::default();
+    let mut scrub = Scrub::owed_at_start();
+    metrics::with_local_recorder(&counted, || scrub.leave_at_off(&path));
+    assert!(!scrub.owed());
+    assert_eq!(free_pages(&connection), before);
+    assert_eq!(counted.of(names::SCRUB_PENDING), 0);
+    assert_eq!(super::scrub::left_at_off::take(&path), Some(true));
+}

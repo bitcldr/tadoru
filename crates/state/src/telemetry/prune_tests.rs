@@ -59,7 +59,7 @@ fn rows_at(connection: &Connection, at: i64, many: usize) {
 fn pruned(connection: &Connection, limits: &Limits, path: &Path) -> Option<Pruned> {
     pass(
         connection,
-        limits,
+        limits.for_a_pass(),
         path,
         Known::Unmeasured,
         true,

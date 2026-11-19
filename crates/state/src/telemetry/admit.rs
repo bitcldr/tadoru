@@ -518,6 +518,12 @@ pub(crate) mod writer {
         ROOM.with(|slot| slot.set(Some(room)));
     }
 
+    /// Forget the room and the aim of this thread's writer: its store turned off (task 19b).
+    pub(crate) fn let_go() {
+        ROOM.with(|slot| slot.set(None));
+        AIM.with(|slot| slot.set(None));
+    }
+
     /// The room of this thread's writer, where its store is in memory.
     pub(crate) fn room() -> Option<Room> {
         ROOM.with(Cell::get)

@@ -86,6 +86,9 @@ pub enum Point {
     /// place, before the start looks at the old copy (task 17). The gate is found by the state
     /// root, whatever the place.
     AfterRecord,
+    /// In memory, at the end of a pass of the writer, right after it read the bounds of the pass
+    /// and before it judges them (task 19b): a reload here comes after the read.
+    AfterBounds,
 }
 
 impl Point {
@@ -106,6 +109,7 @@ impl Point {
             Self::BeforeMarker => "before-marker",
             Self::AfterRemovals => "after-removals",
             Self::AfterRecord => "after-record",
+            Self::AfterBounds => "after-bounds",
         }
     }
 
@@ -127,6 +131,7 @@ impl Point {
             "before-marker" => Some(Self::BeforeMarker),
             "after-removals" => Some(Self::AfterRemovals),
             "after-record" => Some(Self::AfterRecord),
+            "after-bounds" => Some(Self::AfterBounds),
             _ => None,
         }
     }
