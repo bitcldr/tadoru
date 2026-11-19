@@ -1081,6 +1081,12 @@ makes the first certificate at once, before the commit. So the listeners have it
 - A stopped process can leave a rename of `current` that no sync made durable. So a start syncs
   the store before it trusts `current` and before it removes anything, and a sync that fails stops
   the start with every directory kept (review SS-X-003).
+- Each change of the tree holds the `flock` of `pki/self-signed/lock` exclusive. A backup holds it
+  shared from its listing of the store to its last read. It opens `pki/` once and reads through
+  descriptors, holds each directory and file of the store open from the listing to the end, and
+  refuses where a name no longer names what the listing opened, so the archive holds `current`
+  and each generation that it names at one moment. No archive carries `lock`. Beside a running server, a backup refuses a
+  store with no `lock` (task 16a, reviews SS-P-003, BL-P and BL-X).
 - `<serial>` is the serial number of the certificate, in hexadecimal.
   `manual/troubleshooting.md` gives the way out: remove `pki/self-signed/`, and start again. The
   server then makes a new certificate, with a new fingerprint.

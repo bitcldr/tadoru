@@ -54,7 +54,9 @@ needs.
 2. **Copy** the active generation and the zone masters and journals.
 3. **Back up** `control` and `auth` through SQLite's online backup interface, not by
    copying the file.
-4. **Copy** the secrets, encrypted into the archive.
+4. **Copy** the secrets, encrypted into the archive. The store of the certificate that the node
+   makes, `pki/self-signed/`, is copied on its own, under its lock held shared ("A backup holds
+   one lock that a writer takes" below).
 5. **Write** the manifest: a checksum per file, the revision, and the version
    that wrote it.
 6. **Resume** the writers.
@@ -328,7 +330,8 @@ runs beside a running server where something does (ADR-027).
 That removes the gate, the third lock and the lock order with it. What is left is
 the order the rest of this phase already has: the owner lock, then the manager's
 mutex, then a SQLite transaction. A deadlock between a backup and a command cannot
-happen, because a backup takes no lock the command wants.
+happen. The one lock that a backup shares with a writer of the server, the lock of the
+certificate that the node makes below, it holds while it waits for nothing.
 
 The cost of the first rule was real, and it was stated here rather than discovered: a
 backup needed the server stopped. ADR-027 reversed that, and the paragraphs below say
@@ -379,6 +382,34 @@ A restore still needs the server stopped, because it replaces the files a server
 reading. And a backup checks the restore mark before it starts and again before it
 finishes. A restore that began beside it makes half of what this copied one installation
 and half another, so the archive is deleted rather than kept.
+
+### A backup holds the lock of the certificate that the node makes
+
+Task 16a of `11-console-parity/07-web-service.md` (review SS-P-003) gives a backup one lock that a
+writer of the server takes: the `flock` of `pki/self-signed/lock`. The server holds it exclusive
+across each change of the store of the certificate that the node makes. A backup holds it shared
+from the listing of that store to its last read, with the server running or stopped, so the
+archive holds `current` and each generation that it names at one moment.
+
+- `pki/` is opened once, under the descriptor of the state root, and each directory below it under
+  its parent, with no link followed. The listing and each read of `pki/` go through those
+  descriptors, so a link swapped in at any level after the open sends no read elsewhere.
+- In the store, the listing opens each directory and each file as it finds it, checks that the
+  open one is the entry of its `stat`, and holds it open to the end of the copy, so no inode goes
+  to another file meanwhile. Each read is of the file that the listing opened. At the end of the
+  copy, a lock, `pki/`, the store, a directory or a file whose name no longer names what the
+  listing opened refuses the backup, which writes no archive. The name of the lock is checked
+  again before each read.
+- The archive leaves `lock` out, under any case of its name at the top of the store. A name in
+  `pki/` that spells the store in another case is left out unless it is the store.
+- Beside a running server a store with no `lock` is refused. With the lock of the state root no
+  server runs, and the copy goes on without it.
+
+The order is the owner lock where the backup takes it, then `prune.lock`, then this lock. No
+deadlock comes of it: while it holds this lock, a backup takes no other lock and waits for
+nothing but its own reads and seals. So each wait for it ends when the backup ends, whether the
+waiter is a change of the server or, from task 18, a command whose revision changes the
+certificate.
 
 ### Encryption
 

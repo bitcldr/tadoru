@@ -88,6 +88,10 @@ pub struct Backed {
     /// `telemetry.place` names the runtime root, or does not read. A backup takes the query log only
     /// in the state root (decision 720), and in memory mode the file there is an old copy.
     pub telemetry_left_out: Option<String>,
+    /// Each directory or file in `pki/` whose name is that of the store of the certificate that
+    /// the node makes in another case, and that is not the store. The archive does not carry it
+    /// (task 16a of `11-console-parity/07-web-service.md`).
+    pub self_signed_left_out: Vec<PathBuf>,
 }
 
 /// What to put in the archive.
@@ -312,6 +316,17 @@ fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreError> {
 /// database; the generation directory and the configuration files are copied as
 /// they are, with the caller holding the write path still.
 pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
+    write_reporting(what, archive, &mut |_| {})
+}
+
+/// [`write`], where `waiting` runs once with the path of the lock of the certificate that the node
+/// makes, before the backup waits for a change of that store that holds it, so the caller can say
+/// why it waits.
+pub fn write_reporting(
+    what: &What,
+    archive: &Path,
+    waiting: &mut dyn FnMut(&Path),
+) -> Result<Backed, StoreError> {
     outside(&what.state_root, archive)?;
     // The lock of the prune, shared, from before the copy of `control.sqlite` to after the last
     // copy into the staging directory (ADR-151). A prune that holds it finishes first, and a
@@ -481,6 +496,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         .filter(|path| path.exists())
         .collect();
     let mut encrypted_auth = false;
+    let mut self_signed_left_out = Vec::new();
     let mut encryption = if !secret_roots.is_empty() {
         let Some(passphrase) = what.passphrase.as_ref() else {
             return Err(StoreError::failed(
@@ -494,8 +510,12 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         };
         let salt = tadoru_core::Secret::generate(16);
         let key = derive(passphrase, salt.expose())?;
+        // `pki/` is copied on its own, through descriptors, with the store of the certificate
+        // that the node makes under its lock ([`self_signed::copy`]), so this walk by the path
+        // never enters it (review BL-X-003).
+        let pki = what.state_root.join("pki");
         let mut found = Vec::new();
-        for root in &secret_roots {
+        for root in secret_roots.iter().filter(|root| **root != pki) {
             found.extend(walk(root, &what.state_root)?);
         }
         for (relative, full) in found {
@@ -513,6 +533,31 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
             // another name inside the archive and still open. Found by review.
             seal(&full, &sealed, &key, &relative)?;
             files.push((relative, sealed));
+        }
+        if secret_roots.contains(&pki) {
+            let server = match what.carry {
+                Carry::These(_) => self_signed::Server::Running,
+                Carry::Everything => self_signed::Server::Stopped,
+            };
+            self_signed_left_out =
+                self_signed::copy(&what.state_root, server, waiting, &mut |relative, plain| {
+                    let sealed = staging.path().join("sealed").join(relative);
+                    if let Some(parent) = sealed.parent() {
+                        std::fs::create_dir_all(parent).map_err(|error| {
+                            StoreError::failed("making a place for an encrypted secret", &error)
+                        })?;
+                    }
+                    seal_bytes(plain, &sealed, &key, relative)?;
+                    files.push((relative.to_path_buf(), sealed));
+                    Ok(())
+                })?;
+            for path in &self_signed_left_out {
+                tracing::warn!(
+                    path = %path.display(),
+                    "a name in pki is the name of the store of the certificate that the node makes \
+                     in another case, and is not that store, so the archive does not carry it"
+                );
+            }
         }
         Some(Encryption {
             cipher: String::from(CIPHER),
@@ -670,6 +715,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         },
         witness_left_out,
         telemetry_left_out,
+        self_signed_left_out,
     })
 }
 
@@ -2825,12 +2871,17 @@ fn derive(passphrase: &tadoru_core::Secret, salt: &str) -> Result<[u8; 32], Stor
 /// The nonce goes in front of the ciphertext, because a reader needs it and it is
 /// not a secret. A new one per file, from the operating system's generator.
 fn seal(from: &Path, to: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreError> {
+    let plain = std::fs::read(from)
+        .map_err(|error| StoreError::failed("reading a secret to encrypt it", &error))?;
+    seal_bytes(&plain, to, key, name)
+}
+
+/// [`seal`] of the bytes `plain`, read already.
+fn seal_bytes(plain: &[u8], to: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreError> {
     use chacha20poly1305::aead::{Aead, KeyInit};
     use chacha20poly1305::{XChaCha20Poly1305, XNonce};
     use rand::Rng as _;
 
-    let plain = std::fs::read(from)
-        .map_err(|error| StoreError::failed("reading a secret to encrypt it", &error))?;
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut nonce = [0u8; 24];
     rand::rng().fill(&mut nonce[..]);
@@ -2838,7 +2889,7 @@ fn seal(from: &Path, to: &Path, key: &[u8; 32], name: &Path) -> Result<(), Store
         .encrypt(
             &XNonce::from(nonce),
             chacha20poly1305::aead::Payload {
-                msg: plain.as_slice(),
+                msg: plain,
                 aad: name.as_os_str().as_encoded_bytes(),
             },
         )
@@ -3184,7 +3235,13 @@ mod side_file_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_tests;
 
+// Its tests run the points of the copy, which only a build with debug assertions has.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod self_signed_tests;
+
 mod query_log;
+pub mod self_signed;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
 
 #[cfg(test)]
