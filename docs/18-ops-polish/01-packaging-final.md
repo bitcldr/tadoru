@@ -313,11 +313,12 @@ succeeded.
 
 ### Go-live
 
-1. Tasks 1 to 22b are on main, and runner01 is rebuilt from a clean image. runner01 runs Debian 13 or Ubuntu
-   24.04 or later, because the helper is built on `ubuntu-24.04`. It has the labels `self-hosted, Linux, X64`,
-   rustup, mise 2026.11.8 or later, GNU `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner
-   user may use, with network access to the pinned BuildKit and base images. Its cargo config holds no
-   `rustflags` and no `[profile]`.
+1. Tasks 1 to 22b are on main. runner01 runs Debian 13 or Ubuntu 24.04 or later, because the helper is built
+   on `ubuntu-24.04`. It has the labels `self-hosted, Linux, X64`, rustup, mise 2026.11.8 or later on the path
+   of its runner, GNU `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner user may use,
+   with network access to the pinned BuildKit and base images. Its cargo config holds no `rustflags` and no
+   `[profile]`. On 2026-11-19 runner01 met all of this with Debian 13, rustup 1.29.3, mise 2026.11.9, buildx
+   0.38.1 and no cargo config, so it was not rebuilt.
 2. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
 3. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
    uploads, then fails. "Re-run failed jobs" finishes it with the same artifacts. A re-run of `publish` alone
