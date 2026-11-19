@@ -3250,9 +3250,21 @@ node makes, and each change of that certificate holds it exclusive. These refusa
 | `pki/self-signed/lock: is not a regular file` | Stop the server and remove what is there. The server makes the file again when it next changes the store |
 | `pki/self-signed/lock: Permission denied` | Run the backup as the user of the server, or as root |
 | `pki: is a link or no directory, and a backup follows no link`, or the same of `pki/self-signed` or of a directory in it | Something other than the server put a link or a file there. Stop the server, put the real directory back or remove what is there, and start the server |
-| `changed while the backup copied the certificate that the node makes` | Something other than the server replaced or moved `pki/`, `pki/self-signed/`, a directory or a file in it, or `lock`, while the backup ran. Find what does it, stop it, and run the backup again |
+| `changed while the backup copied the certificate that the node makes` | Something other than the server replaced or moved `pki/self-signed/`, a directory or a file in it, or `lock`, while the backup ran. Find what does it, stop it, and run the backup again |
 
 Delete `pki/self-signed/lock` only with the server stopped and no backup running.
+
+## The ACME store, in a backup
+
+A backup copies `pki/acme/` with no lock. Where a file in the store changes while it copies, it
+copies again after a short pause, up to five times, and it keeps a copy where `current` names a
+certificate whose files the copy holds. This rests on the server alone writing `pki/`.
+
+| Message | What to do |
+| ------- | ---------- |
+| `pki/acme...: changed while the backup copied the ACME store, on each of its 5 tries` | The server renewed a certificate or wrote a DNS-01 challenge during each try, or something other than the server changes `pki/acme/`. Run the backup again. Where it keeps saying so, find what writes there, or stop the server and run the backup then |
+| `the archive holds a copy of .../pki/acme/current that names no ACME certificate whose files the copy holds`, in the report of `tadoru backup` | The copy of the ACME store in the archive has a `current` that names no whole certificate, as the store stood when the backup read it. A server restored from this archive serves no ACME certificate until its next order works. The node may have mended its store since: run the backup again, and where the line comes again, the next order of the server makes a new certificate |
+| `pki: changed while the backup copied it: pki/ under the state root is no longer the directory that the backup opened` | Something other than the server renamed or replaced `pki/` while the backup ran. Find what does it, stop it, and run the backup again |
 
 ## A restore that the serial witness refuses
 

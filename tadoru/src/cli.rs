@@ -2811,6 +2811,16 @@ fn backup_reporting(
             path.display()
         ))?;
     }
+    // A copy of the ACME store whose `current` names no whole certificate, as the store stood when
+    // the backup read it (task 16b).
+    if let Some(current) = &backed.acme_unserved {
+        say(format!(
+            "the archive holds a copy of {} that names no ACME certificate whose files the copy \
+             holds, as the store stood when the backup read it. A server restored from this \
+             archive serves no ACME certificate until its next order works",
+            current.display()
+        ))?;
+    }
     // The query log only in the state root (decision 720, task 18b).
     if let Some(why) = &backed.telemetry_left_out {
         say(format!("{why}. The archive carries no query log"))?;

@@ -1710,12 +1710,25 @@ brackets.
       descriptors, with the identity checks and the refusals of the Design; then `tadoru`: a
       change checks the name of the lock after its hold, and `tadoru backup` says that it waits
       and which name of the store in another case it leaves out.
-- [ ] 16b. `state`: a backup reads `pki/acme/` with no snapshot, so a renewal between the listing
+- [x] 16b. `state`: a backup reads `pki/acme/` with no snapshot, so a renewal between the listing
       and the read can leave an archive whose pointer names a certificate that the archive does not
       hold, and a restore then loses the certificate that served (review BL-Y-003, Zeus decision
       804). The fix coordinates the backup with the writer of ACME, or checks that each pointer
       names a generation that the archive holds and copies again where it does not. Test: a
       renewal that makes a new generation and moves the pointer between the listing and the read.
+      As built (Zeus decision 813, the plan pass AB-P): the check and the copy again, with no lock
+      and no change of the writer. `state::backup::acme` copies the store in up to five tries,
+      through descriptors, and keeps a try where each file is the published file that its name
+      named at the read and `current` names a certificate whose three files the try holds. Both
+      hold against the writer of the server alone, which never renames a directory of the store; an
+      outside swap of a directory and back during a try goes unseen (decision 817, AB-X-102). It
+      does not promise the whole store at one moment (AB-P-001). Temporary files of a write stay
+      out. A store that changes on each try refuses the backup; where a try held still with
+      `current` at no whole certificate, that try goes in as it is, and `tadoru backup` says so.
+      The listing of `pki/` decides which directory is the store as it finds it (AB-X-101). The
+      identity of `pki/` is checked also on a node with ACME alone, with a refusal of its own
+      (AB-P-003, AB-A-101). The tests with the writer of the server are in
+      `tadoru/tests/acme_backup.rs`.
 - [x] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
       problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
       console-only node with a name loads, and its health holds no problem of discovery. [about 150]

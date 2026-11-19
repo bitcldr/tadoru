@@ -253,7 +253,12 @@ is refused, so those never leave in the clear.
 
 A server that gets its certificate through ACME holds the key of its account and the key of its
 certificate under `pki/acme/`. The server writes the account key when it starts its first order,
-whether the order works or not. From then on, a backup without a passphrase is refused.
+whether the order works or not. From then on, a backup without a passphrase is refused. The
+archive holds whole the certificate that `pki/acme/current` names, also where a renewal runs during
+the backup, and where the copy of `current` names no certificate that the copy holds, the backup
+says so and carries that copy as it is. Where the store changes during each of five tries, the backup is
+refused and writes no archive, so run it again. This rests on the server alone writing
+`pki/acme/`.
 
 A server that holds a secret of its own, or that makes its own certificate, has two more places
 that the backup seals. `secrets/node/` holds the secrets of this node, such as the password of a

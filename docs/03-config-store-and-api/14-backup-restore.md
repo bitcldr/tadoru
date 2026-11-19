@@ -56,7 +56,8 @@ needs.
    copying the file.
 4. **Copy** the secrets, encrypted into the archive. The store of the certificate that the node
    makes, `pki/self-signed/`, is copied on its own, under its lock held shared ("A backup holds
-   one lock that a writer takes" below).
+   one lock that a writer takes" below). The ACME store, `pki/acme/`, is copied on its own before
+   it, in tries ("A backup copies the ACME store in tries" below).
 5. **Write** the manifest: a checksum per file, the revision, and the version
    that wrote it.
 6. **Resume** the writers.
@@ -414,6 +415,60 @@ certificate.
 A change of the certificate waits while a backup holds the lock, and checks after its hold that
 the name still names the file that it locked. Task 18 takes the lock before the publishing mutex of
 `config::Live` and the slots of the listeners, so no wait for a backup happens under them.
+
+### A backup copies the ACME store in tries
+
+Task 16b of `11-console-parity/07-web-service.md` (review BL-Y-003, the plan pass AB-P, Zeus
+decision 813). The ACME store has no lock that a backup could share. Before 16b a backup listed
+`pki/acme/` and then read each file by its name, so a renewal between the two could leave an
+archive whose `current` named a certificate that the archive did not hold, and its restore served
+no certificate.
+
+What a backup promises is narrow: each file that the archive holds is the published file that its
+name named when the backup read it, and `current` names a certificate directory whose three files
+the archive holds. Both hold against the writer of the server alone, `acme::Store` (decision 817,
+review AB-X-102). It writes each file through a temporary file, a sync and a rename
+(`config::atomic::write_bytes`), writes a new certificate whole before the rename of `current`
+names it, prunes only after that rename, and never renames a directory of the store. Something
+else that renames a directory of the store aside, puts another in its place while the backup
+reads, and puts the first back before the check goes unseen; only the server writes `pki/`. Nor is
+the promise the whole store at one moment: a file that the writer adds while the copy runs can be
+missing, as from a backup a moment sooner.
+
+- Each try opens `pki/acme/` under the descriptor of `pki/`, and each directory and file below it
+  under its parent, with no link followed, holds each open, and reads each file through its
+  descriptor. A temporary file of a write, `.<name>.<process>.<count>.tmp`, is never carried: the
+  writer writes it in place, and only its rename publishes it.
+- After the reads, the try holds where the store, each directory and each file are still what
+  their names name, and each file has the size and the times that it had at its open. A name that
+  is gone, a name that names another entry, and an entry whose kind changed between its `stat` and
+  its open are changes, and the next try starts after a pause of 50 to 400 ms. Any other error, of
+  an open, a read or a `stat` of the check, fails the backup at once (review AB-X-103).
+- A try that holds is kept where `current` names a directory of `certificates/` with `chain.pem`,
+  `key.pem` and `order.toml`, or where there is no `current`. `current` is read as
+  `acme::Store::current` reads it, with every newline at its end taken off (review AB-X-104). A
+  try that holds with `current` at anything else is tried again too.
+- After the fifth try, a store that changed on each try refuses the backup, which writes no
+  archive, and says so. Where a try held with `current` at no whole certificate, the last such try
+  goes in as it is: the store stood so when that try read it, which the node may have mended
+  since, and a server restored from it serves nothing from it until a new order works.
+  `Backed::acme_unserved` names `current`, and `tadoru backup` says that the archive holds such a
+  copy, not that the node does (reviews AB-A-102 and AB-Y-004).
+- The listing of `pki/` decides which top directory is the store as it finds each entry: one whose
+  name spells `acme` in some case and that `pki/acme` names then, with no link followed (review
+  AB-X-101). So the exact name is the store, also where it appeared after the open of `pki/`, and
+  a name in another case is the store on a volume that ignores case alone. The store goes in once,
+  as `pki/acme`; another directory that spells it in another case is walked with the rest of
+  `pki/`. A link at `pki/acme` from the start is skipped as every link is, and the store replaced by
+  another directory or a link while the copy runs is a change.
+- The identity of `pki/` under the state root is checked at the end, also where the store of the
+  certificate that the node makes is missing (review AB-P-003), and a `pki/` that moved has a
+  refusal of its own (review AB-A-101).
+
+The copy takes no lock, so it adds no lock order. It runs before the hold of the lock of the
+certificate that the node makes, so no pause between its tries falls under that lock. Its cost is a
+copy of the store in memory and a descriptor for each of its files per try, a few files for each
+certificate.
 
 ### Encryption
 
