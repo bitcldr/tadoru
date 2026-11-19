@@ -1848,6 +1848,8 @@ mod unpack_payload {
 /// the job before the helper runs, and the login is removed after every end.
 #[cfg(unix)]
 mod publish_job {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use super::{block_after, jobs, release_workflow, root, steps};
@@ -2187,5 +2189,546 @@ mod publish_job {
                 "publish {publish}, stop {stop}"
             );
         }
+    }
+
+    const SUMS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const DIGEST: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    const GH_NEW: &str =
+        "gh version 2.104.0 (2026-11-10)\nhttps://github.com/cli/cli/releases/tag/v2.104.0";
+
+    /// A runner for the steps of `publish`: a directory with the fakes, the temporary directory
+    /// of the runner, and the files of GitHub's environment.
+    struct Runner {
+        dir: tempfile::TempDir,
+        job: String,
+        /// The variables of the fakes, and replacements of the steps' own values.
+        vars: BTreeMap<String, String>,
+    }
+
+    /// The tools that the scripts call besides the fakes. A GNU `sha256sum` alone has
+    /// `--strict`, and a Mac may carry it as `gsha256sum`.
+    const TOOLS: [&str; 13] = [
+        "bash", "cat", "chmod", "cp", "env", "find", "grep", "gzip", "mkdir", "rm", "sed", "tar",
+        "tee",
+    ];
+
+    fn which(tool: &str) -> Option<PathBuf> {
+        std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(tool))
+                .find(|candidate| candidate.is_file())
+        })
+    }
+
+    fn write(path: &Path, text: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
+        std::fs::write(path, text).expect("the file");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("the mode");
+    }
+
+    /// The fakes log each call to `$FAKE/log`, one line each.
+    const FAKE_GH: &str = "#!/bin/sh\necho \"gh $*\" >> \"$FAKE/log\"\ncase \"$FAKE_GH\" in\nfail) exit 1 ;;\n*) printf '%s\\n' \"$FAKE_GH\" ;;\nesac\n";
+    const FAKE_TIMEOUT: &str = "#!/bin/sh\nshift\n[ -n \"$FAKE_HANG\" ] && [ \"$(command -v \"$1\")\" = \"$FAKE_HANG\" ] && exit 124\nexec \"$@\"\n";
+    const FAKE_SKOPEO: &str = r#"#!/bin/sh
+echo "skopeo $*" >> "$FAKE/log"
+case "$1" in
+--version) [ -f "$FAKE/skopeo" ] || exit 1; cat "$FAKE/skopeo" ;;
+login)
+  file=$3
+  cat > "$FAKE/password"
+  case "$FAKE_LOGIN" in
+  refuse) printf '{"auths":{}}' > "$file"; echo "Error: authenticating creds for ghcr.io: denied" >&2; exit 1 ;;
+  none) ;;
+  wide) printf '{}' > "$file"; chmod 0644 "$file" ;;
+  *) printf '{"auths":{}}' > "$file" ;;
+  esac ;;
+*) exit 9 ;;
+esac
+"#;
+    const FAKE_CURL: &str = "#!/bin/sh\necho \"curl $*\" >> \"$FAKE/log\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncp \"$FAKE_TARBALL\" \"$out\"\n";
+    const FAKE_SUDO: &str = "#!/bin/sh\nexec env \"$@\"\n";
+    const FAKE_APT_GET: &str = "#!/bin/sh\necho \"apt-get $*\" >> \"$FAKE/log\"\nfor arg; do case \"$arg\" in skopeo=*) printf '%s\\n' \"$FAKE_INSTALLED\" > \"$FAKE/skopeo\" ;; esac; done\n";
+    const FAKE_APT_CACHE: &str = "#!/bin/sh\necho \"apt-cache $*\" >> \"$FAKE/log\"\nprintf 'skopeo:\\n  Installed: (none)\\n  Candidate: %s\\n' \"$FAKE_CANDIDATE\"\n";
+    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\" ;;\nesac\n";
+
+    impl Runner {
+        /// A runner where every gate passes, or None where a host other than Linux lacks a GNU
+        /// `sha256sum`.
+        fn new() -> Option<Self> {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let bin = dir.path().join("bin");
+            std::fs::create_dir(&bin).expect("bin");
+            let sha = ["sha256sum", "gsha256sum"].iter().rev().find_map(|tool| {
+                let path = which(tool)?;
+                let gnu = Command::new(&path).arg("--version").output().ok()?;
+                gnu.status.success().then_some(path)
+            });
+            // CI runs Linux, where a skip would hide that nothing ran.
+            let Some(sha) = sha else {
+                if cfg!(target_os = "linux") {
+                    panic!("this Linux host has no GNU sha256sum");
+                }
+                eprintln!("skipped: no GNU sha256sum on this host");
+                return None;
+            };
+            std::os::unix::fs::symlink(sha, bin.join("sha256sum")).expect("a link");
+            for tool in TOOLS {
+                let path = which(tool).unwrap_or_else(|| panic!("this host has no {tool}"));
+                std::os::unix::fs::symlink(path, bin.join(tool)).expect("a link");
+            }
+            for (name, text) in [
+                ("gh", FAKE_GH),
+                ("timeout", FAKE_TIMEOUT),
+                ("skopeo", FAKE_SKOPEO),
+                ("curl", FAKE_CURL),
+                ("sudo", FAKE_SUDO),
+                ("apt-get", FAKE_APT_GET),
+                ("apt-cache", FAKE_APT_CACHE),
+            ] {
+                write(&bin.join(name), text, 0o755);
+            }
+            let fake = dir.path().join("fake");
+            write(&fake.join("skopeo"), "skopeo version 1.13.3\n", 0o644);
+            write(&fake.join("log"), "", 0o644);
+            write(&fake.join("helper"), FAKE_HELPER, 0o644);
+            write(
+                &fake.join("os-release"),
+                "ID=ubuntu\nVERSION_CODENAME=noble\n",
+                0o644,
+            );
+            write(&fake.join("keyring.gpg"), "key", 0o644);
+            std::fs::create_dir(dir.path().join("temp")).expect("the runner's temp");
+            // The release of gh that the step installs, with a fake gh of the wanted version.
+            let tree = dir.path().join("tree");
+            write(
+                &tree.join("gh_2.104.0_linux_amd64/bin/gh"),
+                &format!("#!/bin/sh\nprintf '%s\\n' '{GH_NEW}'\n"),
+                0o755,
+            );
+            let tarball = fake.join("gh.tar.gz");
+            let made = Command::new("tar")
+                .env("COPYFILE_DISABLE", "1")
+                .arg("-czf")
+                .arg(&tarball)
+                .arg("-C")
+                .arg(&tree)
+                .arg("gh_2.104.0_linux_amd64")
+                .status()
+                .expect("tar starts");
+            assert!(made.success());
+            let mut runner = Runner {
+                job: job(),
+                vars: BTreeMap::new(),
+                dir,
+            };
+            let digest = runner.sha256(&tarball);
+            let fake_dir = fake.display().to_string();
+            for (name, value) in [
+                ("FAKE", fake_dir.clone()),
+                ("FAKE_GH", GH_NEW.to_owned()),
+                ("FAKE_HANG", String::new()),
+                ("FAKE_LOGIN", "ok".to_owned()),
+                ("FAKE_TARBALL", tarball.display().to_string()),
+                ("FAKE_CANDIDATE", "1.13.3+ds1-2ubuntu0.24.04.1".to_owned()),
+                ("FAKE_INSTALLED", "skopeo version 1.13.3".to_owned()),
+                ("FAKE_VERIFIED", "verified=v0.1.0-dev.7".to_owned()),
+                ("GH_SHA256", digest),
+                ("OS_RELEASE", format!("{fake_dir}/os-release")),
+                ("KEYRING", format!("{fake_dir}/keyring.gpg")),
+                ("REGISTRY_USER", "owner".to_owned()),
+                ("REGISTRY_PASSWORD", "the-token".to_owned()),
+                ("GH_TOKEN", "the-token".to_owned()),
+                ("SUMS", SUMS.to_owned()),
+                ("IMAGE_DIGEST", DIGEST.to_owned()),
+                ("STOP_AFTER_UPLOAD", "false".to_owned()),
+            ] {
+                runner.vars.insert(name.to_owned(), value);
+            }
+            Some(runner)
+        }
+
+        fn set(&mut self, name: &str, value: &str) -> &mut Self {
+            self.vars.insert(name.to_owned(), value.to_owned());
+            self
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn temp(&self) -> PathBuf {
+            self.path("temp")
+        }
+
+        fn sha256(&self, file: &Path) -> String {
+            let out = Command::new(self.path("bin/sha256sum"))
+                .arg(file)
+                .output()
+                .expect("sha256sum starts");
+            String::from_utf8_lossy(&out.stdout)[..64].to_owned()
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.path("fake/log")).expect("the log")
+        }
+
+        /// The lines of a file of GitHub's environment.
+        fn lines(&self, name: &str) -> Vec<String> {
+            std::fs::read_to_string(self.temp().join(name))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// What a download step leaves. The plan names the digest of the fake helper.
+        fn download(&self, name: &str) {
+            let temp = self.temp();
+            match name {
+                "Download the plan" => {
+                    let plan = format!(
+                        "{{\n  \"sha\": \"{}\",\n  \"helper_sha256\": \"{}\"\n}}\n",
+                        "3".repeat(40),
+                        self.sha256(&self.path("fake/helper"))
+                    );
+                    write(&temp.join("release-plan/plan.json"), &plan, 0o644);
+                }
+                "Download the helper" => {
+                    write(&temp.join("release-helper/xtask"), FAKE_HELPER, 0o644);
+                }
+                "Download the payload" => {
+                    std::fs::create_dir_all(temp.join("release-payload")).expect("the payload");
+                }
+                other => panic!("no fake of the action of {other}"),
+            }
+        }
+
+        /// Runs one step, as the runner does: GitHub's files, the job env, the step env with
+        /// each expression replaced, and the PATH of the fakes behind what GITHUB_PATH added.
+        fn run(&self, step: &str) -> bool {
+            let temp = self.temp();
+            let mut path: Vec<String> = self.lines("path");
+            path.reverse();
+            path.push(self.path("bin").display().to_string());
+            let mut command = Command::new(self.path("bin/bash"));
+            command
+                .args([
+                    "--noprofile",
+                    "--norc",
+                    "-eo",
+                    "pipefail",
+                    "-c",
+                    &script(step),
+                ])
+                .env_clear()
+                .env("PATH", path.join(":"))
+                .env("HOME", self.dir.path())
+                .env("LC_ALL", "C")
+                .env("RUNNER_TEMP", &temp)
+                .env("GITHUB_ENV", temp.join("env"))
+                .env("GITHUB_PATH", temp.join("path"))
+                .env("GITHUB_STEP_SUMMARY", temp.join("summary"));
+            for line in self.lines("env") {
+                let (name, value) = line.split_once('=').expect("NAME=value");
+                command.env(name, value);
+            }
+            for (name, value) in step_env(step) {
+                let value = match self.vars.get(&name) {
+                    Some(value) => value.clone(),
+                    None if value.contains("${{") => panic!("no value for {name}"),
+                    None => value,
+                };
+                command.env(name, value);
+            }
+            for (name, value) in &self.vars {
+                if name.starts_with("FAKE") {
+                    command.env(name, value);
+                }
+            }
+            let out = command.output().expect("bash starts");
+            eprintln!(
+                "{}\n{}{}",
+                step.lines().next().unwrap_or_default(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.status.success()
+        }
+
+        /// Runs the job up to its first failure, then the cleanup. The name of the step that
+        /// failed, if one did.
+        fn job(&self) -> Option<String> {
+            let mut failed = None;
+            let mut cleanup = None;
+            for step in steps(&self.job) {
+                let name = step.lines().next().unwrap_or_default();
+                let name = name.strip_prefix("name: ").unwrap_or(name).to_owned();
+                if step.contains("if: always()") {
+                    cleanup = Some(step);
+                } else if failed.is_some() {
+                } else if step.contains("uses: ") {
+                    self.download(&name);
+                } else if !self.run(&step) {
+                    failed = Some(name);
+                }
+            }
+            assert!(
+                self.run(&cleanup.expect("a cleanup step")),
+                "the cleanup failed"
+            );
+            assert!(
+                !self.temp().join("registry-auth.json").exists(),
+                "the login outlives the job"
+            );
+            failed
+        }
+
+        /// The calls of the helper.
+        fn helper(&self) -> Vec<String> {
+            self.log()
+                .lines()
+                .filter_map(|line| line.strip_prefix("helper "))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    fn stage(stage: &str, temp: &Path) -> String {
+        format!(
+            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {SUMS} --image-digest {DIGEST}",
+            t = temp.display()
+        )
+    }
+
+    #[test]
+    fn a_job_whose_gates_pass_runs_both_stages_and_removes_its_login() {
+        let Some(runner) = Runner::new() else { return };
+        assert_eq!(runner.job(), None);
+        let temp = runner.temp();
+        assert_eq!(
+            runner.helper(),
+            [stage("draft", &temp), stage("final", &temp)]
+        );
+        let log = runner.log();
+        assert!(!log.contains("curl") && !log.contains("apt-get"), "{log}");
+        let login = log
+            .lines()
+            .find(|line| line.starts_with("skopeo login"))
+            .expect("a login");
+        assert!(
+            !login.contains("the-token"),
+            "the token is on a command line"
+        );
+        let password = std::fs::read_to_string(runner.path("fake/password")).expect("stdin");
+        assert_eq!(password, "the-token");
+        assert!(runner.lines("env").contains(&format!(
+            "REGISTRY_AUTH_FILE={}/registry-auth.json",
+            temp.display()
+        )));
+    }
+
+    #[test]
+    fn the_stop_after_the_uploads_goes_to_the_draft_alone() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("STOP_AFTER_UPLOAD", "true");
+        assert_eq!(runner.job(), None);
+        let temp = runner.temp();
+        let draft = format!("{} --stop-after-upload", stage("draft", &temp));
+        assert_eq!(runner.helper(), [draft, stage("final", &temp)]);
+    }
+
+    #[test]
+    fn a_final_stage_that_proves_nothing_fails() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("FAKE_VERIFIED", "next=check");
+        assert_eq!(runner.job().as_deref(), Some("Publish the release"));
+    }
+
+    #[test]
+    fn a_recent_gh_stays() {
+        for answer in [
+            GH_NEW,
+            "gh version 2.105.0 (2026-12-01)",
+            "gh version 3.0.0",
+        ] {
+            let Some(mut runner) = Runner::new() else {
+                return;
+            };
+            runner.set("FAKE_GH", answer);
+            assert_eq!(runner.job(), None, "{answer}");
+            assert!(!runner.log().contains("curl"), "{answer}");
+        }
+    }
+
+    /// An old gh, one that does not answer, one whose answer is not a version, one that fails,
+    /// and one that hangs: each gets the checked release, first on the path.
+    #[test]
+    fn a_gh_that_is_old_or_does_not_answer_is_replaced() {
+        for (answer, hang, missing) in [
+            ("gh version 2.103.3 (2026-10-01)", false, false),
+            ("gh version 2.99.99999", false, false),
+            ("gh version 2.104.0-rc.1 (2026-11-01)", false, false),
+            ("gh version two", false, false),
+            ("fail", false, false),
+            (GH_NEW, true, false),
+            (GH_NEW, false, true),
+        ] {
+            let Some(mut runner) = Runner::new() else {
+                return;
+            };
+            runner.set("FAKE_GH", answer);
+            if hang {
+                let gh = runner.path("bin/gh").display().to_string();
+                runner.set("FAKE_HANG", &gh);
+            }
+            if missing {
+                std::fs::remove_file(runner.path("bin/gh")).expect("no gh");
+            }
+            assert_eq!(runner.job(), None, "{answer}");
+            assert!(runner.log().contains("curl"), "{answer}");
+            let installed = runner.temp().join("gh_2.104.0_linux_amd64/bin");
+            assert_eq!(runner.lines("path"), [installed.display().to_string()]);
+            assert_eq!(runner.helper().len(), 2);
+        }
+    }
+
+    /// A download of another digest, or a release that answers an old version, stops the job
+    /// before the helper.
+    #[test]
+    fn a_gh_that_cannot_be_replaced_stops_the_job() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("FAKE_GH", "gh version 2.103.3 (2026-10-01)");
+        runner.set("GH_SHA256", &"0".repeat(64));
+        assert_eq!(runner.job().as_deref(), Some("Check gh"));
+        assert!(runner.helper().is_empty());
+
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("FAKE_GH", "fail");
+        // The installed gh does not answer either.
+        let installed = runner.temp().join("gh_2.104.0_linux_amd64/bin/gh");
+        runner.set("FAKE_HANG", &installed.display().to_string());
+        assert_eq!(runner.job().as_deref(), Some("Check gh"));
+        assert!(runner.helper().is_empty());
+    }
+
+    /// A skopeo of another version comes from the Ubuntu archive alone, read with its key, and
+    /// is checked again.
+    #[test]
+    fn a_skopeo_of_another_version_comes_from_the_ubuntu_archive() {
+        let Some(runner) = Runner::new() else { return };
+        write(
+            &runner.path("fake/skopeo"),
+            "skopeo version 1.14.0\n",
+            0o644,
+        );
+        assert_eq!(runner.job(), None);
+        let log = runner.log();
+        let sources = runner.temp().join("ubuntu-apt/sources.list");
+        let option = format!("Dir::Etc::SourceList={}", sources.display());
+        let calls: Vec<&str> = log
+            .lines()
+            .filter(|line| line.starts_with("apt-"))
+            .collect();
+        assert_eq!(calls.len(), 3, "{log}");
+        for call in &calls {
+            assert!(
+                call.contains(&option) && call.contains("Dir::Etc::SourceParts="),
+                "{call}"
+            );
+        }
+        assert!(calls[2].ends_with("install -y skopeo=1.13.3+ds1-2ubuntu0.24.04.1"));
+        let list = std::fs::read_to_string(sources).expect("the sources");
+        let keyring = runner.path("fake/keyring.gpg");
+        for line in list.lines() {
+            assert!(
+                line.starts_with(&format!("deb [signed-by={}] http://", keyring.display()))
+                    && (line.contains("://archive.ubuntu.com/ubuntu noble")
+                        || line.contains("://security.ubuntu.com/ubuntu noble")),
+                "{line}"
+            );
+        }
+    }
+
+    /// No skopeo, another candidate, another release of Ubuntu, a missing key, or an install
+    /// that answers another version: the job stops before the helper.
+    #[test]
+    fn a_skopeo_that_cannot_be_installed_stops_the_job() {
+        type Change = fn(&mut Runner);
+        let cases: [(&str, Change); 5] = [
+            ("candidate", |runner| {
+                runner.set("FAKE_CANDIDATE", "1.14.0+ds1-1");
+            }),
+            ("installed", |runner| {
+                runner.set("FAKE_INSTALLED", "skopeo version 1.13.4");
+            }),
+            ("release", |runner| {
+                write(
+                    &runner.path("fake/os-release"),
+                    "VERSION_CODENAME=jammy\n",
+                    0o644,
+                );
+            }),
+            ("key", |runner| {
+                std::fs::remove_file(runner.path("fake/keyring.gpg")).expect("no key");
+            }),
+            ("hang", |runner| {
+                let skopeo = runner.path("bin/skopeo").display().to_string();
+                runner.set("FAKE_HANG", &skopeo);
+            }),
+        ];
+        for (case, change) in cases {
+            let Some(mut runner) = Runner::new() else {
+                return;
+            };
+            std::fs::remove_file(runner.path("fake/skopeo")).expect("no skopeo");
+            change(&mut runner);
+            assert_eq!(runner.job().as_deref(), Some("Install skopeo"), "{case}");
+            assert!(runner.helper().is_empty(), "{case}");
+        }
+    }
+
+    /// A refused login, even one that leaves a file, a login that leaves no file, and a file
+    /// that others can read each stop the job before the helper.
+    #[test]
+    fn a_login_that_is_refused_or_not_private_stops_the_job() {
+        for login in ["refuse", "none", "wide"] {
+            let Some(mut runner) = Runner::new() else {
+                return;
+            };
+            runner.set("FAKE_LOGIN", login);
+            assert_eq!(
+                runner.job().as_deref(),
+                Some("Log in to the registry"),
+                "{login}"
+            );
+            assert!(runner.helper().is_empty(), "{login}");
+        }
+    }
+
+    /// A helper whose digest is not the one of the plan never runs.
+    #[test]
+    fn a_changed_helper_never_runs() {
+        let Some(runner) = Runner::new() else { return };
+        let mut job = runner.job.clone();
+        // The helper changes after the plan names it: the download of the payload rewrites it.
+        let at = job
+            .find("      - name: Download the payload")
+            .expect("the step");
+        job.insert_str(
+            at,
+            "      - name: Change the helper\n        run: |\n          echo '# more' >> \"$RUNNER_TEMP/release-helper/xtask\"\n          chmod 0755 \"$RUNNER_TEMP/release-helper/xtask\"\n",
+        );
+        let runner = Runner { job, ..runner };
+        assert_eq!(runner.job().as_deref(), Some("Check the helper"));
+        assert!(runner.helper().is_empty());
     }
 }
