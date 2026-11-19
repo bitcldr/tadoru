@@ -61,12 +61,13 @@ export const OPTION_FIELDS: ReadonlySet<AskField> = new Set([
   "timeout",
 ])
 
-// The fields in the order of the form on the screen: the first row, Server, then Options.
+// The fields in the order of the form on the screen: Name and Server, Transport and Type, then
+// Options.
 export const FORM_ORDER: readonly AskField[] = [
-  "transport",
   "name",
-  "type",
   "server",
+  "transport",
+  "type",
   "class",
   "recursion",
   "checkingDisabled",

@@ -238,12 +238,15 @@ test("a change of the server, the transport, the name or the type is not an opti
   )
 })
 
-// The focus of a refusal of the form goes to the first field on the screen: the first row, then
-// Server, then Options.
+// The focus of a refusal of the form goes to the first field on the screen: Name and Server, then
+// Transport and Type, then Options.
 test("the first error is the first field of the form on the screen", () => {
   assert.equal(firstError({}), null)
   assert.equal(firstError({ server: "s", name: "n" }), "name")
   assert.equal(firstError({ timeout: "t", server: "s" }), "server")
+  assert.equal(firstError({ transport: "t", server: "s" }), "server")
+  assert.equal(firstError({ type: "t", server: "s" }), "server")
+  assert.equal(firstError({ type: "t", transport: "t" }), "transport")
   assert.equal(firstError({ timeout: "t", payloadSize: "p" }), "payloadSize")
   const check = queryOf(fields({ server: "", name: "" }))
   assert.equal(check.ok ? null : firstError(check.errors), "name")

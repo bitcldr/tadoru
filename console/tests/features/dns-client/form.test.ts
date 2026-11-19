@@ -49,17 +49,17 @@ test("the whole help never shows under a field, only in the popup of the info bu
   assert.doesNotMatch(SOURCE, /max-w-prose/)
 })
 
-test("the source keeps the order Transport, Name, Type, Server, Ask, Options", () => {
+test("the source keeps the order Name, Server, Transport, Type, Ask, Options", () => {
   const at = (text: string) => {
     const place = SOURCE.indexOf(text)
     assert.ok(place >= 0, `form.tsx has no ${text}`)
     return place
   }
   const order = [
-    at('id={fieldId(id, "transport")}'),
     at('id={fieldId(id, "name")}'),
-    at('id={fieldId(id, "type")}'),
     at('id={fieldId(id, "server")}'),
+    at('id={fieldId(id, "transport")}'),
+    at('id={fieldId(id, "type")}'),
     at('type="submit"'),
     at("aria-expanded={opened}"),
   ]
@@ -67,16 +67,6 @@ test("the source keeps the order Transport, Name, Type, Server, Ask, Options", (
     order,
     [...order].sort((a, b) => a - b),
   )
-})
-
-test("from 40rem, Ask is at the end of the first row and Server fills the second row", () => {
-  assert.match(SOURCE, /<Field data-invalid=\{invalid\("server"\)\} className="sm:col-span-4 sm:row-start-2">/)
-  assert.match(SOURCE, /<div className="flex flex-col gap-2 sm:col-start-4 sm:row-start-1">/)
-  // Options sits outside the grid of the two rows, so its opening never moves Ask.
-  const grid = SOURCE.indexOf("sm:grid-cols-[")
-  const options = SOURCE.indexOf("aria-expanded={opened}")
-  const gridEnd = SOURCE.lastIndexOf("</div>\n      </div>\n      {/* The options read across", options)
-  assert.ok(grid >= 0 && gridEnd > grid && gridEnd < options, "Options is inside the grid of the two rows")
 })
 
 // From 56rem of the form, the options fill two columns row by row, at most 64rem wide, and
@@ -99,7 +89,8 @@ test("from 56rem of the form, the options fill two columns, row by row, in the o
   const end = SOURCE.indexOf("\n        </div>\n      </div>\n    </form>")
   assert.ok(start >= 0 && end > start, "form.tsx has no panel of Options")
   const panel = SOURCE.slice(start, end)
-  assert.match(SOURCE, /<div className="@container flex flex-col gap-4">/)
+  assert.match(SOURCE, /<form onSubmit=\{onSubmit\} noValidate className="@container flex flex-col gap-5">/)
+  assert.match(SOURCE, /<div className="flex flex-col gap-4">/)
   assert.match(
     panel,
     /className="grid max-w-2xl items-start gap-5 border-l pl-4 @4xl:max-w-5xl @4xl:grid-cols-2 @4xl:gap-x-8"/,
@@ -123,6 +114,59 @@ test("from 56rem of the form, the options fill two columns, row by row, in the o
     [...hidden.matchAll(/fieldId\(id, "(\w+)"\)/g)].map((place) => place[1]),
     ["dnssec", "payloadSize"],
   )
+})
+
+// From 56rem of the form, the main fields fill two columns row by row, as Options does: Name and
+// Server, then Transport and Type, with Ask at the end of the second row (ADR-083). The grid has
+// the cap of Options, and its gap is the gap of Options and its indent, so its columns are as wide
+// as those of Options, and the second columns start on one line. The first column of Options starts
+// after its border and its indent. No class moves a field out of the
+// order of the source, and Options opens under the grid, so its opening never moves Ask.
+test("from 56rem of the form, the main fields fill two rows of two columns, with Ask at the end", () => {
+  const grid = SOURCE.indexOf('<div className="grid max-w-2xl items-start gap-5 @4xl:max-w-5xl @4xl:grid-cols-2')
+  const options = SOURCE.indexOf("aria-expanded={opened}")
+  const gridEnd = SOURCE.lastIndexOf("</div>\n      </div>\n      {/* The options read across", options)
+  assert.ok(grid >= 0 && gridEnd > grid && gridEnd < options, "Options is inside the grid of the main fields")
+  const part = SOURCE.slice(grid, gridEnd)
+  assert.doesNotMatch(part, MOVES_A_FIELD, "the grid of the main fields moves a field out of the order of the source")
+  // The grid holds four fields, so they fill two rows. Type and Ask share the last cell.
+  assert.deepEqual(
+    [...part.matchAll(/fieldId\(id, "(\w+)"\)/g)].map((place) => place[1]).filter((f, i, all) => all.indexOf(f) === i),
+    ["name", "server", "transport", "type"],
+  )
+  const cell = part.slice(part.indexOf('<div className="flex flex-col gap-5 @4xl:flex-row'))
+  assert.ok(
+    cell.indexOf('fieldId(id, "type")') >= 0 && cell.indexOf('type="submit"') > cell.indexOf('fieldId(id, "type")'),
+  )
+  assert.match(cell, /<Field data-invalid=\{invalid\("type"\)\} className="min-w-0 @4xl:flex-1">/)
+  // Ask sits on the line of the input of Type, under an empty line as high as a label.
+  assert.match(cell, /<span aria-hidden="true" className="hidden min-h-6 @4xl:block" \/>/)
+  // The columns are as wide as those of Options, and the second columns start on one line: one
+  // cap, and the gap of Options with its indent.
+  const classes = (text: string) => {
+    const start = text.indexOf('className="') + 'className="'.length
+    return text.slice(start, text.indexOf('"', start))
+  }
+  const mainClasses = classes(part)
+  const panelClasses = classes(SOURCE.slice(SOURCE.indexOf("<div\n          id={optionsId}")))
+  const number = (text: string, pattern: RegExp) => Number(pattern.exec(text)?.[1] ?? Number.NaN)
+  for (const text of [mainClasses, panelClasses]) assert.match(text, /\bmax-w-2xl\b.*@4xl:max-w-5xl\b/)
+  assert.equal(
+    number(mainClasses, /@4xl:gap-x-(\d+)/),
+    number(panelClasses, /@4xl:gap-x-(\d+)/) + number(panelClasses, /\bpl-(\d+)/),
+  )
+})
+
+// The head of a field is as high as the empty line above Ask, so Ask starts on the line of the input
+// of Type. Its line is 1.5rem, and the info button sits at the top of it: in the middle, the button
+// makes the line a pixel higher than the empty line.
+test("the head of a field is as high as the empty line above Ask", () => {
+  const head = bodyOf("FieldHead")
+  assert.match(head, /<div className="min-h-6 leading-6">/)
+  assert.match(head, /<FieldLabel htmlFor=\{id\} className="inline align-middle">/)
+  assert.match(head, /<span className="inline-flex align-top">\s*<HelpTip /)
+  assert.doesNotMatch(head, /<span className="[^"]*align-(middle|baseline|bottom)/)
+  assert.match(SOURCE, /<span aria-hidden="true" className="hidden min-h-6 @4xl:block" \/>/)
 })
 
 test("the button Options gives the count of the changed options", () => {

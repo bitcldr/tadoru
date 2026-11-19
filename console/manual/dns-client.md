@@ -16,17 +16,14 @@ password.
 
 ## Ask a server
 
-The first row holds what you test: "Transport", "Name" and "Type", then the button "Ask". The
-second row holds "Server", the server that you test it against. On a phone, the fields stack one under the
-other, and "Ask" comes under "Server". Each field has a short help under
-it. To read the whole help of a field, click the info button beside its label.
+The first row holds "Name", what you test, and "Server", the server that you test it against.
+The second row holds "Transport" and "Type", and the button "Ask" at its end. The Tab key goes
+through them in that order. Where the form is narrower than about 900 pixels, and on a phone, the
+fields stand one under the other in the same order, and "Ask" comes under "Type". Each field has
+a short help under it. To read the whole help of a field, click the info button beside its label.
 
-1. Optional: in "Transport", pick a transport. "From the server" takes the transport of the
-   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP.
-2. In "Name", type the name, for example `example.com`.
-3. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
-   means `A`.
-4. In "Server", pick a known server from the list, or type the server. The forms are the forms
+1. In "Name", type the name, for example `example.com`.
+2. In "Server", pick a known server from the list, or type the server. The forms are the forms
    of the forwarders on the DNS page:
    - `192.0.2.53` or `192.0.2.53:5353` asks over UDP.
    - `tcp://192.0.2.53` asks over TCP.
@@ -36,6 +33,10 @@ it. To read the whole help of a field, click the info button beside its label.
      HTTPS on HTTP/3, and `quic://` over DNS over QUIC.
    - A host name with no address, such as `dns.google` or `tls://dns.quad9.net`. The server of
      this console looks the name up first.
+3. Optional: in "Transport", pick a transport. "From the server" takes the transport of the
+   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP.
+4. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
+   means `A`.
 5. Click "Ask", or press Enter.
 
 A name with letters outside ASCII, such as `bücher.example`, goes in the form that DNS uses, such
@@ -52,7 +53,9 @@ entries that match, such as `quad9`, `DoT` or `blocks`. Each entry gives the tex
 "Server", its transport, its port and what the service does, such as "Blocks malware, checks
 DNSSEC.". Pick an entry with a click, or with the arrow keys and Enter. Enter on an entry picks
 it, and does not ask. A pick sets "Transport" to "From the server", because the text of the entry
-names its transport. You can change the text after the pick, or type any other server.
+names its transport. You can change the text after the pick, or type any other server. The open
+list covers "Type" and "Ask", so a click there picks an entry. Press Escape, or click outside the
+list, to close it first.
 
 | Provider   | Services                                                                                                 | Transports                               |
 | ---------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
