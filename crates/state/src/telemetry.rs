@@ -145,6 +145,8 @@ mod redact_fold_tests;
 mod redact_room_tests;
 #[cfg(test)]
 mod redact_walk_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod replaced_root_tests;
 pub(crate) mod reset;
 #[cfg(all(test, target_os = "linux"))]
 mod reset_found_tests;

@@ -1375,7 +1375,8 @@ As built (task 17d, plan pass PI-P, decisions 714 and 815):
   directory: `Looked::Unread` and `OldCopy::Unread` hold an `Option`, and the health leaves
   `old_copy.directory` out, which its schema already allows. The path under the runtime root of now
   is not where the copy was, and could sit inside the state root, so no report offers it to a
-  person to delete (review PI-A-102). A refusal of a read still names its directory.
+  person to delete (review PI-A-102). A refusal of a read still names its directory. Task 17e
+  narrows that: in the runtime root, only a directory that the look proved the one of the copy.
 - The pair is evidence that a directory was replaced, not a token of its life (review PI-P-003). A
   directory renamed in one boot keeps it, and two names of one directory, by a link or a bind mount,
   share it, so they judge as the same root. Another directory at the path, or another path, has
@@ -1443,6 +1444,55 @@ As built (task 19a, plan pass SB-P, decisions 703, 820 and 821, ADR-371):
   passed. With the binding left out it fails, since the copy reports the store of its original as
   `left`. The tests of version 1 in `root_identity_tests.rs` follow the new rule: a record of
   version 1 in memory is bound to no state root, which replaces the limit of decision 815.
+
+As built (task 17e, plan pass RE-P, decisions 815 and 825):
+
+- `placing::pending_record` takes the store that runs, `Runs`: its root, in memory the device and
+  the inode of its directory and of its runtime root as the checks held them, and the boot. It gives
+  `Pending`: the pending record, an old copy that the record cannot keep (`unkept`), and whether the
+  runtime root was replaced. A start in memory whose record names a store in memory that another
+  runtime root held in this boot, in another directory than the one that runs, keeps that store as
+  its pending record, with the same id and the old root, and the record takes the new root (task
+  17e). Both boots must be known, since the look compares a root only then. A pending record in the
+  root that runs stays, unless it names the store that runs: its directory, or its path, by the id
+  and the runtime root that holds it. A runtime root brought back at its path with the server
+  stopped opens the old directory, or makes it anew where a person deleted the old copy, and the
+  store of between becomes the old copy (review RE-A-101).
+- No new version of the form: a place in memory with a pending record there of the same id is a
+  text of version 3. A build of task 17d or 19a reads it and drops that pending record, and an older
+  build does not read version 3, so a way back loses this record.
+- The record keeps one old copy (decision 825). Where the file keeps one already, it stays, and the
+  store under the old root is unkept. A change of place keeps the store that ran last, and an older
+  copy in memory beside it is unkept. The warning `the record of the query log keeps one old copy
+  only, ...` names `directory_name` and `root`, where a look still finds that copy or cannot read
+  it (review RE-P-002). Task 17f says it at a restore.
+- The lines of a start come once the file holds the new record, where its rename took, since before
+  that the next start takes the same steps (review RE-P-005). The warning of a replaced root comes
+  only where the record keeps that store (review RE-P-006), with `directory_name` and
+  `starts_empty`, in place of the line of a directory gone in this boot.
+- A report of an old copy in memory names its directory only where the look read the directory at
+  the name with the identity of the record, and found it apart from the store that runs and the
+  state root. A refusal before that, at the runtime root, at the name or at the check of an
+  overlap, names none, and another directory at the name is judged with no listing. The store that
+  runs has the id of the old one, so no report offers it to a person to delete (review RE-P-001).
+  A copy in memory of another boot is gone before any read, so neither a failure nor an identity
+  that the system gives again names a directory of this boot (review RE-X-101). The reason of
+  another mount reads `than the one that held the copy`.
+- The cost that decision 825 accepts (Q1, option (a)): a runtime root deleted with its store, as a
+  unit without `RuntimeDirectoryPreserve=yes` does at a stop, or a new tmpfs that a container mounts
+  at each start, is kept as an old copy that does not read until a reboot. The server cannot tell it
+  from a root renamed aside, so the report says only that the copy can still be at its old path.
+  From the second such start on, the record keeps the first store, so the warning `the record of
+  the query log keeps one old copy only, ...` comes at each start too (review RE-A-103).
+- The limits that stay (Q6, decision 825): a start in memory whose store does not open records
+  nothing, so the first start after a swap that finds too little room, which the old store on the
+  same mount can cause, does not report it. A pending record in the root asked is not looked at
+  before the open, since after a swap back its path is the directory that the start opens. While the
+  server runs, a runtime root of the copy brought back at its path ends the record, since the path
+  of the store that runs then leads to the copy. The next start records the store that ran as the
+  old copy again.
+- Tests: `replaced_root_tests.rs`. The reboot test of `place_file_start_tests.rs` now
+  changes the boot, since a runtime root made again in one boot is a replaced one.
 
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365 and ADR-368).**
 The three plan passes of task 18 found the memory case of these commands too wide to hold, so the
@@ -2296,7 +2346,7 @@ top. The estimate of each is in brackets.
       swap after and before the change, another root, one inside the state root, a link to the old
       one, a record of version 1, a reboot, an upgrade whose write fails, and a restore over a
       swapped root
-- [ ] 17e. `state`: a start in memory under a runtime root that replaced the one of its store, in one
+- [x] 17e. `state`: a start in memory under a runtime root that replaced the one of its store, in one
       boot, writes the new root over the record of the old one, so a store left under the old root
       is never reported (decision 815, Q6 of the plan of task 17d)
 - [ ] 17f. `state`: a restore whose store in memory sits under a runtime root that was swapped in one

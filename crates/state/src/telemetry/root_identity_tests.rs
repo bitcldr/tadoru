@@ -13,7 +13,7 @@ use super::place_file::{self, BootId, PLACE_FILE, Recorded, Step, hook};
 use super::place_file_start_tests::{
     Roots, asked, directory, identity, named, recorded, roots, rows, started, tmpfs,
 };
-use super::placing::{boot_for_tests, pending_record};
+use super::placing::{Runs, boot_for_tests, pending_record};
 use super::*;
 
 const BOOT: BootId = BootId::from_bytes([7; 16]);
@@ -118,7 +118,17 @@ fn a_change_carries_the_runtime_root_and_the_end_drops_it() {
     let held = recorded(&roots).runtime_root;
     assert!(held.is_some());
     assert_eq!(
-        pending_record(Some(&recorded(&roots)), Root::State).map(|cleanup| cleanup.runtime_root),
+        pending_record(
+            Some(&recorded(&roots)),
+            &Runs {
+                root: Root::State,
+                id: recorded(&roots).place.id(),
+                memory: None,
+                boot: Some(BOOT),
+            },
+        )
+        .cleanup
+        .map(|cleanup| cleanup.runtime_root),
         Some(held)
     );
     let telemetry = started(asked(&roots, Storage::Disk));

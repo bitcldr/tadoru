@@ -12,7 +12,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use super::mount::{Asked, IdFrom, Off, Placed};
-use super::old_copy::{OldCopy, Watch};
+use super::old_copy::{self, OldCopy, Watch};
 use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritten, Recorded};
 use super::{Place, Root, Storage, StoreId};
 
@@ -279,7 +279,10 @@ fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>
 /// - In memory, a directory that this start made where the file named the runtime root went with
 ///   a reboot: there is nothing to delete, and the line says so.
 /// - A change records the old place and its identity as the cleanup, and deletes nothing. A cleanup
-///   that names the place that runs now is dropped: that place holds the store.
+///   that names the store that runs now is dropped: that place holds the store.
+/// - In memory, under a runtime root that replaced the one of the file in this boot, the store
+///   under the old root is the cleanup, and the record takes the new root (task 17e). The record
+///   keeps one old copy: one that it cannot keep is said once (review RE-P-002).
 /// - A write that fails where the file as found does not name the store that runs, by its root, and
 ///   in memory by its id, the identity of its directory and its boot, keeps the log off at this
 ///   start: [`Record::off`]. The next start reads the file again and takes the same steps, with
@@ -311,26 +314,17 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     };
     let found = keeping.found.as_ref();
     let boot = boot_at(&keeping.state_root);
-    // A reboot shows by the directory that this start made where the file named the runtime root,
-    // and by the boot that the file recorded, never by the identity alone: a new tmpfs can give a
-    // new directory the device and the inode of the old one (Zeus decision 672).
-    if root == Root::Runtime
-        && placed.made
-        && let Some(found) = found.filter(|found| found.place.root() == Root::Runtime)
-    {
-        match found.boot.is_some() && found.boot == boot {
-            false => tracing::info!(
-                directory = %placed.file.directory().display(),
-                "the query log in memory went with a reboot, so it starts empty. Nothing is deleted"
-            ),
-            true => tracing::warn!(
-                directory = %placed.file.directory().display(),
-                "the directory of the query log in memory was gone in this boot, so it starts \
-                 empty. Nothing is deleted"
-            ),
-        }
-    }
-    let cleanup = pending_record(found, root);
+    let runs = Runs {
+        root,
+        id: keeping.id,
+        memory: placed.file.held().map(|held| HeldAt {
+            directory: held.identity(),
+            runtime_root: held.runtime_root(),
+        }),
+        boot,
+    };
+    let pending = pending_record(found, &runs);
+    let cleanup = pending.cleanup;
     // The runtime root as the checks held it, so a later change carries it into the cleanup, and
     // the look tells it from another directory at its path (task 17d).
     let runtime_root = placed.file.held().map(super::mount::Held::runtime_root);
@@ -353,9 +347,23 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
             running: Some(placed.file.directory().to_path_buf()),
         })
     };
-    if found != Some(&recorded)
-        && let Err(unwritten) = place_file::write(&keeping.state_root, &recorded)
-    {
+    let written = match found == Some(&recorded) {
+        true => Ok(()),
+        false => place_file::write(&keeping.state_root, &recorded),
+    };
+    // The lines of the old copies come once the file holds the new record, where its rename took:
+    // before that the file is as it was found, and the next start takes the same steps and says
+    // them (review RE-P-005).
+    say_pending(
+        keeping,
+        placed,
+        found,
+        &pending,
+        written
+            .as_ref()
+            .map_or_else(|unwritten| unwritten.renamed, |()| true),
+    );
+    if let Err(unwritten) = written {
         if !names_the_store(found, &recorded) {
             return Record {
                 // The file holds the new record where its rename took, so its pending record is the
@@ -385,23 +393,228 @@ pub(crate) struct Record {
     pub(crate) off: Option<Off>,
 }
 
-/// The pending record that a record of the place in `root` keeps, from the file as it was found:
-/// the place of before where the root changes, with the identity, the boot and the runtime root
-/// that the file held for it, or else the pending record of before, unless it names the root that
-/// now runs, which holds the store. One rule for a start and for a restore (task 18c). The runtime
-/// root is the one that held the store while it ran, never the one of this start (task 17d).
-pub(crate) fn pending_record(found: Option<&Recorded>, root: Root) -> Option<Cleanup> {
-    match found {
-        Some(found) if found.place.root() != root => Some(Cleanup {
-            place: found.place,
-            identity: found.identity,
-            boot: found.boot,
-            runtime_root: found.runtime_root,
-        }),
-        Some(found) => found.cleanup.filter(|cleanup| cleanup.place.root() != root),
-        None => None,
+/// The store that a record of the place is for: its root, in memory the identities of its
+/// directory and of the runtime root as the checks held them, and the boot of now. A restore into
+/// the state root holds no directory in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Runs {
+    pub(crate) root: Root,
+    /// The id of the store that runs.
+    pub(crate) id: StoreId,
+    pub(crate) memory: Option<HeldAt>,
+    pub(crate) boot: Option<BootId>,
+}
+
+/// The identities of the directory of a store in memory and of its runtime root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldAt {
+    pub(crate) directory: Identity,
+    pub(crate) runtime_root: Identity,
+}
+
+/// What a record of the place keeps of the old copies that the file as found names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Pending {
+    /// The pending record that the new record keeps.
+    pub(crate) cleanup: Option<Cleanup>,
+    /// An old copy that the record cannot keep, since it keeps one only: its record ends here,
+    /// and the server says so, since it reports that copy no more (task 17e, review RE-P-002).
+    pub(crate) unkept: Option<Cleanup>,
+    /// The runtime root of the store in memory is not the one that held it in this boot, and the
+    /// directory of the store that runs is not the one that the file names (task 17e).
+    pub(crate) replaced: bool,
+}
+
+impl Runs {
+    /// Whether `cleanup` names the store that runs: the state root for a store in the state root,
+    /// and in memory the directory that the checks held, or the path of that directory, where the
+    /// cleanup has its id and the runtime root that holds it. The copy at that path is then gone,
+    /// since the store that runs stands there, and no look could report it: its first look would
+    /// end the record as an overlap (review RE-A-101).
+    fn holds(&self, cleanup: &Cleanup) -> bool {
+        match (cleanup.place.root(), self.root, self.memory) {
+            (Root::State, Root::State, _) => true,
+            (Root::Runtime, Root::Runtime, Some(held)) => {
+                cleanup.identity == held.directory
+                    || (cleanup.place.id() == self.id
+                        && cleanup.runtime_root == Some(held.runtime_root))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `cleanup` is a copy in memory of another boot, which went with the reboot.
+    fn rebooted(&self, cleanup: &Cleanup) -> bool {
+        cleanup.place.root() == Root::Runtime
+            && cleanup.boot.is_some()
+            && self.boot.is_some()
+            && cleanup.boot != self.boot
+    }
+
+    /// Whether `found`, a place in memory, was held by another runtime root than the one that holds
+    /// the store now, in this boot, and named another directory than the one that runs (task 17e).
+    /// Where a boot is not known on either side, the root is not compared, as the look does not
+    /// compare it: no reboot could then end the record.
+    fn replaced(&self, found: &Recorded) -> bool {
+        let Some(held) = self.memory else {
+            return false;
+        };
+        self.root == Root::Runtime
+            && found.place.root() == Root::Runtime
+            && found.boot.is_some()
+            && found.boot == self.boot
+            && found
+                .runtime_root
+                .is_some_and(|old| old != held.runtime_root)
+            && found.identity != held.directory
     }
 }
+
+/// The pending record that a record of the place for `runs` keeps, from the file as it was found.
+/// One rule for a start and for a restore (task 18c). The record keeps one old copy only.
+///
+/// - Where the root changes: the place of before, with the identity, the boot and the runtime root
+///   that the file held for it. The runtime root is the one that held the store while it ran, never
+///   the one of this start (task 17d). A pending record of before that is still an old copy, not
+///   the store that runs and not gone with a reboot, is unkept.
+/// - Where a store in memory runs under a runtime root that replaced the one of the file, in this
+///   boot, in another directory: the place of before, so the store under the old root stays
+///   reported (task 17e). Where the file keeps an old copy already, that one stays, and the place of
+///   before is unkept.
+/// - Otherwise the pending record of before, unless it names the store that runs.
+pub(crate) fn pending_record(found: Option<&Recorded>, runs: &Runs) -> Pending {
+    let Some(found) = found else {
+        return Pending::default();
+    };
+    let before = Cleanup {
+        place: found.place,
+        identity: found.identity,
+        boot: found.boot,
+        runtime_root: found.runtime_root,
+    };
+    let still = found
+        .cleanup
+        .filter(|cleanup| !runs.holds(cleanup) && !runs.rebooted(cleanup));
+    if found.place.root() != runs.root {
+        return Pending {
+            cleanup: Some(before),
+            unkept: still,
+            replaced: false,
+        };
+    }
+    if runs.replaced(found) {
+        return match still {
+            Some(older) => Pending {
+                cleanup: Some(older),
+                unkept: Some(before),
+                replaced: true,
+            },
+            None => Pending {
+                cleanup: Some(before),
+                unkept: None,
+                replaced: true,
+            },
+        };
+    }
+    Pending {
+        cleanup: found.cleanup.filter(|cleanup| !runs.holds(cleanup)),
+        unkept: None,
+        replaced: false,
+    }
+}
+
+/// What a look at the pending record of `recorded` finds, for a report that the writer does not
+/// keep: the plan of a restore, or an old copy that a record cannot keep. `running` is the
+/// directory of the store that runs, where one does. It reads, and writes nothing.
+pub(crate) fn old_copy_of(
+    state_root: &Path,
+    runtime_root: &Path,
+    recorded: Recorded,
+    running: Option<PathBuf>,
+) -> Option<OldCopy> {
+    let looked = Watch {
+        state_root: state_root.to_path_buf(),
+        runtime_root: runtime_root.to_path_buf(),
+        recorded,
+        running,
+    }
+    .look();
+    old_copy::kept(&looked)
+}
+
+/// The lines of a record of the place about the store of before: a reboot, a directory gone in this
+/// boot, a runtime root replaced in this boot (task 17e), and an old copy that the record cannot
+/// keep, where a look still finds it or cannot read it (review RE-P-002). The last two come only
+/// where the file `held` the new record, and the line of a replaced root only where the record
+/// keeps the store under the old root (review RE-P-006).
+fn say_pending(
+    keeping: &Keeping,
+    placed: &Placed,
+    found: Option<&Recorded>,
+    pending: &Pending,
+    held: bool,
+) {
+    let root = Root::of(keeping.storage);
+    // A reboot shows by the directory that this start made where the file named the runtime root,
+    // and by the boot that the file recorded, never by the identity alone: a new tmpfs can give a
+    // new directory the device and the inode of the old one (Zeus decision 672).
+    if pending.replaced {
+        if held && pending.unkept.is_none() {
+            tracing::warn!(
+                directory_name = %keeping.id.directory_name(),
+                starts_empty = placed.made,
+                "{REPLACED}"
+            );
+        }
+    } else if root == Root::Runtime
+        && placed.made
+        && let Some(found) = found.filter(|found| found.place.root() == Root::Runtime)
+    {
+        match found.boot.is_some() && found.boot == boot_at(&keeping.state_root) {
+            false => tracing::info!(
+                directory = %placed.file.directory().display(),
+                "the query log in memory went with a reboot, so it starts empty. Nothing is deleted"
+            ),
+            true => tracing::warn!(
+                directory = %placed.file.directory().display(),
+                "the directory of the query log in memory was gone in this boot, so it starts \
+                 empty. Nothing is deleted"
+            ),
+        }
+    }
+    let (Some(unkept), Some(found), true) = (pending.unkept, found, held) else {
+        return;
+    };
+    let looked = old_copy_of(
+        &keeping.state_root,
+        &keeping.runtime_root,
+        Recorded {
+            cleanup: Some(unkept),
+            ..*found
+        },
+        Some(placed.file.directory().to_path_buf()),
+    );
+    if looked.is_some() {
+        tracing::warn!(
+            directory_name = %unkept.place.id().directory_name(),
+            root = %unkept.place.root().word(),
+            "{UNKEPT}"
+        );
+    }
+}
+
+/// The warning of a start in memory under a runtime root that replaced the one of its store in
+/// this boot, where the record keeps the store under the old root (task 17e).
+const REPLACED: &str = "the runtime root is another directory than the one that held \
+     the query log in memory in this boot, so the store that it held can still be under the old \
+     runtime root, or went with it. The server reports it as an old copy that it cannot read until \
+     a reboot, and never deletes it";
+
+/// The warning of an old copy whose record ends since the record keeps one old copy only (task
+/// 17e, review RE-P-002).
+const UNKEPT: &str = "the record of the query log keeps one old copy only, so the \
+     server no longer reports this other copy of the query log, which can still be at its old \
+     place, such as an old runtime root. Check for its directory there by hand";
 
 /// Whether the file as the start found it, `found`, durably names the store of `recorded`. On the
 /// disk the root alone counts: a command finds the store by the state root that it is given, and the
