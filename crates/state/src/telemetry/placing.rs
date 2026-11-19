@@ -730,6 +730,10 @@ impl PlaceFile {
     }
 }
 
+/// The reads of an old place that a test fails, for the tests of a restore.
+#[cfg(test)]
+pub(crate) use super::old_copy::{Read, hook as read_hook};
+
 /// The identity that a test gives a state root in place of the file system's, for the whole
 /// process, as the system can give the identity of a removed directory to a later one (review
 /// SB-P-003).

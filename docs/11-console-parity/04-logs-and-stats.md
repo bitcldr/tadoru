@@ -1445,7 +1445,7 @@ As built (task 19a, plan pass SB-P, decisions 703, 820 and 821, ADR-371):
   `left`. The tests of version 1 in `root_identity_tests.rs` follow the new rule: a record of
   version 1 in memory is bound to no state root, which replaces the limit of decision 815.
 
-As built (task 17e, plan pass RE-P, decisions 815 and 825):
+As built (tasks 17e and 17f, plan pass RE-P, decisions 815 and 825):
 
 - `placing::pending_record` takes the store that runs, `Runs`: its root, in memory the device and
   the inode of its directory and of its runtime root as the checks held them, and the boot. It gives
@@ -1465,7 +1465,8 @@ As built (task 17e, plan pass RE-P, decisions 815 and 825):
   store under the old root is unkept. A change of place keeps the store that ran last, and an older
   copy in memory beside it is unkept. The warning `the record of the query log keeps one old copy
   only, ...` names `directory_name` and `root`, where a look still finds that copy or cannot read
-  it (review RE-P-002). Task 17f says it at a restore.
+  it. A restore carries it in `QueryLogPlan::StateRoot::unkept` and says it in its preview and after
+  its mark (review RE-P-002).
 - The lines of a start come once the file holds the new record, where its rename took, since before
   that the next start takes the same steps (review RE-P-005). The warning of a replaced root comes
   only where the record keeps that store (review RE-P-006), with `directory_name` and
@@ -1478,6 +1479,11 @@ As built (task 17e, plan pass RE-P, decisions 815 and 825):
   A copy in memory of another boot is gone before any read, so neither a failure nor an identity
   that the system gives again names a directory of this boot (review RE-X-101). The reason of
   another mount reads `than the one that held the copy`.
+- The restore takes its old copy from the look of the start, on the record that it plans
+  (`placing::old_copy_of`), after its refusals and before the check of `telemetry.place.new` (task
+  17f). `QueryLogPlan::StateRoot::old_copy` is an `OldCopy`, and `tadoru restore` says the copy, an
+  old place that does not read, with its directory or with none, and a place that is not known. The
+  look reads before the mark, so the start after it reports the same where nothing changed between.
 - The cost that decision 825 accepts (Q1, option (a)): a runtime root deleted with its store, as a
   unit without `RuntimeDirectoryPreserve=yes` does at a stop, or a new tmpfs that a container mounts
   at each start, is kept as an old copy that does not read until a reboot. The server cannot tell it
@@ -1491,7 +1497,8 @@ As built (task 17e, plan pass RE-P, decisions 815 and 825):
   server runs, a runtime root of the copy brought back at its path ends the record, since the path
   of the store that runs then leads to the copy. The next start records the store that ran as the
   old copy again.
-- Tests: `replaced_root_tests.rs`. The reboot test of `place_file_start_tests.rs` now
+- Tests: `replaced_root_tests.rs`, the restore cases of `backup/query_log_tests.rs`, and
+  `cli/tests/restore_query_log_place.rs`. The reboot test of `place_file_start_tests.rs` now
   changes the boot, since a runtime root made again in one boot is a replaced one.
 
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365 and ADR-368).**
@@ -2349,7 +2356,7 @@ top. The estimate of each is in brackets.
 - [x] 17e. `state`: a start in memory under a runtime root that replaced the one of its store, in one
       boot, writes the new root over the record of the old one, so a store left under the old root
       is never reported (decision 815, Q6 of the plan of task 17d)
-- [ ] 17f. `state`: a restore whose store in memory sits under a runtime root that was swapped in one
+- [x] 17f. `state`: a restore whose store in memory sits under a runtime root that was swapped in one
       boot says no line of an old copy, though the next start keeps the record of it. It omits a
       warning, and is no guarantee of safety (decision 815, Q7 of the plan of task 17d)
 - [x] 18. `state` and `tadoru`: backup, restore and rewrite of the query log in the state root

@@ -167,3 +167,106 @@ fn a_directory_at_the_new_place_file_refuses_the_restore_before_its_mark() {
         state::telemetry::place_file::PlaceFile::Read(_)
     ));
 }
+
+/// A restore that moves the query log from memory to the state root, where the runtime root that
+/// held the store in memory is another directory now, in this boot, and the record holds an older
+/// copy in memory beside it (tasks 17e and 17f). The preview and the run each say that the store can
+/// stay as an old copy at its old path, with the reason and no path of a runtime root, and that the
+/// record of the older copy ends. The place written keeps the store that ran as its old copy, and
+/// nothing of the older one. Breaks: judge the copy by the directory at its name alone, and no line
+/// comes; drop the line of the older copy.
+#[test]
+fn a_restore_after_a_swapped_runtime_root_says_what_the_start_reports() {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(boot) = state::telemetry::place_file::BootId::current() else {
+        return;
+    };
+    let identity = |path: &Path| {
+        let metadata = std::fs::metadata(path).unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+    let (dir, roots) = adopted();
+    let archive = archive_with_a_query_log(dir.path(), &roots);
+    for side in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(
+            roots
+                .state
+                .path
+                .join(format!("{}{side}", state::telemetry::FILE)),
+        );
+    }
+    // Two runtime roots of before, each with a store in memory, renamed aside.
+    let store = |root: &str, id: state::telemetry::StoreId| {
+        let root = dir.path().join(root);
+        let directory = root.join(id.directory_name());
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(state::telemetry::FILE), b"rows of memory").unwrap();
+        (identity(&directory), identity(&root))
+    };
+    let id = state::telemetry::StoreId::from_bytes([0x42; 16]);
+    let older = state::telemetry::StoreId::from_bytes([0x43; 16]);
+    let (ran, ran_root) = store("run-between", id);
+    let (first, first_root) = store("run-first", older);
+    let older_copy = state::telemetry::place_file::Cleanup {
+        place: state::telemetry::Place::new(state::telemetry::Root::Runtime, older),
+        identity: first,
+        boot: Some(boot),
+        runtime_root: Some(first_root),
+    };
+    state::telemetry::place_file::write(
+        &roots.state.path,
+        &state::telemetry::place_file::Recorded {
+            place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+            identity: ran,
+            boot: Some(boot),
+            runtime_root: Some(ran_root),
+            state_root: Some(identity(&roots.state.path)),
+            cleanup: Some(older_copy),
+        },
+    )
+    .unwrap();
+    let said = |yes: bool| {
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut report).unwrap();
+        String::from_utf8(report).unwrap()
+    };
+    for yes in [false, true] {
+        let said = said(yes);
+        assert!(
+            said.contains(&format!(
+                "the query log in memory, {}, can stay as an old copy at its old path, which the \
+                 server reports and never deletes, but the server cannot read it: the runtime root \
+                 is another directory than the one that held the copy",
+                id.directory_name()
+            )),
+            "{yes} {said}"
+        );
+        assert!(
+            said.contains(&format!(
+                "so this restore ends the record of {}, an older copy",
+                older.directory_name()
+            )),
+            "{yes} {said}"
+        );
+        assert!(
+            !said.contains(&*roots.runtime.path.to_string_lossy()),
+            "{yes} {said}"
+        );
+        assert!(!said.contains("run-between"), "{yes} {said}");
+    }
+    let state::telemetry::place_file::PlaceFile::Read(written) =
+        state::telemetry::place_file::read(&roots.state.path)
+    else {
+        panic!("telemetry.place reads");
+    };
+    assert_eq!(written.place.root(), state::telemetry::Root::State);
+    assert_eq!(
+        written.cleanup,
+        Some(state::telemetry::place_file::Cleanup {
+            place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+            identity: ran,
+            boot: Some(boot),
+            runtime_root: Some(ran_root),
+        })
+    );
+}

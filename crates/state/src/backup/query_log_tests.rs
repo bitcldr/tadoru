@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt as _;
 use super::tests::{a_server, placed};
 use super::*;
 use crate::telemetry::place_file::{self, Cleanup, Recorded};
-use crate::telemetry::{Place, Root, Storage, StoreId};
+use crate::telemetry::{OldCopy, Place, Root, Storage, StoreId};
 
 const ID: StoreId = StoreId::from_bytes([0x42; 16]);
 
@@ -103,7 +103,8 @@ fn the_plan_into_the_state_root_names_the_place_to_write() {
         plan(&mut staged, root, &runtime, Storage::Disk).unwrap(),
         QueryLogPlan::StateRoot {
             place: None,
-            old_copy: None
+            old_copy: None,
+            unkept: None,
         }
     );
 
@@ -277,7 +278,8 @@ fn an_aside_of_a_rewrite_in_the_state_root_refuses_the_restore() {
         plan(&mut staged, root, &runtime, Storage::Disk).unwrap(),
         QueryLogPlan::StateRoot {
             place: None,
-            old_copy: None
+            old_copy: None,
+            unkept: None,
         }
     );
 }
@@ -344,7 +346,8 @@ fn a_directory_at_the_new_place_file_refuses_before_the_mark() {
         plan(&mut staged, root, &runtime, Storage::Disk).unwrap(),
         QueryLogPlan::StateRoot {
             place: None,
-            old_copy: None
+            old_copy: None,
+            unkept: None,
         }
     );
 }
@@ -402,8 +405,9 @@ fn the_place_is_written_into_the_pinned_root_alone() {
 
 /// The plan names the store in memory as an old copy only where it found one in this boot: not for
 /// a directory that is missing, nor for an empty one, nor for another directory at its name, nor
-/// for one of a record of another boot (reviews PB-X-204 and PB-Y-203). Breaks: name the recorded
-/// directory whatever is there; drop the check of its identity.
+/// for one of a record of another boot (reviews PB-X-204 and PB-Y-203). Since task 17f the plan
+/// takes these from the look of the start. Breaks: name the recorded directory whatever is there;
+/// drop the check of its identity.
 #[test]
 fn the_plan_names_an_old_copy_only_where_one_is_found() {
     let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
@@ -417,7 +421,13 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
     let directory = runtime.join(ID.directory_name());
     assert_eq!(old_copy(&mut staged), None, "an empty directory");
     std::fs::write(directory.join("telemetry.sqlite"), b"rows").unwrap();
-    assert_eq!(old_copy(&mut staged), Some(directory.clone()));
+    match old_copy(&mut staged) {
+        Some(OldCopy::Left(left)) => {
+            assert_eq!(left.directory, directory);
+            assert_eq!(left.place, recorded.place);
+        }
+        other => panic!("{other:?}"),
+    }
     // Move the directory aside rather than delete it: while it lives, the file system cannot give
     // its inode to the new directory, so the two identities differ whatever the load.
     let aside = runtime.join("aside");
@@ -454,8 +464,10 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
 /// the restore (task 17d, reviews PI-A-101 and PI-X-102): the place that the restore writes keeps,
 /// in its cleanup, the runtime root that held the store, not the one there now. A start on the disk
 /// after it then keeps the record of the copy as unread, names no directory, and leaves the copy
-/// aside byte for byte. The plan names no old copy, which task 17f leaves open. Break: drop the
-/// runtime root from the cleanup that the restore writes, and the start ends the record.
+/// aside byte for byte. The plan says the same as that start, by the same look (task 17f): an old
+/// place that does not read, with no directory, as written here by hand. Breaks: drop the runtime
+/// root from the cleanup that the restore writes, and the start ends the record; judge the plan by
+/// the directory at the name alone, and it names no old copy.
 #[test]
 fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
     use crate::telemetry::place_file::BootId;
@@ -495,11 +507,21 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
     let QueryLogPlan::StateRoot {
         place: Some(place),
         old_copy,
+        unkept,
     } = &planned
     else {
         panic!("{planned:?}");
     };
-    assert_eq!(*old_copy, None);
+    let expected = crate::telemetry::OldCopy::Unread {
+        place: Place::new(Root::Runtime, ID),
+        directory: None,
+        problem: String::from(
+            "the runtime root is another directory than the one that held the copy, so the copy \
+             can still be at its old path",
+        ),
+    };
+    assert_eq!(old_copy.as_ref(), Some(&expected));
+    assert_eq!(*unkept, None);
     assert_eq!(place.cleanup.unwrap().runtime_root, Some(held));
     write_query_log_place(&planned, &pinned).unwrap();
     let place_file::PlaceFile::Read(written) = place_file::read(root) else {
@@ -527,14 +549,7 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
         telemetry.store.lifecycle(),
         crate::telemetry::Lifecycle::Ready
     );
-    match telemetry.store.old_copy() {
-        Some(crate::telemetry::OldCopy::Unread {
-            directory: None,
-            problem,
-            ..
-        }) => assert!(problem.contains("another directory"), "{problem}"),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(telemetry.store.old_copy(), Some(expected));
     drop(telemetry);
     let place_file::PlaceFile::Read(after) = place_file::read(root) else {
         panic!("{:?}", place_file::read(root));
@@ -585,11 +600,13 @@ fn a_restore_under_a_record_of_another_state_root_names_no_old_copy() {
         let QueryLogPlan::StateRoot {
             place: Some(place),
             old_copy,
+            unkept,
         } = plan(&mut staged, root, &runtime, Storage::Disk).unwrap()
         else {
             panic!("a place to write");
         };
         assert_eq!(old_copy, None, "{other:?}");
+        assert_eq!(unkept, None, "{other:?}");
         assert_eq!(place.place.root(), Root::State, "{other:?}");
         assert_ne!(place.place.id(), ID, "{other:?}");
         assert_eq!(place.identity, identity(root), "{other:?}");
@@ -657,7 +674,198 @@ fn a_store_of_another_state_root_inside_the_state_root_does_not_refuse() {
         plan(&mut staged, root, root, Storage::Disk).unwrap(),
         QueryLogPlan::StateRoot {
             place: Some(_),
-            old_copy: None
+            old_copy: None,
+            unkept: None,
         }
     ));
+}
+
+/// What a restore says of the store in memory that it leaves, and what the start on the disk after
+/// it reports, each written by hand (task 17f, reviews RE-P-004 and RE-X-102): the store at its
+/// name, a runtime root that is missing, a record that holds an older copy in memory beside the
+/// store, one whose older copy was deleted in this boot (review RE-A-102), and the old runtime root
+/// back at its path. Breaks: judge the plan by the directory at the name alone, and the missing
+/// root names no old copy; keep the older copy in the place written; drop the look of an older
+/// copy, and the one at the name is not said, or the one deleted is.
+#[test]
+fn a_restore_says_what_the_start_after_it_reports() {
+    use crate::telemetry::place_file::BootId;
+    use crate::telemetry::placing::boot_for_tests;
+
+    let boot = BootId::from_bytes([4; 16]);
+    let older = StoreId::from_bytes([0x43; 16]);
+    let unread = |problem: &str| {
+        Some(OldCopy::Unread {
+            place: Place::new(Root::Runtime, ID),
+            directory: None,
+            problem: problem.to_owned(),
+        })
+    };
+    let left = |directory: &Path| {
+        let file = std::fs::symlink_metadata(directory.join("telemetry.sqlite")).unwrap();
+        let bytes = file.blocks() * 512;
+        Some(OldCopy::Left(crate::telemetry::Left {
+            place: Place::new(Root::Runtime, ID),
+            directory: directory.to_path_buf(),
+            files: vec![crate::telemetry::LeftFile {
+                name: String::from("telemetry.sqlite"),
+                bytes: Some(bytes),
+            }],
+            bytes,
+            boot_unknown: false,
+        }))
+    };
+    for case in [
+        "at its name",
+        "a missing root",
+        "an older copy",
+        "an older copy deleted",
+        "the old root back",
+    ] {
+        let (dir, what, mut staged, runtime) = an_archive_with_a_query_log();
+        let root = &what.state_root;
+        boot_for_tests::set(root, Some(boot));
+        let store_under = |at: &Path, id: StoreId| {
+            let directory = at.join(id.directory_name());
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("telemetry.sqlite"), b"rows").unwrap();
+            Cleanup {
+                place: Place::new(Root::Runtime, id),
+                identity: identity(&directory),
+                boot: Some(boot),
+                runtime_root: Some(identity(at)),
+            }
+        };
+        let store = store_under(&runtime, ID);
+        let first = match case {
+            "an older copy deleted" => runtime.clone(),
+            _ => dir.path().join("run-first"),
+        };
+        let older_copy = store_under(&first, older);
+        let cleanup = match case {
+            "an older copy" | "an older copy deleted" | "the old root back" => Some(older_copy),
+            _ => None,
+        };
+        place_file::write(
+            root,
+            &Recorded {
+                place: store.place,
+                identity: store.identity,
+                boot: Some(boot),
+                runtime_root: store.runtime_root,
+                state_root: Some(identity(root)),
+                cleanup,
+            },
+        )
+        .unwrap();
+        let directory = runtime.join(ID.directory_name());
+        let (want_copy, want_unkept) = match case {
+            "at its name" => (left(&directory), None),
+            "an older copy deleted" => {
+                std::fs::remove_dir_all(runtime.join(older.directory_name())).unwrap();
+                (left(&directory), None)
+            }
+            "a missing root" => {
+                std::fs::rename(&runtime, dir.path().join("run-aside")).unwrap();
+                (
+                    unread("the runtime root is missing, so the copy can still be at its old path"),
+                    None,
+                )
+            }
+            "an older copy" => (left(&directory), Some(older_copy)),
+            _ => {
+                std::fs::rename(&runtime, dir.path().join("run-between")).unwrap();
+                std::fs::rename(&first, &runtime).unwrap();
+                (
+                    unread(
+                        "the runtime root is another directory than the one that held the copy, \
+                         so the copy can still be at its old path",
+                    ),
+                    Some(older_copy),
+                )
+            }
+        };
+        let pinned = PinnedRoot::open(root).unwrap();
+        let planned = plan_query_log(&mut staged, &pinned, &runtime, Storage::Disk).unwrap();
+        let QueryLogPlan::StateRoot {
+            place: Some(place),
+            old_copy,
+            unkept,
+        } = &planned
+        else {
+            panic!("{case} {planned:?}");
+        };
+        assert_eq!(*old_copy, want_copy, "{case}");
+        assert_eq!(*unkept, want_unkept, "{case}");
+        assert_eq!(place.cleanup, Some(store), "{case}");
+        write_query_log_place(&planned, &pinned).unwrap();
+        let place_file::PlaceFile::Read(written) = place_file::read(root) else {
+            panic!("{case} {:?}", place_file::read(root));
+        };
+        assert_eq!(written.cleanup, Some(store), "{case}");
+
+        let mut telemetry = crate::TelemetryStore::start_unplaced(crate::Retention::default());
+        telemetry.writer.place(crate::telemetry::Asked {
+            storage: Storage::Disk,
+            room: crate::telemetry::Room::DEFAULT,
+            id: crate::telemetry::IdFrom::PlaceFile,
+            retention: crate::Retention::default(),
+            state_root: root.clone(),
+            runtime_root: runtime.clone(),
+        });
+        let began = std::time::Instant::now();
+        while telemetry.store.lifecycle() == crate::telemetry::Lifecycle::Opening
+            && began.elapsed() < std::time::Duration::from_secs(60)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            telemetry.store.lifecycle(),
+            crate::telemetry::Lifecycle::Ready,
+            "{case}"
+        );
+        assert_eq!(telemetry.store.old_copy(), want_copy, "{case}");
+    }
+}
+
+/// A record of a store in memory of another boot: the restore names no old copy, whatever stands at
+/// its name, even a directory with the identity that the record keeps, as the system can give it
+/// again after a reboot, and a read in it that fails (review RE-X-101). Break: read the old place
+/// before the judgement of the boot, and the failure names that directory.
+#[test]
+fn a_restore_names_no_copy_of_another_boot_on_a_read_that_fails() {
+    use crate::telemetry::place_file::BootId;
+    use crate::telemetry::placing::{Read, boot_for_tests, read_hook};
+
+    let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
+    let root = &what.state_root;
+    let directory = runtime.join(ID.directory_name());
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("telemetry.sqlite");
+    std::fs::write(&file, b"rows").unwrap();
+    place_file::write(
+        root,
+        &Recorded {
+            place: Place::new(Root::Runtime, ID),
+            identity: identity(&directory),
+            boot: Some(BootId::from_bytes([1; 16])),
+            runtime_root: Some(identity(&runtime)),
+            state_root: Some(identity(root)),
+            cleanup: None,
+        },
+    )
+    .unwrap();
+    boot_for_tests::set(root, Some(BootId::from_bytes([2; 16])));
+    read_hook::fail_read_at(&file, Read::Entry);
+    let planned = plan(&mut staged, root, &runtime, Storage::Disk);
+    read_hook::clear(&file);
+    match planned.unwrap() {
+        QueryLogPlan::StateRoot {
+            old_copy, unkept, ..
+        } => {
+            assert_eq!(old_copy, None);
+            assert_eq!(unkept, None);
+        }
+        other => panic!("{other:?}"),
+    }
 }

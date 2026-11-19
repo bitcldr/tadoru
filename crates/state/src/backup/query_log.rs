@@ -7,15 +7,19 @@
 //! state root as the place that ran, and finds no move and no old copy to refuse.
 
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::{Message, PinnedRoot, Staged, StoreError};
-use crate::telemetry::place_file::{self, PLACE_FILE_NEW, PlaceFile, Recorded};
-use crate::telemetry::placing::{Runs, boot_at, pending_record};
-use crate::telemetry::{Place, Root, Storage, StoreId};
+use crate::telemetry::place_file::{self, Cleanup, PLACE_FILE_NEW, PlaceFile, Recorded};
+use crate::telemetry::placing::{Runs, boot_at, old_copy_of, pending_record};
+use crate::telemetry::{OldCopy, Place, Root, Storage, StoreId};
 
 /// What a restore does with the query log of an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a restore makes one plan, so a box would save nothing"
+)]
 pub enum QueryLogPlan {
     /// The archive carries none: the query log here and `telemetry.place` stay as they are.
     NotCarried,
@@ -23,11 +27,14 @@ pub enum QueryLogPlan {
     LeftOut(String),
     /// Into the state root with the other files. `place` is the `telemetry.place` that the run
     /// writes before the files, where the file is missing or names the runtime root. `old_copy` is
-    /// the directory of a store in memory that the move leaves as an old copy, where one was found
-    /// there in this boot.
+    /// what the next start reports of the store in memory that the move leaves, by the same look:
+    /// the copy, or an old place that does not read, such as a runtime root swapped in this boot
+    /// (task 17f). `unkept` is an older copy whose record the move ends, since the record keeps one
+    /// old copy only, so the server no longer reports it (task 17e, review RE-P-002).
     StateRoot {
         place: Option<Recorded>,
-        old_copy: Option<PathBuf>,
+        old_copy: Option<OldCopy>,
+        unkept: Option<Cleanup>,
     },
 }
 
@@ -52,6 +59,9 @@ pub enum QueryLogPlan {
 ///    record and no old copy, since that store is of another state root (task 19a, ADR-371).
 /// 6. Where the run writes `telemetry.place`, a `telemetry.place.new` that is no file would stop
 ///    that write after the mark at each run, so it refuses now (review PB-X-201).
+///
+/// The old copy and the older copy that the record cannot keep come from the look of the start, on
+/// the record that the plan writes, so the restore says what the next start reports (task 17f).
 pub fn plan_query_log(
     staged: &mut Staged,
     root: &PinnedRoot,
@@ -126,12 +136,14 @@ fn plan_for(
             state_root: None,
         }),
         old_copy: None,
+        unkept: None,
     };
     let plan = match found {
         None => anew(),
         Some(found) if found.place.root() == Root::State => QueryLogPlan::StateRoot {
             place: None,
             old_copy: None,
+            unkept: None,
         },
         Some(found) => {
             let old = old_copy_files(state_root)?;
@@ -169,31 +181,46 @@ fn plan_for(
                     memory.display()
                 )));
             }
-            // A copy that a reboot took, another directory at its name, or a directory that holds
-            // nothing, is no copy that the start reports (review PB-Y-203).
-            let rebooted = found.boot.is_some() && boot.is_some() && found.boot != boot;
-            let same = std::fs::symlink_metadata(&memory)
-                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == found.identity);
-            let old_copy = (!rebooted && same && holds_files(&memory)).then_some(memory);
-            QueryLogPlan::StateRoot {
-                place: Some(Recorded {
-                    place: Place::new(Root::State, found.place.id()),
-                    identity,
+            let pending = pending_record(
+                Some(&found),
+                &Runs {
+                    root: Root::State,
+                    id: found.place.id(),
+                    memory: None,
                     boot,
-                    cleanup: pending_record(
-                        Some(&found),
-                        &Runs {
-                            root: Root::State,
-                            id: found.place.id(),
-                            memory: None,
-                            boot,
-                        },
-                    )
-                    .cleanup,
-                    runtime_root: None,
-                    state_root: None,
-                }),
+                },
+            );
+            let place = Recorded {
+                place: Place::new(Root::State, found.place.id()),
+                identity,
+                boot,
+                cleanup: pending.cleanup,
+                runtime_root: None,
+                state_root: None,
+            };
+            // What the next start reports, by its look: a copy that a reboot took, another
+            // directory at its name under the same runtime root, or a directory that holds nothing
+            // is no copy (review PB-Y-203), and a runtime root that is missing, another mount or
+            // another directory in this boot keeps it as an old place that does not read (task
+            // 17f). An older copy that the record cannot keep is said only where a look still finds
+            // it or cannot read it.
+            let old_copy = old_copy_of(state_root, runtime_root, place, None);
+            let unkept = pending.unkept.filter(|unkept| {
+                old_copy_of(
+                    state_root,
+                    runtime_root,
+                    Recorded {
+                        cleanup: Some(*unkept),
+                        ..place
+                    },
+                    None,
+                )
+                .is_some()
+            });
+            QueryLogPlan::StateRoot {
+                place: Some(place),
                 old_copy,
+                unkept,
             }
         }
     };
@@ -324,12 +351,6 @@ fn sits_with(memory: &Path, state_root: &Path) -> Result<bool, StoreError> {
         .first()
         .is_some_and(|memory| state_up.contains(memory));
     Ok(memory_inside || state_inside)
-}
-
-/// Whether `directory` is a directory that holds an entry, read with no link followed.
-fn holds_files(directory: &Path) -> bool {
-    std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
-        && std::fs::read_dir(directory).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// The identities that a test gives some paths in place of the file system's, as a bind mount of a
