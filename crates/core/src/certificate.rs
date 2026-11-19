@@ -20,13 +20,30 @@ pub enum CertificateOrigin {
     Files,
     /// An ACME authority, through the renewal task.
     Acme,
+    /// The server itself, which `tls_self_signed` turns on (`11-console-parity/07-web-service.md`,
+    /// ADR-344).
+    SelfSigned,
+}
+
+/// The file that the health report names for a certificate that the server made, under the state
+/// root. The command line knows such a certificate by it, also before its first certificate serves.
+pub const SELF_SIGNED_FILE: &str = "pki/self-signed/current";
+
+/// The two SHA-256 digests by which an operator knows a certificate that the server made: over the
+/// DER of the leaf, which a browser shows, and over its `SubjectPublicKeyInfo`, which a client of
+/// DoT or DoH can pin and which a renewal keeps (ADR-344 point 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fingerprints {
+    pub certificate: [u8; 32],
+    pub public_key: [u8; 32],
 }
 
 /// One certificate that the TLS listeners serve, or wait for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertificateReport {
     pub origin: CertificateOrigin,
-    /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
+    /// The certificate file that `node.toml` names, `pki/acme/current` for ACME, or
+    /// `pki/self-signed/current` for a certificate that the server made.
     pub file: PathBuf,
     /// When the leaf that serves now starts and ends. `None` while the slots wait for their first
     /// certificate: from ACME, or from the first read of a PKCS #12 file.
@@ -35,6 +52,9 @@ pub struct CertificateReport {
     /// `None` where the last attempt worked. The certificate before the failure keeps serving,
     /// where one served.
     pub problem: Option<String>,
+    /// The fingerprints of the leaf that serves, for a certificate that the server made. `None`
+    /// for the other sources, and before the first certificate.
+    pub fingerprints: Option<Fingerprints>,
 }
 
 /// The `notBefore` and the `notAfter` of a leaf.
@@ -106,6 +126,12 @@ impl CertificateReport {
     /// Before the first certificate, a failure reads as it does after one, `reload_failed` for
     /// files and `renewal_failing` for ACME, and the absent validity says that nothing serves
     /// (review PS-Y-003).
+    ///
+    /// A certificate that the server made reads `renewal_failing` for a problem, before and after
+    /// its first certificate: a renewal, a commit or a write of its store that failed or waits. A
+    /// slot of it never waits with no problem, so that reads `renewal_failing` too. It reads
+    /// `expires_soon` at [`EXPIRES_SOON`], as files do, half of the 30 days at which the server
+    /// renews it.
     #[must_use]
     pub fn state(&self, now: SystemTime) -> CertificateState {
         let (failed, waiting) = match self.origin {
@@ -117,6 +143,10 @@ impl CertificateReport {
                 CertificateState::RenewalFailing,
                 CertificateState::WaitingForAcme,
             ),
+            CertificateOrigin::SelfSigned => (
+                CertificateState::RenewalFailing,
+                CertificateState::RenewalFailing,
+            ),
         };
         let Some(validity) = self.validity else {
             return match self.problem {
@@ -125,7 +155,7 @@ impl CertificateReport {
             };
         };
         let soon = match self.origin {
-            CertificateOrigin::Files => EXPIRES_SOON,
+            CertificateOrigin::Files | CertificateOrigin::SelfSigned => EXPIRES_SOON,
             CertificateOrigin::Acme => {
                 validity
                     .expires
@@ -167,6 +197,7 @@ mod tests {
                     expires,
                 }),
                 problem: problem.map(String::from),
+                fingerprints: None,
             },
             now,
         )
@@ -205,6 +236,7 @@ mod tests {
                 expires: now + Duration::from_secs(expires_in),
             }),
             problem: problem.map(String::from),
+            fingerprints: None,
         };
         let waiting = |problem: Option<&str>| CertificateReport {
             validity: None,
@@ -245,5 +277,49 @@ mod tests {
         };
         assert_eq!(refused.state(now), CertificateState::ReloadFailed);
         assert_eq!(refused.state(now).label(), "reload_failed");
+    }
+
+    /// A certificate that the server made, through the matrix of its states: `expired` before a
+    /// problem, a problem as `renewal_failing` with and without a certificate, `expires_soon` at
+    /// 14 days (review SR-P-008). Break: the states of files for it, or a problem before `expired`.
+    #[test]
+    fn a_self_signed_certificate_has_its_states() {
+        let day: i64 = 24 * 60 * 60;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let made = |expires_in: i64, problem: Option<&str>| CertificateReport {
+            origin: CertificateOrigin::SelfSigned,
+            file: PathBuf::from("pki/self-signed/current"),
+            validity: Some(Validity {
+                not_before: now - Duration::from_secs(300 * day.unsigned_abs()),
+                expires: match expires_in >= 0 {
+                    true => now + Duration::from_secs(expires_in.unsigned_abs()),
+                    false => now - Duration::from_secs(expires_in.unsigned_abs()),
+                },
+            }),
+            problem: problem.map(String::from),
+            fingerprints: Some(Fingerprints {
+                certificate: [1; 32],
+                public_key: [2; 32],
+            }),
+        };
+        let none = |problem: Option<&str>| CertificateReport {
+            validity: None,
+            fingerprints: None,
+            ..made(0, problem)
+        };
+        assert_eq!(made(30 * day, None).state(now), CertificateState::Ok);
+        assert_eq!(made(14 * day, None).state(now), CertificateState::Ok);
+        assert_eq!(
+            made(14 * day - 1, None).state(now),
+            CertificateState::ExpiresSoon
+        );
+        assert_eq!(
+            made(30 * day, Some("x")).state(now),
+            CertificateState::RenewalFailing
+        );
+        assert_eq!(made(-1, Some("x")).state(now), CertificateState::Expired);
+        assert_eq!(made(0, None).state(now), CertificateState::Expired);
+        assert_eq!(none(Some("x")).state(now), CertificateState::RenewalFailing);
+        assert_eq!(none(None).state(now), CertificateState::RenewalFailing);
     }
 }

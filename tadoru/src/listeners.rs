@@ -1722,12 +1722,14 @@ impl Listeners {
                 file: std::path::PathBuf::from(ACME_CURRENT),
                 validity: current.as_ref().map(|current| current.validity),
                 problem: served.acme_problem.clone(),
+                fingerprints: None,
             }),
             (None, Some(current)) => Some(tadoru_core::CertificateReport {
                 origin: tadoru_core::CertificateOrigin::Files,
                 file: current.file.clone(),
                 validity: Some(current.validity),
                 problem: current.problem.clone(),
+                fingerprints: None,
             }),
             // A slot that waits for the first read of its PKCS #12 file, with the refusal of that
             // read, so the health names the file while every handshake fails (PS-A-006). It reads
@@ -1741,6 +1743,7 @@ impl Listeners {
                         file: awaiting.file.clone(),
                         validity: None,
                         problem: awaiting.problem.clone(),
+                        fingerprints: None,
                     })
             }
         });

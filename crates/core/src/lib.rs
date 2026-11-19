@@ -48,7 +48,10 @@ pub use aname::{AnameOwnerReport, AnameReport, AnameSetState};
 pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};
 pub use blocked::Blocked;
 pub use cached::{Flushes, Seen};
-pub use certificate::{CertificateOrigin, CertificateReport, CertificateState, Validity};
+pub use certificate::{
+    CertificateOrigin, CertificateReport, CertificateState, Fingerprints, SELF_SIGNED_FILE,
+    Validity,
+};
 pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, Selectors,
     WrittenTwice,

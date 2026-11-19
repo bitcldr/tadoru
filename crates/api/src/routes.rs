@@ -645,22 +645,27 @@ pub struct DiscoveryUpgrade {
 ///
 /// The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
 /// a certificate that certbot renews reaches the listeners within about a minute, without a
-/// revision. A certificate from ACME is ordered and renewed by the server. A
-/// dashboard alerts on `ok` going false.
+/// revision. A certificate from ACME is ordered and renewed by the server, and so is one that the
+/// server makes with `tls_self_signed`, which carries its fingerprints. A dashboard alerts on `ok`
+/// going false.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CertificateHealth {
     /// Whether `state` is `ok`.
     pub ok: bool,
-    /// `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
+    /// `ok`; `expires_soon`, inside 14 days for files and for a certificate that the server made,
+    /// and inside a sixth of the lifetime for ACME;
     /// `reload_failed` where the last read of the files was refused; `renewal_failing`
-    /// where the last ACME order failed; `waiting_for_acme` before the first ACME certificate;
+    /// where the last ACME order failed, or where the server could not make, store or serve the
+    /// certificate of `tls_self_signed`, or cannot renew it before the clock is trusted, before or
+    /// after its first certificate; `waiting_for_acme` before the first ACME certificate;
     /// `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused
     /// yet, a problem like `waiting_for_acme`, because every handshake fails until then; or
     /// `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
     /// `renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads
     /// `reload_failed` and a failed order `renewal_failing`, with no `expires_at`.
     pub state: CertificateHealthState,
-    /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
+    /// The certificate file that `node.toml` names, `pki/acme/current` for ACME, or
+    /// `pki/self-signed/current` for the certificate that the server makes.
     pub file: String,
     /// When the certificate that serves now expires, in seconds since the Unix epoch. Absent
     /// while the server waits for its first certificate, from ACME or from a PKCS #12 file.
@@ -674,6 +679,38 @@ pub struct CertificateHealth {
     /// keeps serving, where one served. Absent where the last attempt worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The fingerprints of the certificate that the server makes with `tls_self_signed`, once one
+    /// serves. Absent for the other sources. Compare them with what a browser or a client shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprints: Option<CertificateFingerprints>,
+}
+
+/// The two SHA-256 fingerprints of a certificate that the server made. A renewal keeps the key, so
+/// `public_key_sha256` stays and `certificate_sha256` changes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CertificateFingerprints {
+    /// SHA-256 over the DER of the leaf, as pairs of uppercase hexadecimal digits split by colons,
+    /// the form in which a browser shows it.
+    pub certificate_sha256: String,
+    /// SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64, the form of
+    /// a pin of the key (RFC 7469 section 2.4).
+    pub public_key_sha256: String,
+}
+
+impl From<&tadoru_core::Fingerprints> for CertificateFingerprints {
+    fn from(fingerprints: &tadoru_core::Fingerprints) -> Self {
+        use base64::Engine as _;
+        Self {
+            certificate_sha256: fingerprints
+                .certificate
+                .iter()
+                .map(|octet| format!("{octet:02X}"))
+                .collect::<Vec<_>>()
+                .join(":"),
+            public_key_sha256: base64::engine::general_purpose::STANDARD
+                .encode(fingerprints.public_key),
+        }
+    }
 }
 
 /// How far the server trusts the wall clock.
@@ -1115,6 +1152,10 @@ fn certificate_health(
                 .map_or(0, |since| since.as_secs())
         }),
         problem: report.problem.clone(),
+        fingerprints: report
+            .fingerprints
+            .as_ref()
+            .map(CertificateFingerprints::from),
     }
 }
 
@@ -8693,6 +8734,7 @@ mod tests {
                 expires: at(1_800_000_000),
             }),
             problem: None,
+            fingerprints: None,
         };
         assert_eq!(
             serde_json::to_value(certificate_health(&report, at(1_790_000_000))).expect("a value"),
@@ -8727,6 +8769,7 @@ mod tests {
             file: std::path::PathBuf::from("pki/acme/current"),
             validity: None,
             problem: None,
+            fingerprints: None,
         };
         assert_eq!(
             serde_json::to_value(certificate_health(&waiting, at(1_790_000_000))).expect("a value"),
@@ -8746,6 +8789,55 @@ mod tests {
             serde_json::to_value(certificate_health(&failing, at(1_790_000_000))).expect("a value");
         assert_eq!(failing["state"], "renewal_failing");
         assert!(failing["problem"].is_string());
+    }
+
+    /// A certificate that the server made carries its two fingerprints, each in its labelled form,
+    /// and its state; one that waits for its first certificate carries none. Break: the bytes in
+    /// another order, lowercase hexadecimal, or base64 with no padding.
+    #[test]
+    fn a_self_signed_entry_carries_its_fingerprints() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
+        let mut certificate = [0u8; 32];
+        for (at, octet) in certificate.iter_mut().enumerate() {
+            *octet = u8::try_from(at * 8).unwrap_or(0) | 0x0a;
+        }
+        let report = tadoru_core::CertificateReport {
+            origin: tadoru_core::CertificateOrigin::SelfSigned,
+            file: std::path::PathBuf::from("pki/self-signed/current"),
+            validity: Some(tadoru_core::Validity {
+                not_before: at(1_700_000_000),
+                expires: at(1_800_000_000),
+            }),
+            problem: None,
+            fingerprints: Some(tadoru_core::Fingerprints {
+                certificate,
+                public_key: [0xfb; 32],
+            }),
+        };
+        let entry =
+            serde_json::to_value(certificate_health(&report, at(1_790_000_000))).expect("a value");
+        assert_eq!(entry["state"], "ok");
+        assert_eq!(entry["file"], "pki/self-signed/current");
+        assert_eq!(
+            entry["fingerprints"]["certificate_sha256"],
+            "0A:0A:1A:1A:2A:2A:3A:3A:4A:4A:5A:5A:6A:6A:7A:7A:8A:8A:9A:9A:AA:AA:BA:BA:CA:CA:DA:DA:EA:EA:FA:FA"
+        );
+        assert_eq!(
+            entry["fingerprints"]["public_key_sha256"],
+            "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+        );
+        let first = tadoru_core::CertificateReport {
+            validity: None,
+            fingerprints: None,
+            problem: Some(String::from("the store is busy")),
+            ..report
+        };
+        let first =
+            serde_json::to_value(certificate_health(&first, at(1_790_000_000))).expect("a value");
+        assert_eq!(first["state"], "renewal_failing");
+        assert!(first.get("fingerprints").is_none());
+        assert!(first.get("expires_at").is_none());
     }
 
     /// The `anchors` object says which keys are trusted and which wait, and a field that holds
