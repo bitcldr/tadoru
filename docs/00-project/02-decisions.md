@@ -11945,6 +11945,9 @@ Codex.
 
 ## ADR-367: The listeners of HTTP/3 run `h3` on a glue of our own, `http3-quic`, with bounds on what `h3` holds (extends ADR-001, amends ADR-345 point 2 and its Consequences, and supersedes the clause of ADR-360 point 7 on the listener of `server`)
 
+**Point 2 is amended by ADR-369**: the glue also reads the names of the field lines of the first HEADERS frame
+of a request, to refuse a malformed head. Kept as written, because this log is append-only.
+
 Decided 2026-11-18 by the maintainer (decisions 768, 769, 771, 772 and 774), for tasks 18a and 19 of
 `11-console-parity/07-web-service.md`, after two plan passes of Codex (reviews H3-P-001 to H3-P-010 and
 H3-Q-001 to H3-Q-009). The landing fixes the number.
@@ -12058,3 +12061,35 @@ reviews of 18c (PB-X-201 to PB-X-205 and PB-A-201 to PB-A-210). The landing fixe
   - After a restore into memory the log keeps the rows of the store that ran here, not those of the archive.
   - After a restore to the disk from memory, the store in memory is kept and no longer runs: the server reports it as
     an old copy until a person deletes it or a reboot takes it.
+
+## ADR-369: The glue of HTTP/3 reads the names of the head of a request, to refuse a malformed head (amends ADR-367 point 2)
+
+Decided 2026-11-18 by Zeus (decisions 797 and 799), for task 19 of `11-console-parity/07-web-service.md`, after
+the reviews H3-X-202 and H3-A-211. The landing fixes the number.
+
+- **Context:** `h3` 0.0.8 folds the pseudo-header fields of a head before its caller sees them. It keeps the last of
+  two equal fields, takes one that comes after a regular field, and drops `:status` from a request. RFC 9114 section
+  4.3 makes each such request malformed. The caller of `h3` cannot see them, and ADR-367 point 2 gives the glue the
+  heads of frames alone.
+- **Decision:**
+  1. The glue reads the names of the field lines of the first HEADERS frame of each request stream before `h3` sees
+     the frame (`http3_quic::head`). It reads a name from the static table of QPACK (RFC 9204 appendix A), or as a
+     literal, with the Huffman code of RFC 7541 appendix B where the literal says so. It skips each value. It does
+     this only to refuse a malformed head.
+  2. It refuses a pseudo-header field that comes twice, one after a regular field, `:status`, which the static table
+     holds at 24 to 28 and at 63 to 71, and one that RFC 9114 does not define, an uppercase one among them. Both
+     callers, the adapter of `api` and the DoH3 listener of `server`, reset such a request with `H3_MESSAGE_ERROR`,
+     before the router or the pipeline.
+  3. It knows no dynamic table, as the server offers none. A section that it cannot read, such as one that names the
+     dynamic table or ends inside a field line, goes on to `h3`, which refuses it. So the reader only adds refusals: a
+     head that it cannot read meets the checks of `h3` alone, as before.
+  4. `h3` still decodes the head and gives it to its caller, so ADR-001 holds: the reader is protocol logic of our
+     own, beside the library.
+- **What it changes of older rules:** ADR-367 point 2 named the heads of frames as all that the glue reads. It also
+  reads these names now. The rest of ADR-367 stands.
+- **Rejected:** a vendored patch of `h3` (decision 771 keeps it as the fallback): one more fork to carry at each
+  update. A check in the adapter of `api`: the fields reach it already folded.
+- **Consequences:**
+  - The fuzz target `head_read` holds the reader, and its tests hold the Huffman code to the examples of RFC 7541.
+  - An update of `h3` that checks these fields itself leaves this reader as a second check, which a later task can
+    remove.

@@ -290,6 +290,8 @@ impl Shared {
 struct Request {
     send: Mutex<SendState>,
     empty_data: AtomicU64,
+    /// The pseudo-header fields of the head are malformed (`crate::head`).
+    malformed_head: AtomicBool,
     /// The head resolved, and the caller took the stream.
     taken: AtomicBool,
     halves: AtomicU8,
@@ -356,15 +358,17 @@ impl Request {
         self.send().finished
     }
 
-    /// The send side dropped. Before the head resolved, an answer that `h3` began itself, such as
-    /// 431, ends with FIN (review H3-A-104). Any other drop before the end resets.
-    fn send_dropped(&self) {
+    /// The send side dropped, with `partial` where a frame was still going out. Before the head
+    /// resolved, an answer that `h3` wrote whole itself, such as 431, ends with FIN (review
+    /// H3-A-104). Any other drop before the end resets, a frame cut in the middle too, so a client
+    /// never takes a cut frame for an answer (review H3-A-208).
+    fn send_dropped(&self, partial: bool) {
         let taken = self.taken.load(Ordering::SeqCst);
         let mut send = self.send();
         if send.closed {
             return;
         }
-        if !taken && send.wrote && send.breach.is_none() {
+        if !taken && send.wrote && !partial && send.breach.is_none() {
             let _ = send.stream.finish();
             send.closed = true;
             send.finished = true;
@@ -473,6 +477,14 @@ impl Progress {
     #[must_use]
     pub fn empty_data(&self) -> u64 {
         self.0.empty_data.load(Ordering::SeqCst)
+    }
+
+    /// Whether the pseudo-header fields of the head are malformed, as [`crate::head`] reads them
+    /// before `h3` folds them. The caller refuses such a request with `H3_MESSAGE_ERROR` (RFC 9114
+    /// section 4.3, review H3-X-202).
+    #[must_use]
+    pub fn malformed_head(&self) -> bool {
+        self.0.malformed_head.load(Ordering::SeqCst)
     }
 }
 
@@ -662,7 +674,8 @@ impl<B: Buf> Drop for SendStream<B> {
             key,
         } = &self.side
         {
-            request.send_dropped();
+            let partial = self.writing.as_ref().is_some_and(Buf::has_remaining);
+            request.send_dropped(partial);
             half_dropped(request, shared, *key);
         }
     }
@@ -772,6 +785,8 @@ pub struct RecvStream {
     ended: bool,
     /// The handoffs and the octets since the last `Pending`.
     streak: (u32, usize),
+    /// The first HEADERS frame, the head of a request, went through [`crate::head`].
+    head_read: bool,
     /// The capacity of its buffer, as the budget last counted it.
     counted: usize,
     request: Option<Arc<Request>>,
@@ -795,6 +810,7 @@ impl RecvStream {
             trailers: None,
             ended: false,
             streak: (0, 0),
+            head_read: false,
             counted: 0,
             request,
             shared,
@@ -846,6 +862,13 @@ impl RecvStream {
         }
         self.release();
         let handed = std::mem::take(&mut self.gathered).freeze();
+        if let Some(request) = &self.request
+            && !self.head_read
+            && let Some(malformed) = crate::head::malformed_request(&handed)
+        {
+            self.head_read = true;
+            request.malformed_head.store(malformed, Ordering::SeqCst);
+        }
         self.streak.0 += 1;
         self.streak.1 += handed.len();
         (!handed.is_empty()).then_some(handed)
@@ -997,6 +1020,7 @@ impl<B: Buf> BidiStream<B> {
                 writer: None,
             }),
             empty_data: AtomicU64::new(0),
+            malformed_head: AtomicBool::new(false),
             taken: AtomicBool::new(false),
             halves: AtomicU8::new(2),
         });

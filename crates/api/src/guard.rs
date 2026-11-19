@@ -61,8 +61,8 @@ fn no_door() -> Problem {
 
 /// The address of the peer of a request of a door: the client, or a proxy in front of it. The
 /// accept loop of a TCP door inserts it into every request of the connection, and the adapter of
-/// HTTP/3 of task 19 is to insert it the same way. It is never in the IPv4-mapped form, because
-/// the accept loop closes such a peer first.
+/// HTTP/3 (`crate::http3`) inserts the address of the QUIC connection the same way. It is never in
+/// the IPv4-mapped form, because both close such a peer first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DoorPeer(tadoru_core::PeerAddress);
 

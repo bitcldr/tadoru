@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The server side of HTTP/3 over QUIC: the glue that lets the h3 library run on quinn, with bounds on what h3 holds of each stream and connection. It holds no router, no setting, no listener and no DNS, and it opens no file."
+description = "The server side of HTTP/3 over QUIC: the glue that lets the h3 library run on quinn, with bounds on what h3 holds of each stream and connection, and a reader of the pseudo-header fields of the head of a request, which h3 folds. It holds no router, no setting, no listener and no DNS, and it opens no file."
 
 # Rule: no crate of the workspace, so `server` and `api` can both depend on it (ADR-367,
 # `docs/00-project/01-architecture.md`).

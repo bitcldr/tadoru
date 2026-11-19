@@ -1,6 +1,7 @@
-//! The seeds of the fuzz target `frame_read`, written and held here, every input that ever failed
-//! it, replayed, and a sweep of streams made of pieces of frames, all through the oracle of
-//! `tests/support/frame_read.rs` (ADR-367).
+//! The seeds of the fuzz targets `frame_read` and `head_read`, written and held here, every input
+//! that ever failed them, replayed, and a sweep of streams made of pieces of frames, through the
+//! oracle of `tests/support/frame_read.rs` (ADR-367) and the rules of `tests/support/head_read.rs`
+//! (ADR-369).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,11 +10,19 @@ use std::path::PathBuf;
 #[path = "support/frame_read.rs"]
 mod frame_read;
 
+#[path = "support/head_read.rs"]
+mod head_read;
+
 fn fuzz_dir(kind: &str) -> PathBuf {
+    fuzz_dir_of(kind, "frame_read")
+}
+
+/// The directory of `kind`, seeds or regressions, of the fuzz target `target`.
+fn fuzz_dir_of(kind: &str, target: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fuzz")
         .join(kind)
-        .join("frame_read")
+        .join(target)
 }
 
 /// Every input file of `dir`, in a stable order, the README left out.
@@ -140,5 +149,46 @@ fn a_sweep_of_streams_holds_the_oracle() {
         }
         let bytes = input(kind, cut, &stream);
         frame_read::check(&bytes).unwrap_or_else(|error| panic!("{bytes:02x?}: {error}"));
+    }
+}
+
+/// The seeds of `head_read`, written by the writer of field sections where
+/// `TADORU_WRITE_FUZZ_SEEDS` is set, else held to the files. Each holds the rules, and the reader
+/// gives each its verdict.
+#[test]
+fn head_read_seeds_are_written_and_hold() {
+    let dir = fuzz_dir_of("seeds", "head_read");
+    let write = std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some();
+    let seeds = head_read::seeds();
+    for (name, bytes, malformed) in &seeds {
+        let path = dir.join(name);
+        if write {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        assert_eq!(
+            &std::fs::read(&path).unwrap(),
+            bytes,
+            "{name}: run TADORU_WRITE_FUZZ_SEEDS=1"
+        );
+        head_read::check(bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(
+            http3_quic::head::malformed_request(&head_read::frame(bytes)),
+            Some(*malformed),
+            "{name}"
+        );
+    }
+    let names: Vec<&str> = seeds.iter().map(|(name, ..)| *name).collect();
+    for (name, _) in inputs(&dir) {
+        assert!(
+            names.contains(&name.as_str()),
+            "a seed file with no seed: {name}"
+        );
+    }
+}
+
+#[test]
+fn every_regression_of_head_read_holds() {
+    for (name, bytes) in inputs(&fuzz_dir_of("regressions", "head_read")) {
+        head_read::check(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }

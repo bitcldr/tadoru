@@ -1127,10 +1127,10 @@ while an order waits.
 also answers HTTP/3 on its UDP port. `api_listen` takes no HTTP/3: its clients are scripts and the
 command line, which gain nothing from it.
 
-**Where it lives.** The `api` crate gains `quinn`, `h3` and `h3-quinn`, which the workspace holds
-for the DoH3 of `server`. That fits ADR-088, which puts the doors of the API in `api`. An adapter
-turns each request stream of `h3` into an `http::Request` with a body that streams, calls the
-router, and writes the response back.
+**Where it lives.** The `api` crate gains `quinn`, `h3` and the glue of `http3-quic` (ADR-367),
+which the DoH3 listener of `server` runs on too. That fits ADR-088, which puts the doors of the API
+in `api`. An adapter, `api/src/http3.rs`, turns each request stream of `h3` into an `http::Request`
+with a body that streams, calls the router, and writes the response back.
 
 - Before the router, the adapter puts the address of the QUIC peer into the request, where a TCP
   door puts its peer today. It inserts no peer credential, as point 6 of ADR-088 says for a TCP door
@@ -1142,6 +1142,55 @@ router, and writes the response back.
   the body of each route, and the policy of the console files, its CSP included.
 - A stream that the client resets drops its request, as a TCP connection that closes does. A write
   that a handler sent to a task of the binary still finishes there.
+
+**The adapter as built (task 19).** The codes are those of ADR-367 point 8.
+
+- The setup of HTTP/3 has the 10 seconds of a handshake. Past them, the connection closes with
+  `H3_EXCESSIVE_LOAD`. A head has 30 seconds from its accept, as on the TCP doors. A late head
+  drops its stream, which the glue resets with `H3_REQUEST_REJECTED`, and the router never sees it.
+- A head is malformed where its `Content-Length` is not one field of 1 to 19 digits, or where it
+  holds a field of a connection: `connection`, `keep-alive`, `proxy-connection`,
+  `transfer-encoding`, `upgrade`, or a `te` other than `trailers` (RFC 9114 sections 4.1.2 and 4.2).
+  It resets with `H3_MESSAGE_ERROR` before the router. So `guard::body` reads the same length that
+  the adapter holds the body to.
+- A head is malformed too where its pseudo-header fields hold one twice, one after a regular field,
+  `:status`, or one that RFC 9114 does not define (section 4.3). `h3` 0.0.8 folds them before its
+  caller sees them, so the glue reads the names of the field section of the first HEADERS frame
+  before `h3` does (`http3_quic::head`, ADR-369), with the Huffman code of RFC 7541 for a literal
+  name. The fuzz target `head_read` holds it. The DoH3 listener refuses such a head too. It
+  knows no dynamic table, as the server offers none, and leaves a section that it cannot read to
+  `h3`, which refuses it.
+- A body longer than its `Content-Length`, or one that ends short of it, resets with
+  `H3_MESSAGE_ERROR`. The 400 that the guard of the body makes of it never goes out, because the
+  adapter reads the fate of the body before the head of an answer. The end of the data comes from
+  the `DataReader` of the glue (ADR-367 point 9).
+- A stop of the answer, or a connection that closes, drops the router at once. So does a reset of
+  the body by the client, while the router reads the body or once the body dropped. After a reset
+  or a stop, the stream resets with `H3_REQUEST_CANCELLED`. A router that keeps an unread body and
+  waits on other work does not see the reset until it reads or drops the body. No route of the API
+  does: `guard::body` reads each body whole, and a route with no body drops it.
+- A body that the router leaves unread, such as one past its limit, stops after the whole answer,
+  with `H3_NO_ERROR` (RFC 9114 section 4.1). The body gives its receive half back when it drops,
+  so the glue does not stop it with `H3_REQUEST_CANCELLED` before a 413 goes out. Until then the
+  adapter reads that half and drops what it reads, as h2 does, so a reset shows at once. A reset
+  with `H3_NO_ERROR` is a client that stops a body that the answer does not need, and cancels
+  nothing.
+- A request keeps its stream until the client has the whole answer, which the stop of the send
+  half says, or the 30 seconds of a write. `h3` ends a request when its stream drops, and after a
+  GOAWAY of the client the connection closes once every request ended, so the close cuts no
+  answer on its way. The DoH3 listener of `server` keeps its streams the same way.
+- Each request has its own `logs::Watch`. Past the deadline of a delivery, its bytes go back at once
+  and its stream resets with `H3_REQUEST_CANCELLED`. The head, each part and the end of an answer
+  each have 30 seconds, then the same reset. The streams of a connection share its credit
+  (MAX_DATA), so a peer that holds it back stalls all of them, but each stream still resets at its
+  own deadline.
+- An answer loses the fields of a connection.
+- A peer in the IPv4-mapped form is closed with `H3_NO_ERROR` before the setup, and counts in
+  `dns_api_forged_peers_total` of its door, as on TCP. A request that finds its connection at
+  another address closes the connection: migration is off, so this fails closed. No test moves a
+  path, because quinn drops the packets of a new one.
+- An answer that `h3` writes itself before the head resolved, such as 431, ends with FIN only once
+  it went out whole. A deadline that cuts it resets it with `H3_REQUEST_REJECTED` (the glue).
 
 **The client of a request.**
 
@@ -1189,6 +1238,7 @@ console (`10-web-console/01-console-listener.md`):
 | Receive window of a stream, of a connection   | 64 KiB, 256 KiB, so 256 connections hold at most 64 MiB, as the TCP doors. What the glue gathers, and the trailers that `h3` keeps, take a budget of 256 KiB more per connection, and a frame of up to 17 KiB in the call that decodes it (ADR-367), so about 132 MiB in all |
 | Decoded header section of a request           | 16 KiB                                                             |
 | Unidirectional streams that the peer opens    | 8, as `server::quic`: the control and QPACK streams, and room for the reserved types of RFC 9114 section 6.2.3 |
+| Send window of a connection                   | quinn holds up to 10 MB of answers not yet acknowledged by default, outside the budgets above. Task 20 sets it to 256 KiB, as the receive window of a connection, so 256 connections hold at most 64 MiB more: about 196 MiB in all |
 | Idle timeout                                  | 30 seconds                                                         |
 
 - TLS 1.3 alone, which QUIC always is, so ADR-100 holds, with the certificate of the node.
@@ -1289,6 +1339,13 @@ Task 2 writes three, after ADR-342 of feature 06:
   `console_listen` alone, the same router, no 0-RTT and no migration. It also gives the client of a
   proxy with ADR-089 whole, and `Alt-Svc` only for a direct peer and a door that serves. Its last
   points are the UDP port of a door kept from the DNS listeners, and the bounds.
+
+Two came later, with tasks 18a and 19:
+
+- **ADR-367.** The listeners of HTTP/3 run `h3` on the glue of `http3-quic`, with bounds on what
+  `h3` holds. It amends ADR-345 point 2.
+- **ADR-369.** The glue reads the names of the head of a request, to refuse a malformed head. It
+  amends ADR-367 point 2.
 
 The rest needs no ADR. The name, the watch, the help page and the shared port are settings and rules
 of a listener.
@@ -1696,6 +1753,23 @@ brackets.
       - a failed login counts the address of the connection
       - a proxy of `api_trust` with a header counts its client, a forged header from another peer is
         not read, and a proxy with no header gets 400 `proxy-header` [about 400]
+
+  The lane split it into two commits:
+  - [x] 19.1. `api`, `http3-quic` and `server`: the adapter, `api/src/http3.rs` and
+        `http3/body.rs`, which no listener calls until task 20. The glue reads the pseudo-header
+        fields of a head (`http3_quic::head`) and resets an answer of `h3` cut in its frame, and
+        the DoH3 listener refuses such a head and keeps each stream until its answer arrived. Tests with a client of `h3`
+        and raw peers of quinn: a page with its CSP, a `POST` under its limit and over it,
+        declared and streamed, and a body too slow; a body in parts with empty DATA frames; a
+        malformed head and malformed pseudo-header fields; a body of another length; a late head;
+        a setup with no credit; a reset, a reset after the body dropped, a stop and a close that
+        drop the handler; an early answer whose body stops after it; a delivery past its deadline;
+        the last answer after a GOAWAY; a cut 431; and a peer in the mapped form. An exhaustive
+        test of the length of a body, and tests of the reader of pseudo-header fields. ADR-369
+        and the fuzz target `head_read`
+  - [ ] 19.2. `api`: tests only, of the layers over HTTP/3: a write with no forgery token and one
+        with it, the keys of a failed login and of a guessed credential, and the rules of a proxy of
+        `api_trust`
 - [ ] 20. `config`, `api` and `tadoru`: the UDP door of `console_http3`, the refusal of a UDP port
       that a DNS listener holds, its rules of QUIC and its bounds, the reload of its certificate,
       and its stop. `manual/configuration.md` and `manual/console.md`. Tests:
@@ -1710,6 +1784,9 @@ brackets.
       - the upgrade of a `node.toml` with a `console_listen` port that `http3_listen` holds: the
         start refuses, with the row of `manual/troubleshooting.md`
       - `api_listen` answers no QUIC [about 400]
+
+  Its transport sets quinn's `send_window` to 256 KiB, the row of the bounds, with a test that
+  reads it back from the `Debug` form of the transport (review H3-A-202).
 - [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer. Tests:
       - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`
       - no `Alt-Svc` before the commit, and none after `console_http3` goes off [about 150]

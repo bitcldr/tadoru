@@ -2,7 +2,8 @@
 //! `h3` holds (`11-console-parity/07-web-service.md`, task 18a, ADR-367).
 //!
 //! [`frames`] is the reader of the heads of frames, pure, which sees each octet of a stream of the
-//! peer before `h3` does. [`Connection`] is the glue that runs it under `h3`, with the budget of a
+//! peer before `h3` does. [`head`] reads the pseudo-header fields of the head of a request before
+//! `h3` folds them. [`Connection`] is the glue that runs it under `h3`, with the budget of a
 //! connection and the rules of a request stream. [`DataReader`] reads the data of a request to its
 //! true end. [`builder`] is the builder of a server of `h3` for it.
 
@@ -11,6 +12,7 @@ mod data;
 pub mod frames;
 #[cfg(feature = "glue")]
 mod glue;
+pub mod head;
 
 #[cfg(feature = "glue")]
 pub use data::DataReader;
