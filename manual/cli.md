@@ -194,6 +194,17 @@ The check binds no listener, so a port in use, or a port that the server may not
   and `validate` says that the running server did not check the file. A save keeps at least four
   places, so `config apply` still goes through. Run `validate` again in a moment.
 
+With the server stopped, `config apply` and `config edit` hold the forwarders of `server.toml` to
+the proxy settings of the `node.toml` of the active configuration, not of the config root,
+because that is the `node.toml` that the write pairs the file with. So an encrypted forwarder with
+no addresses passes where the active configuration sends the forwarders through a SOCKS5 proxy.
+An active configuration whose `node.toml` is gone, or differs from what was recorded for it, is
+refused. `validate` takes no lock, so with no server to ask, and with `--alone`, it checks the
+file alone, and leaves the routes of the forwarders to the write. With no server to ask, it says
+so on the line after `valid`. With a server running,
+`config apply` and `config edit` leave that check to the server, which makes it under the lock of
+its write.
+
 A refusal of the server is a failure, with the file, the setting and the line. Where the server
 names its own copy of the file, the message names the file that you passed instead. A server that
 will not check now, for example one that is stopping or busy, is a failure too, and the answer says
@@ -445,7 +456,9 @@ reading what the server wrote last, and for the other two means fetching the lis
 now. A list with a `path` is read from the running revision, as the server reads it, not from
 the config root. Where you edited the file or `blocking.toml` by hand while the server was
 stopped, `refresh` says that the edit waits for the next start. Before the first start no
-revision runs, so `refresh` of a list with a `path` is refused: start the server once.
+revision runs, so `refresh` of a list with a `path` is refused: start the server once. With the
+server stopped, `refresh` fetches through the outbound proxy of the running revision, with the
+password in `secrets/node/`, as the server does, and never direct where the proxy fails.
 
 `status` prints a block per list: where it reads from, its action, what it is serving, when the
 body arrived, what the last pass did, how often it is read, and the problem where there is one. A
@@ -1375,7 +1388,10 @@ sudo systemctl start tadoru
 
 The command asks the authority that `acme_directory` names in the configuration that is running.
 It needs the server stopped, and it refuses where `node.toml` names no `acme_names`, or where the
-server has made no account yet. The authority checks the new key with the old one, so after it
+server has made no account yet. Its requests take the outbound proxy of the configuration that is
+running, not of the config root, with the password in `secrets/node/`, as the requests of the
+server do. A password that does not read, or that the proxy cannot carry, fails the command, and no
+request goes direct. The authority checks the new key with the old one, so after it
 answers, the old key signs nothing for the account.
 
 The new key is written to the disk before the authority is asked. A refusal of the authority
@@ -1468,7 +1484,10 @@ sudo -u tadoru tadoru secret set tls_pkcs12_password
 sudo systemctl start tadoru
 ```
 
-Nothing is tried, so only the rule of a value above holds, and the next start reads it. Both
+No request tries the value, and the next start reads it. A write of `outbound_proxy_password` is
+held to the kind of the proxy of the active configuration, as the server holds it: a password that
+the proxy cannot carry is refused, and nothing is written. The configuration is read in the state
+root that the command locked. Every other value meets only the rule of a value above. Both
 commands need the state root to themselves:
 
 - They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
@@ -1661,7 +1680,8 @@ name up, and the query goes to the first address that it gives. Every attempt, t
 too, goes to that address. A lookup that gives no address is `unresolved`, and one that does not
 end in the time of one attempt is `timeout`, and neither sends a query. The route answers a name
 under `.local` or `home.arpa` as `unresolved` where no zone of yours holds it, and this command
-finds it where the machine does. A name under `.onion` is refused.
+finds it where the machine does. A name under `.onion` is refused. The DNS client never goes
+through the outbound proxy.
 
 Without a server, it asks the first address of `listen` in `node.toml` of the config root that
 names no device. An entry with `@` and a device is skipped, because that listener answers only what

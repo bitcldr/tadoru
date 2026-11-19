@@ -706,7 +706,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | ---------------------------------------- | --------- | ---------------------- | -------------------------------------------------------- |
 | `dns_upstream_queries_total`             | counter   | `protocol`             | Questions asked of an upstream, one for each attempt. In a race, the attempt dropped when the other won counts once too |
 | `dns_upstream_answers_total`             | counter   | `protocol`             | Answers taken from an upstream                           |
-| `dns_upstream_failures_total`            | counter   | `protocol`, `reason`   | Attempts that failed, such as a timeout or a certificate that did not check |
+| `dns_upstream_failures_total`            | counter   | `protocol`, `reason`   | Attempts that failed, such as a timeout or a certificate that did not check. `proxy` is an attempt through the outbound proxy that the proxy refused or could not carry, which never goes direct |
 | `dns_upstream_rejections_total`          | counter   | `rcode`                | Replies whose code says the upstream failed, so the next upstream was asked |
 | `dns_upstream_retries_total`             | counter   |                        | Retries after a first attempt failed. The second upstream of the first pair of a race is no retry |
 | `dns_upstream_mismatched_replies_total`  | counter   |                        | Replies that did not match the query sent, which can be a spoofing attempt |
@@ -715,7 +715,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_upstream_edns_marks_total`          | counter   | `protocol`             | Servers that refused EDNS and answered without it, so they are asked without it for five minutes |
 | `dns_upstream_payload_fallbacks_total`   | counter   |                        | Starts of the fallback to 1232 bytes: a UDP query that offered more than 1232 got no answer, so the later UDP queries of its question offer at most 1232. Once per question, a probe of an upstream at rest included. It counts a question that fails after it, and one that sends nothing more |
 | `dns_upstream_payload_marks_total`       | counter   |                        | Servers remembered for one minute as losing large UDP answers: a UDP query that offered more than 1232 waited its whole timeout with no answer, so that server is offered at most 1232. Once per new memory, again after it ends or the table drops it. It proves no loss of fragments and no answer saved |
-| `dns_upstream_duration_seconds`          | summary   | `upstream`, `protocol`, `quantile` | How long each upstream took to answer                    |
+| `dns_upstream_duration_seconds`          | summary   | `upstream`, `protocol`, `quantile` | How long each upstream took to answer. `upstream` is an address and a port, or a name and a port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy reaches by its name |
 | `dns_upstream_chosen_total`              | counter   | `upstream`, `protocol` | Questions sent to each upstream, an attempt dropped in a race included |
 | `dns_upstream_rests_total`               | counter   | `route`, `upstream`, `protocol` | Rests of an upstream, started or made longer each time a probe of the server's own got no answer |
 | `dns_upstream_suspects_total`            | counter   | `route`, `upstream`, `protocol` | Upstreams that answered nothing three times in a row, so the server asked a question of its own |

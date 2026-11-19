@@ -1654,6 +1654,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 serving: Arc::clone(&reload.serving),
                 logs: pipe.logs(),
                 updates: service.update_queue().unwrap_or_default(),
+                lists_password: reload.ways.lists().clone(),
             },
             api_socket,
             &mut stops,
@@ -3163,6 +3164,9 @@ struct Parts<'a> {
     logs: api::logs::Reader,
     /// The queue of updates of the query path, which a due expiry sweep gives way to (ADR-081).
     updates: pipeline::UpdateQueue,
+    /// The password of the outbound proxy that the fetches of the lists read, which the secret task
+    /// sets (`11-console-parity/08-outbound-proxy.md`, task 15).
+    lists_password: blocklist_sources::Password,
 }
 
 /// The two read-only handles of the zone routes of the API: the stub routes that the query path has
@@ -3228,6 +3232,7 @@ async fn run(
         serving,
         logs,
         updates,
+        lists_password,
     } = parts;
     held_for_tests("TADORU_TEST_HOLD_IN_RUN");
     // The management API, on a socket in the runtime directory. Not a port: an
@@ -3271,8 +3276,9 @@ async fn run(
         Arc::clone(compiled),
         Arc::clone(&records),
         Arc::clone(&passing),
-        // No proxy until task 15 of `11-console-parity/08-outbound-proxy.md`.
-        blocklist_sources::Way::direct(),
+        // Each pass takes the routes of its revision, and each hop the password of now
+        // (`11-console-parity/08-outbound-proxy.md`, task 15).
+        lists_password,
     ));
 
     // What the expiry sweep last knew of each zone, which its task publishes and the API reads
@@ -4907,6 +4913,52 @@ mod tests {
         let node = config::Node::default();
         let walk = outbound_client(&server, &node, &walking.sockets, &walking.case_marks);
         (build_forwarding(&server, &node, &walking), walk)
+    }
+
+    /// The forwarders take the routes of the `node.toml` of their revision: with a proxy and the
+    /// kinds of the defaults they go direct, and with `forwarders` added to `outbound_proxy_for`
+    /// each entry goes through the proxy, a plain one over TCP, and the routes of the pipeline are
+    /// those of the node (task 15 of `08-outbound-proxy.md`, decision 337). Break: build the
+    /// forwarders with `Routes::direct()`.
+    #[test]
+    fn the_forwarders_take_the_routes_of_the_node() {
+        let server = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+        };
+        let plain = server("forwarders = [\"192.0.2.53\"]\n");
+        let encrypted = server("forwarders = [\"tls://dns.example (192.0.2.54)\"]\n");
+        let node = |text: &str| {
+            let raw: config::raw::Node = toml::from_str(text).unwrap();
+            config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+        };
+        let proxy = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n";
+        let walking = Walking::default();
+        let defaults = node(proxy);
+        let forwarders = node(&format!("{proxy}outbound_proxy_for = [\"forwarders\"]\n"));
+        for server in [&plain, &encrypted] {
+            let forwarding = build_forwarding(server, &defaults, &walking);
+            assert_eq!(&forwarding.routes, defaults.routes());
+            let shown = format!("{:?}", forwarding.upstreams);
+            assert!(
+                shown.contains("route: Direct") && !shown.contains("Proxy {"),
+                "{shown}"
+            );
+
+            let forwarding = build_forwarding(server, &forwarders, &walking);
+            assert_eq!(&forwarding.routes, forwarders.routes());
+            let shown = format!("{:?}", forwarding.upstreams);
+            assert!(
+                shown.contains("route: Proxy {") && !shown.contains("Direct"),
+                "{shown}"
+            );
+            assert!(!shown.contains("protocol: Udp"), "{shown}");
+        }
+        let direct = format!(
+            "{:?}",
+            build_forwarding(&plain, &defaults, &walking).upstreams
+        );
+        assert!(direct.contains("protocol: Udp"), "{direct}");
     }
 
     /// A forwarder on loopback that answers each query with SERVFAIL and counts them. A failure

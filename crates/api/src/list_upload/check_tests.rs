@@ -449,7 +449,7 @@ fn running() -> Running {
         Arc::clone(&held),
         Arc::clone(&records),
         Arc::new(blocklist_sources::Passing::new()),
-        blocklist_sources::Way::direct(),
+        blocklist_sources::Password::default(),
     ));
     Running {
         _dir,
@@ -475,7 +475,7 @@ fn running_on(running: &Running) -> Running {
         Arc::clone(&held),
         Arc::clone(&records),
         Arc::new(blocklist_sources::Passing::new()),
-        blocklist_sources::Way::direct(),
+        blocklist_sources::Password::default(),
     ));
     Running {
         _dir: tempfile::tempdir().unwrap(),

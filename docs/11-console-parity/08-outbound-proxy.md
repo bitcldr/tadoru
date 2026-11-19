@@ -457,9 +457,12 @@ and never return it. Each kind of proxy has its rules:
   password that the running kind cannot carry, with 422 `secret-refused`, before it writes, as
   feature 07 tries a value first. A count of bytes never cuts a character of UTF-8.
 - A password can still not fit its kind: a revision can change `http://` to `socks5://` with a long
-  password stored, and `tadoru secret set` with the server stopped tries nothing. Then each request
-  through the proxy fails. It says "the password is longer than SOCKS5 carries", or "the password
-  holds a character that Basic does not carry". The health names it. Nothing goes direct.
+  password stored. `tadoru secret set` with the server stopped tries the kind of the active
+  generation, read through the state root that it locked (task 15, review PW-P-006). Then each
+  request through the proxy fails. It says "the password is longer than SOCKS5 carries", or "the
+  password holds a character that Basic does not carry", and the commit of the revision logs one
+  warning with the kind and the reason. The health names a password that does not read. Nothing
+  goes direct.
 - Both kinds send the user and the password with no encryption on the network to the proxy. The
   manual says so beside the setting, for HTTP and for SOCKS5. TLS to the proxy is not planned.
 - The password lives in `tadoru_core::Secret`, as every secret of feature 07 does. It is in no log
@@ -584,12 +587,14 @@ seconds for its setup (`CONNECT_LIMIT`): TCP, TLS and HTTP/2. A key that fails r
   fault of the proxy (review PR-A-003). A setup past its deadline is `TimedOut` at every stage, in
   the connector and after it (review PR-P-007). A direct failure keeps the error of today: the kind
   and the code of the system as `Socket`, with the same text.
-- **The binary** passes `Routes::direct()` to `Upstream::routed` for the global list. Task 15 hands
-  the routes of the revision there, gives each client the `ProxyPassword` of the run with
-  `with_password`, and calls `set` at each write and clear of the secret. Task 12 moves the
+- **The binary** passes `Routes::direct()` to `Upstream::routed` for the global list. Task 15
+  hands the routes of the revision there, gives each client the `ProxyPassword` of the run with
+  `with_password`, and calls `set` at each write and clear of the secret (built: As built of task
+  15). Task 12 moves the
   `[[forward]]` of `pipeline` to `routed`, and its `keep` must then compare the routes too.
-- **The words for an operator** wait for task 15 (decision 675): the label `proxy` of
-  `dns_upstream_failures_total` and of the failures of forwarding, and the warning.
+- **The words for an operator** came with task 15 (decision 675): the label `proxy` of
+  `dns_upstream_failures_total` in `manual/observability.md`, and the warning of a password that
+  cannot go with the user of the proxy in `manual/troubleshooting.md`.
 
 ### A peer with a name (decision 336)
 
@@ -685,8 +690,8 @@ A list is HTTPS alone, as today. Neither the check of `blocking.toml` nor the fe
 What task 8 built (`blocklist-sources/src/fetch.rs`, plan review SP-P-001 to SP-P-006):
 
 - `Way` is the routes of a revision and a `Password`, a handle that its clones share.
-  `Refresher::new` takes the way, and the binary passes `Way::direct()`. The routes stay fixed for
-  one fetch. The password is read again before each new tunnel, so a write or a clear between two
+  Since task 15, `Refresher::new` takes the `Password` alone, and each pass builds its way from
+  the routes of its snapshot. The routes stay fixed for one fetch. The password is read again before each new tunnel, so a write or a clear between two
   hops reaches the next one (review SP-P-002).
 - Each hop is a target of its own: `Target::host` of the host and the port of its URL, and one call
   of `Routes::select`. A host that `PeerName` does not read, such as one with `_`, has no target.
@@ -706,9 +711,14 @@ What task 8 built (`blocklist-sources/src/fetch.rs`, plan review SP-P-001 to SP-
   The source keeps its body and its set, and its next read is the retry of an unreachable source,
   30 seconds and a tenth of jitter at most. A direct connection that fails names the kind and the
   code of the error, and no longer the words of the system for it (Q3 of the plan pass).
-- Task 15 must give each pass the routes of the snapshot that the pass runs under, and give the
-  `Password` the password of now, from the secret store, at each write and clear. Until then the
-  binary passes `Way::direct()`, so every fetch goes direct.
+- Task 15 gives each pass the routes of the snapshot that the pass runs under, and gives the
+  `Password` the password of now, from the secret store, at each write and clear. A sweep that a
+  revision overtakes ends at its next source and starts again under the new snapshot (decision
+  807). Admission is the last look at the revision before a fetch starts, after the read of the
+  artifact: where another revision runs by then, the fetch does not start, and the source waits
+  the delay of a retry (reviews PW-Z-002 and PW-V-002). A revision that goes in force after that
+  look is not seen by the fetch, which keeps the routes of its own revision for each of its hops
+  (PW-V-005).
 
 ### The requests of ACME (task 9)
 
@@ -738,7 +748,7 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
   stricter rule there is a change of its own.
 - A test that a URL of the authority on a host of the bypass list, or on `localhost`, goes direct
   under a directory through the proxy holds the per-URL rule of ADR-346.
-- The binary passes `Way::direct()` in two places: the renewal task (`tadoru/src/renewal.rs`) and
+- The binary passed `Way::direct()` in two places: the renewal task (`tadoru/src/renewal.rs`) and
   `tadoru acme rotate-account-key` (`tadoru/src/cli.rs`). Task 15 fills both. The rotation runs with
   the server stopped, so it builds its way from the routes of the revision that runs, which
   `running_node` reads, and from the password in `secrets/node/`, read under the claim of the state
@@ -825,14 +835,15 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
   revision. The binary builds the ordinary list with them and puts the same value in the field
   (`build_forwarding`). `build_suffix_forwarders` builds the upstreams of each `[[forward]]` with
   `Upstream::routed` on them, so each entry of a `to` takes the route of its whole entry, as an
-  entry of `forwarders` does. `Forwarding::to` holds `Routes::direct()`, and until task 15 the
-  binary does too.
+  entry of `forwarders` does. `Forwarding::to` holds `Routes::direct()`, and since task 15 the
+  binary puts the routes of the node of the revision there.
 - **What a new route drops (Q1).** A forward keeps its history only where its entries are the
   same and the upstreams built from them are the same. An upstream holds its route and its
   protocol, so a move to another proxy, or a plain entry that becomes `tcp` through a proxy, keeps
   no latency history, no rest, no chain store and no trust epoch. So a validating forward reads
-  none of the answers of its old route. The ordinary list compared its upstreams already. A
-  change of the route of a forward alone moves no cache generation.
+  none of the answers of its old route. The ordinary list compared its upstreams already. Since
+  task 15 a change of the route of a forward moves the cache generation too, because each
+  destination of a forward writes its route in the identity of the answers (decision 798, Q2 B).
 - **`Upstream::of` is gone.** Its last caller took the routes. A caller now names its routes,
   `Routes::direct()` where it means none.
 - **The DS question.** It follows the route above the suffix, as before. Under `recurse` and
@@ -1195,7 +1206,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         refuse a name under `onion` there.
       - **The refusals of a route** name `server.toml` and the entry, such as `forwarders[1]` or
         `forward[0].to[0]`, and show its scheme and host alone (Q5 A).
-- [ ] 15. `config` and `tadoru`: the switch. The refusal of task 14 goes, and the binary hands each
+- [x] 15. `config` and `tadoru`: the switch. The refusal of task 14 goes, and the binary hands each
       caller the `Routes` of the revision and the credential. The binary depends on `outbound`
       since task 5 of `09-update-check.md`, whose check takes a `Way` of the routes and the
       password. This task still writes the live routes and credential into it. Docs:
@@ -1221,7 +1232,8 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         destination and opens no direct socket. A command that passes `Way::direct()` fails this
         test (review AR-P-001) [about 350]
 
-      Open for this task (decision 716, review PF-P-004): whether a route decides an answer, for
+      Decided by decision 798 (Q2 B), and built in C2 below. The question was (decision 716, review
+      PF-P-004): whether a route decides an answer, for
       the identity of the cache. Since task 11, `AnswerIdentity` holds the `Debug` text of each
       upstream of the ordinary list, and that text holds its route. These are the cases today:
       - A change of the route of the ordinary list moves the cache generation for every part,
@@ -1241,6 +1253,82 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - Task 15 decides whether the identity holds the route. Where it does, it holds the route
         that each forwarder selected, not the whole of `Forwarding.routes`. The routes of the
         lists, of ACME and of the update check must not make the cache of answers unreadable.
+
+      As built (after the Codex plan pass, its review PW-P-001 to PW-P-010, and decision 798: Q1 A,
+      Q2 B, Q3 A, Q4 deferred to the write path). Four commits, and the refusal of a proxy stays
+      until the last, so no commit sends a request where its settings do not say.
+      - **C1, the readers of one file.** `cross_file::Routing` is `Node(&Routes)` or `Deferred`.
+        Deferred makes the named form of an entry with no list and judges no route, and keeps every
+        check that needs none: the text of the named form, QUIC and HTTP/3 with no list, and a
+        listed entry under `onion` by its judgment. The readers that take a value out of a text
+        that a write took or will take defer: `setting_value_of` (`tadoru config show`), the
+        comparison and the refusal of a `PATCH` of `[[forward]]`, the notify list, the serial
+        scheme of a rollback, and the negative anchors that run. Those that read a generation that
+        a write took judge it as the history, so a listed entry under `onion` that an older build
+        left keeps them, with no warning (PW-P-007). `check_file` defers too, which the online
+        `config apply` and `edit` run: the server judges the routes under the lock of its write
+        (PW-P-003). `check_file_of_running` and `check_file_of_history` defer to the check of
+        their sets. `check_file_routed` holds the file to the routes of a `node.toml`, and the
+        stopped `config apply` and `edit` pass those of the active generation, read through the
+        manager as its manifest records it, or of the config root where none is active. An active
+        generation with no `node.toml`, or other bytes, is refused (PW-X-102). `config check`
+        takes no lock and checks the file alone, `--alone` too (PW-X-103). `routes_of_node` is an
+        error for a `node.toml` that does not read, and never the direct routes (PW-P-001).
+      - **C2, the identity of the answers (Q2 B).** Each destination of a `[[forward]]` writes the
+        route that it selects where that is a proxy, as each upstream of the ordinary list does. A
+        direct one writes the bytes of before, so the form stays 6 and a snapshot of a server with
+        no proxy still loads. A change of the route of a forwarder moves the generation of every
+        part, so no failure held through an old proxy is read (PF-A-101). `Route`'s `Debug` says
+        whether a user is set: a user set or taken away moves the identity, and another user or
+        another password does not. The resets of decision 716 stay, and a test of another user on
+        one proxy keeps the generation and moves the trust epoch.
+      - **C3, the handles of the run.** `tadoru/src/outbound_ways.rs` holds the password of the
+        forwarders, of the lists, of ACME and of the update check, and the routes of the revision
+        in force. `Reload::commit` writes the routes before the publish that wakes ACME, and warns
+        where a proxy with a user meets a password that cannot go with it, and so does each
+        commit of the password, against the routes of then (PW-A-103). The secret task gives
+        the password to every handle at each commit of the name, with a proxy set or none. The try
+        reads the kind of the revision in force at the try, and the reload answer that of the
+        moment after the commit (PW-P-008). `spawn_proxied` is gone. The forwarders take the
+        routes of their node and the password of the run in `build_forwarding`. The way of the
+        update check is written and read by nothing yet: task 7 of `09-update-check.md` hands it
+        to its task.
+      - **C4, the switch.** The refusal and its gate go. A pass over a list builds its way from the
+        routes of the snapshot of its revision (`Refresher::new` takes the password alone), and a
+        sweep that a revision overtakes ends at its next source and starts again under the new
+        snapshot (decision 807). Admission, the last look at the revision before a fetch starts,
+        comes after the read of the artifact: where another revision runs by then, the fetch does
+        not start (`NotTheFile::Overtaken`, PW-Z-002), and the source waits the delay of a retry
+        (PW-V-002). A revision after that look is not seen by the fetch (PW-V-005). The stopped
+        `tadoru blocklist refresh` builds that snapshot from
+        the node of the active generation (PW-P-002), and the stopped `tadoru acme
+        rotate-account-key` takes the routes of the active generation and the stored password
+        (AR-P-001). Both open the state root once, as a descriptor, and read the files of the
+        configuration, the password and the stores of files through it (`Held`, PW-X-101).
+        SQLite opens the lock of the claim and the ledger by a path that it resolves, so after
+        those opens the command checks that the path still names the held directory, and refuses
+        where it does not (`Held::verify`, PW-Z-001). A swap away and back between the open and
+        the check is not caught: the open task 15a closes it. The stopped `tadoru secret
+        set` of `outbound_proxy_password` holds the value to the kind of the active generation,
+        read through the descriptor of the state root that it locked, as the manifest records the
+        file (Q3, PW-P-006, PW-X-102). The refusal
+        of a named entry off a SOCKS5 route names `outbound_proxy` and `forwarders` in
+        `outbound_proxy_for` (Q1), and so does the refusal of a listed entry under `onion`.
+      - **Not built here.** The tests of a lookup count the lookups where a fixture holds them: the
+        lists, where a host of the bypass list is the control, the update check, and the crates of
+        ACME and the resolver. The stopped rotation counts the connections of the two proxies and
+        reads the refusal, because the lookup fixture of `acme` is private to that crate (PW-P-005).
+- [ ] 15a. `state`, `config` and `tadoru`: database opens that keep the identity of the
+      descriptor of the state root, so a swap of the state root during the open cannot pass. The
+      stopped `tadoru acme rotate-account-key` and `tadoru blocklist refresh` hold the root by a
+      descriptor, and SQLite resolves it to a path before it opens the lock of the claim and the
+      ledger; `Held::verify` checks the path after the opens alone (review PW-Z-001, decision
+      811). The opens also write before that check: the sweep of interrupted staging, a
+      migration, the modes of the files and the record of a first boot, so a swapped root can be
+      changed before the command refuses (review PW-V-001, decision 812). The fix sets the
+      identity of each database before any change, and a refusal leaves both roots as they were.
+      Tests: a swap between the resolution and the open, at a hook in `state::open`, a swap away
+      and back, and each root unchanged after a refusal. [about 250]
 - [ ] 16. `config`: the profile of the hidden resolver in the catalog of feature 05, with
       `needs: "socks5"`, after the evidence of the operator and a check of TLS through Tor. The
       route of the catalog marks it, and `manual/encrypted-dns.md` gains its example. Tests: the

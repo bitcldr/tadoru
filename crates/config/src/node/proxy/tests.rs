@@ -49,21 +49,16 @@ fn the_default_is_no_proxy_and_three_kinds() {
     assert_eq!(read("outbound_proxy = \"\"").unwrap().routes(), routes);
 }
 
-/// A proxy that this version would read is refused, with "not yet", and the gate of the tests
-/// takes it. Break: drop the refusal.
+/// A proxy is read, with the defaults of the other three settings (task 15 of
+/// `08-outbound-proxy.md`). Break: refuse a proxy that is not empty.
 #[test]
-fn a_proxy_is_refused_until_it_is_served() {
-    let text = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n";
-    let (setting, words) = refused(text);
-    assert_eq!(setting, "outbound_proxy");
-    assert!(words.contains("is not served yet"), "{words}");
-    let node = gate::open(|| read(text)).unwrap();
+fn a_proxy_is_read() {
+    let node = read("outbound_proxy = \"socks5://127.0.0.1:9050\"\n").unwrap();
     assert_eq!(
         node.routes().proxy().map(ToString::to_string).as_deref(),
         Some("socks5://127.0.0.1:9050")
     );
-    // The gate is closed again after it.
-    assert!(read(text).is_err());
+    assert_eq!(node.routes().kinds(), super::DEFAULT_KINDS);
 }
 
 /// Each refusal of the form of the proxy names `outbound_proxy`, and holds no byte of the user,
@@ -85,7 +80,6 @@ fn a_proxy_that_is_not_an_address_and_a_port_is_refused() {
     ] {
         let (setting, words) = refused(&format!("outbound_proxy = {value:?}"));
         assert_eq!(setting, "outbound_proxy", "{value}");
-        assert!(!words.contains("not served yet"), "{value}: {words}");
         for marker in ["USERMARK", "PASSMARK", "PATHMARK", "proxy.lan"] {
             assert!(!words.contains(marker), "{value}: {words}");
         }
@@ -157,8 +151,7 @@ fn the_bypass_list_holds_each_entry_once_in_its_normal_form() {
 }
 
 /// The user: the bounds of each kind where a proxy is set, and the bounds that both share where
-/// none is. No refusal holds the user. The user check comes before the refusal of the proxy, so
-/// it is reached with the gate closed. Break: check the user against HTTP with no proxy, count
+/// none is. No refusal holds the user. Break: check the user against HTTP with no proxy, count
 /// characters, or show the user.
 #[test]
 fn the_user_fits_the_kind_of_its_proxy() {
@@ -180,8 +173,11 @@ fn the_user_fits_the_kind_of_its_proxy() {
             "{words}"
         );
     }
-    // A colon fits SOCKS5, so the refusal is the gate.
-    assert_eq!(refused(&user(socks, "us:er")).0, "outbound_proxy");
+    // A colon fits SOCKS5.
+    assert_eq!(
+        read(&user(socks, "us:er")).unwrap().routes().user(),
+        Some("us:er")
+    );
     // No proxy: the shared bounds alone.
     let node = read("outbound_proxy_user = \"us:er\"").unwrap();
     assert_eq!(node.routes().user(), Some("us:er"));
@@ -193,7 +189,7 @@ fn the_user_fits_the_kind_of_its_proxy() {
         refused("outbound_proxy_user = \"\"").0,
         "outbound_proxy_user"
     );
-    let fits = gate::open(|| read(&user(http, &format!("{}a", "é".repeat(127))))).unwrap();
+    let fits = read(&user(http, &format!("{}a", "é".repeat(127)))).unwrap();
     assert_eq!(fits.routes().user().map(str::len), Some(255));
 }
 
@@ -207,9 +203,9 @@ fn the_settings_written_back_read_to_the_same_routes() {
                 outbound_proxy_for = [\"forwarders\", \"blocklists\"]\n\
                 outbound_proxy_bypass = [\"Lan.\", \"10.0.0.0/8\"]\n\
                 outbound_proxy_user = \"dns\"\n";
-    let node = gate::open(|| read(text)).unwrap();
+    let node = read(text).unwrap();
     let written = crate::raw::Node::from(&node);
-    let again = gate::open(|| Node::validate(written, Path::new("node.toml"))).unwrap();
+    let again = Node::validate(written, Path::new("node.toml")).unwrap();
     assert_eq!(again.routes(), node.routes());
     let unset = crate::raw::Node::from(&Node::default());
     assert_eq!(unset.outbound_proxy_user, None);

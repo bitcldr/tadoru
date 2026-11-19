@@ -316,7 +316,7 @@ impl Node {
     /// The routes of the requests of the server for itself: `outbound_proxy`,
     /// `outbound_proxy_for`, `outbound_proxy_bypass` and `outbound_proxy_user`
     /// (`11-console-parity/08-outbound-proxy.md`). The read of a set gives the forwarders of
-    /// `server.toml` their routes by these (`cross_file::routed`). No proxy is set before task 15.
+    /// `server.toml` their routes by these (`cross_file::routed`).
     pub fn routes(&self) -> &tadoru_core::Routes {
         &self.routes
     }
@@ -5359,10 +5359,6 @@ mod tests {
         }
     }
 
-    /// The settings whose every change this build refuses, until the task that serves them: the
-    /// proxy, until task 15 of `11-console-parity/08-outbound-proxy.md`.
-    const GATED: &[&str] = &["outbound_proxy"];
-
     /// The key of a line of `node.toml`.
     fn key(line: &str) -> &str {
         line.split(" = ").next().unwrap_or(line)
@@ -5404,17 +5400,7 @@ mod tests {
                 .collect();
             after.push_str(line);
             let old = parse(before).unwrap_or_else(|error| panic!("{before:?}: {error}"));
-            // The exception of a setting that this build refuses until it serves it: its change
-            // is read with the gate open, and the gate closed refuses it. Task 15 deletes both.
-            let new = match GATED.contains(&setting) {
-                true => {
-                    let refused = parse(&after).expect_err("a gated setting is refused");
-                    assert_eq!(refused.setting.as_deref(), Some(setting), "{refused}");
-                    proxy::gate::open(|| parse(&after))
-                }
-                false => parse(&after),
-            };
-            let new = new.unwrap_or_else(|error| panic!("{after:?}: {error}"));
+            let new = parse(&after).unwrap_or_else(|error| panic!("{after:?}: {error}"));
             assert_ne!(old, new, "{setting}: the change changes nothing");
             let expected: &[&str] = match rule.applies {
                 Applies::SometimesAfterRestart => &[setting],

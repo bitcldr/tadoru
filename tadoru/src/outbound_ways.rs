@@ -87,13 +87,6 @@ impl Ways {
     }
 
     /// The handle of the password of the lists, which each pass reads before each tunnel.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the refresher takes it with the switch of the proxy"
-        )
-    )]
     pub(crate) fn lists(&self) -> &blocklist_sources::Password {
         &self.lists
     }

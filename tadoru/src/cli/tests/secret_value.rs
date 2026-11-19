@@ -456,3 +456,140 @@ fn a_directory_at_the_name_of_the_secret_is_refused_by_a_write() {
     );
     assert_eq!(names(&at), vec![String::from("kept")]);
 }
+
+/// A state root at `state` whose active generation holds `node` as its `node.toml`, with the lock
+/// file of a start, and its config root beside it.
+fn active(state: &Path, node: &str) {
+    let decided = |path: std::path::PathBuf| config::Decided {
+        path,
+        source: config::Source::Flag,
+    };
+    let roots = Roots {
+        config: decided(state.with_extension("config")),
+        state: decided(state.to_owned()),
+        runtime: decided(state.with_extension("run")),
+    };
+    config::prepare(&roots).unwrap();
+    std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
+    let manager = config::ConfigManager::open(&roots).unwrap();
+    assert!(manager.adopt(100).unwrap().is_some());
+    drop(manager);
+    drop(state::Owner::take(state).unwrap());
+}
+
+/// The node of a SOCKS5 proxy with a user, and of an HTTP one.
+const SOCKS5: &str =
+    "outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_user = \"dns\"\n";
+const HTTP: &str = "outbound_proxy = \"http://127.0.0.1:3128\"\noutbound_proxy_user = \"dns\"\n";
+
+fn set_proxy_password(roots: &Roots, bytes: &[u8]) -> Said {
+    let input = input(bytes);
+    let prompt = nowhere();
+    set(
+        roots,
+        NodeSecret::OutboundProxyPassword,
+        input.as_fd(),
+        prompt.as_fd(),
+    )
+}
+
+/// With the server stopped, a password of the proxy is held to the kind of the proxy of the active
+/// generation, as the try of a running server holds it: 300 bytes are refused under SOCKS5 with
+/// the words of the kind, and nothing is written; the same bytes pass under HTTP, and with no
+/// proxy (decision 798, Q3). Break: write with no try.
+#[test]
+fn a_stopped_write_of_the_proxy_password_is_held_to_the_active_kind() {
+    let long = "a".repeat(300);
+    for (node, refused_words) in [
+        (SOCKS5, Some("longer than SOCKS5 carries")),
+        (HTTP, None),
+        ("", None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        active(&roots.state.path, node);
+        let said = set_proxy_password(&roots, long.as_bytes());
+        let file = roots
+            .state
+            .path
+            .join("secrets/node/outbound_proxy_password");
+        match refused_words {
+            Some(words) => {
+                let text = refused(&said);
+                assert!(text.contains(words) && text.contains("socks5"), "{text}");
+                assert!(!text.contains(&long), "{text}");
+                assert!(!file.exists());
+            }
+            None => {
+                assert!(said.result.is_ok(), "{node}: {said:?}");
+                assert_eq!(std::fs::read(&file).unwrap(), long.as_bytes());
+            }
+        }
+    }
+}
+
+/// The kind is read through the state root that was checked and locked, never by the path: a root
+/// put at the path after the lock, whose proxy is HTTP, lends nothing to the try of the root that
+/// is held, whose proxy is SOCKS5, so 300 bytes are refused and neither root holds them (review
+/// PW-P-006). Break: read the active generation by `roots.state.path`.
+#[test]
+fn a_stopped_write_reads_the_kind_through_the_root_that_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    active(&roots.state.path, SOCKS5);
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    active(&b, HTTP);
+    let (path, moved, put) = (roots.state.path.clone(), a.clone(), b.clone());
+    AFTER_THE_CLAIM.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::rename(&put, &path).unwrap();
+        }));
+    });
+    let said = set_proxy_password(&roots, "a".repeat(300).as_bytes());
+    let text = refused(&said);
+    assert!(text.contains("longer than SOCKS5 carries"), "{text}");
+    for root in [&a, &roots.state.path] {
+        assert!(!root.join("secrets/node/outbound_proxy_password").exists());
+    }
+}
+
+/// The kind is read from the `node.toml` of the active generation as its manifest records it: one
+/// that is gone, or that holds other bytes, refuses the write, and nothing is written (reviews
+/// PW-X-102 and PW-A-104). Break: read the generation with `Generations::files`, or take the
+/// defaults where it holds no `node.toml`.
+#[test]
+fn a_stopped_write_refuses_a_damaged_node_of_the_active_generation() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for deleted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        active(&roots.state.path, SOCKS5);
+        let generations = config::Generations::new(&roots.state.path);
+        let directory = generations.directory(generations.current().unwrap().unwrap());
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let node = directory.join("node.toml");
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o644)).unwrap();
+        match deleted {
+            true => std::fs::remove_file(&node).unwrap(),
+            // HTTP would take the value: the bytes on the disk are not the recorded ones.
+            false => std::fs::write(&node, HTTP).unwrap(),
+        }
+        let said = set_proxy_password(&roots, "a".repeat(300).as_bytes());
+        let text = refused(&said);
+        assert!(text.contains("does not read"), "{deleted}: {text}");
+        assert!(
+            text.contains(&roots.state.path.display().to_string()),
+            "{text}"
+        );
+        assert!(!text.contains("/proc/self/fd"), "{text}");
+        assert!(
+            !roots
+                .state
+                .path
+                .join("secrets/node/outbound_proxy_password")
+                .exists()
+        );
+    }
+}

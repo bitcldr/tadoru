@@ -25,7 +25,7 @@ use config::blocking::{Origin, Source};
 use config::{Live, Roots};
 use sha2::Digest as _;
 
-use crate::fetch::{Asking, Fetched, Fetcher, Problem, Way};
+use crate::fetch::{Asking, Fetched, Fetcher, Password, Problem, Way};
 use crate::store;
 
 /// How long to wait before trying a source that did not arrive.
@@ -195,6 +195,13 @@ pub enum NotTheFile {
     /// The file of the revision is another body than the one the stored set was compiled from.
     #[error("the stored set was compiled from another file than {path} of revision {revision}")]
     Other { revision: u64, path: PathBuf },
+    /// Another revision went in force before the fetch of a pass of `revision` started, so the
+    /// pass fetches nothing, and the revision that runs reads the source again
+    /// (`08-outbound-proxy.md`, task 15, review PW-Z-002).
+    #[error(
+        "revision {revision} no longer runs, so the source is read again under the one that runs"
+    )]
+    Overtaken { revision: u64 },
 }
 
 /// The blake3 of the list file at `path` of `revision`, read with
@@ -641,10 +648,10 @@ pub struct Refresher {
     manager: Arc<config::ConfigManager>,
     /// The HTTPS client, where this machine has a certificate store this build can read.
     fetcher: Option<Fetcher>,
-    /// How each hop of a fetch leaves this machine: the routes and the password of the proxy. The
-    /// binary passes no proxy until task 15 of `11-console-parity/08-outbound-proxy.md`, which
-    /// takes the routes from the snapshot of each pass.
-    way: Way,
+    /// The password of the proxy, which each hop of a fetch reads before its tunnel. The routes
+    /// come from the snapshot of each pass, the revision whose list file it reads, so a pass never
+    /// takes the routes of another revision (`11-console-parity/08-outbound-proxy.md`, task 15).
+    password: Password,
     /// The compiled sets the query path reads.
     held: Arc<ArcSwap<Sources>>,
     /// What the last pass over each source did, in memory.
@@ -806,7 +813,8 @@ async fn owning<T: Send + 'static>(
 }
 
 impl Refresher {
-    /// A handle over the state one pass needs, whose fetches leave this machine by `way`.
+    /// A handle over the state one pass needs, whose fetches leave this machine by the routes of
+    /// the revision of each pass and with `password`.
     #[must_use]
     pub fn new(
         live: Arc<Live>,
@@ -815,13 +823,13 @@ impl Refresher {
         held: Arc<ArcSwap<Sources>>,
         reported: Arc<ArcSwap<record::Records>>,
         passing: Arc<Passing>,
-        way: Way,
+        password: Password,
     ) -> Self {
         Self {
             live,
             manager,
             fetcher,
-            way,
+            password,
             held,
             reported,
             next_reads: ArcSwap::from_pointee(NextReads::default()),
@@ -973,7 +981,7 @@ impl Refresher {
         revision: u64,
         checksum: blocklist::Checksum,
     ) -> Refreshed {
-        let Some((source, limits, running)) = self.named(id) else {
+        let Some((source, limits, running, way)) = self.named(id) else {
             return Refreshed::Unknown;
         };
         if running != revision {
@@ -982,7 +990,7 @@ impl Refresher {
         let records = self.records().await;
         match self
             .pass_named(
-                &source,
+                (&source, &way),
                 limits,
                 revision,
                 records,
@@ -1036,11 +1044,11 @@ impl Refresher {
         for id in ids {
             let outcome = match self.named(&id) {
                 None => SourceRefreshed::Removed,
-                Some((source, limits, revision)) => {
+                Some((source, limits, revision, way)) => {
                     let records = self.records().await;
                     match self
                         .pass_named(
-                            &source,
+                            (&source, &way),
                             limits,
                             revision,
                             records,
@@ -1065,7 +1073,9 @@ impl Refresher {
 
     /// The source as the running revision names it, the numbers it is held to, and that revision,
     /// from one snapshot.
-    fn named(&self, id: &blocklist::SourceId) -> Option<(Source, gate::Limits, u64)> {
+    ///
+    /// And the way of its fetches: the routes of that revision, with the password of now.
+    fn named(&self, id: &blocklist::SourceId) -> Option<(Source, gate::Limits, u64, Way)> {
         let snapshot = self.live.snapshot();
         let source = snapshot
             .blocking
@@ -1074,7 +1084,8 @@ impl Refresher {
             .find(|source| source.id() == id)?
             .clone();
         let limits = snapshot.blocking.limits_for(&source);
-        Some((source, limits, snapshot.revision))
+        let way = Way::new(snapshot.node.routes().clone(), self.password.clone());
+        Some((source, limits, snapshot.revision, way))
     }
 
     /// What every source last did, from the file with anything newer in memory kept.
@@ -1107,7 +1118,7 @@ impl Refresher {
         id: &blocklist::SourceId,
         accept: Option<blocklist::Checksum>,
     ) -> Refreshed {
-        let Some((source, limits, revision)) = self.named(id) else {
+        let Some((source, limits, revision, way)) = self.named(id) else {
             return Refreshed::Unknown;
         };
         let records = self.records().await;
@@ -1136,7 +1147,15 @@ impl Refresher {
             }
         }
         match self
-            .pass_named(&source, limits, revision, records, accept, None, None)
+            .pass_named(
+                (&source, &way),
+                limits,
+                revision,
+                records,
+                accept,
+                None,
+                None,
+            )
             .await
         {
             Passed::Ran(attempt) => Refreshed::Ran(attempt),
@@ -1159,7 +1178,7 @@ impl Refresher {
     #[allow(clippy::too_many_arguments)]
     async fn pass_named(
         &self,
-        source: &Source,
+        (source, way): (&Source, &Way),
         limits: gate::Limits,
         revision: u64,
         mut records: record::Records,
@@ -1184,7 +1203,7 @@ impl Refresher {
         let mut prepared = None;
         let passed = pass_over(
             self.fetcher.as_ref(),
-            &self.way,
+            way,
             source,
             Revision {
                 manager: &self.manager,
@@ -1455,7 +1474,7 @@ pub async fn keep_current(
         live,
         manager,
         fetcher,
-        way,
+        password,
         held,
         reported,
         next_reads,
@@ -1531,6 +1550,9 @@ pub async fn keep_current(
         // snapshot, whose generation each list file is read from (review AB-A-001).
         let running = snapshot.revision;
         let blocking = snapshot.blocking.clone();
+        // How the fetches of the sweep leave this machine: the routes of the same revision, with
+        // the password of now, which each hop reads again (`08-outbound-proxy.md`, task 15).
+        let way = Way::new(snapshot.node.routes().clone(), password.clone());
         drop(snapshot);
         let sources: Vec<Source> = blocking.sources().to_vec();
         // A deadline set after a list file that did not read stands for its revision alone, so
@@ -1594,6 +1616,7 @@ pub async fn keep_current(
         // (`02-atomic-list-compilation.md`). The comparison is over the sources of one pass,
         // because that is when every checksum is fresh.
         let mut bodies = Bodies::new();
+        let mut restart = false;
         for source in &sources {
             // A source that is not due yet is left alone. The comparison is against the clock now
             // rather than against the time this sweep started: an earlier source's fetch can take
@@ -1621,13 +1644,26 @@ pub async fn keep_current(
                 drop(gate.acquire().await);
             }
 
+            // A revision that went in force during the sweep ends it here, before its next fetch,
+            // and the sweep starts again under the new snapshot: its routes, its sources and its
+            // numbers. The way of a sweep is that of one revision, and `pass_over` looks at the
+            // revision once more at the admission of each fetch: the last look before the fetch
+            // starts. A revision that goes in force after that look, and a fetch that started
+            // before it, keep the routes of the old one for that fetch and its hops
+            // (`08-outbound-proxy.md`, task 15, decision 807, reviews PW-Z-002 and PW-V-005). The
+            // sources that this sweep did not reach are read by the next one.
+            if live.revision() != running {
+                restart = true;
+                break;
+            }
+
             // What this source is serving now, under the key this revision names. It is what the
             // continuity gate compares a new body against.
             let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
             let serving = held.load().get(&key).map(|set| set.rules.clone());
             let passed = pass_over(
                 fetcher.as_ref(),
-                way,
+                &way,
                 source,
                 Revision {
                     manager,
@@ -1639,6 +1675,36 @@ pub async fn keep_current(
                 None,
             )
             .await;
+            // A pass that a revision overtook at the admission of its fetch fetched nothing. The
+            // source waits the delay of a retry, as one that did not arrive does, and is not read
+            // again at once: revisions that keep coming would otherwise read its artifact again at
+            // each one, and never let its download start (review PW-V-002).
+            if matches!(
+                &passed,
+                Err(Unread {
+                    why: NotTheFile::Overtaken { .. },
+                    ..
+                })
+            ) {
+                tracing::debug!(
+                    source = source.id().as_str(),
+                    "a revision went in force before the download of a list started, so it is \
+                     read again after the delay of a retry"
+                );
+                due.insert(
+                    source.id().clone(),
+                    NextRead {
+                        at: tokio::time::Instant::now() + next(RETRY),
+                        inputs: source.inputs(),
+                        origin: source.origin().clone(),
+                        limits,
+                        list_digest: source.list_digest(),
+                        unread_in: None,
+                    },
+                );
+                publish(&due);
+                continue;
+            }
             // A list file that did not read under a revision that no longer runs. The source keeps
             // no deadline, so the sweep of the revision that runs reads it again (decision 259).
             let Some((outcome, mut compiled)) = kept(live, running, passed) else {
@@ -1879,6 +1945,9 @@ pub async fn keep_current(
         // The sweep is over, so a refresh somebody asks for can have the pass. Before the sleep
         // rather than after it: the wait is not a pass.
         drop(sweeping);
+        if restart {
+            continue;
+        }
 
         // How long until the first source is due. From the deadlines themselves rather than from a
         // number this sweep carried, so the work the sweep did comes off the wait: a 70-minute pass
@@ -2246,6 +2315,26 @@ pub(crate) async fn pass_over(
                 limit: limits.bytes,
                 timeout: FETCH_TIMEOUT,
             };
+            #[cfg(test)]
+            tests::after_the_artifact(source.id());
+            // The admission of the fetch, after the read of the artifact, which can take a while:
+            // the last look at the revision before the fetch starts. A revision that went in force
+            // meanwhile can carry other routes, so the pass fetches nothing under the way of its
+            // own revision, and the caller reads the source again later (reviews PW-Z-002 and
+            // PW-V-002). One that goes in force after this look is not seen by this fetch
+            // (PW-V-005). A pass with no `Live`, as with the server stopped, has one revision only.
+            if revision
+                .manager
+                .live()
+                .is_some_and(|live| live.revision() != revision.number)
+            {
+                return Err(Unread {
+                    why: NotTheFile::Overtaken {
+                        revision: revision.number,
+                    },
+                    lasting: false,
+                });
+            }
             match fetcher.fetch(&asking, way).await {
                 Ok(Fetched::Body {
                     bytes,
@@ -2978,6 +3067,28 @@ fn say(source: &Source, outcome: &Outcome, warned: &Warned) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// What a test runs after a pass read the artifact of a source, and before the admission of its
+    /// fetch, by the id of the source, so tests that run beside it never meet it.
+    type AfterTheArtifact = (blocklist::SourceId, Box<dyn FnOnce() + Send>);
+    static AFTER_THE_ARTIFACT: std::sync::Mutex<Vec<AfterTheArtifact>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Run the hook of `id`, where a test set one.
+    pub(super) fn after_the_artifact(id: &blocklist::SourceId) {
+        let hook = {
+            let mut hooks = AFTER_THE_ARTIFACT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            hooks
+                .iter()
+                .position(|(held, _)| held == id)
+                .map(|at| hooks.remove(at).1)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 
     /// A config manager over `roots`, whose first revision is the config root as it is now.
     fn adopted(roots: &Roots) -> Arc<config::ConfigManager> {
@@ -4604,7 +4715,7 @@ mod tests {
             Arc::clone(&held),
             Arc::clone(&reported),
             Arc::clone(&passing),
-            Way::direct(),
+            Password::default(),
         ));
 
         // A source nobody configured.
@@ -4742,11 +4853,12 @@ mod tests {
 
     impl Bench {
         fn new(text: &str, fetcher: Option<Fetcher>) -> Self {
-            Self::with_way(text, fetcher, Way::direct())
+            Self::with_node(text, fetcher, "", Password::default())
         }
 
-        /// A bench whose fetches leave by `way`.
-        fn with_way(text: &str, fetcher: Option<Fetcher>, way: Way) -> Self {
+        /// A bench whose `node.toml` is `node`, so its fetches leave by the routes of its proxy
+        /// settings, with `password`.
+        fn with_node(text: &str, fetcher: Option<Fetcher>, node: &str, password: Password) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("config");
             std::fs::create_dir_all(root.join("blocklists")).unwrap();
@@ -4760,6 +4872,7 @@ mod tests {
                 runtime: decided(dir.path().join("run")),
             };
             std::fs::write(root.join("blocking.toml"), text).unwrap();
+            std::fs::write(root.join("node.toml"), node).unwrap();
             let (live, manager) = running(&roots);
             let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
             let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));
@@ -4771,7 +4884,7 @@ mod tests {
                 Arc::clone(&held),
                 Arc::clone(&reported),
                 Arc::clone(&passing),
-                way,
+                password,
             ));
             Self {
                 _dir: dir,
@@ -5491,7 +5604,7 @@ mod tests {
             Arc::clone(&restarted.held),
             Arc::clone(&restarted.reported),
             Arc::new(Passing::new()),
-            Way::direct(),
+            Password::default(),
         ));
         let sweeping = tokio::spawn(keep_current(refresher, loaded));
         // The record of the pass before the restart is on disk, so the set itself says when the
@@ -5635,6 +5748,313 @@ mod tests {
         sweeping.abort();
     }
 
+    /// The bench of a list `list.invalid` behind a fake SOCKS5 proxy, with the `node.toml` of
+    /// `node` (its `{proxy}` the address of the proxy) and `password`: the origin over HTTPS, the
+    /// proxy, and the fixture of lookups and sockets, which knows no name.
+    async fn proxied_list(
+        node: &str,
+        password: crate::Password,
+    ) -> (
+        Bench,
+        crate::fetch::tests::Origin,
+        crate::fetch::tests::fakes::Proxy,
+        Arc<crate::fetch::tests::fakes::Lookups>,
+    ) {
+        use crate::fetch::tests::fakes::{Act, Lookups, Proxy};
+        let origin = crate::fetch::tests::Origin::start_named(
+            "list.invalid",
+            vec![crate::fetch::tests::Canned::ok(&names("a", 200))],
+        )
+        .await;
+        let map = [("list.invalid", origin.address())];
+        let proxy = Proxy::socks5(&map, Act::Tunnel, Some(("dns", "right"))).await;
+        let fixture = Lookups::new(&[]);
+        let text = format!(
+            "[[source]]\nid = \"ours\"\nurl = \"{}\"\n",
+            origin.url_at("list.invalid", "/l")
+        );
+        let node = node.replace("{proxy}", &proxy.address().to_string());
+        let bench = Bench::with_node(
+            &text,
+            Some(origin.strict().with_net(fixture.net())),
+            &node,
+            password,
+        );
+        (bench, origin, proxy, fixture)
+    }
+
+    fn right() -> crate::Password {
+        crate::Password::new(Some(outbound::Credential::Password(
+            tadoru_core::Secret::new("right"),
+        )))
+    }
+
+    /// A revision that goes in force while a pass reads the artifact of its source, after the
+    /// check of the sweep and before the fetch, stops the fetch at its admission: the pass of the
+    /// old revision fetches nothing, neither direct nor through a proxy, and the next pass goes
+    /// through the proxy that the new revision names (review PW-Z-002). Break: fetch with no
+    /// check of the revision at the admission (the fixture is asked for the name, direct).
+    #[tokio::test]
+    async fn a_revision_during_the_read_of_the_artifact_stops_the_fetch() {
+        use crate::fetch::tests::fakes::{Act, Lookups, Proxy};
+        let origin = crate::fetch::tests::Origin::start_named(
+            "list.invalid",
+            vec![crate::fetch::tests::Canned::ok(&names("a", 200))],
+        )
+        .await;
+        let map = [("list.invalid", origin.address())];
+        let proxy = Proxy::socks5(&map, Act::Tunnel, None).await;
+        let fixture = Lookups::new(&[]);
+        let text = format!(
+            "[[source]]\nid = \"overtaken\"\nurl = \"{}\"\n",
+            origin.url_at("list.invalid", "/l")
+        );
+        let bench = Bench::with_node(
+            &text,
+            Some(origin.strict().with_net(fixture.net())),
+            "",
+            crate::Password::default(),
+        );
+        let id = Bench::id("overtaken");
+        let manager = Arc::clone(&bench.manager);
+        let node = format!("outbound_proxy = \"socks5://{}\"\n", proxy.address());
+        AFTER_THE_ARTIFACT.lock().unwrap().push((
+            id.clone(),
+            Box::new(move || drop(revised(&manager, &[("node.toml", &node)]))),
+        ));
+        assert!(matches!(
+            bench.refresher.one(&id, None).await,
+            Refreshed::Superseded
+        ));
+        assert!(fixture.asked().is_empty(), "{:?}", fixture.asked());
+        assert_eq!(proxy.sent().accepted, 0);
+        assert!(matches!(
+            bench.refresher.one(&id, None).await,
+            Refreshed::Ran(_)
+        ));
+        assert_eq!(
+            proxy.sent().connects,
+            [format!("list.invalid:{}", origin.port())]
+        );
+        assert!(fixture.asked().is_empty(), "{:?}", fixture.asked());
+    }
+
+    /// Arm the hook after the artifact read of `id` to count the read, put a new revision in force,
+    /// and arm itself again: revisions that keep overtaking every pass.
+    fn churn(
+        id: blocklist::SourceId,
+        manager: Arc<config::ConfigManager>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let again = (id.clone(), Arc::clone(&manager), Arc::clone(&reads));
+        AFTER_THE_ARTIFACT.lock().unwrap().push((
+            id,
+            Box::new(move || {
+                let n = again.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(revised(
+                    &again.1,
+                    &[("node.toml", &format!("# churn {n}\n"))],
+                ));
+                churn(again.0, again.1, again.2);
+            }),
+        ));
+    }
+
+    /// Revisions that keep overtaking the pass over a source: the sweep reads its artifact once,
+    /// the source waits the delay of a retry rather than being read again at each revision, no
+    /// download starts, and the sweep, which does not spin, ends within a deadline at its stop
+    /// (review PW-V-002). Break: give an overtaken source no deadline (it is read again at each
+    /// revision).
+    #[tokio::test]
+    async fn revisions_that_keep_overtaking_a_pass_do_not_spin_the_sweep() {
+        let (_refusing, url) = refusing();
+        let text = format!("[[source]]\nid = \"churned\"\nurl = \"{url}\"\n");
+        let origin = crate::fetch::tests::Origin::start(Vec::new()).await;
+        let bench = Bench::new(&text, Some(origin.fetcher()));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        churn(
+            Bench::id("churned"),
+            Arc::clone(&bench.manager),
+            Arc::clone(&reads),
+        );
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sweep read the artifact once");
+        // A second of revisions, each of which wakes the sweep.
+        for n in 0..20 {
+            drop(revised(
+                &bench.manager,
+                &[("node.toml", &format!("# more {n}\n"))],
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the sweep read it again"
+        );
+        assert!(
+            bench.next_at("churned").is_some(),
+            "no deadline for the source"
+        );
+        sweeping.abort();
+        let ended = tokio::time::timeout(Duration::from_secs(5), sweeping).await;
+        assert!(ended.is_ok(), "the sweep did not end at its stop");
+        AFTER_THE_ARTIFACT
+            .lock()
+            .unwrap()
+            .retain(|(id, _)| *id != Bench::id("churned"));
+    }
+
+    /// A sweep that a revision overtakes ends at its next source and starts again under the new
+    /// snapshot: the sweep is held before its second source, `ours`, a revision adds the proxy,
+    /// and `ours` then goes through the proxy, by its name, and this machine looks up nothing
+    /// (decision 807, reviews PW-X-104 and PW-A-102). Break: keep the way of the sweep for the
+    /// sources after a revision (`ours` goes direct, and the fixture is asked for its name).
+    #[tokio::test]
+    async fn a_sweep_that_a_revision_overtakes_starts_again_under_its_routes() {
+        use crate::fetch::tests::fakes::{Act, Lookups, Proxy};
+        let origin = crate::fetch::tests::Origin::start_named(
+            "list.invalid",
+            vec![crate::fetch::tests::Canned::ok(&names("a", 200))],
+        )
+        .await;
+        let map = [("list.invalid", origin.address())];
+        let proxy = Proxy::socks5(&map, Act::Tunnel, None).await;
+        let fixture = Lookups::new(&[]);
+        let text = format!(
+            "{}[[source]]\nid = \"ours\"\nurl = \"{}\"\n",
+            path_source("a"),
+            origin.url_at("list.invalid", "/l")
+        );
+        let bench = Bench::with_node(
+            &text,
+            Some(origin.strict().with_net(fixture.net())),
+            "",
+            crate::Password::default(),
+        );
+        bench.list("a", &names("a", 200));
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .sweep_waits_at(Bench::id("ours"), Arc::clone(&entered), Arc::clone(&gate));
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        let held = tokio::time::timeout(Duration::from_secs(10), entered.acquire())
+            .await
+            .expect("the sweep reached ours");
+        drop(held.expect("the semaphore is open"));
+        revised(
+            &bench.manager,
+            &[(
+                "node.toml",
+                &format!("outbound_proxy = \"socks5://{}\"\n", proxy.address()),
+            )],
+        );
+        // The held sweep, and the one after it, which meets the same wait once more.
+        gate.add_permits(2);
+        let attempt = tokio::time::timeout(Duration::from_secs(10), bench.recorded("ours"))
+            .await
+            .expect("ours was read");
+        assert_eq!(attempt.state, record::State::Read, "{attempt:?}");
+        assert_eq!(
+            proxy.sent().connects,
+            [format!("list.invalid:{}", origin.port())]
+        );
+        assert!(fixture.asked().is_empty(), "{:?}", fixture.asked());
+        sweeping.abort();
+    }
+
+    /// With a proxy in `node.toml` and the kinds of the defaults, a pass reads its list over HTTPS
+    /// through the proxy, which is asked for the name and port of the list with the stored
+    /// password, and this machine looks up nothing and opens no socket but the one to the proxy.
+    /// The routes are those of the revision of the pass, which the switch reads from its snapshot
+    /// (task 15 of `08-outbound-proxy.md`, reviews PW-P-004 and PW-P-005). Break: build the way of
+    /// a pass with `Routes::direct()` (the fixture is asked for `list.invalid`, which it does not
+    /// know).
+    #[tokio::test]
+    async fn a_pass_takes_the_routes_of_its_revision_through_the_proxy() {
+        let node = "outbound_proxy = \"socks5://{proxy}\"\noutbound_proxy_user = \"dns\"\n";
+        let (bench, origin, proxy, fixture) = proxied_list(node, right()).await;
+        let id = Bench::id("ours");
+        assert!(matches!(
+            bench.refresher.one(&id, None).await,
+            Refreshed::Ran(_)
+        ));
+        assert_eq!(bench.recorded("ours").await.state, record::State::Read);
+        assert!(bench.blocks("ours", "a7.example.com"));
+        let sent = proxy.sent();
+        assert!(sent.accepted >= 1, "the proxy was asked nothing");
+        assert_eq!(sent.connects, [format!("list.invalid:{}", origin.port())]);
+        assert_eq!(sent.logins, [(b"dns".to_vec(), b"right".to_vec())]);
+        assert!(fixture.asked().is_empty(), "{:?}", fixture.asked());
+        assert_eq!(fixture.opened(), [proxy.address()]);
+    }
+
+    /// A host of the bypass list goes direct, by the lookup of this machine, and the proxy is
+    /// asked nothing. It is the control of the counts of the fixture in the test above and the one
+    /// below: a direct fetch shows its lookup. Break: drop the bypass list from the routes.
+    #[tokio::test]
+    async fn a_host_of_the_bypass_list_goes_direct() {
+        let node = "outbound_proxy = \"socks5://{proxy}\"\noutbound_proxy_bypass = [\"invalid\"]\n";
+        let (bench, _origin, proxy, fixture) = proxied_list(node, right()).await;
+        let id = Bench::id("ours");
+        let _ = bench.refresher.one(&id, None).await;
+        assert_eq!(proxy.sent().accepted, 0);
+        assert_eq!(fixture.asked(), ["list.invalid"]);
+    }
+
+    /// A password that the kind cannot carry, 300 bytes under SOCKS5 with a user, or one that does
+    /// not read, and none under SOCKS5 with a user: each pass fails with the words of the proxy,
+    /// keeps nothing new, and goes nowhere: no socket, no lookup, and no connection of the proxy
+    /// (task 15, "none goes direct", review PW-P-005). Break: fall back to a direct fetch, or read
+    /// an unreadable password as none.
+    #[tokio::test]
+    async fn a_password_that_cannot_go_fails_each_pass_and_goes_nowhere() {
+        let node = "outbound_proxy = \"socks5://{proxy}\"\noutbound_proxy_user = \"dns\"\n";
+        for (password, words) in [
+            (
+                crate::Password::new(Some(outbound::Credential::Password(
+                    tadoru_core::Secret::new("a".repeat(300)),
+                ))),
+                "longer than SOCKS5 carries",
+            ),
+            (
+                crate::Password::new(Some(outbound::Credential::Unreadable)),
+                "unreadable",
+            ),
+            (crate::Password::new(None), "password"),
+        ] {
+            let (bench, _origin, proxy, fixture) = proxied_list(node, password).await;
+            let id = Bench::id("ours");
+            let _ = bench.refresher.one(&id, None).await;
+            let attempt = bench.recorded("ours").await;
+            assert_eq!(attempt.state, record::State::Unreachable, "{words}");
+            let why = attempt.unreachable.clone().unwrap_or_default();
+            assert!(why.contains(words), "{words}: {why}");
+            assert_eq!(proxy.sent().accepted, 0, "{words}");
+            assert!(fixture.asked().is_empty(), "{words}: {:?}", fixture.asked());
+            assert!(
+                fixture.opened().is_empty(),
+                "{words}: {:?}",
+                fixture.opened()
+            );
+        }
+    }
+
     /// A proxy that is down: the source keeps its body on disk and its set, its record names the
     /// proxy and holds no byte of the credential, the sweep makes one attempt and sets the retry
     /// of half a minute, with no socket before it and one when it is due, under a paused clock, and
@@ -5667,11 +6087,18 @@ mod tests {
             "[[source]]\nid = \"ours\"\nurl = \"{}\"\n",
             origin.url_at("list.invalid", "/l")
         );
-        let bench = Bench::with_way(
+        let node = format!(
+            "outbound_proxy = \"socks5://{}\"\noutbound_proxy_for = [\"blocklists\"]\n\
+             outbound_proxy_user = \"MARKERUSER\"\n",
+            proxy.address()
+        );
+        let bench = Bench::with_node(
             &text,
             Some(origin.strict().with_net(fixture.net())),
-            Way::new(routes, password.clone()),
+            &node,
+            password.clone(),
         );
+        assert_eq!(bench.live.snapshot().node.routes(), &routes);
         let id = Bench::id("ours");
         assert!(matches!(
             bench.refresher.one(&id, None).await,
@@ -5965,7 +6392,7 @@ mod tests {
             Arc::clone(&held),
             Arc::clone(&reported),
             Arc::clone(&passing),
-            Way::direct(),
+            Password::default(),
         ));
         Accepts {
             _dir: dir,
@@ -6113,7 +6540,7 @@ mod tests {
             Arc::clone(&held),
             Arc::new(ArcSwap::from_pointee(record::Records::new())),
             Arc::new(Passing::new()),
-            Way::direct(),
+            Password::default(),
         ));
         bench.list(30);
         let Refreshed::Ran(attempt) = bounded(restarted.one(&bench.id(), None)).await else {

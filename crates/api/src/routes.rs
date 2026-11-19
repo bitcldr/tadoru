@@ -4904,7 +4904,9 @@ pub struct Query {
     /// matched, and for a row a build before this column wrote.
     pub policy: QueryPolicy,
     /// Which upstream answered a forwarded or a recursed query: the address and port of the server
-    /// whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed
+    /// whose reply the client got, such as `9.9.9.9:853`, a failure code included, or its name and
+    /// port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy
+    /// reaches by its name. For a recursed
     /// query it is the server whose reply ended the walk, not one that referred the walk on. Absent
     /// where no upstream replied, for an answer this server gave from its cache or its zones, for
     /// a failure that this server wrote, for a walk with more steps than its path keeps, for a row

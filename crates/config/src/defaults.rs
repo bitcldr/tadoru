@@ -486,8 +486,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: outbound_proxy_user, and its password in the node secret
 #: outbound_proxy_password. Empty means every request connects direct.
 #:
-#: This version reads and checks the settings of the proxy, and refuses a proxy
-#: that is not empty. A later version sends requests through it.
+#: A request through the proxy never falls back to a direct connection. The
+#: forwarders go through it only where outbound_proxy_for names them.
 #:
 #: outbound_proxy_user names the user of the proxy, where it asks for one: 1 to
 #: 255 bytes, and through an HTTP proxy no colon and no control character. It

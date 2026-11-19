@@ -175,6 +175,19 @@ pub(crate) fn set(
             };
         }
     };
+    // The try of the stopped server: the kind of the proxy of the active generation of the root
+    // that is held, which the next start runs, must carry the value. No request tests it
+    // (ADR-346, `08-outbound-proxy.md` task 15, decision 798).
+    if secret == NodeSecret::OutboundProxyPassword
+        && let Err(stop) = bound.fits_the_proxy(roots, &value)
+    {
+        drop(value);
+        drop(bound);
+        return Said {
+            result: Err(stop),
+            after,
+        };
+    }
     let files = bound.files();
     #[cfg(test)]
     FILES_HOOK.with(|hook| {
@@ -473,6 +486,77 @@ impl Bound {
             root,
             _claim: claim,
         }))
+    }
+
+    /// Whether the proxy of the active generation of this root carries `value`, the password of
+    /// `outbound_proxy_password`, as the try of a running server asks it of the revision in force.
+    /// The generation is read through the descriptor of the root that was judged and locked, never
+    /// by the path, so a path that names another installation by now cannot lend its proxy to the
+    /// check (review PW-P-006). No active generation, or one with no proxy, takes any value that the
+    /// rule of the store takes. The words name the state root of `roots`.
+    fn fits_the_proxy(&self, roots: &Roots, value: &tadoru_core::Secret) -> Result<(), Stop> {
+        use std::os::fd::AsRawFd as _;
+        let shown = &roots.state.path;
+        let held = rustix::io::fcntl_dupfd_cloexec(&self.root, 0).map_err(|errno| {
+            Stop::failed(format!(
+                "nothing changed: the state root could not be held: {}",
+                std::io::Error::from(errno)
+            ))
+        })?;
+        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let unread = |problem: String| {
+            Stop::failed(format!(
+                "nothing changed: the proxy of the active configuration of {} does not read, so \
+                 the password cannot be checked against it: {}",
+                shown.display(),
+                problem.replace(&through.display().to_string(), &shown.display().to_string())
+            ))
+        };
+        let mut held_roots = roots.clone();
+        held_roots.state.path = through.clone();
+        // A reader of the generations and the ledger of the held root, which recovers nothing:
+        // the file is read as its manifest records it, so a generation whose `node.toml` is gone,
+        // or holds other bytes, is refused and never read as the defaults (reviews PW-X-102 and
+        // PW-A-104).
+        let manager = config::ConfigManager::open_beside(&held_roots)
+            .map_err(|error| unread(error.to_string()))?;
+        let Some(revision) = manager
+            .generations()
+            .current()
+            .map_err(|error| unread(error.to_string()))?
+        else {
+            return Ok(());
+        };
+        let bytes = manager
+            .file_of(revision, Path::new(config::node::FILE))
+            .map_err(|error| unread(error.to_string()))?
+            .ok_or_else(|| {
+                unread(format!(
+                    "revision {revision} holds no {}, which every configuration holds",
+                    config::node::FILE
+                ))
+            })?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| unread(format!("its {} is not text", config::node::FILE)))?;
+        let routes = config::routes_of_node(
+            Some(text),
+            &manager
+                .generations()
+                .directory(revision)
+                .join(config::node::FILE),
+        )
+        .map_err(|error| unread(error.to_string()))?;
+        let Some(proxy) = crate::secrets::RunningProxy::of(&routes) else {
+            return Ok(());
+        };
+        proxy.kind.carries_password(value).map_err(|misfit| {
+            Stop::failed(format!(
+                "nothing changed: {misfit}, and the active configuration sends it to a {} proxy \
+                 (outbound_proxy). Write a password that the proxy carries, or change the proxy \
+                 first",
+                proxy.kind.scheme()
+            ))
+        })
     }
 
     /// The files of the secrets of this root, through a descriptor of their own.

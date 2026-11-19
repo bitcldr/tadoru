@@ -6,7 +6,6 @@ use tadoru_core::{Addresses, Bypass, Proxy, ProxyKind, RequestKind, Routes};
 
 use super::*;
 use crate::cross_file::Judged;
-use crate::node::proxy::gate;
 
 const FILE: &str = "server.toml";
 
@@ -271,8 +270,8 @@ fn check_set_routes_by_the_node_of_its_set() {
     let root = Path::new("generations/3");
     for server in [SERVER_NAMED, FORWARD_NAMED] {
         let socks = [("node.toml", NODE_SOCKS), ("server.toml", server)];
-        gate::open(|| crate::check_set(root, &socks)).unwrap();
-        gate::open(|| crate::check_set_of_history(root, &socks)).unwrap();
+        crate::check_set(root, &socks).unwrap();
+        crate::check_set_of_history(root, &socks).unwrap();
         let direct = [("node.toml", ""), ("server.toml", server)];
         for check in [crate::check_set, crate::check_set_of_history] {
             let error = check(root, &direct).expect_err(server);
@@ -440,7 +439,7 @@ fn load_routes_by_the_node_of_its_root() {
         let config = roots.config.path.clone();
         std::fs::write(config.join("server.toml"), server).unwrap();
         std::fs::write(config.join("node.toml"), NODE_SOCKS).unwrap();
-        let loaded = gate::open(|| crate::load(&roots)).unwrap();
+        let loaded = crate::load(&roots).unwrap();
         assert!(named_in(&loaded.server), "{server}");
         std::fs::write(config.join("node.toml"), "").unwrap();
         let error = crate::load(&roots).expect_err(server);
@@ -480,22 +479,24 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
             replace("node.toml", NODE_SOCKS),
             replace("server.toml", server),
         ]);
-        gate::open(|| manager.submit(command(&format!("{name}-socks"), both), 100)).unwrap();
+        manager
+            .submit(command(&format!("{name}-socks"), both), 100)
+            .unwrap();
         let current = manager
             .generations()
             .current()
             .unwrap()
             .expect("a generation");
-        let snapshot = gate::open(|| manager.snapshot_of(current)).unwrap();
+        let snapshot = manager.snapshot_of(current).unwrap();
         assert!(named_in(&snapshot.server), "{server}");
 
         // The node without its proxy, beside the named entry: refused, and the generation stays.
-        let refused = gate::open(|| {
+        let refused = {
             manager.submit(
                 command(&format!("{name}-direct"), replace("node.toml", "")),
                 200,
             )
-        })
+        }
         .expect_err(server);
         assert!(refused.to_string().contains(NO_LIST), "{refused}");
         assert_eq!(manager.generations().current().unwrap(), Some(current));
@@ -676,7 +677,7 @@ fn the_routes_of_a_node_are_an_error_where_its_text_does_not_read() {
     let text = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n\
                 outbound_proxy_for = [\"forwarders\"]\n\
                 outbound_proxy_bypass = [\"10.0.0.0/8\"]\n";
-    let routes = gate::open(|| crate::routes_of_node(Some(text), path)).unwrap();
+    let routes = crate::routes_of_node(Some(text), path).unwrap();
     assert_eq!(routes.proxy().map(Proxy::kind), Some(ProxyKind::Socks5));
     let file = Path::new(FILE);
     let quic = forwarders(&["quic://dns.example (192.0.2.1)"]);
@@ -732,14 +733,80 @@ fn the_running_anchors_keep_a_named_and_a_kept_entry() {
         )
         .unwrap();
         let manager = crate::ConfigManager::open(&roots).unwrap();
-        let adopted = gate::open(|| older_build::with(|| manager.adopt(now)));
+        let adopted = older_build::with(|| manager.adopt(now));
         assert!(adopted.unwrap().is_some(), "{name}: a start takes it");
         // The named entry stays, and the listed onion entry is taken out, which a change must do.
         let kept = match name {
             "named" => format!("max_retries = 7\n{server}{ended}"),
             _ => format!("max_retries = 7\n{ended}"),
         };
-        gate::open(|| manager.submit(command(name, replace("server.toml", &kept)), now))
+        manager
+            .submit(command(name, replace("server.toml", &kept)), now)
             .unwrap_or_else(|error| panic!("{name}: an entry that ended and stays: {error}"));
+    }
+}
+
+/// The refusal of a named entry off a SOCKS5 route names the other way out, a SOCKS5 proxy for the
+/// forwarders, with both settings, and the refusal of a listed entry under `onion` names the named
+/// form and the same settings (decision 798, Q1). An address with no list names neither, because
+/// no proxy reaches an address by its name. Break: drop the way out, or add it for an address.
+#[test]
+fn a_named_entry_off_socks5_names_the_way_through_a_proxy() {
+    let way = "outbound_proxy and forwarders in outbound_proxy_for of node.toml";
+    let (_, words) = refused(&forwarders(&["tls://dns.example"]), &Routes::direct());
+    assert!(words.contains(NO_LIST) && words.contains(way), "{words}");
+    let (_, words) = refused(&forwarders(&["tls://192.0.2.1"]), &Routes::direct());
+    assert!(words.contains(NO_LIST) && !words.contains(way), "{words}");
+    let (_, words) = refused(
+        &forwarders(&["tls://resolver.onion (192.0.2.1)"]),
+        &Routes::direct(),
+    );
+    assert!(words.contains("Write it with no addresses"), "{words}");
+    assert!(words.contains(way) && !words.contains("later"), "{words}");
+}
+
+/// A change of `node.toml` that takes the SOCKS5 route away from a named forwarder is refused,
+/// and the generation that runs stays: an empty `outbound_proxy`, `forwarders` taken out of
+/// `outbound_proxy_for`, the name put in the bypass list, and the proxy moved to HTTP (task 15,
+/// "a revision that removes the proxy under a named entry"). Break: check the set against the
+/// routes of the node that runs in place of those of the new set.
+#[test]
+fn a_change_that_takes_the_socks5_route_from_a_named_entry_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    crate::prepare(&roots).unwrap();
+    let manager = crate::ConfigManager::open(&roots).unwrap();
+    let both = crate::command::Payload::Batch(vec![
+        replace("node.toml", NODE_SOCKS),
+        replace("server.toml", SERVER_NAMED),
+    ]);
+    manager.submit(command("socks", both), 100).unwrap();
+    let running = manager.generations().current().unwrap();
+    let proxy = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n";
+    for (name, node) in [
+        ("empty", String::new()),
+        (
+            "kinds",
+            format!("{proxy}outbound_proxy_for = [\"blocklists\"]\n"),
+        ),
+        (
+            "bypass",
+            format!(
+                "{proxy}outbound_proxy_for = [\"forwarders\"]\noutbound_proxy_bypass = [\"example\"]\n"
+            ),
+        ),
+        (
+            "http",
+            "outbound_proxy = \"http://127.0.0.1:3128\"\noutbound_proxy_for = [\"forwarders\"]\n"
+                .to_owned(),
+        ),
+    ] {
+        let refused = manager
+            .submit(command(name, replace("node.toml", &node)), 200)
+            .expect_err(name);
+        let words = refused.to_string();
+        assert!(words.contains(NO_LIST), "{name}: {words}");
+        assert!(words.contains("forwarders[0]"), "{name}: {words}");
+        assert_eq!(manager.generations().current().unwrap(), running, "{name}");
     }
 }

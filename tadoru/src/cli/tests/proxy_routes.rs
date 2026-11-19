@@ -139,3 +139,274 @@ fn a_stopped_check_says_that_the_write_checks_the_routes() {
     let refused = apply(&roots, file.to_str().unwrap(), None).expect_err("the write refuses it");
     assert!(refused.contains("names no addresses"), "{refused}");
 }
+
+/// The roots of `dir`, whose active generation holds `node` and `server`, adopted as a first start
+/// adopts them, with the config root left as it was adopted.
+fn adopted_with(dir: &Path, node: &str, server: &str) -> Roots {
+    let roots = prepared(dir);
+    std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
+    std::fs::write(roots.config.path.join("server.toml"), server).unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    assert!(manager.adopt(100).unwrap().is_some());
+    roots
+}
+
+/// A node with a SOCKS5 proxy at `at` for every kind of request, with the user `dns`, and `more`.
+fn socks_node(at: std::net::SocketAddr, more: &str) -> String {
+    format!(
+        "outbound_proxy = \"socks5://{at}\"\n\
+         outbound_proxy_for = [\"blocklists\", \"acme\", \"updates\", \"forwarders\"]\n\
+         outbound_proxy_user = \"dns\"\n{more}"
+    )
+}
+
+/// With the server stopped, a named forwarder is checked against the SOCKS5 proxy of the active
+/// generation, which takes it, whatever the checkout says, and an active generation with no proxy
+/// refuses it under a checkout with one (task 15, review PW-P-001). Break: read the routes of the
+/// checkout.
+#[test]
+fn the_check_takes_a_named_forwarder_under_the_proxy_of_the_active_generation() {
+    let file = Path::new("server.toml");
+    let dir = tempfile::tempdir().unwrap();
+    let node = socks_node(([127, 0, 0, 1], 9050).into(), "");
+    let roots = adopted_with(dir.path(), &node, NAMED);
+    std::fs::write(roots.config.path.join("node.toml"), "").unwrap();
+    check_file_stopped(&manager_of(&roots), &roots, file, NAMED)
+        .expect("the active proxy takes it");
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = adopted_with(dir.path(), "", "");
+    std::fs::write(roots.config.path.join("node.toml"), &node).unwrap();
+    let error = check_file_stopped(&manager_of(&roots), &roots, file, NAMED).unwrap_err();
+    assert!(error.contains("names no addresses"), "{error}");
+}
+
+/// Two fake SOCKS5 proxies on a runtime of their own, A and B, which tunnel to a port that answers
+/// nothing, and the runtime, which must outlive them.
+fn two_proxies() -> (
+    tokio::runtime::Runtime,
+    resolver::testing::proxy::Fake,
+    resolver::testing::proxy::Fake,
+) {
+    use resolver::testing::proxy::{Answer, Fake};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let nowhere: std::net::SocketAddr = ([127, 0, 0, 1], 9).into();
+    let (a, b) = runtime.block_on(async {
+        (
+            Fake::socks(nowhere, Answer::Tunnel, std::time::Duration::ZERO).await,
+            Fake::socks(nowhere, Answer::Tunnel, std::time::Duration::ZERO).await,
+        )
+    });
+    (runtime, a, b)
+}
+
+/// The ACME settings of a node whose authority is `ca.invalid`.
+const ACME: &str = "acme_terms_agreed = true\ntls_listen = [\"127.0.0.1:853\"]\n\
+                    acme_http_listen = [\"127.0.0.1:80\"]\nacme_names = [\"dns.example.com\"]\n\
+                    acme_directory = \"https://ca.invalid/directory\"\n";
+
+/// The password of the proxy, written into `secrets/node/` of `roots` as the store writes it.
+fn stored(roots: &Roots, value: &str) {
+    let files = crate::secrets::Files::new(roots.state.path.clone());
+    assert!(matches!(
+        files.write(
+            tadoru_core::NodeSecret::OutboundProxyPassword,
+            &tadoru_core::Secret::new(value)
+        ),
+        crate::secrets::Outcome::Committed { .. }
+    ));
+}
+
+/// `tadoru acme rotate-account-key` with the server stopped, where the active generation names
+/// proxy A and the checkout proxy B: its request goes through A, by the name and port of the
+/// authority, with the user and the stored password, and B is asked nothing. With a password that
+/// does not read, A is asked nothing either, and the words say why (task 15, review AR-P-001).
+/// Break: build the way with `Way::direct()` (A is asked nothing), or from the checkout (B is
+/// asked).
+#[test]
+fn a_stopped_rotation_takes_the_routes_of_the_active_generation_and_the_stored_password() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_runtime, a, b) = two_proxies();
+    let dir = tempfile::tempdir().unwrap();
+    let roots = adopted_with(dir.path(), &socks_node(a.address, ACME), "");
+    std::fs::write(
+        roots.config.path.join("node.toml"),
+        socks_node(b.address, ACME),
+    )
+    .unwrap();
+    let (_, key) = acme::jws::AccountKey::generate().unwrap();
+    acme::store::Store::new(&roots.state.path)
+        .save_account_key("https://ca.invalid/directory", &key)
+        .unwrap();
+    stored(&roots, "right");
+
+    let problem = rotate_account_key(&roots).expect_err("the authority answers nothing");
+    let asked = a.asked();
+    assert!(!asked.is_empty(), "proxy A was asked nothing: {problem}");
+    for request in &asked {
+        assert_eq!(request.kind, Some(3), "{request:?}");
+        assert_eq!(request.address, b"ca.invalid");
+        assert_eq!(request.port, 443);
+        let (user, password) = request.login.clone().expect("a login");
+        assert!(user.is("dns") && password.is("right"));
+    }
+    assert_eq!(b.accepted(), 0, "proxy B was asked");
+
+    let file = roots
+        .state
+        .path
+        .join("secrets/node/outbound_proxy_password");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let before = a.accepted();
+    let problem = rotate_account_key(&roots).expect_err("the password does not read");
+    assert!(problem.contains("unreadable"), "{problem}");
+    assert_eq!(a.accepted(), before, "proxy A was asked");
+    assert_eq!(b.accepted(), 0, "proxy B was asked");
+}
+
+/// `tadoru blocklist refresh` with the server stopped, where the active generation names proxy A
+/// and the checkout proxy B: the fetch of the list goes through A, by the name and port of its
+/// URL, and B is asked nothing (review PW-P-002). Break: build the snapshot of the pass with
+/// `Node::default()` (A is asked nothing), or from the checkout (B is asked).
+#[test]
+fn a_stopped_list_refresh_takes_the_routes_of_the_active_generation() {
+    let (_runtime, a, b) = two_proxies();
+    let dir = tempfile::tempdir().unwrap();
+    let roots = adopted_with(dir.path(), &socks_node(a.address, ""), "");
+    std::fs::write(
+        roots.config.path.join("blocking.toml"),
+        "[[source]]\nid = \"ours\"\nurl = \"https://list.invalid/l.txt\"\n",
+    )
+    .unwrap();
+    let manager = open(&roots).unwrap();
+    let command = config::Command {
+        id: config::CommandId::new("lists").unwrap(),
+        origin: config::ChangeOrigin::Filesystem,
+        revision: None,
+        payload: config::Payload::ReplaceFile {
+            path: PathBuf::from("blocking.toml"),
+            content: String::from(
+                "[[source]]\nid = \"ours\"\nurl = \"https://list.invalid/l.txt\"\n",
+            ),
+        },
+    };
+    manager.submit(command, 200).unwrap();
+    drop(manager);
+    std::fs::write(
+        roots.config.path.join("node.toml"),
+        socks_node(b.address, ""),
+    )
+    .unwrap();
+    stored(&roots, "right");
+
+    let id = blocklist::SourceId::new("ours").unwrap();
+    let _ = pass_over_offline(&roots, &id, None);
+    let asked = a.asked();
+    assert!(!asked.is_empty(), "proxy A was asked nothing");
+    for request in &asked {
+        assert_eq!(request.kind, Some(3), "{request:?}");
+        assert_eq!(request.address, b"list.invalid");
+        assert_eq!(request.port, 443);
+    }
+    assert_eq!(b.accepted(), 0, "proxy B was asked");
+}
+
+/// The stopped rotation and the stopped refresh, with the state root swapped for another
+/// installation at a hook: after the read of the routes (`at_opens` false), or after the opens of
+/// the databases, which SQLite makes by a resolved path (`at_opens` true).
+fn swapped(at_opens: bool) {
+    for rotation in [true, false] {
+        let (_runtime, a, b) = two_proxies();
+        let dir = tempfile::tempdir().unwrap();
+        let more = match rotation {
+            true => ACME,
+            false => "",
+        };
+        let roots = adopted_with(dir.path(), &socks_node(a.address, more), "");
+        stored(&roots, "right");
+        if rotation {
+            let (_, key) = acme::jws::AccountKey::generate().unwrap();
+            acme::store::Store::new(&roots.state.path)
+                .save_account_key("https://ca.invalid/directory", &key)
+                .unwrap();
+        } else {
+            let manager = open(&roots).unwrap();
+            let command = config::Command {
+                id: config::CommandId::new("lists").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::ReplaceFile {
+                    path: PathBuf::from("blocking.toml"),
+                    content: String::from(
+                        "[[source]]\nid = \"ours\"\nurl = \"https://list.invalid/l.txt\"\n",
+                    ),
+                },
+            };
+            manager.submit(command, 200).unwrap();
+        }
+        // Another installation, with another proxy and another password, which the swap puts at
+        // the path of the state root.
+        let other = tempfile::tempdir().unwrap();
+        let swapped = adopted_with(other.path(), &socks_node(b.address, more), "");
+        stored(&swapped, "wrong");
+        let (path, moved, put) = (
+            roots.state.path.clone(),
+            dir.path().join("a"),
+            swapped.state.path.clone(),
+        );
+        let swap: Box<dyn FnOnce()> = Box::new(move || {
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::rename(&put, &path).unwrap();
+        });
+        match at_opens {
+            true => AFTER_THE_OPENS.with(|hook| *hook.borrow_mut() = Some(swap)),
+            false => AFTER_THE_ROUTES.with(|hook| *hook.borrow_mut() = Some(swap)),
+        }
+        let said = match rotation {
+            true => rotate_account_key(&roots).map(drop),
+            false => pass_over_offline(&roots, &blocklist::SourceId::new("ours").unwrap(), None)
+                .map(drop),
+        };
+        if at_opens {
+            let problem = said.expect_err("the swap is refused");
+            assert!(
+                problem.contains("moved while this ran"),
+                "{rotation}: {problem}"
+            );
+            assert!(!problem.contains("/proc/self/fd"), "{problem}");
+            assert_eq!(a.accepted(), 0, "{rotation}: proxy A was asked");
+            assert_eq!(b.accepted(), 0, "{rotation}: proxy B was asked");
+            continue;
+        }
+        let asked = a.asked();
+        assert!(
+            !asked.is_empty(),
+            "{rotation}: proxy A was asked nothing: {said:?}"
+        );
+        for request in &asked {
+            let (_, password) = request.login.clone().expect("a login");
+            assert!(
+                password.is("right"),
+                "{rotation}: the password of the other root"
+            );
+        }
+        assert_eq!(b.accepted(), 0, "{rotation}: proxy B was asked");
+    }
+}
+
+/// A swap of the state root after the routes are read and before the password is: the stopped
+/// rotation and the stopped refresh still send the password of the installation whose routes they
+/// read, because the files go through the descriptor of the root that they held from the start
+/// (review PW-X-101). Break: read the password, or open a store, by `roots.state.path`.
+#[test]
+fn a_stopped_command_sends_the_password_of_the_root_whose_routes_it_read() {
+    swapped(false);
+}
+
+/// A swap of the state root by the time the databases of the claim and of the manager are open:
+/// the command refuses, names the path it was given, and asks no proxy, because those opens went
+/// by a path that may name the other installation (review PW-Z-001). Break: drop `Held::verify`.
+#[test]
+fn a_stopped_command_refuses_a_root_swapped_during_its_opens() {
+    swapped(true);
+}

@@ -161,7 +161,8 @@ nor a name. [When something is refused](troubleshooting.md) says what each code 
 in `dig`".
 
 `upstream` names the upstream that answered a forwarded query: its address and port, such as
-`9.9.9.9:853`. It is the server whose reply the client got, so where every upstream failed, it is
+`9.9.9.9:853`, or its name and port, such as `dns.example:853`, for a forwarder with no addresses
+that a SOCKS5 proxy reaches by its name. It is the server whose reply the client got, so where every upstream failed, it is
 the one whose failure code the client got, and not one that stayed silent after it. A query that
 no upstream replied to has none, and so does an answer from the cache or from a zone of this
 server. For a recursed query, it is the name server whose reply ended the walk, and not the servers
@@ -169,7 +170,8 @@ that sent the walk on to it. A walk that failed has none, because the SERVFAIL i
 so does a walk with more steps than the log keeps. Rows that an older build wrote have none.
 
 `path` shows how the server got the answer: each exchange that forwarding or recursion had with a
-server for the query, in the order they started. Each step names the server and its transport,
+server for the query, in the order they started. Each step names the server, an address and a
+port or a name and a port as `upstream` does, and its transport,
 the zone the walk asked (absent when forwarding), the name and the type that went out, the reply,
 the number of queries sent, the time it took in microseconds, and what it was for. The reply is
 `answer`, `referral`, `nodata`, `nxdomain`, `unusable` for a reply the server would not use,

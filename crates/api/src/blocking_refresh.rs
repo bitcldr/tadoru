@@ -270,7 +270,7 @@ mod tests {
             Arc::clone(&held),
             Arc::clone(&records),
             Arc::clone(&passing),
-            blocklist_sources::Way::direct(),
+            blocklist_sources::Password::default(),
         );
         state.blocking = Some(crate::Blocking {
             held,
