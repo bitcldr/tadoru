@@ -1,7 +1,16 @@
 //! The traits of `h3::quic` over a connection of quinn, for a server (ADR-367).
 //!
 //! Every octet of a stream of the peer goes through [`crate::frames::Reader`] before `h3` sees it,
-//! so `h3` holds no undecoded octet of a stream between two calls.
+//! so `h3` holds no undecoded octet of a stream between two calls. A frame that a stream gathers
+//! takes room for its whole length in the budget of its connection, [`Limits::held_most`], before
+//! its payload is read, and gives it back when it goes to `h3`. A stream that finds no room waits,
+//! holding none, with one waker that each release wakes. Trailers keep their room until their
+//! stream ends, because `h3` can keep them while it waits for the end.
+//!
+//! A stream lets its task go once in a while: after [`STREAK_HANDOFFS`] handoffs or
+//! [`STREAK_OCTETS`] octets with no `Pending`, its next read answers `Pending` once and wakes the
+//! task. Without it, a peer that never pauses its small frames keeps one poll of `h3` busy for
+//! ever, and no deadline of the caller fires (review H3-A-102).
 //!
 //! A request stream:
 //!
@@ -15,6 +24,8 @@
 //! A breach of the control stream, or of another unidirectional stream, closes the connection with
 //! its code.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry as Slot;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,6 +37,43 @@ use h3::quic::{self, ConnectionErrorIncoming, StreamErrorIncoming, StreamId, Wri
 use quinn::VarInt;
 
 use crate::frames::{Breach, Kind, Reader, Room, Took};
+
+/// The handoffs of one stream with no `Pending` after which it lets its task go once.
+pub const STREAK_HANDOFFS: u32 = 64;
+
+/// The octets of one stream with no `Pending` after which it lets its task go once.
+pub const STREAK_OCTETS: usize = 64 * 1024;
+
+/// The bounds of one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The request streams that can drop before their head resolved, in the life of the
+    /// connection. Nothing reads it yet: the registry of the requests is to count them.
+    pub abandoned_most: usize,
+    /// The octets of the frames that the streams of the connection can gather at once.
+    pub held_most: usize,
+}
+
+impl Limits {
+    /// The budget of a connection: the octets of the frames that its streams gather for `h3`
+    /// (decision 774).
+    pub const HELD_MOST: usize = 256 * 1024;
+
+    /// The most octets of the decoded field section of a request (RFC 9114 section 4.2.2).
+    pub const FIELD_SECTION_MOST: u64 = 16 * 1024;
+
+    /// The bounds of a connection that takes `streams` request streams at once: twice that many
+    /// abandoned heads, and [`Limits::HELD_MOST`].
+    #[must_use]
+    pub fn for_streams(streams: u32) -> Self {
+        Self {
+            abandoned_most: usize::try_from(streams)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(2),
+            held_most: Self::HELD_MOST,
+        }
+    }
+}
 
 /// The number of a code of HTTP/3 as quinn takes it.
 fn code(value: u64) -> VarInt {
@@ -103,6 +151,102 @@ type Boxed<T> = Pin<Box<dyn Future<Output = Result<T, quinn::ConnectionError>> +
 /// What every stream of one connection shares.
 struct Shared {
     connection: quinn::Connection,
+    state: Mutex<State>,
+}
+
+/// The budget of one connection: the room that its streams hold, and the stream that waits.
+struct Budget {
+    held: usize,
+    most: usize,
+    /// The waker of each stream that waits for room, by the number of its ID: one for each, kept
+    /// until the stream gets room or ends (review H3-X-103).
+    waiting: HashMap<u64, Waker>,
+}
+
+impl Budget {
+    fn new(most: usize) -> Self {
+        Self {
+            held: 0,
+            most,
+            waiting: HashMap::new(),
+        }
+    }
+
+    /// Take `octets` for the stream `key`, or keep `waker` as its one waker and say no. An empty
+    /// budget always gives, so one frame passes whatever the bound.
+    fn reserve(&mut self, key: u64, waker: &Waker, octets: usize) -> bool {
+        if self.held > 0 && self.held.saturating_add(octets) > self.most {
+            match self.waiting.entry(key) {
+                Slot::Occupied(mut kept) if !kept.get().will_wake(waker) => {
+                    kept.insert(waker.clone());
+                }
+                Slot::Occupied(_) => {}
+                Slot::Vacant(slot) => {
+                    slot.insert(waker.clone());
+                }
+            }
+            return false;
+        }
+        self.waiting.remove(&key);
+        self.held += octets;
+        true
+    }
+
+    /// Give `octets` back, and give the wakers of every stream that waits, to wake.
+    fn release(&mut self, octets: usize) -> HashMap<u64, Waker> {
+        self.held = self.held.saturating_sub(octets);
+        std::mem::take(&mut self.waiting)
+    }
+}
+
+struct State {
+    budget: Budget,
+    /// The capacity of the buffers of the receive streams, which the tests read.
+    buffered: usize,
+}
+
+impl State {
+    fn new(limits: Limits) -> Self {
+        Self {
+            budget: Budget::new(limits.held_most),
+            buffered: 0,
+        }
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take `octets` of the budget for the stream `key`, or keep its waker and say no.
+    fn reserve(&self, cx: &Context<'_>, key: u64, octets: usize) -> bool {
+        self.state().budget.reserve(key, cx.waker(), octets)
+    }
+
+    /// Give `octets` back, and wake every stream that waits.
+    fn release(&self, octets: usize) {
+        if octets == 0 {
+            return;
+        }
+        let waiting = self.state().budget.release(octets);
+        for waker in waiting.into_values() {
+            waker.wake();
+        }
+    }
+
+    /// The stream `key` ended: it waits no more.
+    fn unwait(&self, key: u64) {
+        self.state().budget.waiting.remove(&key);
+    }
+
+    /// A receive stream's buffer went from `before` octets of capacity to `after`.
+    fn buffered(&self, before: usize, after: usize) {
+        if before != after {
+            let mut state = self.state();
+            state.buffered = state.buffered.saturating_sub(before) + after;
+        }
+    }
 }
 
 /// What the two halves of one request stream share.
@@ -172,6 +316,30 @@ impl Request {
     }
 }
 
+/// The handle of the budget of one connection, for the caller of `h3` and the tests.
+#[derive(Clone)]
+pub struct Streams(Arc<Shared>);
+
+impl Streams {
+    /// The octets of the budget that the streams of the connection hold now.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.0.state().budget.held
+    }
+
+    /// The streams that wait for room in the budget.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.0.state().budget.waiting.len()
+    }
+
+    /// The capacity of the buffers that the receive streams keep between two calls.
+    #[must_use]
+    pub fn buffered(&self) -> usize {
+        self.0.state().buffered
+    }
+}
+
 /// One connection of quinn, as the server of `h3` takes it.
 pub struct Connection {
     shared: Arc<Shared>,
@@ -181,15 +349,24 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// The glue over `connection`.
+    /// The glue over `connection`, with `limits`.
     #[must_use]
-    pub fn new(connection: quinn::Connection) -> Self {
+    pub fn new(connection: quinn::Connection, limits: Limits) -> Self {
         Self {
             opener: Opener::new(connection.clone()),
-            shared: Arc::new(Shared { connection }),
+            shared: Arc::new(Shared {
+                connection,
+                state: Mutex::new(State::new(limits)),
+            }),
             accepting_uni: None,
             accepting_bi: None,
         }
+    }
+
+    /// The handle of its budget.
+    #[must_use]
+    pub fn streams(&self) -> Streams {
+        Streams(Arc::clone(&self.shared))
     }
 }
 
@@ -439,10 +616,20 @@ impl<B: Buf> quic::SendStream<B> for SendStream<B> {
 pub struct RecvStream {
     stream: quinn::RecvStream,
     id: StreamId,
+    /// The number of its ID, the key of its waker and of its request.
+    key: u64,
     reader: Reader,
     gathered: BytesMut,
+    /// The octets of the budget that this stream holds: the length of the frame that it gathers.
+    charged: usize,
+    /// The room of trailers that went to `h3`, which can keep them until the end of the stream.
+    trailers: Option<usize>,
     /// The peer ended it, it failed, or it was stopped, so a drop leaves it.
     ended: bool,
+    /// The handoffs and the octets since the last `Pending`.
+    streak: (u32, usize),
+    /// The capacity of its buffer, as the budget last counted it.
+    counted: usize,
     request: Option<Arc<Request>>,
     shared: Arc<Shared>,
 }
@@ -456,19 +643,34 @@ impl RecvStream {
     ) -> Result<Self, StreamErrorIncoming> {
         Ok(Self {
             id: id_of(stream.id())?,
+            key: u64::from(stream.id()),
             stream,
             reader: Reader::new(kind),
             gathered: BytesMut::new(),
+            charged: 0,
+            trailers: None,
             ended: false,
+            streak: (0, 0),
+            counted: 0,
             request,
             shared,
         })
     }
 
-    /// The stream ends, and gives back its buffer.
+    /// Give back the room of the frame that this stream gathers.
+    fn release(&mut self) {
+        self.shared.release(std::mem::take(&mut self.charged));
+    }
+
+    /// The stream ends: it gives back all its room, its trailers too, and its buffer, and waits no
+    /// more.
     fn finish_reading(&mut self) {
         self.ended = true;
         self.gathered = BytesMut::new();
+        self.release();
+        let trailers = self.trailers.take().unwrap_or(0);
+        self.shared.release(trailers);
+        self.shared.unwait(self.key);
     }
 
     /// The reader breached. A frame past its bound on a request stream ends both halves with its
@@ -491,9 +693,17 @@ impl RecvStream {
         }
     }
 
-    /// Hand what was gathered to `h3`. The buffer goes with it.
+    /// Hand what was gathered to `h3`, and give back its room, but for trailers, whose room stays
+    /// until the end of the stream. The buffer goes with it, so no allocation stays behind
+    /// (review H3-X-102).
     fn hand(&mut self) -> Option<Bytes> {
+        if self.reader.trailing() && self.trailers.is_none() {
+            self.trailers = Some(std::mem::take(&mut self.charged));
+        }
+        self.release();
         let handed = std::mem::take(&mut self.gathered).freeze();
+        self.streak.0 += 1;
+        self.streak.1 += handed.len();
         (!handed.is_empty()).then_some(handed)
     }
 
@@ -501,12 +711,27 @@ impl RecvStream {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Bytes>, StreamErrorIncoming>> {
+        if self.streak.0 >= STREAK_HANDOFFS || self.streak.1 >= STREAK_OCTETS {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
         loop {
             let room = match self.reader.room() {
                 Err(breach) => return Poll::Ready(Err(self.breached(breach))),
                 Ok(Room::Ended) => return Poll::Ready(Ok(None)),
                 Ok(Room::Read(room)) => room,
             };
+            // A frame other than DATA takes room for its whole length before its payload is read,
+            // so a stream that holds room always ends its frame, and one that waits holds none. The
+            // head of a frame, at most 16 octets, and DATA, which goes on at once, take none.
+            if let Some(length) = self.reader.gathering()
+                && self.charged == 0
+            {
+                if !self.shared.reserve(cx, self.key, length) {
+                    return Poll::Pending;
+                }
+                self.charged = length;
+            }
             let start = self.gathered.len();
             self.gathered.resize(start + room, 0);
             let polled = self.stream.poll_read(cx, &mut self.gathered[start..]);
@@ -517,7 +742,12 @@ impl RecvStream {
                     return Poll::Ready(Err(read_error(error)));
                 }
                 Poll::Pending => {
-                    self.gathered.truncate(start);
+                    // A part of DATA that never came keeps no buffer (review H3-A-103).
+                    if start == 0 {
+                        self.gathered = BytesMut::new();
+                    } else {
+                        self.gathered.truncate(start);
+                    }
                     return Poll::Pending;
                 }
             };
@@ -546,6 +776,7 @@ impl Drop for RecvStream {
     fn drop(&mut self) {
         let ended = self.ended;
         self.finish_reading();
+        self.shared.buffered(self.counted, 0);
         if let Some(request) = &self.request
             && !ended
         {
@@ -566,13 +797,24 @@ impl quic::RecvStream for RecvStream {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Self::Buf>, StreamErrorIncoming>> {
-        self.poll_read(cx)
+        let polled = self.poll_read(cx);
+        if polled.is_pending() {
+            self.streak = (0, 0);
+        }
+        let capacity = self.gathered.capacity();
+        self.shared.buffered(self.counted, capacity);
+        self.counted = capacity;
+        polled
     }
 
     fn stop_sending(&mut self, error_code: u64) {
         let _ = self.stream.stop(code(error_code));
         self.ended = true;
         self.gathered = BytesMut::new();
+        self.release();
+        self.shared.unwait(self.key);
+        self.shared.buffered(self.counted, 0);
+        self.counted = 0;
     }
 
     fn recv_id(&self) -> StreamId {
@@ -674,3 +916,6 @@ impl<B: Buf> quic::BidiStream<B> for BidiStream<B> {
         (self.send, self.recv)
     }
 }
+
+#[cfg(test)]
+mod tests;
