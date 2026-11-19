@@ -22,6 +22,14 @@ use crate::registry;
 use crate::run::{self, Attempt, Limits, Vars};
 
 pub mod flow;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the step of pruning in publish, task 22b, calls it"
+    )
+)]
+pub mod prune;
 mod write;
 
 /// A program that publication runs.
@@ -605,6 +613,20 @@ mod tests {
         /// reads.
         pub(super) tag_flap: Option<(String, u32, u32)>,
         pub(super) broken: bool,
+        /// The type of the owner of the repository: `User` where none.
+        pub(super) owner_type: Option<&'static str>,
+        /// The repository that the image package is linked to: this one where none, and none
+        /// at all where `package_unlinked`.
+        pub(super) package_repository: Option<&'static str>,
+        pub(super) package_unlinked: bool,
+        /// Each version of the image package, as the projection of pruning gives it.
+        pub(super) image_versions: Vec<Value>,
+        /// Tags that read by name as annotated tags, with the SHA of their tag object.
+        pub(super) annotated: Vec<(String, &'static str)>,
+        /// How many reads by tag still give a release after its deletion.
+        pub(super) by_tag_lag: u32,
+        /// The tag and ID of the release deleted last, and the reads by tag that still give it.
+        pub(super) ghost: Option<(String, u64, u32)>,
     }
 
     /// Lists of releases and of assets with the ID of their release, and how many reads of the
@@ -775,10 +797,24 @@ mod tests {
             };
             let method = at("-X").expect("a method");
             let input = at("--input").map(|path| std::fs::read(path).expect("the input"));
-            let url = args
-                .iter()
-                .find(|arg| arg.starts_with("repos/") || arg.starts_with("https://"));
+            let url = args.iter().find(|arg| {
+                ["repos/", "https://", "users/", "orgs/"]
+                    .iter()
+                    .any(|start| arg.starts_with(start))
+            });
             let url = url.expect("an endpoint").clone();
+            if method == "DELETE" && !url.starts_with("repos/") {
+                let id = url.rsplit('/').next().and_then(|id| id.parse::<u64>().ok());
+                let path = format!("{}/versions/", self.package_path());
+                assert!(url.starts_with(&path), "{url}");
+                let before = self.image_versions.len();
+                self.image_versions
+                    .retain(|found| Some(found["id"].as_u64()) != Some(id));
+                if self.image_versions.len() == before {
+                    return failed("404 Not Found", &[DATE]);
+                }
+                return ended(0, page("204 No Content", &[DATE], "").as_bytes(), "");
+            }
             let path = url
                 .strip_prefix(&format!("repos/{REPO}/"))
                 .map(str::to_owned)
@@ -826,6 +862,28 @@ mod tests {
                         "",
                     )
                 }
+                "DELETE" if path.starts_with("git/refs/tags/") => {
+                    let name = &path["git/refs/tags/".len()..];
+                    let before = self.tags.len();
+                    self.tags.retain(|tag| tag["name"] != name);
+                    if self.tags.len() == before {
+                        return failed("404 Not Found", &[DATE]);
+                    }
+                    ended(0, page("204 No Content", &[DATE], "").as_bytes(), "")
+                }
+                "DELETE" if !path.starts_with("releases/assets/") => {
+                    let id = id_of(path.strip_prefix("releases/").expect("a release"));
+                    let before = self.releases.len();
+                    if let Some(found) = self.releases.iter().find(|found| found["id"] == id) {
+                        let tag = found["tag_name"].as_str().expect("a tag").to_owned();
+                        self.ghost = Some((tag, id, self.by_tag_lag));
+                    }
+                    self.releases.retain(|found| found["id"] != id);
+                    if self.releases.len() == before {
+                        return failed("404 Not Found", &[DATE]);
+                    }
+                    ended(0, page("204 No Content", &[DATE], "").as_bytes(), "")
+                }
                 "DELETE" => {
                     let asset = id_of(path.strip_prefix("releases/assets/").expect("an asset"));
                     let before = self.assets.len();
@@ -867,13 +925,49 @@ mod tests {
             assert_eq!(args[..2], ["api", "--include"], "{args:?}");
             let endpoint = args
                 .iter()
-                .find(|arg| arg.starts_with("repos/"))
+                .find(|arg| {
+                    ["repos/", "users/", "orgs/"]
+                        .iter()
+                        .any(|start| arg.starts_with(start))
+                })
                 .expect("an endpoint");
+            if !endpoint.starts_with("repos/") {
+                return self.package_read(endpoint);
+            }
+            if *endpoint == format!("repos/{REPO}") {
+                let kind = self.owner_type.unwrap_or("User");
+                return ended(
+                    0,
+                    &pages(&[json!({ "login": "bitcldr", "type": kind })]),
+                    "",
+                );
+            }
             let path = endpoint
                 .strip_prefix(&format!("repos/{REPO}/"))
                 .expect("this repository");
             let id_of = |text: &str| text.parse::<u64>().ok();
+            if let Some(name) = path.strip_prefix("git/ref/tags/") {
+                let Some(tag) = self.tags.iter().find(|tag| tag["name"] == name) else {
+                    return failed("404 Not Found", &[DATE]);
+                };
+                let annotated = self.annotated.iter().find(|(tag, _)| tag == name);
+                let object = match annotated {
+                    Some((_, sha)) => json!({ "sha": sha, "type": "tag" }),
+                    None => json!({ "sha": tag["commit"]["sha"], "type": "commit" }),
+                };
+                let found = json!({ "ref": format!("refs/tags/{name}"), "object": object });
+                return ended(0, &pages(&[found]), "");
+            }
             if let Some(tag) = path.strip_prefix("releases/tags/") {
+                if let Some((_, id, reads)) = self
+                    .ghost
+                    .as_mut()
+                    .filter(|(name, _, reads)| name == tag && *reads > 0)
+                {
+                    *reads -= 1;
+                    let id = *id;
+                    return ended(0, &pages(&[json!({ "id": id })]), "");
+                }
                 let found = self
                     .releases
                     .iter()
@@ -982,6 +1076,45 @@ mod tests {
                 panic!("an endpoint the fake does not know: {endpoint}");
             };
             ended(0, &pages(&values), "")
+        }
+
+        /// The path of the image package, under the kind of its owner.
+        fn package_path(&self) -> String {
+            let kind = match self.owner_type.unwrap_or("User") {
+                "Organization" => "orgs",
+                _ => "users",
+            };
+            format!("{kind}/bitcldr/packages/container/tadoru")
+        }
+
+        /// A read of the image package, of the list of its versions, or of one version. A path
+        /// of the other kind of owner is not found, as on GitHub.
+        fn package_read(&mut self, endpoint: &str) -> Attempt {
+            let package = self.package_path();
+            let Some(rest) = endpoint.strip_prefix(package.as_str()) else {
+                return failed("404 Not Found", &[DATE]);
+            };
+            if rest.is_empty() {
+                let linked = match (self.package_unlinked, self.package_repository) {
+                    (true, _) => Value::Null,
+                    (false, linked) => json!(linked.unwrap_or(REPO)),
+                };
+                return ended(0, &pages(&[json!({ "repository": linked })]), "");
+            }
+            if rest == "/versions?per_page=100&state=active" {
+                return ended(0, &pages(&self.image_versions), "");
+            }
+            let id = rest
+                .strip_prefix("/versions/")
+                .and_then(|id| id.parse::<u64>().ok());
+            let found = self
+                .image_versions
+                .iter()
+                .find(|version| version["id"].as_u64() == id);
+            match found {
+                Some(version) => ended(0, &pages(std::slice::from_ref(version)), ""),
+                None => failed("404 Not Found", &[DATE]),
+            }
         }
 
         fn skopeo(&mut self, args: &[String]) -> Attempt {

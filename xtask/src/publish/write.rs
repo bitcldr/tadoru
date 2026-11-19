@@ -27,7 +27,7 @@ pub const NOTES_CUT: usize = 120_000;
 /// The least time between two writes, as GitHub asks of a series of writes.
 pub const PACE: Duration = Duration::from_secs(1);
 
-/// The time that a write of JSON may take.
+/// The time that a write of JSON, or a deletion, may take.
 const JSON_WRITE: Duration = Duration::from_secs(60);
 /// The time that an upload of one archive may take.
 const UPLOAD: Duration = Duration::from_secs(600);
@@ -152,6 +152,11 @@ impl Reader<'_, '_> {
     /// Deletes the asset `asset`.
     pub fn delete_asset(&mut self, asset: AssetId) -> Result<Sent, Error> {
         let endpoint = format!("repos/{}/releases/assets/{asset}", self.repository);
+        self.delete(endpoint)
+    }
+
+    /// Deletes what the API path `endpoint` names, once.
+    pub fn delete(&mut self, endpoint: String) -> Result<Sent, Error> {
         let args = vec![
             "api".to_owned(),
             "--include".to_owned(),
