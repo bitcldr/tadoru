@@ -407,19 +407,19 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
     assert_eq!(old_copy(&mut staged), None, "an empty directory");
     std::fs::write(directory.join("telemetry.sqlite"), b"rows").unwrap();
     assert_eq!(old_copy(&mut staged), Some(directory.clone()));
-    std::fs::remove_dir_all(&directory).unwrap();
+    // Move the directory aside rather than delete it: while it lives, the file system cannot give
+    // its inode to the new directory, so the two identities differ whatever the load.
+    let aside = runtime.join("aside");
+    std::fs::rename(&directory, &aside).unwrap();
     assert_eq!(old_copy(&mut staged), None, "a missing directory");
     // Another directory at the name, in the same boot, with a file in it: the start takes it as
-    // gone, so no old copy is named (review PB-Y-203). A held file keeps the inode of the old
-    // directory from coming back for the new one.
-    let placeholder = runtime.join("placeholder");
-    std::fs::create_dir(&placeholder).unwrap();
+    // gone, so no old copy is named (review PB-Y-203).
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("telemetry.sqlite"), b"other rows").unwrap();
     assert_ne!(identity(&directory), recorded.identity);
     assert_eq!(old_copy(&mut staged), None, "another directory at the name");
     std::fs::remove_dir_all(&directory).unwrap();
-    std::fs::remove_dir(&placeholder).unwrap();
+    std::fs::remove_dir_all(&aside).unwrap();
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("telemetry.sqlite"), b"rows").unwrap();
     crate::telemetry::placing::boot_for_tests::set(
