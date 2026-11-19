@@ -1,7 +1,9 @@
 //! The DER that the ACME client writes and reads (X.690).
 //!
-//! It writes two structures: the certificate signing request of an order (RFC 2986), and the
-//! self-signed certificate of a TLS-ALPN-01 challenge (RFC 8737 section 3). It reads four fields of
+//! It writes three structures: the certificate signing request of an order (RFC 2986), the
+//! self-signed certificate of a TLS-ALPN-01 challenge (RFC 8737 section 3), and the self-signed
+//! certificate of a node that `tls_self_signed` turns on (`11-console-parity/07-web-service.md`,
+//! decision 347). It reads four fields of
 //! an issued certificate: the serial number, `notBefore`, `notAfter` and the key identifier of the
 //! Authority Key Identifier extension (RFC 5280 section 4.2.1.1). Renewal needs the dates, and the
 //! certificate ID of RFC 9773 needs the serial number and the key identifier.
@@ -38,6 +40,9 @@ pub enum DerError {
     /// octets, 253 octets at most.
     #[error("the name {0:?} cannot go in a certificate")]
     BadName(String),
+    /// A certificate of the node with no name at all.
+    #[error("the certificate names no name and no address")]
+    NoName,
     /// ring could not make a key, a serial number or a signature.
     #[error("the system random source failed")]
     Unspecified,
@@ -63,6 +68,8 @@ mod tag {
     pub const KEY_IDENTIFIER: u8 = 0x80;
     /// `[2]`, primitive: a `dNSName` of a GeneralName.
     pub const DNS_NAME: u8 = 0x82;
+    /// `[7]`, primitive: an `iPAddress` of a GeneralName.
+    pub const IP_ADDRESS: u8 = 0x87;
 }
 
 /// The object identifiers this file writes and reads, as the content of their OID element.
@@ -83,6 +90,16 @@ mod oid {
     pub const ACME_IDENTIFIER: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1f];
     /// 2.5.4.3, the common name.
     pub const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+    /// 2.5.4.11, the organizational unit.
+    pub const ORGANIZATIONAL_UNIT: &[u8] = &[0x55, 0x04, 0x0b];
+    /// 2.5.29.19, the basic constraints.
+    pub const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+    /// 2.5.29.15, the key usage.
+    pub const KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+    /// 2.5.29.37, the extended key usage.
+    pub const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+    /// 1.3.6.1.5.5.7.3.1, `id-kp-serverAuth`.
+    pub const SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 }
 
 /// The longest DNS name, in its text form (RFC 1035 section 2.3.4).
@@ -184,36 +201,146 @@ pub fn challenge_certificate(
             &element(tag::OCTET_STRING, digest.as_ref()),
         ),
     ]);
-    // A serial number of 16 random octets, positive (RFC 5280 section 4.1.2.2).
+    // A self-signed certificate names itself as the issuer, and RFC 5280 section 4.1.2.4 asks for
+    // a name that is not empty.
+    let subject = name_of(&[(oid::COMMON_NAME, "ACME TLS-ALPN-01 challenge")]);
+    let until = now
+        .checked_add(CHALLENGE_VALIDITY)
+        .ok_or(DerError::BadTime)?;
+    Ok((self_signed(&key, &subject, now, until, &extensions)?, pkcs8))
+}
+
+/// The organizational unit in the subject of a certificate of the node whose dates come from the
+/// clock floor, because the clock gate did not trust the clock when it was made (ADR-053). The
+/// server makes such a certificate again once the gate trusts the clock, and a restart or an
+/// upgrade, whose floor differs, still finds the mark (review SR-P-003).
+pub const FLOOR_MARK: &str = "dates from the clock floor";
+
+/// The common name of a certificate of the node whose first name is an address alone, or is
+/// longer than the bound of a common name.
+pub const FALLBACK_NAME: &str = "Tadoru";
+
+/// The longest common name (RFC 5280 appendix A, `ub-common-name`).
+const COMMON_NAME_BOUND: usize = 64;
+
+/// What the certificate of a node names and when it is valid. The caller checks the names, puts
+/// them in their one order, and gives the dates.
+#[derive(Debug, Clone, Copy)]
+pub struct NodeCertificate<'a> {
+    /// The `dNSName` entries, in order. The first is the common name where it fits.
+    pub dns: &'a [String],
+    /// The `iPAddress` entries, in order, after the DNS names.
+    pub ips: &'a [std::net::IpAddr],
+    /// `notBefore`, in seconds since 1970.
+    pub not_before: i64,
+    /// `notAfter`, in seconds since 1970.
+    pub not_after: i64,
+    /// Whether the dates come from the clock floor, which [`FLOOR_MARK`] says in the subject.
+    pub from_floor: bool,
+}
+
+/// The certificate of a node, signed by `key`, which the caller gives so a renewal keeps it
+/// (ADR-344 point 5): the names of `node` in `subjectAltName`, `basicConstraints` with no
+/// authority, `keyUsage` for signatures alone, and `extKeyUsage` for a server (RFC 5280 sections
+/// 4.2.1.3, 4.2.1.6, 4.2.1.9 and 4.2.1.12). A browser takes an exception only for a leaf that is
+/// no authority.
+pub fn node_certificate(
+    key: &CertificateKey,
+    node: &NodeCertificate<'_>,
+) -> Result<Vec<u8>, DerError> {
+    if node.dns.is_empty() && node.ips.is_empty() {
+        return Err(DerError::NoName);
+    }
+    if node.not_after < node.not_before {
+        return Err(DerError::BadTime);
+    }
+    let common = node
+        .dns
+        .first()
+        .filter(|name| name.len() <= COMMON_NAME_BOUND)
+        .map_or(FALLBACK_NAME, String::as_str);
+    let subject = match node.from_floor {
+        true => name_of(&[
+            (oid::COMMON_NAME, common),
+            (oid::ORGANIZATIONAL_UNIT, FLOOR_MARK),
+        ]),
+        false => name_of(&[(oid::COMMON_NAME, common)]),
+    };
+    let mut names = Vec::with_capacity(node.dns.len() + node.ips.len());
+    for name in node.dns {
+        if !is_host_name(name) {
+            return Err(DerError::BadName(name.clone()));
+        }
+        names.push(element(tag::DNS_NAME, name.as_bytes()));
+    }
+    for address in node.ips {
+        names.push(match address {
+            std::net::IpAddr::V4(v4) => element(tag::IP_ADDRESS, &v4.octets()),
+            std::net::IpAddr::V6(v6) => element(tag::IP_ADDRESS, &v6.octets()),
+        });
+    }
+    let names: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
+    // `digitalSignature` is bit 0: one octet, seven unused bits, and 0x80, the one named bit
+    // encoded with its trailing zeros removed (X.690 section 11.2.2, review SR-P-006).
+    const DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
+    let extensions = sequence(&[
+        &extension(oid::BASIC_CONSTRAINTS, true, &sequence(&[])),
+        &extension(oid::KEY_USAGE, true, DIGITAL_SIGNATURE),
+        &extension(
+            oid::EXTENDED_KEY_USAGE,
+            false,
+            &sequence(&[&element(tag::OID, oid::SERVER_AUTH)]),
+        ),
+        &extension(oid::SUBJECT_ALT_NAME, false, &sequence(&names)),
+    ]);
+    self_signed(key, &subject, node.not_before, node.not_after, &extensions)
+}
+
+/// A Name of one RelativeDistinguishedName for each attribute, each a UTF8String.
+fn name_of(attributes: &[(&[u8], &str)]) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = attributes
+        .iter()
+        .map(|(id, value)| {
+            element(
+                tag::SET,
+                &sequence(&[
+                    &element(tag::OID, id),
+                    &element(tag::UTF8_STRING, value.as_bytes()),
+                ]),
+            )
+        })
+        .collect();
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    sequence(&parts)
+}
+
+/// A certificate that `key` signs, which names `subject` as its subject and its issuer, with a
+/// serial number of 16 random octets, positive and with a first octet that is not zero, so it is
+/// always 16 octets long (RFC 5280 section 4.1.2.2).
+fn self_signed(
+    key: &CertificateKey,
+    subject: &[u8],
+    not_before: i64,
+    not_after: i64,
+    extensions: &[u8],
+) -> Result<Vec<u8>, DerError> {
     let mut serial = [0u8; 16];
     key.rng
         .fill(&mut serial)
         .map_err(|_| DerError::Unspecified)?;
     serial[0] = (serial[0] & 0x7f) | 0x01;
-    // A self-signed certificate names itself as the issuer, and RFC 5280 section 4.1.2.4 asks for
-    // a name that is not empty.
-    let issuer = sequence(&[&element(
-        tag::SET,
-        &sequence(&[
-            &element(tag::OID, oid::COMMON_NAME),
-            &element(tag::UTF8_STRING, b"ACME TLS-ALPN-01 challenge"),
-        ]),
-    )]);
-    let until = now
-        .checked_add(CHALLENGE_VALIDITY)
-        .ok_or(DerError::BadTime)?;
-    let validity = sequence(&[&time(now)?, &time(until)?]);
+    let validity = sequence(&[&time(not_before)?, &time(not_after)?]);
     let certificate = sequence(&[
         &element(tag::CONTEXT_0, &integer(&[2])),
         &integer(&serial),
         &signature_algorithm(),
-        &issuer,
+        subject,
         &validity,
-        &issuer,
+        subject,
         &key.public_key_info(),
-        &element(tag::CONTEXT_3, &extensions),
+        &element(tag::CONTEXT_3, extensions),
     ]);
-    Ok((key.signed(&certificate)?, pkcs8))
+    key.signed(&certificate)
 }
 
 /// The four fields the client reads from an issued certificate.
@@ -877,5 +1004,305 @@ mod tests {
             .windows(value.len())
             .position(|window| window == value.as_slice());
         assert!(start.is_some(), "the extension holds the digest");
+    }
+
+    fn node_with<'a>(
+        dns: &'a [String],
+        ips: &'a [std::net::IpAddr],
+        from_floor: bool,
+    ) -> NodeCertificate<'a> {
+        NodeCertificate {
+            dns,
+            ips,
+            not_before: 1_788_532_472,
+            not_after: 1_788_532_472 + 397 * 86_400,
+            from_floor,
+        }
+    }
+
+    fn names_of(certificate: &[u8]) -> (Vec<String>, Vec<Vec<u8>>) {
+        let (_, parsed) = x509_parser::parse_x509_certificate(certificate).unwrap();
+        let mut dns = Vec::new();
+        let mut ips = Vec::new();
+        for name in &parsed
+            .subject_alternative_name()
+            .unwrap()
+            .unwrap()
+            .value
+            .general_names
+        {
+            match name {
+                x509_parser::extensions::GeneralName::DNSName(name) => dns.push((*name).to_owned()),
+                x509_parser::extensions::GeneralName::IPAddress(octets) => {
+                    ips.push(octets.to_vec())
+                }
+                other => panic!("a name of another kind: {other:?}"),
+            }
+        }
+        (dns, ips)
+    }
+
+    /// The certificate of a node names each DNS name and each address in the order given, is no
+    /// authority, signs alone, and serves. `x509-parser` reads each field.
+    #[test]
+    fn the_node_certificate_names_each_name_in_its_order() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let dns = ["dns.example.net".to_owned(), "localhost".to_owned()];
+        let ips = [
+            std::net::IpAddr::from([192, 0, 2, 1]),
+            "2001:db8::1".parse().unwrap(),
+        ];
+        let certificate = node_certificate(&key, &node_with(&dns, &ips, false)).unwrap();
+        let (found_dns, found_ips) = names_of(&certificate);
+        assert_eq!(found_dns, dns);
+        assert_eq!(
+            found_ips,
+            [
+                vec![192, 0, 2, 1],
+                "2001:db8::1"
+                    .parse::<std::net::Ipv6Addr>()
+                    .unwrap()
+                    .octets()
+                    .to_vec()
+            ]
+        );
+        let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
+        let constraints = parsed.basic_constraints().unwrap().unwrap();
+        assert!(constraints.critical && !constraints.value.ca);
+        let usage = parsed.key_usage().unwrap().unwrap();
+        assert!(usage.critical && usage.value.digital_signature());
+        assert_eq!(usage.value.flags, 1, "digitalSignature alone");
+        assert!(
+            parsed
+                .extended_key_usage()
+                .unwrap()
+                .unwrap()
+                .value
+                .server_auth
+        );
+        let common: Vec<_> = parsed
+            .subject()
+            .iter_common_name()
+            .map(|name| name.as_str().unwrap())
+            .collect();
+        assert_eq!(common, ["dns.example.net"]);
+        assert_eq!(
+            parsed.subject(),
+            parsed.issuer(),
+            "it names itself as its issuer"
+        );
+        assert_eq!(parsed.subject().iter_organizational_unit().count(), 0);
+        assert_eq!(parsed.tbs_certificate.raw_serial().len(), 16);
+    }
+
+    /// `keyUsage` is the literal `03 02 07 80`: the one named bit with its trailing zeros removed
+    /// (review SR-P-006). The writer of a BIT STRING of whole octets gives `03 02 00 80`.
+    #[test]
+    fn the_key_usage_of_the_node_certificate_is_in_its_canonical_form() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let dns = ["localhost".to_owned()];
+        let certificate = node_certificate(&key, &node_with(&dns, &[], false)).unwrap();
+        let value = [0x04, 0x04, 0x03, 0x02, 0x07, 0x80];
+        assert!(
+            certificate
+                .windows(value.len())
+                .any(|window| window == value),
+            "the OCTET STRING of keyUsage holds 03 02 07 80"
+        );
+    }
+
+    /// The dates read back as given, before 2050 in UTCTime and after it in GeneralizedTime, and a
+    /// certificate that ends before it starts is refused.
+    #[test]
+    fn the_node_certificate_lasts_what_it_is_given() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let dns = ["localhost".to_owned()];
+        for not_before in [1_788_532_472_i64, 2_556_144_000] {
+            let not_after = not_before + 397 * 86_400;
+            let node = NodeCertificate {
+                not_before,
+                not_after,
+                ..node_with(&dns, &[], false)
+            };
+            let certificate = node_certificate(&key, &node).unwrap();
+            let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
+            assert_eq!(parsed.validity().not_before.timestamp(), not_before);
+            assert_eq!(parsed.validity().not_after.timestamp(), not_after);
+        }
+        let backwards = NodeCertificate {
+            not_after: 1_788_532_471,
+            ..node_with(&dns, &[], false)
+        };
+        assert_eq!(node_certificate(&key, &backwards), Err(DerError::BadTime));
+    }
+
+    /// Two certificates of one given key carry its public key, two serial numbers, and each
+    /// verifies with that key.
+    #[test]
+    fn the_node_certificate_keeps_a_given_key() {
+        let (_, pkcs8) = CertificateKey::generate().unwrap();
+        let key = CertificateKey::from_pkcs8(&pkcs8).unwrap();
+        let dns = ["localhost".to_owned()];
+        let first = node_certificate(&key, &node_with(&dns, &[], false)).unwrap();
+        let second = node_certificate(
+            &CertificateKey::from_pkcs8(&pkcs8).unwrap(),
+            &node_with(&dns, &[], true),
+        )
+        .unwrap();
+        for certificate in [&first, &second] {
+            let leaf = read_leaf(certificate).unwrap();
+            assert_eq!(leaf.public_key, key.public_key());
+            let (content, signature) = signed_parts(certificate);
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, key.public_key())
+                .verify(&content, &signature)
+                .expect("the certificate verifies with its own key");
+        }
+        assert_ne!(
+            read_leaf(&first).unwrap().serial,
+            read_leaf(&second).unwrap().serial
+        );
+    }
+
+    /// The floor mark is an organizational unit of the subject, and only where it is asked for.
+    #[test]
+    fn the_floor_mark_is_in_the_subject() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let dns = ["localhost".to_owned()];
+        let certificate = node_certificate(&key, &node_with(&dns, &[], true)).unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
+        let units: Vec<_> = parsed
+            .subject()
+            .iter_organizational_unit()
+            .map(|unit| unit.as_str().unwrap())
+            .collect();
+        assert_eq!(units, [FLOOR_MARK]);
+    }
+
+    /// An address alone, or a valid host name of 200 octets, gives the short fixed common name,
+    /// and the whole name stays in `subjectAltName` (review SR-P-006).
+    #[test]
+    fn a_name_that_cannot_be_the_common_name_gives_the_fixed_one() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let long = format!(
+            "{}.example",
+            ["a".repeat(63), "b".repeat(63), "c".repeat(63)].join(".")
+        );
+        assert!(long.len() > COMMON_NAME_BOUND && is_host_name(&long));
+        let dns = [long.clone()];
+        let ips = [std::net::IpAddr::from([192, 0, 2, 7])];
+        for (dns, ips) in [(&dns[..], &[][..]), (&[][..], &ips[..])] {
+            let certificate = node_certificate(&key, &node_with(dns, ips, false)).unwrap();
+            let (_, parsed) = x509_parser::parse_x509_certificate(&certificate).unwrap();
+            let common: Vec<_> = parsed
+                .subject()
+                .iter_common_name()
+                .map(|name| name.as_str().unwrap())
+                .collect();
+            assert_eq!(common, [FALLBACK_NAME]);
+            assert_eq!(names_of(&certificate).0, dns);
+        }
+    }
+
+    /// No name at all, and a name that is not a host name, are refused.
+    #[test]
+    fn a_node_certificate_with_no_name_or_a_bad_one_is_refused() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        assert_eq!(
+            node_certificate(&key, &node_with(&[], &[], false)),
+            Err(DerError::NoName)
+        );
+        let bad = ["not a name".to_owned()];
+        assert_eq!(
+            node_certificate(&key, &node_with(&bad, &[], false)),
+            Err(DerError::BadName(bad[0].clone()))
+        );
+    }
+
+    /// Five hundred sets of names from a fixed seed, from one name to sixty, so the lengths cross
+    /// the short form, one octet and two octets: each reads back as written, in its order.
+    #[test]
+    fn random_sets_of_names_read_back_as_written() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let (key, _) = CertificateKey::generate().unwrap();
+        for _ in 0..500 {
+            let dns: Vec<String> = (0..next(30) + 1)
+                .map(|_| {
+                    (0..next(4) + 1)
+                        .map(|_| {
+                            (0..next(20) + 1)
+                                .map(|_| {
+                                    char::from(
+                                        b"abcdefghijklmnopqrstuvwxyz0123456789"[next(36) as usize],
+                                    )
+                                })
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(".")
+                })
+                .collect();
+            let ips: Vec<std::net::IpAddr> = (0..next(30))
+                .map(|_| match next(2) {
+                    0 => std::net::IpAddr::from(
+                        u32::try_from(next(u64::from(u32::MAX)))
+                            .unwrap()
+                            .to_be_bytes(),
+                    ),
+                    _ => std::net::IpAddr::from(std::net::Ipv6Addr::from(
+                        u128::from(next(u64::MAX)) << 64 | u128::from(next(u64::MAX)),
+                    )),
+                })
+                .collect();
+            let certificate = node_certificate(&key, &node_with(&dns, &ips, false)).unwrap();
+            let (found_dns, found_ips) = names_of(&certificate);
+            assert_eq!(found_dns, dns);
+            let octets: Vec<Vec<u8>> = ips
+                .iter()
+                .map(|address| match address {
+                    std::net::IpAddr::V4(v4) => v4.octets().to_vec(),
+                    std::net::IpAddr::V6(v6) => v6.octets().to_vec(),
+                })
+                .collect();
+            assert_eq!(found_ips, octets);
+        }
+    }
+
+    /// `openssl x509` reads the certificate of a node: its names, no authority, its usages.
+    #[test]
+    fn openssl_reads_the_node_certificate() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let dns = ["dns.example.net".to_owned(), "localhost".to_owned()];
+        let ips = [
+            std::net::IpAddr::from([192, 0, 2, 1]),
+            "2001:db8::1".parse().unwrap(),
+        ];
+        let certificate = node_certificate(&key, &node_with(&dns, &ips, true)).unwrap();
+        let Some(text) = openssl(&["x509", "-inform", "DER", "-noout", "-text"], &certificate)
+        else {
+            eprintln!("no openssl on this machine, so this test checked nothing");
+            return;
+        };
+        assert!(
+            text.contains("DNS:dns.example.net, DNS:localhost, IP Address:192.0.2.1, IP Address:2001:DB8:0:0:0:0:0:1"),
+            "{text}"
+        );
+        assert!(text.contains("CA:FALSE"), "{text}");
+        assert!(text.contains("Digital Signature\n"), "{text}");
+        assert!(text.contains("TLS Web Server Authentication"), "{text}");
+        assert!(text.contains(FLOOR_MARK), "{text}");
+        assert!(
+            text.contains("Not Before: Sep  4 14:34:32 2026 GMT"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Not After : Oct  6 14:34:32 2027 GMT"),
+            "{text}"
+        );
     }
 }
