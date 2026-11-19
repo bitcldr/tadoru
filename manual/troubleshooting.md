@@ -3171,6 +3171,23 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 Delete `prune.lock` only with no server, backup or restore running. A process that holds the
 lock holds that file, and a new file under the name is another lock.
 
+## The lock of the certificate that the node makes, in a backup
+
+A backup holds `pki/self-signed/lock` shared while it copies the store of the certificate that the
+node makes, and each change of that certificate holds it exclusive. These refusals of
+`tadoru backup` name it or the store:
+
+| The refusal says | What to change |
+| ---------------- | -------------- |
+| `pki/self-signed/lock: is missing, so nothing holds the store` | Run the backup again. Where it still says so, stop the server and run the backup then. Do not make the file by hand |
+| `pki/self-signed/lock: is a link, and the lock of the certificate that the node makes follows none` | Stop the server and remove the link. The server makes the file again when it next changes the store |
+| `pki/self-signed/lock: is not a regular file` | Stop the server and remove what is there. The server makes the file again when it next changes the store |
+| `pki/self-signed/lock: Permission denied` | Run the backup as the user of the server, or as root |
+| `pki: is a link or no directory, and a backup follows no link`, or the same of `pki/self-signed` or of a directory in it | Something other than the server put a link or a file there. Stop the server, put the real directory back or remove what is there, and start the server |
+| `changed while the backup copied the certificate that the node makes` | Something other than the server replaced or moved `pki/`, `pki/self-signed/`, a directory or a file in it, or `lock`, while the backup ran. Find what does it, stop it, and run the backup again |
+
+Delete `pki/self-signed/lock` only with the server stopped and no backup running.
+
 ## A restore that the serial witness refuses
 
 A restore merges the copy of the serial witness that the archive carries into `serials.sqlite` of

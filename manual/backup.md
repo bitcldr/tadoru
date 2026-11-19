@@ -86,7 +86,31 @@ A backup beside a running server holds `prune.lock` in the state root while it c
 lock keeps the prune of a journal out of the copy. Where the server prunes a journal
 at that moment, the backup waits for the prune to end. The server makes the file at its start,
 so a backup beside a running server refuses where the file is missing. A backup with the server
-stopped needs no such lock. The archive is written outside the state root, and a path inside it
+stopped needs no such lock.
+
+A backup also holds `pki/self-signed/lock` while it lists and reads the store of the certificate
+that the node makes, with the server running or stopped. A change of that certificate, such as a
+new one or a renewal and the removal of the old one after it, holds the same lock. So one waits for
+the other, and the archive holds the store as it was at one moment. Where a change holds the lock,
+the backup waits for it to end.
+
+The wait is short, because a change writes a few small files. A change waits for a backup in the
+same way, so a backup that is stopped part way, as with Ctrl-Z, holds the change off until it goes
+on or ends. Beside a running server, a store with no `lock` is refused, because nothing then holds
+it still. The server makes the file when it changes the store. A backup that finds a file of the
+store, a directory in it, the store, `pki/` or `lock` replaced or moved while it copies, writes
+nothing and says to run it again. No archive carries `lock`. A name in `pki/` that spells
+`self-signed` in another case, and that is not the store, is left out of the archive.
+
+A backup that fails changes nothing in the state root and removes what it staged. The archive is
+renamed onto its name only once it is whole. A backup that is killed, as with Ctrl-C or `kill
+-9`, can leave two things behind. One is a `.partial-<number>` file beside the name of the archive.
+The other is its staging directory in the temporary directory of the system (`$TMPDIR`, often
+`/tmp`), named `.tmp` and six more characters, with mode 0700, of the user who ran the backup. That
+directory holds plain copies of the databases, `auth.sqlite` included, and the sealed secrets, so
+delete both.
+
+The archive is written outside the state root, and a path inside it
 is refused. The backup reads that path once, at its start. Run it as the user of the server, as
 the restore: it does not guard against another writer that swaps a link into the path of the
 archive while it runs.
@@ -221,7 +245,13 @@ A server that holds a secret of its own, or that makes its own certificate, has 
 that the backup seals. `secrets/node/` holds the secrets of this node, such as the password of a
 PKCS #12 file. `pki/self-signed/` holds the key and the certificate that the node makes for itself.
 Once either exists, a backup without a passphrase is refused, as for `pki/acme/`. A restore puts
-them back only with the passphrase, as files of mode 0600 in directories of mode 0700. Without it,
+them back only with the passphrase, as files of mode 0600 in directories of mode 0700.
+
+The archive holds the certificate that `pki/self-signed/current` names when the backup runs. A
+change of the certificate can fail part way and leave `current` naming the new certificate while
+the server still serves the old one, and the next change puts the old name back. A backup in that
+moment carries the new name, so a restore of it serves the new certificate, and keeps the old one
+as the one before it. Compare the fingerprint after such a restore. Without it,
 they stay sealed in the archive and the restore writes neither. No command carries them to another
 node, so an archive is the only way they travel.
 
