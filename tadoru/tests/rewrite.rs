@@ -556,6 +556,7 @@ fn place_naming(state: &Path, root: state::telemetry::Root) {
             ),
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
+            runtime_root: None,
             cleanup: None,
         },
     )

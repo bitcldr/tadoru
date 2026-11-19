@@ -11,7 +11,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::mount::{Figures, fake};
-use super::old_copy::{AtName, Facts, Gone, Looked, RuntimeRoot, Verdict, Watch, judge, look_now};
+use super::old_copy::{
+    AtName, Facts, Gone, Looked, Moved, RuntimeRoot, Verdict, Watch, judge, look_now,
+};
 use super::place_file::{self, BootId, Cleanup, Recorded, Step, hook};
 use super::place_file_start_tests::{
     OUTER, Roots, asked, directory, identity, named, recorded, roots, rows, started, tmpfs,
@@ -115,6 +117,7 @@ fn nested(below: Option<&str>) -> (Roots, PathBuf) {
             place: Place::new(Root::Runtime, id),
             identity: identity(&old),
             boot: Some(BOOT),
+            runtime_root: None,
             cleanup: None,
         },
     )
@@ -135,14 +138,16 @@ fn the_judgement_of_each_case() {
     );
     assert_eq!(judge(&state(false, false)), Verdict::Gone(Gone::Missing));
     assert_eq!(judge(&state(true, true)), Verdict::Overlaps);
+    // A record of version 1, with no runtime root: the rule of before.
     let runtime = |root, at_name, recorded_boot, boot| Facts::Runtime {
         root,
         at_name,
         recorded: (2, 9),
+        recorded_root: None,
         recorded_boot,
         boot,
     };
-    let on = RuntimeRoot::On(2);
+    let on = RuntimeRoot::On((2, 1));
     let directory = |identity, empty, overlaps| AtName::Directory {
         identity,
         empty,
@@ -190,14 +195,19 @@ fn the_judgement_of_each_case() {
                 Some(BOOT),
                 Some(BOOT),
             ),
-            Verdict::RootMoved { missing: true },
+            Verdict::RootMoved(Moved::Missing),
         ),
         (
-            runtime(RuntimeRoot::On(3), AtName::Missing, Some(BOOT), Some(BOOT)),
-            Verdict::RootMoved { missing: false },
+            runtime(
+                RuntimeRoot::On((3, 1)),
+                AtName::Missing,
+                Some(BOOT),
+                Some(BOOT),
+            ),
+            Verdict::RootMoved(Moved::OtherMount),
         ),
         (
-            runtime(RuntimeRoot::On(3), AtName::Missing, None, Some(BOOT)),
+            runtime(RuntimeRoot::On((3, 1)), AtName::Missing, None, Some(BOOT)),
             Verdict::Gone(Gone::Missing),
         ),
         (
@@ -224,6 +234,111 @@ fn the_judgement_of_each_case() {
     }
 }
 
+/// Each case of a record of version 2, which keeps the runtime root that held the copy (task 17d).
+/// In the same boot, a root that is another directory keeps the record whatever is at the name,
+/// before an overlap of what is there (review PI-P-001), while the directory of the record is
+/// judged where it is found. The same root, or two names of it, judge as before, and a boot that is
+/// not known on either side compares no root (review PI-P-004). Break: drop the check of the root,
+/// so the first case ends the record; judge the overlap first, so the overlap of another directory
+/// ends it; or judge the root first, so the directory of the record moved by hand is not reported.
+#[test]
+fn the_judgement_with_the_runtime_root_of_the_copy() {
+    let held = (2, 1);
+    let runtime = |root, at_name, recorded_boot, boot| Facts::Runtime {
+        root: RuntimeRoot::On(root),
+        at_name,
+        recorded: (2, 9),
+        recorded_root: Some(held),
+        recorded_boot,
+        boot,
+    };
+    let directory = |identity, empty, overlaps| AtName::Directory {
+        identity,
+        empty,
+        overlaps,
+    };
+    let other = (2, 5);
+    let same = Some(BOOT);
+    let moved = Verdict::RootMoved(Moved::OtherDirectory);
+    let left = |boot_unknown| Verdict::Left { boot_unknown };
+    let cases = [
+        // Another directory on the same mount, at the path or at another path.
+        (runtime(other, AtName::Missing, same, same), moved),
+        (runtime(other, AtName::NotDirectory, same, same), moved),
+        (
+            runtime(other, directory((2, 8), false, false), same, same),
+            moved,
+        ),
+        (
+            runtime(other, directory((2, 8), true, false), same, same),
+            moved,
+        ),
+        (
+            runtime(other, directory((2, 8), false, true), same, same),
+            moved,
+        ),
+        // The directory of the record, under another root, is where the look finds it.
+        (
+            runtime(other, directory((2, 9), false, false), same, same),
+            left(false),
+        ),
+        (
+            runtime(other, directory((2, 9), true, false), same, same),
+            Verdict::Gone(Gone::Missing),
+        ),
+        (
+            runtime(other, directory((2, 9), false, true), same, same),
+            Verdict::Overlaps,
+        ),
+        // The root of the record, as each name of it gives it: the rule of before.
+        (
+            runtime(held, AtName::Missing, same, same),
+            Verdict::Gone(Gone::Missing),
+        ),
+        (
+            runtime(held, directory((2, 8), false, false), same, same),
+            Verdict::Gone(Gone::OtherIdentity),
+        ),
+        (
+            runtime(held, directory((2, 8), false, true), same, same),
+            Verdict::Overlaps,
+        ),
+        (
+            runtime(held, directory((2, 9), false, false), same, same),
+            left(false),
+        ),
+        // Another mount and a reboot come first, as before.
+        (
+            runtime((3, 1), AtName::Missing, same, same),
+            Verdict::RootMoved(Moved::OtherMount),
+        ),
+        (
+            runtime(other, AtName::Missing, same, Some(OTHER_BOOT)),
+            Verdict::Gone(Gone::Rebooted),
+        ),
+        // A boot not known on either side, or on both: no root is compared.
+        (
+            runtime(other, AtName::Missing, None, same),
+            Verdict::Gone(Gone::Missing),
+        ),
+        (
+            runtime(other, AtName::Missing, same, None),
+            Verdict::Gone(Gone::Missing),
+        ),
+        (
+            runtime(other, AtName::Missing, None, None),
+            Verdict::Gone(Gone::Missing),
+        ),
+        (
+            runtime(other, directory((2, 9), false, false), None, None),
+            left(true),
+        ),
+    ];
+    for (facts, verdict) in cases {
+        assert_eq!(judge(&facts), verdict, "{facts:?}");
+    }
+}
+
 /// The report names the directory as an absolute path, so it names the same directory from any
 /// working directory, also for a root given as a relative path (reviews PC-X-002 and PC-A-006).
 /// Break: report the path as given.
@@ -236,16 +351,21 @@ fn the_report_names_an_absolute_directory() {
             place: Place::new(Root::Runtime, StoreId::from_bytes([1; 16])),
             identity: (1, 1),
             boot: Some(BOOT),
+            runtime_root: None,
             cleanup: Some(Cleanup {
                 place: Place::new(Root::State, StoreId::from_bytes([1; 16])),
                 identity: (1, 2),
                 boot: Some(BOOT),
+                runtime_root: None,
             }),
         },
         running: None,
     };
     match watch.look() {
-        Looked::Unread { directory, .. } => {
+        Looked::Unread {
+            directory: Some(directory),
+            ..
+        } => {
             assert!(directory.is_absolute(), "{directory:?}");
             assert!(directory.ends_with("no/such/state"), "{directory:?}");
         }
@@ -347,7 +467,8 @@ fn a_name_that_does_not_read_keeps_the_record() {
     let report = telemetry.store.old_copy();
     super::old_copy::hook::clear(&main);
     assert!(
-        matches!(&report, Some(OldCopy::Unread { directory, .. }) if *directory == roots.state),
+        matches!(&report, Some(OldCopy::Unread { directory: Some(directory), .. })
+            if *directory == roots.state),
         "{report:?}"
     );
     assert!(recorded(&roots).cleanup.is_some());
@@ -463,11 +584,11 @@ fn the_directory_that_runs_is_never_reported() {
 /// old path, which the server no longer finds (review PC-A-008). Break: take a missing runtime
 /// root as a copy that is gone.
 ///
-/// The limit of today (review PC-Y-002, task 17d): a new runtime root on the same mount, at the
-/// path of the one that was renamed aside, is taken as the runtime root of the change. Its
-/// directory of the id is absent, so the record ends, though the copy stays in the one aside. The
-/// copy stays, unreported, until a reboot. The test holds that limit plainly, so task 17d turns it
-/// round.
+/// Then a new runtime root on the same mount, at the path of the one that was renamed aside, in one
+/// boot: it is another directory than the root that held the copy, so the record stays, with the
+/// reason, and the copy aside keeps its bytes (review PC-Y-002, task 17d, which turned round the
+/// limit that this test held before). Break: drop the runtime root from the record or from the
+/// look, and the record ends.
 #[test]
 fn a_missing_runtime_root_keeps_the_record() {
     let roots = roots();
@@ -489,9 +610,13 @@ fn a_missing_runtime_root_keeps_the_record() {
     let kept = bytes_under(&copy);
     std::fs::create_dir(&roots.runtime).unwrap();
     let telemetry = started(asked(&roots, Storage::Disk));
-    // The limit: the record ends, and the copy aside is no longer reported.
-    assert_eq!(telemetry.store.old_copy(), None);
-    assert_eq!(recorded(&roots).cleanup, None);
+    let report = telemetry.store.old_copy();
+    assert!(
+        matches!(&report, Some(OldCopy::Unread { problem, .. })
+            if problem.contains("another directory than the one that held the copy")),
+        "{report:?}"
+    );
+    assert!(recorded(&roots).cleanup.is_some());
     drop(telemetry);
     assert_eq!(bytes_under(&copy), kept);
 }

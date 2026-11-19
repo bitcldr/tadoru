@@ -70,7 +70,7 @@ pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
     for _ in 0..2 {
         if let Some(held) = checks.found(&name)? {
             checks.room(figures, held.bytes)?;
-            return Ok(placed(held, &path, asked.room, false));
+            return Ok(placed(held, &path, &runtime, asked.room, false));
         }
         checks.room(figures, 0)?;
         match rustix::fs::mkdirat(&runtime.fd, &name, crate::open::rustix_mode(DIRECTORY_MODE)) {
@@ -347,11 +347,11 @@ impl Checks<'_> {
             ))
         })?;
         self.room(figures, found.bytes)?;
-        Ok(placed(found, self.path, self.room, true))
+        Ok(placed(found, self.path, self.runtime, self.room, true))
     }
 }
 
-fn placed(found: Found, path: &Path, room: Room, made: bool) -> Placed {
+fn placed(found: Found, path: &Path, runtime: &Root, room: Room, made: bool) -> Placed {
     Placed {
         file: StoreFile {
             path: path.join(FILE),
@@ -359,6 +359,7 @@ fn placed(found: Found, path: &Path, room: Room, made: bool) -> Placed {
                 directory: found.fd,
                 path: path.to_path_buf(),
                 identity: found.identity,
+                runtime_root: runtime.identity,
                 room,
                 readers: Arc::default(),
             })),

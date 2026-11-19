@@ -225,6 +225,9 @@ pub(crate) struct Held {
     /// The canonical path of the directory, with no link in it, which SQLite opens under.
     path: PathBuf,
     identity: (u64, u64),
+    /// The device and the inode of the runtime root, from the descriptor that the checks held
+    /// (task 17d).
+    runtime_root: (u64, u64),
     /// The room of the store, `telemetry_memory_mib`.
     room: Room,
     /// The places of its readers (`telemetry::guard`).
@@ -273,6 +276,12 @@ impl Held {
     /// The device and the inode of the directory, as the checks saw it.
     pub(crate) fn identity(&self) -> (u64, u64) {
         self.identity
+    }
+
+    /// The device and the inode of the runtime root that holds the directory, as the checks saw
+    /// it.
+    pub(crate) fn runtime_root(&self) -> (u64, u64) {
+        self.runtime_root
     }
 
     pub(crate) fn room(&self) -> Room {

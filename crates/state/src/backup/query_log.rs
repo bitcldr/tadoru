@@ -121,6 +121,7 @@ fn plan_for(
                 identity,
                 boot,
                 cleanup: None,
+                runtime_root: None,
             }),
             old_copy: None,
         },
@@ -167,6 +168,7 @@ fn plan_for(
                     identity,
                     boot,
                     cleanup: pending_record(Some(&found), Root::State),
+                    runtime_root: None,
                 }),
                 old_copy,
             }

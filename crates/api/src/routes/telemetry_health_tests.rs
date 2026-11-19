@@ -306,8 +306,10 @@ fn the_words_of_full_unmeasured_and_emptied() {
 }
 
 /// The three states of `old_copy`: not known with its reason, left with its directory, its count
-/// of files, their octets and an unknown boot, and an old place that does not read. The names of
-/// the files stay in the log. Break: list each file in the health.
+/// of files, their octets and an unknown boot, and an old place that does not read, with its
+/// directory or, where the runtime root is not the one that held the copy, with none (task 17d).
+/// The names of the files stay in the log. Break: list each file in the health, or give an empty
+/// directory for none.
 #[test]
 fn the_states_of_an_old_copy() {
     let node = node("");
@@ -349,7 +351,7 @@ fn the_states_of_an_old_copy() {
         (
             OldCopy::Unread {
                 place: Place::new(Root::State, id),
-                directory: PathBuf::from("/var/lib/tadoru"),
+                directory: Some(PathBuf::from("/var/lib/tadoru")),
                 problem: String::from("refused"),
             },
             serde_json::json!({
@@ -357,6 +359,20 @@ fn the_states_of_an_old_copy() {
                 "storage": "disk",
                 "directory": "/var/lib/tadoru",
                 "problem": "refused"
+            }),
+        ),
+        // A runtime root that is not the one that held the copy: no directory (task 17d, review
+        // PI-A-102).
+        (
+            OldCopy::Unread {
+                place: Place::new(Root::Runtime, id),
+                directory: None,
+                problem: String::from("another directory"),
+            },
+            serde_json::json!({
+                "state": "unread",
+                "storage": "memory",
+                "problem": "another directory"
             }),
         ),
     ];
@@ -389,7 +405,7 @@ fn a_directory_that_is_not_utf8_reads_as_text() {
             }),
             old_copy: Some(OldCopy::Unread {
                 place: Place::new(Root::Runtime, StoreId::from_bytes([3; 16])),
-                directory: odd,
+                directory: Some(odd),
                 problem: String::from("refused"),
             }),
             ..reports()

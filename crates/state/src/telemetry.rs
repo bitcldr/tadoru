@@ -151,6 +151,8 @@ mod reset_found_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod reset_tests;
 mod room;
+#[cfg(all(test, target_os = "linux"))]
+mod root_identity_tests;
 mod scrub;
 #[cfg(test)]
 pub(crate) mod scrub_tests;

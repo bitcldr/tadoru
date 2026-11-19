@@ -136,6 +136,7 @@ fn a_change_of_the_pending_record_alone_that_fails_keeps_the_log_ready() {
         place: Place::new(Root::Runtime, StoreId::from_bytes([0x33; 16])),
         identity: (1, 1),
         boot: Some(BOOT),
+        runtime_root: None,
     });
     place_file::write(&roots.state, &with_record).unwrap();
     hook::arm(&roots.state, Step::BeforeRename, hook::Outcome::Fail);

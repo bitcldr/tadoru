@@ -22,6 +22,7 @@ fn a_backup_of_a_query_log_in_memory_says_why_it_carries_none() {
                 ),
                 identity: (metadata.dev(), metadata.ino()),
                 boot: None,
+                runtime_root: None,
                 cleanup: None,
             },
         )

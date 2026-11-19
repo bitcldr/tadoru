@@ -1347,6 +1347,50 @@ As built (task 17c):
   boot, is taken for the old one. Its directory of the id is absent, the record ends, and the old
   copy stays, unreported, until a reboot. No row is lost. Task 17d records that identity.
 
+As built (task 17d, plan pass PI-P, decisions 714 and 815):
+
+- `telemetry.place` has a version 2. It adds `runtime_root_device` and `runtime_root_inode` after
+  `boot`, for a place in the runtime root, and `cleanup_runtime_root_device` and
+  `cleanup_runtime_root_inode` after `cleanup_boot`, for a cleanup there. A text has the lowest
+  version that holds its values, so a file with no runtime root keeps the bytes of version 1, and a
+  server on the disk writes nothing new. The parse takes versions 1 and 2, and still reads a text
+  only where it is byte for byte the text of its values: a version that does not match its keys,
+  the keys under the state root, half a pair and a key twice read as damage. That check is one of
+  the form: it finds no damage of a value that leaves another number in the same form (review
+  PI-P-005). A build that reads only version 1 names version 2 as a later version, which the way
+  back of `manual/backup.md`, a fresh state root, already covers.
+- A start in memory records the runtime root as the checks held it: the device and the inode of the
+  descriptor of `hold_root` (`mount::Held::runtime_root`). A change carries the root that held the
+  store into the cleanup (`placing::pending_record`, for the start and the restore), never the root
+  of the start of the change, so a root swapped while the server is stopped, before that start, is
+  found too (option (a) of the plan).
+- `judge` takes the root in the same boot, after a reboot, a missing root and another mount, which
+  come first as before. The directory that the record keeps is judged where it is found, whatever
+  root holds it, since a person can move it there. Anything else at the name, an overlap too, comes
+  after the root: a root that is another directory than the one that held the copy keeps the record
+  as `Unread`, with `the runtime root is another directory than the one that held the copy, so the
+  copy can still be at its old path` (review PI-P-001). Where a boot is not known on either side,
+  the root is not compared, as the device is not, since no reboot could then end the record.
+- A report of a runtime root that is missing, another mount or another directory names no
+  directory: `Looked::Unread` and `OldCopy::Unread` hold an `Option`, and the health leaves
+  `old_copy.directory` out, which its schema already allows. The path under the runtime root of now
+  is not where the copy was, and could sit inside the state root, so no report offers it to a
+  person to delete (review PI-A-102). A refusal of a read still names its directory.
+- The pair is evidence that a directory was replaced, not a token of its life (review PI-P-003). A
+  directory renamed in one boot keeps it, and two names of one directory, by a link or a bind mount,
+  share it, so they judge as the same root. Another directory at the path, or another path, has
+  another pair. A pair that the system gives again to a later directory makes the two look the
+  same. A fresh container is not promised another device.
+- A write that adds only the runtime root to a file of version 1 and fails is a warning, and the
+  store runs, since the file still names it: `names_the_store` does not count the root. A file of
+  version 1 that names another directory or boot keeps the log off as before (review PI-P-002).
+- The limit that stays (decision 815, review PI-A-103): a record of version 1 holds no root, and
+  keeps the rule of before, until a start in memory of this build records the root. Until then a
+  store moved to the disk is judged by the device alone, so a swap of its root ends the record.
+  That covers a start whose write of the upgrade failed, and a restore over a record of version 1
+  in memory, which carries none into its cleanup. A root removed with its copy and made again in
+  one boot keeps the record until a reboot, which fails safe.
+
 **Backup, restore and rewrite (reviews LG-P-013 and LG-A-006, decisions 720 and 722, ADR-365 and ADR-368).**
 The three plan passes of task 18 found the memory case of these commands too wide to hold, so the
 maintainer narrowed them to the state root (decision 720). The bullets below are the design of
@@ -2188,10 +2232,19 @@ top. The estimate of each is in brackets.
         the sweep at the effective place [about 420]
       - [x] 17c. `state`: the look once a minute, the end that is owed, the troubleshooting rows,
         and the binary tests [about 150]
-- [ ] 17d. `state`: record the identity of the runtime root beside the cleanup in `telemetry.place`, a
+- [x] 17d. `state`: record the identity of the runtime root beside the cleanup in `telemetry.place`, a
       new version of its form, so a runtime root renamed or swapped on the same mount in one boot
-      keeps the record of its old copy (review PC-Y-002, decision 714). Until then such a copy
-      stays, unreported, until a reboot.
+      keeps the record of its old copy (review PC-Y-002, decisions 714 and 815). Tests: version 2
+      and the bytes of version 1, its damage and a later version, the judgement with the root, a
+      swap after and before the change, another root, one inside the state root, a link to the old
+      one, a record of version 1, a reboot, an upgrade whose write fails, and a restore over a
+      swapped root
+- [ ] 17e. `state`: a start in memory under a runtime root that replaced the one of its store, in one
+      boot, writes the new root over the record of the old one, so a store left under the old root
+      is never reported (decision 815, Q6 of the plan of task 17d)
+- [ ] 17f. `state`: a restore whose store in memory sits under a runtime root that was swapped in one
+      boot says no line of an old copy, though the next start keeps the record of it. It omits a
+      warning, and is no guarantee of safety (decision 815, Q7 of the plan of task 17d)
 - [x] 18. `state` and `tadoru`: backup, restore and rewrite of the query log in the state root
       alone (decisions 717, 720 and 722, ADR-365 and ADR-368). `telemetry.place` and `logs` join the names that
       no archive holds. A backup leaves a query log in memory out, a rewrite refuses it, and a

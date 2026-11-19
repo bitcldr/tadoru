@@ -356,7 +356,9 @@ impl From<&OldCopy> for OldCopyHealth {
             } => Self {
                 state: OldCopyState::Unread,
                 storage: Some(place.root().into()),
-                directory: Some(directory.display().to_string()),
+                directory: directory
+                    .as_ref()
+                    .map(|directory| directory.display().to_string()),
                 problem: Some(problem.clone()),
                 ..none
             },
