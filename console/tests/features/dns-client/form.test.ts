@@ -196,3 +196,49 @@ test("the placeholders of Payload size and Time of one attempt show the defaults
   assert.match(SOURCE, /placeholder=\{String\(TIMEOUT_DEFAULT_MS\)\}/)
   assert.doesNotMatch(SOURCE, /placeholder="(1232|3000)"/)
 })
+
+// Task 8f: while Server starts with a scheme that the server reads, Transport shows its transport
+// and cannot change, and its line says that the scheme sets it and names the transport (ADR-084).
+// The choice of the user stays in the fields, so it shows again when the scheme goes. The test of
+// ask.ts holds the body, shownTransport and transportAfterPick.
+test("Transport shows the transport of the scheme of Server, disabled, with its own line", () => {
+  assert.match(SOURCE, /const scheme = schemeTransport\(fields\.server\)/)
+  const part = partOf("transport")
+  assert.match(part, /value=\{shownTransport\(fields\)\}/)
+  assert.match(part, /disabled=\{scheme !== null\}/)
+  assert.match(
+    part,
+    /\{scheme === null \? \(\s*<FieldDescription[^>]*>\{t\("dnsClient\.transportShort"\)\}<\/FieldDescription>/,
+  )
+  assert.match(
+    part,
+    /t\("dnsClient\.transportSet", \{ scheme: `\$\{scheme\}:\/\/`, transport: textOf\(transportWord\(scheme\), t\) \}\)/,
+  )
+  // Both lines are the help of the box, for a screen reader.
+  assert.equal([...part.matchAll(/<FieldDescription id=\{`\$\{fieldId\(id, "transport"\)\}-help`\}>/g)].length, 2)
+})
+
+test("the form sets the transport in two places alone: a choice in the box, and a pick", () => {
+  // The fields keep the choice of the user under a scheme, so nothing else writes the transport:
+  // not the input of Server, and no call of setFields.
+  assert.deepEqual(
+    [...SOURCE.matchAll(/set\("transport", ([^\n]*)\)\}$/gm)].map((place) => place[1]),
+    // In the order of the source: the pick of Server comes before the box of Transport.
+    ["transportAfterPick(fields.transport, text)", "value as TransportChoice"],
+  )
+  assert.equal([...SOURCE.matchAll(/set\("transport"/g)].length, 2)
+  assert.match(partOf("transport"), /onValueChange=\{\(value\) => set\("transport", value as TransportChoice\)\}/)
+  assert.match(
+    partOf("server"),
+    /onPick=\{\(text\) => set\("transport", transportAfterPick\(fields\.transport, text\)\)\}/,
+  )
+  for (const place of SOURCE.matchAll(/setFields\(/g)) {
+    const call = SOURCE.slice(place.index, SOURCE.indexOf("\n", place.index))
+    assert.doesNotMatch(call, /transport/, call)
+  }
+  assert.match(partOf("server"), /onChange=\{\(text\) => set\("server", text\)\}/)
+})
+
+test("a refusal of Transport from an ask before the scheme does not show under the disabled box", () => {
+  assert.match(SOURCE, /const errors = scheme === null \? shown : \{ \.\.\.shown, transport: undefined \}/)
+})

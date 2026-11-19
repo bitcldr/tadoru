@@ -94,6 +94,8 @@ test("each value of a text of the table is a value that the helpers give", () =>
     "place",
     // The label of a field, which the info button names (dnsClient.about).
     "label",
+    // The scheme at the start of Server, which sets Transport (dnsClient.transportSet).
+    "scheme",
   ])
   for (const [key, text] of rows()) {
     for (const [, value] of text.matchAll(/\{\{(\w+)\}\}/g))

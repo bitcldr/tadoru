@@ -23,7 +23,8 @@ type ServerBoxProps = {
   // The text changed, by typing or by the pick of an entry.
   onChange: (text: string) => void
   // The user picked an entry of the list, whose text names its transport.
-  onPick: () => void
+  // The text of the picked entry, after onChange gave it.
+  onPick: (text: string) => void
   invalid: true | undefined
   describedBy: string | undefined
   placeholder: string
@@ -77,7 +78,7 @@ export function ServerBox({ id, value, onChange, onPick, invalid, describedBy, p
         if (change === "keep") return
         setWhole(false)
         onChange(text)
-        if (change === "pick") onPick()
+        if (change === "pick") onPick(text)
       }}
     >
       <InputGroup ref={anchor} className="w-full">

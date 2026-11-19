@@ -21,8 +21,11 @@ import {
   PAYLOAD_SIZE_DEFAULT,
   type QueryClass,
   queryOf,
+  schemeTransport,
+  shownTransport,
   TRANSPORT_CHOICES,
   TIMEOUT_DEFAULT_MS,
+  transportAfterPick,
   type TransportChoice,
 } from "@/features/dns-client/ask"
 import { transportWord } from "@/features/dns-client/reply"
@@ -60,7 +63,13 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
     setChecked(null)
     if (opensOptions(refusal)) setOpened(true)
   }
-  const errors = checked ?? refusal
+  // A scheme at the start of Server names the transport, so Transport shows it and cannot change
+  // (ADR-084). The choice of the user stays in the fields, and comes back when the scheme goes.
+  const scheme = schemeTransport(fields.server)
+  // With a scheme, the body sends no transport, so a refusal of Transport is one of an ask before
+  // the scheme, and it does not show under a field that the user cannot change.
+  const shown = checked ?? refusal
+  const errors = scheme === null ? shown : { ...shown, transport: undefined }
   const set = <K extends AskField>(key: K, value: AskFields[K]) => setFields((now) => ({ ...now, [key]: value }))
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -130,7 +139,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             value={fields.server}
             onChange={(text) => set("server", text)}
             // The text of a known server names its transport, so the transport follows it.
-            onPick={() => set("transport", "auto")}
+            onPick={(text) => set("transport", transportAfterPick(fields.transport, text))}
             placeholder={t("dnsClient.serverPlaceholder")}
             invalid={invalid("server")}
             describedBy={describedBy("server", true)}
@@ -146,14 +155,21 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           />
           <ChoiceBox
             id={fieldId(id, "transport")}
-            value={fields.transport}
+            value={shownTransport(fields)}
             choices={transports}
             onValueChange={(value) => set("transport", value as TransportChoice)}
+            disabled={scheme !== null}
             className="w-full"
             aria-invalid={invalid("transport")}
             aria-describedby={describedBy("transport", true)}
           />
-          <FieldDescription id={`${fieldId(id, "transport")}-help`}>{t("dnsClient.transportShort")}</FieldDescription>
+          {scheme === null ? (
+            <FieldDescription id={`${fieldId(id, "transport")}-help`}>{t("dnsClient.transportShort")}</FieldDescription>
+          ) : (
+            <FieldDescription id={`${fieldId(id, "transport")}-help`}>
+              {t("dnsClient.transportSet", { scheme: `${scheme}://`, transport: textOf(transportWord(scheme), t) })}
+            </FieldDescription>
+          )}
           {error("transport")}
         </Field>
         {/* Type and Ask share the second column. Ask sits on the line of the input: the empty line

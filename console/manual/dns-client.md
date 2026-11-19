@@ -33,8 +33,15 @@ a short help under it. To read the whole help of a field, click the info button 
      HTTPS on HTTP/3, and `quic://` over DNS over QUIC.
    - A host name with no address, such as `dns.google` or `tls://dns.quad9.net`. The server of
      this console looks the name up first.
+   - Write the scheme in lower case. The server does not read `TCP://` or `udp://`, and says so
+     under "Server".
 3. Optional: in "Transport", pick a transport. "From the server" takes the transport of the
-   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP.
+   scheme, or UDP for a plain address. Pick "TCP" to ask a plain address over TCP. While
+   "Server" starts with `tcp://`, `tls://`, `https://`, `quic://` or `h3://`, "Transport" shows
+   the transport of that scheme, and you cannot change it. The line under it names the scheme
+   and the transport, such as "Set by the scheme tcp:// of Server: TCP.". While the box is
+   locked, the Tab key skips it, and still stops at its info button. Delete the scheme to pick
+   again: your last choice comes back.
 4. Optional: in "Type", type a record type, such as `AAAA` or `MX`, or its number. An empty field
    means `A`.
 5. Click "Ask", or press Enter.
@@ -52,10 +59,11 @@ server. Click the arrow at the end of the field to open the whole list, or type 
 entries that match, such as `quad9`, `DoT` or `blocks`. Each entry gives the text that it puts in
 "Server", its transport, its port and what the service does, such as "Blocks malware, checks
 DNSSEC.". Pick an entry with a click, or with the arrow keys and Enter. Enter on an entry picks
-it, and does not ask. A pick sets "Transport" to "From the server", because the text of the entry
-names its transport. You can change the text after the pick, or type any other server. The open
-list covers "Type" and "Ask", so a click there picks an entry. Press Escape, or click outside the
-list, to close it first.
+it, and does not ask. The text of an entry names its transport. An entry with a scheme locks
+"Transport" to that transport, and keeps your choice under the lock. An entry with no scheme, an
+address of UDP, sets "Transport" to "From the server". You can change the text after the pick, or
+type any other server. The open list covers "Type" and "Ask",
+so a click there picks an entry. Press Escape, or click outside the list, to close it first.
 
 | Provider   | Services                                                                                                 | Transports                               |
 | ---------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
