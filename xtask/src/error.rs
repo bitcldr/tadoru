@@ -593,6 +593,9 @@ pub enum Error {
     )]
     PruneList { detail: String },
 
+    #[error("the release {tag} is published and checked, and pruning failed: {source}")]
+    PruneFailed { tag: String, source: Box<Error> },
+
     #[error(
         "pruning cannot delete images of this repository: {detail}. Link the package to this repository and give the repository the admin role on it; until then no deletion runs"
     )]

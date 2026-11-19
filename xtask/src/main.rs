@@ -13,10 +13,6 @@ mod image;
 mod layer;
 mod payload;
 mod plan;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the deletions of task 22 call it")
-)]
 mod pruning;
 mod publication;
 mod publish;
@@ -135,7 +131,8 @@ enum Release {
     /// its assets and the image, and the final stage publishes and checks the release. It reads
     /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF, and
     /// GITHUB_RUN_ATTEMPT where --stop-after-upload is set. gh reads GH_TOKEN, and skopeo the
-    /// login in its auth file. The final stage prints `verified=<tag>` after the check.
+    /// login in its auth file. The final stage prints `verified=<tag>` after the check, then
+    /// prunes the dev releases below the floor and prints what it deleted and what it left.
     Publish {
         #[arg(long, value_enum)]
         stage: publish::flow::Stage,
@@ -411,7 +408,18 @@ fn release_publish(
     };
     match flow::publish(&mut reader, &job)? {
         Done::Drafted { next } => println!("next={next}"),
-        Done::Verified(proof) => println!("verified={}", proof.tag()),
+        Done::Verified(proof) => {
+            let tag = proof.tag().to_owned();
+            println!("verified={tag}");
+            let report = publish::prune::prune(&mut reader, proof, &mut |line| println!("{line}"))
+                .map_err(|source| Error::PruneFailed {
+                    tag,
+                    source: Box::new(source),
+                })?;
+            for line in report.lines() {
+                println!("{line}");
+            }
+        }
     }
     Ok(())
 }

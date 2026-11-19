@@ -54,14 +54,10 @@ pub enum Done {
 /// repository, with what it read. Only the check makes one, and pruning takes it.
 #[derive(Debug)]
 pub struct Verified {
-    #[cfg_attr(not(test), expect(dead_code, reason = "pruning of task 22 checks it"))]
     repository: String,
     tag: String,
-    #[cfg_attr(not(test), expect(dead_code, reason = "pruning of task 22 checks it"))]
     sha: Sha,
-    #[expect(dead_code, reason = "pruning of task 22 reads them")]
     releases: Vec<Release>,
-    #[expect(dead_code, reason = "pruning of task 22 reads them")]
     tags: Vec<TagAt>,
 }
 
@@ -71,8 +67,29 @@ impl Verified {
         &self.tag
     }
 
+    /// The releases and the tags that the check read, which hold the release it passed.
+    pub fn into_lists(self) -> (Vec<Release>, Vec<TagAt>) {
+        (self.releases, self.tags)
+    }
+
+    /// A proof for the tests of pruning, which start after the check.
+    #[cfg(test)]
+    pub(super) fn of_lists(
+        plan: &Plan,
+        repository: &str,
+        releases: Vec<Release>,
+        tags: Vec<TagAt>,
+    ) -> Self {
+        Self {
+            repository: repository.to_owned(),
+            tag: plan.tag.clone(),
+            sha: plan.sha.clone(),
+            releases,
+            tags,
+        }
+    }
+
     /// Whether this proof is of `plan` in `repository`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "pruning of task 22 checks it"))]
     pub fn of(&self, plan: &Plan, repository: &str) -> bool {
         self.repository == repository && self.tag == plan.tag && self.sha == plan.sha
     }
@@ -1404,5 +1421,62 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(writes(&hub).len(), 1);
+    }
+
+    #[test]
+    fn the_final_stage_hands_its_check_to_pruning_and_the_draft_stage_prunes_nothing() {
+        // 21 published dev releases, 21 to 41, with their tags and images. After 42 the floor is
+        // 23, so 21 and 22 go.
+        let (dir, expected) = payload(VERSION);
+        let image = |n: u64| {
+            serde_json::json!({ "id": 10_000 + n, "name": format!("sha256:{n:064x}"),
+                "tags": [format!("0.1.0-dev.{n}")] })
+        };
+        let hub = Hub {
+            releases: (21..=41)
+                .map(|n| release(n, &format!("v0.1.0-dev.{n}"), false))
+                .collect(),
+            tags: (21..=41)
+                .map(|n| tag(&format!("v0.1.0-dev.{n}"), BASE))
+                .collect(),
+            image_versions: (21..=41).map(image).collect(),
+            relations: vec![(format!("{BASE}...{SHA}"), "ahead")],
+            ..Hub::default()
+        };
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
+        assert!(matches!(found, Some(Ok(Done::Drafted { .. }))), "{found:?}");
+        assert!(!words(&hub).iter().any(|call| call.contains("users/")));
+        let requests = dir.path().join("requests");
+        let job = Job {
+            plan: &plan(),
+            expected: &expected,
+            repository: REPO,
+            payload: dir.path(),
+            requests: &requests,
+            stage: Stage::Final,
+            stop_after_upload: false,
+        };
+        let (found, hub, _) = run_in(hub, &plan(), |reader| match publish(reader, &job)? {
+            Done::Verified(proof) => super::super::prune::prune(reader, proof, &mut |_| {}),
+            other => panic!("not verified: {other:?}"),
+        });
+        let report = found.expect("ran").expect("pruned");
+        assert_eq!((report.pruned, report.remaining), (2, 0));
+        assert!(
+            !hub.releases
+                .iter()
+                .any(|found| found["id"] == 21 || found["id"] == 22)
+        );
+        let all = writes(&hub);
+        let publish_at = all
+            .iter()
+            .position(|call| call.contains("-X PATCH"))
+            .expect("publish");
+        let first_delete = all
+            .iter()
+            .position(|call| call.contains("-X DELETE"))
+            .expect("a deletion");
+        assert!(publish_at < first_delete, "{all:#?}");
+        assert_eq!(hub.releases.len(), 20);
     }
 }

@@ -22,13 +22,6 @@ use crate::registry;
 use crate::run::{self, Attempt, Limits, Vars};
 
 pub mod flow;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the step of pruning in publish, task 22b, calls it"
-    )
-)]
 pub mod prune;
 mod write;
 
@@ -89,6 +82,9 @@ pub struct Budget {
     /// The first pause after a read that failed. Each next pause doubles, up to `backoff_max`.
     pub backoff: Duration,
     pub backoff_max: Duration,
+    /// The deletions of pruning, after its reads. A version starts only where the time left
+    /// holds its worst case, `prune::version_time`.
+    pub prune: Duration,
 }
 
 /// The budget of the publish job.
@@ -98,6 +94,7 @@ pub const BUDGET: Budget = Budget {
     settle: Duration::from_secs(120),
     backoff: Duration::from_secs(2),
     backoff_max: Duration::from_secs(30),
+    prune: Duration::from_secs(1800),
 };
 
 /// The output kept of a read of a list: 100 items of a page, as projected, with the headers.

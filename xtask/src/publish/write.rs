@@ -28,7 +28,7 @@ pub const NOTES_CUT: usize = 120_000;
 pub const PACE: Duration = Duration::from_secs(1);
 
 /// The time that a write of JSON, or a deletion, may take.
-const JSON_WRITE: Duration = Duration::from_secs(60);
+pub(super) const JSON_WRITE: Duration = Duration::from_secs(60);
 /// The time that an upload of one archive may take.
 const UPLOAD: Duration = Duration::from_secs(600);
 /// The time that the push of the image may take.
