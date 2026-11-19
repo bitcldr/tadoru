@@ -5309,6 +5309,96 @@ fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
     Ok(health_line(revision.unwrap_or_default(), &health))
 }
 
+/// The words of the reasons that this build knows. A later server can send another, which
+/// the line shows as `other`, as the schema asks of a client (review QP-X-102). A test holds the
+/// list to the enum of the API (review QP-Z-005).
+const OFF_WORDS: [&str; 20] = [
+    "not_linux",
+    "no_store_id",
+    "place_unread",
+    "place_unwritten",
+    "place_unrecorded",
+    "unfit",
+    "unreachable",
+    "not_memory",
+    "ramfs",
+    "unbounded",
+    "one_directory",
+    "open_path",
+    "directory",
+    "store_file",
+    "no_room",
+    "moved",
+    "unopenable",
+    "unmeasured",
+    "no_thread",
+    "panicked",
+];
+
+/// What the line says of the place of the query log after its state: `in memory` for a log that
+/// runs there, the reason word of a log that is off, `full` for a log in memory that writes no row
+/// for want of room, and the directory of an old copy, and `unmeasured` for one that cannot measure its room (task 19e of
+/// `11-console-parity/04-logs-and-stats.md`). None of them changes the exit code.
+fn telemetry_parts(state: &str, telemetry: Option<&serde_json::Value>) -> String {
+    let Some(telemetry) = telemetry else {
+        return String::new();
+    };
+    let word = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let known = |word: String, known: &[&str]| match known.contains(&word.as_str()) {
+        true => word,
+        false => String::from("other"),
+    };
+    let mut said = String::new();
+    match (state, telemetry.get("off")) {
+        ("off", Some(off)) => {
+            if let Some(reason) = word(off, "reason") {
+                said.push_str(&format!(": {}", known(reason, &OFF_WORDS)));
+            }
+        }
+        ("ready", _) => {
+            match telemetry
+                .get("effective")
+                .and_then(|effective| word(effective, "storage"))
+                .map(|storage| known(storage, &["disk", "memory"]))
+                .as_deref()
+            {
+                Some("memory") => said.push_str(" in memory"),
+                Some("other") => said.push_str(" in other storage"),
+                _ => {}
+            }
+            if telemetry.get("full").is_some() {
+                said.push_str(", query log full");
+            }
+            // A store in memory that cannot measure its room writes no row either (review
+            // QP-A-111).
+            if telemetry.get("unmeasured").is_some() {
+                said.push_str(", query log unmeasured");
+            }
+        }
+        _ => {}
+    }
+    if let Some(old_copy) = telemetry.get("old_copy") {
+        match (
+            word(old_copy, "state").map(|state| known(state, &["unknown", "left", "unread"])),
+            word(old_copy, "directory"),
+        ) {
+            (Some(state), Some(directory)) if state == "left" => {
+                said.push_str(&format!(", an old copy of the query log at {directory}"));
+            }
+            (Some(state), _) if state == "other" => {
+                said.push_str(", an old copy of the query log: other");
+            }
+            _ => {}
+        }
+    }
+    said
+}
+
 /// The one line, from what the endpoint holds rather than from anything this invents.
 ///
 /// The clock gets a part only where the grace policy applies. A clock that a time client set, or
@@ -5327,6 +5417,7 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
     // on a migration reads as that and not as a log that is missing.
     if let Some(state) = health.get("query_log").and_then(serde_json::Value::as_str) {
         said.push_str(&format!(", query log {state}"));
+        said.push_str(&telemetry_parts(state, health.get("telemetry")));
     }
     let clock = health
         .get("clock")
@@ -8731,6 +8822,7 @@ mod tests {
             discovery: None,
             secrets: Vec::new(),
             query_log: api::routes::QueryLogHealth::Ready,
+            telemetry: None,
             zones: vec![
                 zone(api::routes::ZoneHealthState::Off),
                 zone(api::routes::ZoneHealthState::Stopped),
@@ -8775,6 +8867,7 @@ mod tests {
                 zones: Vec::new(),
                 expiry: None,
                 query_log: state,
+                telemetry: None,
             })
             .unwrap();
             assert_eq!(
@@ -8818,6 +8911,108 @@ mod tests {
             "ok, revision 12, 3 of 3 blocklists serving, query log ready, clock unconfirmed: \
              time servers answer unvalidated, 1 zone stopped"
         );
+    }
+
+    /// The line names a query log in memory, the reason of a log that is off, a full log and an
+    /// old copy, as `manual/cli.md` gives them (task 19e). Break: leave the place out of the line.
+    #[test]
+    fn the_health_line_names_the_place_of_the_query_log() {
+        let line = |health: serde_json::Value| super::health_line(12, &health);
+        assert_eq!(
+            line(serde_json::json!({
+                "blocking": {"serving": 3, "sources": 3},
+                "query_log": "ready",
+                "telemetry": {"requested": {"storage": "memory", "memory_mib": 64},
+                              "effective": {"storage": "memory", "directory": "/run/tadoru/t",
+                                            "memory_mib": 64}},
+            })),
+            "ok, revision 12, 3 of 3 blocklists serving, query log ready in memory"
+        );
+        assert_eq!(
+            line(serde_json::json!({
+                "blocking": {"serving": 3, "sources": 3},
+                "query_log": "off",
+                "telemetry": {"requested": {"storage": "memory", "memory_mib": 64},
+                              "off": {"reason": "not_memory", "problem": "p"}},
+            })),
+            "ok, revision 12, 3 of 3 blocklists serving, query log off: not_memory"
+        );
+        assert_eq!(
+            line(serde_json::json!({
+                "query_log": "ready",
+                "telemetry": {"requested": {"storage": "memory", "memory_mib": 64},
+                              "effective": {"storage": "memory", "directory": "/run/tadoru/t",
+                                            "memory_mib": 64},
+                              "full": {"reason": "mount", "problem": "p"}},
+            })),
+            "ok, revision 12, query log ready in memory, query log full"
+        );
+        assert_eq!(
+            line(serde_json::json!({
+                "query_log": "ready",
+                "telemetry": {"requested": {"storage": "disk", "memory_mib": 64},
+                              "effective": {"storage": "disk", "directory": "/var/lib/tadoru"},
+                              "old_copy": {"state": "left", "storage": "memory",
+                                           "directory": "/run/tadoru/telemetry-x",
+                                           "files": 2, "bytes": 9}},
+            })),
+            "ok, revision 12, query log ready, an old copy of the query log at \
+             /run/tadoru/telemetry-x"
+        );
+        assert_eq!(
+            line(serde_json::json!({
+                "query_log": "ready",
+                "telemetry": {"requested": {"storage": "disk", "memory_mib": 64},
+                              "effective": {"storage": "disk", "directory": "/var/lib/tadoru"}},
+            })),
+            "ok, revision 12, query log ready",
+            "the disk says nothing more"
+        );
+        // A store in memory that cannot measure its room (review QP-A-111).
+        assert_eq!(
+            line(serde_json::json!({
+                "query_log": "ready",
+                "telemetry": {"requested": {"storage": "memory", "memory_mib": 64},
+                              "effective": {"storage": "memory", "directory": "/run/tadoru/t",
+                                            "memory_mib": 64},
+                              "unmeasured": {"call": "statvfs", "problem": "p"}},
+            })),
+            "ok, revision 12, query log ready in memory, query log unmeasured"
+        );
+        // Words of a later server read as other (review QP-X-102).
+        assert_eq!(
+            line(serde_json::json!({
+                "query_log": "off",
+                "telemetry": {"requested": {"storage": "memory", "memory_mib": 64},
+                              "off": {"reason": "a_later_reason", "problem": "p"},
+                              "old_copy": {"state": "a_later_state"}},
+            })),
+            "ok, revision 12, query log off: other, an old copy of the query log: other"
+        );
+        assert_eq!(
+            line(serde_json::json!({
+                "query_log": "ready",
+                "telemetry": {"requested": {"storage": "memory", "memory_mib": 64},
+                              "effective": {"storage": "a_later_storage", "directory": "/x"}},
+            })),
+            "ok, revision 12, query log ready in other storage"
+        );
+    }
+
+    /// QP-Z-005: the words of `off` that the line knows are the words of the API enum, each once,
+    /// so a reason of this build never reads as other. Break: add a reason to the enum alone.
+    #[test]
+    fn the_line_knows_every_reason_of_the_api() {
+        let words: Vec<String> = api::telemetry_health::OffReason::ALL
+            .iter()
+            .map(|reason| {
+                serde_json::to_value(reason)
+                    .ok()
+                    .and_then(|word| word.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(words, super::OFF_WORDS);
     }
 
     /// The line counts the zones by what they answer, each part only where it has a zone.

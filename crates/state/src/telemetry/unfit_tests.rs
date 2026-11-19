@@ -658,3 +658,61 @@ fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
         drop(again);
     }
 }
+
+/// QP-X-101, QP-A-103, QP-Z-001 and QP-Z-002: the reports of a store are one published value.
+/// The writer is held at the gate `move-off`, inside the move with the lock of the stage held, after
+/// `Failed` and its reason are set and before the stall is cleared and the value published: a read
+/// there gives `Ready`, no reason and the stall, with no wait for the lock. Once the move ends, a
+/// read gives `Failed`, the reason and no stall. A stall that changes from full to unmeasured gives
+/// one of the two. Breaks, each shown to fail here: read the lifecycle and the reports live in
+/// place of the published value (the read at the gate gives `Failed` and the reason beside the
+/// stall, or waits for the lock), or clear the stall after the publication (the last read gives a
+/// log that is off and full).
+#[test]
+fn the_reports_of_a_store_are_one_read() {
+    let roots = Roots::new();
+    let _fake = roots.tmpfs();
+    let telemetry = started(&roots, retention(30));
+    let stage = &telemetry.store.stage;
+
+    // The writer at the judgment of bounds that do not fit.
+    let fitting = held_at_the_bounds(&roots);
+    let unfit_read = Gate::hold(&roots.directory(), Point::AfterBounds).unwrap();
+    telemetry.store.reload(retention(1826), true, true);
+    drop(fitting);
+    assert!(unfit_read.reached(OUTER));
+
+    // A stall that changes: the value holds the last of the two.
+    stage.stall(Some(admit::Stall::Full(Full::Sqlite)));
+    stage.stall(Some(admit::Stall::Unmeasured(Unmeasured {
+        call: "statvfs",
+        problem: String::from("refused"),
+    })));
+    let reports = telemetry.store.reports();
+    assert_eq!(reports.full, None, "{reports:?}");
+    assert!(reports.unmeasured.is_some(), "{reports:?}");
+    stage.stall(Some(admit::Stall::Full(Full::Sqlite)));
+
+    // The move held inside the lock of the stage, between its reason and its publication.
+    let boundary = Gate::hold(&roots.directory(), Point::MoveOff).unwrap();
+    drop(unfit_read);
+    assert!(boundary.reached(OUTER));
+    let (done, read) = std::sync::mpsc::channel();
+    let store = telemetry.store.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(store.reports());
+    });
+    let reports = answered(&read, "the reports with the move held");
+    assert_eq!(reports.lifecycle, Lifecycle::Ready, "{reports:?}");
+    assert_eq!(reports.off, None, "{reports:?}");
+    assert_eq!(reports.full, Some(Full::Sqlite), "{reports:?}");
+    drop(boundary);
+
+    wait_for_off(&telemetry.store);
+    let reports = telemetry.store.reports();
+    assert_eq!(reports.lifecycle, Lifecycle::Failed);
+    assert_eq!(reports.off, Some(Off::Unfit(unfit(1826))));
+    assert_eq!(reports.full, None, "a log that is off is not full");
+    assert_eq!(reports.unmeasured, None);
+    assert!(reports.effective.is_some());
+}

@@ -5197,6 +5197,27 @@ name under it, and this server does not turn validation off by itself.
 | `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures, and the root keys are ok where `anchors` is present. |
 | `signatures_stripped` | array of string | no | The routes that answered the root's keys with no signature over them, by the suffix of a `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did. |
 
+<a id="schema-effectiveplace"></a>
+
+### EffectivePlace
+
+Where the store runs.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `directory` | string | yes | The directory of `telemetry.sqlite`: a path of this server for a person to read, not for a program to parse. |
+| `memory_mib` | integer | no | The room of a store in memory, which only a restart changes. Absent on the disk. |
+| `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | yes |  |
+
+<a id="schema-emptiedreason"></a>
+
+### EmptiedReason
+
+Why a store in memory started empty. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `room`, `marker_unread`.
+
 <a id="schema-emptysource"></a>
 
 ### EmptySource
@@ -5403,6 +5424,15 @@ What a freeze answers.
 | `since` | integer | yes | When the freeze was made, in seconds since 1970. |
 | `zone` | string | yes | The id of the zone. |
 
+<a id="schema-fullreason"></a>
+
+### FullReason
+
+Why a store in memory is full. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `allowance`, `mount`, `sqlite`, `checkpoint`.
+
 <a id="schema-gateword"></a>
 
 ### GateWord
@@ -5440,6 +5470,7 @@ Whether the server is answering, and what it is answering with.
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
+| `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, and why it is off, full, unmeasured, started empty or beside an old copy. Absent on the answer that needs no credential, and where this build has no query log. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
@@ -6084,6 +6115,40 @@ The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the val
 | `in_force` | integer | yes | The lifetime of a new NS set, one that the zone does not serve, where an add names none, in seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the lifetime of that set. |
 | `set` | integer or `null` | yes | The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone inherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it. |
 
+<a id="schema-offreason"></a>
+
+### OffReason
+
+Why telemetry is off. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `not_linux`, `no_store_id`, `place_unread`, `place_unwritten`, `place_unrecorded`, `unfit`, `unreachable`, `not_memory`, `ramfs`, `unbounded`, `one_directory`, `open_path`, `directory`, `store_file`, `no_room`, `moved`, `unopenable`, `unmeasured`, `no_thread`, `panicked`.
+
+<a id="schema-oldcopyhealth"></a>
+
+### OldCopyHealth
+
+A copy of the store at another place.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `boot_unknown` | boolean | no | Where the state is `left`: a boot is not known, so the server cannot show that this is the copy that it left. Check the directory before you delete it. |
+| `bytes` | integer | no | Where the state is `left`: the octets that its regular files take. |
+| `directory` | string | no | The absolute directory of the old place: a path of this server for a person to read, not for a program to parse. Absent where it is not known. |
+| `files` | integer | no | Where the state is `left`: how many names are there. The log names each file. |
+| `problem` | string | no | Where the state is `unknown` or `unread`: what went wrong, for a person. |
+| `state` | [`OldCopyState`](#schema-oldcopystate) | yes |  |
+| `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | no | Where the old place is: the disk or memory. Absent where it is not known. |
+
+<a id="schema-oldcopystate"></a>
+
+### OldCopyState
+
+What is known of an old copy. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `unknown`, `left`, `unread`.
+
 <a id="schema-passedstate"></a>
 
 ### PassedState
@@ -6527,6 +6592,17 @@ an empty value: a table with no rule, or an empty list, names nobody, whatever `
 | --- | --- | --- | --- |
 | `notify` | array of string or `null` | yes | The secondaries that the zone notifies when its serial changes: the `notify` list of `zone.toml`, in the order of the file, each an address with its port, such as `192.0.2.53:53` or `[2001:db8::53]:5300`. `null` where the file names no `notify`, so the zone notifies the list of `[zones]`. An empty list where the file names `notify = []`, so the zone notifies nobody. Sent back as `notify` of `PATCH /api/zones/{id}`, the list changes nothing. |
 | `transfer` | [`TransferRow`](#schema-transferrow) or `null` | yes | Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file holds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`. |
+
+<a id="schema-requestedplace"></a>
+
+### RequestedPlace
+
+What `node.toml` asks for.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `memory_mib` | integer | yes | `telemetry_memory_mib`. |
+| `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | yes | `telemetry_storage`. |
 
 <a id="schema-revision"></a>
 
@@ -7123,6 +7199,76 @@ How much the store of tailored answers holds.
 | `answers` | integer | yes |  |
 | `bytes` | integer | yes | The records and the names, not the tables that hold them. |
 
+<a id="schema-telemetryemptied"></a>
+
+### TelemetryEmptied
+
+Why a store in memory started empty.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `problem` | string | yes | The figures of the upgrade that did not fit, for a person. |
+| `reason` | [`EmptiedReason`](#schema-emptiedreason) | yes |  |
+
+<a id="schema-telemetryfull"></a>
+
+### TelemetryFull
+
+Why a store in memory writes no row now.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `problem` | string | yes | What the store measured, for a person. |
+| `reason` | [`FullReason`](#schema-fullreason) | yes |  |
+
+<a id="schema-telemetryhealth"></a>
+
+### TelemetryHealth
+
+The state of the telemetry store.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `effective` | [`EffectivePlace`](#schema-effectiveplace) | no | Where the store runs, once it was ready at this start. It stays after the store turns off at a pass. Absent while it opens, and where it never got ready. |
+| `emptied` | [`TelemetryEmptied`](#schema-telemetryemptied) | no | Why a store in memory started empty at this start. |
+| `full` | [`TelemetryFull`](#schema-telemetryfull) | no | Why a store in memory writes no row now, for want of room. It ends once a checkpoint gives the room back. |
+| `off` | [`TelemetryOff`](#schema-telemetryoff) | no | Why no query and no statistic is recorded. Absent while the store runs or opens. |
+| `old_copy` | [`OldCopyHealth`](#schema-oldcopyhealth) | no | A copy of the store at another place than the one that runs, which the server never deletes, or the reason why where one is cannot be known. |
+| `requested` | [`RequestedPlace`](#schema-requestedplace) | yes | What `node.toml` of the running revision asks for. A change waits for a restart, so it can differ from `effective`. |
+| `unmeasured` | [`TelemetryUnmeasured`](#schema-telemetryunmeasured) | no | Why a store in memory could not measure its room, and so writes no row now. |
+
+<a id="schema-telemetryoff"></a>
+
+### TelemetryOff
+
+Why telemetry is off.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `problem` | string | yes | What went wrong, for a person. |
+| `reason` | [`OffReason`](#schema-offreason) | yes |  |
+| `unfit` | [`UnfitHealth`](#schema-unfithealth) | no | Where the reason is `unfit`: the days of counts that are asked for, the most that fit, and the room in MiB that the days need. |
+
+<a id="schema-telemetrystorage"></a>
+
+### TelemetryStorage
+
+Where a store lives. The set is closed.
+A client that meets a word that it does not know, from a later build, shows it as other.
+
+One of `disk`, `memory`.
+
+<a id="schema-telemetryunmeasured"></a>
+
+### TelemetryUnmeasured
+
+A measure of the room that failed.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `call` | string | yes | The call that failed. |
+| `problem` | string | yes | Its error, for a person. |
+
 <a id="schema-thawasked"></a>
 
 ### ThawAsked
@@ -7227,6 +7373,18 @@ transfer the zone.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `from` | array of string | yes | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. |
+
+<a id="schema-unfithealth"></a>
+
+### UnfitHealth
+
+The figures of counts that do not fit the room of a store in memory.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `days` | integer | yes | The days of hourly counts that `stats_retention_days` asks for. |
+| `days_that_fit` | integer | yes | The most whole days of counts that the room holds. |
+| `room_needed_mib` | integer | yes | The room in MiB whose data holds the counts of `days`. It can pass 4096. |
 
 <a id="schema-unreadcounts"></a>
 

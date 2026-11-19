@@ -1535,6 +1535,21 @@ upgrade can take minutes, and the rows of those queries wait in memory. `ready` 
 routes answer 503. The exit code stays zero in all three, because DNS answers without the log. [The
 query log](query-log.md#while-the-log-opens) says more.
 
+A query log in memory says so, and a log that is off says why, in the word of
+`telemetry.off.reason` of `--json`:
+
+```
+ok, revision 12, 3 of 3 blocklists serving, query log ready in memory
+ok, revision 12, 3 of 3 blocklists serving, query log off: not_memory
+```
+
+The line adds `query log full` while a query log in memory writes no row for want of room,
+`query log unmeasured` while it writes none because its room cannot be measured, and `an old copy
+of the query log at` its directory while a change of `telemetry_storage` left one. A word that
+this build does not know, from a later server, reads as `other`.
+The `telemetry` object of `--json` holds the whole report: the place that `node.toml` asks for,
+the place where the log runs, and each reason. None of them changes the exit code.
+
 The line also names the clock, where no time client set it yet or where it reads earlier than this
 build:
 

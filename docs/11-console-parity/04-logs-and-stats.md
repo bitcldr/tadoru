@@ -2304,6 +2304,20 @@ top. The estimate of each is in brackets.
       - [ ] 19e. `api` and `tadoru`: the field `telemetry` of the full health, its role tests, and
         `tadoru health`, with `manual/cli.md`, `manual/observability.md` and
         `manual/troubleshooting.md` [about 450]
+        As built: `api::telemetry_health` builds the field from the running `node.toml` and one
+        value of the store, `TelemetryStore::reports`: the stage publishes its lifecycle and every
+        report as one value again under its lock at each change, and the move off clears the stall
+        in that step, before it publishes. A read takes the value with no wait for the lock of the
+        stage, so `query_log` and `telemetry` come from one state of the store, a running store
+        never reads as opening, and a log never reads as off and full (reviews QP-X-101, QP-A-103
+        and QP-Z-001). The gate point `move-off` holds the move inside that lock for the tests. It
+        gives `requested`, `effective` (with its room in memory), and `off`, `full`, `unmeasured`,
+        `emptied` and `old_copy`, each a word of a closed set with the text of the store, `off` with
+        the figures of `unfit`, and `old_copy` with the count of its files, not their names. A
+        directory is text for a person, not for a program, so a path that is not UTF-8 still
+        serializes. A client shows a word that it does not know as `other`, and `tadoru health` does
+        so. The full report alone has it: the socket, and a TCP door with a credential of any role.
+        Tests: `api/src/routes/telemetry_health_tests.rs`, and the words of `tadoru health`
       - [ ] 19f. `packaging` and docs: `RuntimeDirectoryPreserve=yes` and the five places, with
         `manual/install.md`, `manual/backup.md` and `manual/query-log.md` [about 300]
       - [ ] 19g. Tests: DNS through the binary at each start in memory mode that turns telemetry
