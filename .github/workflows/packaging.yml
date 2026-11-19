@@ -80,7 +80,7 @@ jobs:
       SHA: ${{ inputs.sha }}
     steps:
       # A call checks out the planned commit. Without `sha` this is the commit of the event.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
@@ -93,7 +93,7 @@ jobs:
       # `merge-multiple` puts the files of the artifact in `path` itself.
       - name: Download the payload
         if: inputs.sha
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.payload-artifact-id }}
           path: ${{ runner.temp }}/release-payload
@@ -340,7 +340,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       SHA: ${{ inputs.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
@@ -353,7 +353,7 @@ jobs:
 
       - name: Download the payload
         if: inputs.sha
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.payload-artifact-id }}
           path: ${{ runner.temp }}/release-payload
@@ -651,13 +651,13 @@ jobs:
       SHA: ${{ inputs.sha }}
       BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
 
       - name: Download the payload
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.payload-artifact-id }}
           path: ${{ runner.temp }}/release-payload
@@ -690,15 +690,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
 
       # The emulator the arm64 build runs under.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       # The commit time gives the binary its clock floor, and the hash names the build. The build
       # context holds no `.git`, so both go in as arguments.
@@ -709,7 +709,7 @@ jobs:
           echo "hash=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Build both
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: packaging/Dockerfile
@@ -724,7 +724,7 @@ jobs:
       # A build that compiles is not a build that runs. This loads the arm64 image alone and asks the
       # binary for its version, which fails on a wrong architecture or a missing shared library.
       - name: The arm64 image runs
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: packaging/Dockerfile
