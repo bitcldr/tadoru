@@ -39,14 +39,6 @@
 //! ends, or at its deadline. The names of the store and of its lock are those of `state`, which
 //! cannot depend on this crate.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "dormant until task 18 of 11-console-parity/07-web-service.md turns on the source"
-    )
-)]
-
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -222,6 +214,12 @@ pub(crate) struct Generation {
     pub(crate) serial: Serial,
     /// The key, PKCS #8 PEM, which a renewal signs the next certificate with.
     pub(crate) key: zeroize::Zeroizing<Vec<u8>>,
+    /// The certificate, PEM, as the file holds it. The listeners serve `loaded`, which was read
+    /// from it, so only the tests read the text again.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tests compare the text of the file")
+    )]
     pub(crate) chain: Vec<u8>,
     pub(crate) loaded: certificates::Loaded,
 }
@@ -478,19 +476,40 @@ enum Wait {
 }
 
 impl Store {
-    /// Open the store under `state_root`, as a start does: see [`Shared::start`]. Only an opened
-    /// store writes or commits, so a commit always knows the generation that serves and keeps it as
-    /// the one before.
+    /// [`Store::open_within`] with a wait of [`LOCK_BOUND`], for the tests.
+    #[cfg(test)]
     pub(crate) fn open(state_root: &Path) -> Result<(Self, Opened), StoreError> {
+        Self::open_within(state_root, LOCK_BOUND)
+    }
+
+    /// Open the store under `state_root`, as a start does: see [`Shared::start`], with a wait for
+    /// the flock of at most `within`. Only an opened store writes or commits, so a commit always
+    /// knows the generation that serves and keeps it as the one before.
+    pub(crate) fn open_within(
+        state_root: &Path,
+        within: Duration,
+    ) -> Result<(Self, Opened), StoreError> {
         Self::open_with(
             state_root,
+            within,
             #[cfg(test)]
             tests::Faults::default(),
         )
     }
 
+    /// [`Store::open_within`] with `faults`, for a test of a caller.
+    #[cfg(test)]
+    pub(crate) fn open_with_faults(
+        state_root: &Path,
+        within: Duration,
+        faults: tests::Faults,
+    ) -> Result<(Self, Opened), StoreError> {
+        Self::open_with(state_root, within, faults)
+    }
+
     fn open_with(
         state_root: &Path,
+        within: Duration,
         #[cfg(test)] faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
         let store = Self {
@@ -501,7 +520,7 @@ impl Store {
                 faults,
             }),
         };
-        let opened = store.shared.start()?;
+        let opened = store.shared.start(within)?;
         Ok((store, opened))
     }
 
@@ -609,7 +628,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    fn faults(&self) -> &tests::Faults {
+    pub(crate) fn faults(&self) -> &tests::Faults {
         &self.shared.faults
     }
 }
@@ -834,13 +853,13 @@ impl Shared {
     /// synced before the start trusts it, and a failed sync stops the start with every directory
     /// kept. Then the start removes the temporary file and every directory of a generation that
     /// nothing names.
-    fn start(&self) -> Result<Opened, StoreError> {
+    fn start(&self, within: Duration) -> Result<Opened, StoreError> {
         let mut state = self.state();
         let mut opened = Opened::default();
         let Some(walk) = self.walk(false)? else {
             return Ok(opened);
         };
-        let Some(_lock) = self.lock(&walk, Wait::Until(Instant::now() + LOCK_BOUND))? else {
+        let Some(_lock) = self.lock(&walk, Wait::Until(Instant::now() + within))? else {
             return Err(StoreError::Busy {
                 path: walk.store_path.join(LOCK),
             });
@@ -1563,4 +1582,4 @@ fn euid() -> u32 {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests;
+pub(crate) mod tests;

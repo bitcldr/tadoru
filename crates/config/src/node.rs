@@ -142,6 +142,7 @@ pub struct Node {
     tls_listen: Vec<ListenEntry>,
     tls_files: Option<TlsFiles>,
     tls_pkcs12_file: Option<std::path::PathBuf>,
+    tls_self_signed: bool,
     acme_settings: crate::certificate::AcmeSettings,
     acme: Option<crate::certificate::Acme>,
     https_listen: Vec<ListenEntry>,
@@ -345,6 +346,25 @@ impl Node {
         self.tls_pkcs12_file.as_deref()
     }
 
+    /// Whether the server makes the certificate of its encrypted listeners itself
+    /// (`11-console-parity/07-web-service.md`, ADR-344). No file turns it on yet: task 18.6 adds
+    /// the setting.
+    pub fn tls_self_signed(&self) -> bool {
+        self.tls_self_signed
+    }
+
+    /// This node with the certificate that the server makes as its one source, for the tests of
+    /// the binary before the setting reads it (task 18.5 of `11-console-parity/07-web-service.md`).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn self_signed_for_tests(mut self) -> Self {
+        self.tls_files = None;
+        self.tls_pkcs12_file = None;
+        self.acme = None;
+        self.tls_self_signed = true;
+        self
+    }
+
     /// The ACME entries, where `acme_names` names a name and every rule between the entries holds.
     pub fn acme(&self) -> Option<&crate::certificate::Acme> {
         self.acme.as_ref()
@@ -356,7 +376,7 @@ impl Node {
     }
 
     /// Where the certificate of the encrypted listeners comes from: the PEM files, the PKCS #12
-    /// file, ACME, or none. Never two, and never none while an encrypted listener holds an address
+    /// file, ACME, the server itself, or none. Never two, and never none while an encrypted listener holds an address
     /// (`08-encrypted-transports/06-acme.md`, `11-console-parity/07-web-service.md`).
     pub fn certificate_source(&self) -> Option<crate::certificate::CertificateSource<'_>> {
         use crate::certificate::CertificateSource;
@@ -366,7 +386,11 @@ impl Node {
         if let Some(file) = &self.tls_pkcs12_file {
             return Some(CertificateSource::Pkcs12(file));
         }
-        self.acme.as_ref().map(CertificateSource::Acme)
+        if let Some(acme) = &self.acme {
+            return Some(CertificateSource::Acme(acme));
+        }
+        self.tls_self_signed
+            .then_some(CertificateSource::SelfSigned)
     }
 
     /// The addresses that answer DNS over HTTPS (`08-encrypted-transports/02-doh.md`). Never
@@ -1466,6 +1490,7 @@ impl Node {
             tls_listen,
             tls_files,
             tls_pkcs12_file,
+            tls_self_signed: false,
             acme_settings,
             acme,
             https_listen,
@@ -1577,6 +1602,7 @@ impl Default for Node {
             tls_listen: Vec::new(),
             tls_files: None,
             tls_pkcs12_file: None,
+            tls_self_signed: false,
             acme_settings: crate::certificate::AcmeSettings::default(),
             acme: None,
             https_listen: Vec::new(),
