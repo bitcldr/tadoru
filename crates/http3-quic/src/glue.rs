@@ -18,8 +18,13 @@
 //! - ends both halves at a breach of its reader: its receive side stops and its send side resets
 //!   with the code of the breach, a writer that waits is woken, and no write or finish follows
 //!   (review H3-Q-005). A breach other than a frame past its bound closes the connection;
-//! - resets and stops on a drop before its end with `H3_REQUEST_CANCELLED`. A receive side that
-//!   drops after a whole answer stops with `H3_NO_ERROR`.
+//! - resets and stops on a drop before its end, with `H3_REQUEST_REJECTED` while its head has not
+//!   resolved and `H3_REQUEST_CANCELLED` after it ([`Streams::take`]). An answer of `h3` itself
+//!   before the head resolved, such as 431, ends with FIN. A receive side that drops after a whole
+//!   answer stops with `H3_NO_ERROR`;
+//! - counts as abandoned where both halves drop before it was taken. `h3` keeps the ID of such a
+//!   stream for the life of the connection, so past [`Limits::abandoned_most`] the connection
+//!   closes with `H3_EXCESSIVE_LOAD` (review H3-Q-003).
 //!
 //! A breach of the control stream, or of another unidirectional stream, closes the connection with
 //! its code.
@@ -28,6 +33,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry as Slot;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker, ready};
 
@@ -48,7 +54,7 @@ pub const STREAK_OCTETS: usize = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The request streams that can drop before their head resolved, in the life of the
-    /// connection. Nothing reads it yet: the registry of the requests is to count them.
+    /// connection, before it closes.
     pub abandoned_most: usize,
     /// The octets of the frames that the streams of the connection can gather at once.
     pub held_most: usize,
@@ -151,6 +157,7 @@ type Boxed<T> = Pin<Box<dyn Future<Output = Result<T, quinn::ConnectionError>> +
 /// What every stream of one connection shares.
 struct Shared {
     connection: quinn::Connection,
+    limits: Limits,
     state: Mutex<State>,
 }
 
@@ -203,6 +210,9 @@ struct State {
     budget: Budget,
     /// The capacity of the buffers of the receive streams, which the tests read.
     buffered: usize,
+    /// The request streams that are open, by the number of their ID.
+    streams: HashMap<u64, Entry>,
+    abandoned: usize,
 }
 
 impl State {
@@ -210,8 +220,16 @@ impl State {
         Self {
             budget: Budget::new(limits.held_most),
             buffered: 0,
+            streams: HashMap::new(),
+            abandoned: 0,
         }
     }
+}
+
+struct Entry {
+    request: Arc<Request>,
+    /// The stop of the send side, until the caller takes it.
+    stopped: Option<Stopped>,
 }
 
 impl Shared {
@@ -247,11 +265,34 @@ impl Shared {
             state.buffered = state.buffered.saturating_sub(before) + after;
         }
     }
+
+    /// The last half of the request stream `key` dropped.
+    fn retire(&self, key: u64) {
+        let mut state = self.state();
+        let Some(entry) = state.streams.remove(&key) else {
+            return;
+        };
+        if entry.request.taken.load(Ordering::SeqCst) {
+            return;
+        }
+        state.abandoned += 1;
+        if state.abandoned > self.limits.abandoned_most {
+            drop(state);
+            self.connection.close(
+                code(Code::H3_EXCESSIVE_LOAD.value()),
+                b"too many abandoned requests",
+            );
+        }
+    }
 }
 
 /// What the two halves of one request stream share.
 struct Request {
     send: Mutex<SendState>,
+    empty_data: AtomicU64,
+    /// The head resolved, and the caller took the stream.
+    taken: AtomicBool,
+    halves: AtomicU8,
 }
 
 struct SendState {
@@ -273,9 +314,14 @@ impl Request {
         self.send.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The code of a drop before the end: a cancel.
+    /// The code of a drop before the end: a cancel once the caller took the stream, and else a
+    /// refusal, which tells the client that nothing ran.
     fn drop_code(&self) -> u64 {
-        Code::H3_REQUEST_CANCELLED.value()
+        if self.taken.load(Ordering::SeqCst) {
+            Code::H3_REQUEST_CANCELLED.value()
+        } else {
+            Code::H3_REQUEST_REJECTED.value()
+        }
     }
 
     /// Reset the send side with `wanted`, or with the code of a breach, unless it closed.
@@ -310,17 +356,45 @@ impl Request {
         self.send().finished
     }
 
-    /// The send side dropped: a drop before the end resets.
+    /// The send side dropped. Before the head resolved, an answer that `h3` began itself, such as
+    /// 431, ends with FIN (review H3-A-104). Any other drop before the end resets.
     fn send_dropped(&self) {
+        let taken = self.taken.load(Ordering::SeqCst);
+        let mut send = self.send();
+        if send.closed {
+            return;
+        }
+        if !taken && send.wrote && send.breach.is_none() {
+            let _ = send.stream.finish();
+            send.closed = true;
+            send.finished = true;
+            return;
+        }
+        drop(send);
         self.reset(self.drop_code());
     }
 }
 
-/// The handle of the budget of one connection, for the caller of `h3` and the tests.
+/// The handle of the request streams and of the budget of one connection, for the caller of `h3`.
 #[derive(Clone)]
 pub struct Streams(Arc<Shared>);
 
 impl Streams {
+    /// Take the request stream `id`, whose head resolved: its drop is a cancel from now on, and the
+    /// caller gets the stop of its send side and the count of its empty DATA frames. `None` for a
+    /// stream that this connection does not hold, or that was taken before.
+    #[must_use]
+    pub fn take(&self, id: StreamId) -> Option<Taken> {
+        let mut state = self.0.state();
+        let entry = state.streams.get_mut(&id.into_inner())?;
+        let stopped = entry.stopped.take()?;
+        entry.request.taken.store(true, Ordering::SeqCst);
+        Some(Taken {
+            stopped,
+            progress: Progress(Arc::clone(&entry.request)),
+        })
+    }
+
     /// The octets of the budget that the streams of the connection hold now.
     #[must_use]
     pub fn held(&self) -> usize {
@@ -337,6 +411,68 @@ impl Streams {
     #[must_use]
     pub fn buffered(&self) -> usize {
         self.0.state().buffered
+    }
+
+    /// The request streams that are open.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.0.state().streams.len()
+    }
+
+    /// The request streams abandoned before their head resolved.
+    #[must_use]
+    pub fn abandoned(&self) -> usize {
+        self.0.state().abandoned
+    }
+}
+
+/// A request stream that the caller took.
+pub struct Taken {
+    /// The stop of its send side by the peer.
+    pub stopped: Stopped,
+    /// What its reader counts.
+    pub progress: Progress,
+}
+
+/// How the send side of a request stream ended, as [`Stopped`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The peer stopped it with this code.
+    Code(u64),
+    /// The connection was lost.
+    Lost,
+    /// It finished, and the peer has all of it.
+    Finished,
+}
+
+/// The future of quinn's `SendStream::stopped`.
+type StoppedFuture =
+    Pin<Box<dyn Future<Output = Result<Option<VarInt>, quinn::StoppedError>> + Send + Sync>>;
+
+/// The stop of the send side of a request stream by the peer: quinn's `SendStream::stopped`.
+pub struct Stopped(StoppedFuture);
+
+impl Future for Stopped {
+    type Output = Stop;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Stop> {
+        Poll::Ready(match ready!(self.0.as_mut().poll(cx)) {
+            Ok(Some(stopped)) => Stop::Code(stopped.into_inner()),
+            Ok(None) => Stop::Finished,
+            Err(_) => Stop::Lost,
+        })
+    }
+}
+
+/// What the reader of a request stream counts.
+#[derive(Clone)]
+pub struct Progress(Arc<Request>);
+
+impl Progress {
+    /// The empty DATA frames whose head the reader passed, counted before `h3` saw them.
+    #[must_use]
+    pub fn empty_data(&self) -> u64 {
+        self.0.empty_data.load(Ordering::SeqCst)
     }
 }
 
@@ -356,6 +492,7 @@ impl Connection {
             opener: Opener::new(connection.clone()),
             shared: Arc::new(Shared {
                 connection,
+                limits,
                 state: Mutex::new(State::new(limits)),
             }),
             accepting_uni: None,
@@ -363,7 +500,7 @@ impl Connection {
         }
     }
 
-    /// The handle of its budget.
+    /// The handle of its request streams and of its budget.
     #[must_use]
     pub fn streams(&self) -> Streams {
         Streams(Arc::clone(&self.shared))
@@ -526,8 +663,15 @@ impl<B: Buf> Drop for SendStream<B> {
         } = &self.side
         {
             request.send_dropped();
-            let _ = (shared, key);
+            half_dropped(request, shared, *key);
         }
+    }
+}
+
+/// One half of the request stream `key` dropped. The last one retires it.
+fn half_dropped(request: &Request, shared: &Shared, key: u64) {
+    if request.halves.fetch_sub(1, Ordering::SeqCst) == 1 {
+        shared.retire(key);
     }
 }
 
@@ -763,6 +907,11 @@ impl RecvStream {
                 return Poll::Ready(Ok(None));
             }
             let took = self.reader.took(&self.gathered[start..]);
+            if let Some(request) = &self.request {
+                request
+                    .empty_data
+                    .store(self.reader.empty_data(), Ordering::SeqCst);
+            }
             match took {
                 Ok(Took::Hand) => return Poll::Ready(Ok(self.hand())),
                 Ok(Took::Gather) => {}
@@ -777,15 +926,16 @@ impl Drop for RecvStream {
         let ended = self.ended;
         self.finish_reading();
         self.shared.buffered(self.counted, 0);
-        if let Some(request) = &self.request
-            && !ended
-        {
-            let stop = if request.finished() {
-                Code::H3_NO_ERROR.value()
-            } else {
-                request.send().breach.unwrap_or_else(|| request.drop_code())
-            };
-            let _ = self.stream.stop(code(stop));
+        if let Some(request) = &self.request {
+            if !ended {
+                let stop = if request.finished() {
+                    Code::H3_NO_ERROR.value()
+                } else {
+                    request.send().breach.unwrap_or_else(|| request.drop_code())
+                };
+                let _ = self.stream.stop(code(stop));
+            }
+            half_dropped(request, &self.shared, self.key);
         }
     }
 }
@@ -836,6 +986,7 @@ impl<B: Buf> BidiStream<B> {
     ) -> Result<Self, StreamErrorIncoming> {
         let id = id_of(send.id())?;
         let key = id.into_inner();
+        let stopped = Stopped(Box::pin(send.stopped()));
         let request = Arc::new(Request {
             send: Mutex::new(SendState {
                 stream: send,
@@ -845,7 +996,17 @@ impl<B: Buf> BidiStream<B> {
                 breach: None,
                 writer: None,
             }),
+            empty_data: AtomicU64::new(0),
+            taken: AtomicBool::new(false),
+            halves: AtomicU8::new(2),
         });
+        shared.state().streams.insert(
+            key,
+            Entry {
+                request: Arc::clone(&request),
+                stopped: Some(stopped),
+            },
+        );
         let recv = RecvStream::new(
             recv,
             Kind::Request,

@@ -3,17 +3,21 @@
 //!
 //! [`frames`] is the reader of the heads of frames, pure, which sees each octet of a stream of the
 //! peer before `h3` does. [`Connection`] is the glue that runs it under `h3`, with the budget of a
-//! connection and the rules of a request stream. [`builder`] is the builder of a server of `h3`
-//! for it.
+//! connection and the rules of a request stream. [`DataReader`] reads the data of a request to its
+//! true end. [`builder`] is the builder of a server of `h3` for it.
 
+#[cfg(feature = "glue")]
+mod data;
 pub mod frames;
 #[cfg(feature = "glue")]
 mod glue;
 
 #[cfg(feature = "glue")]
+pub use data::DataReader;
+#[cfg(feature = "glue")]
 pub use glue::{
-    BidiStream, Connection, Limits, Opener, RecvStream, STREAK_HANDOFFS, STREAK_OCTETS, SendStream,
-    Streams,
+    BidiStream, Connection, Limits, Opener, Progress, RecvStream, STREAK_HANDOFFS, STREAK_OCTETS,
+    SendStream, Stop, Stopped, Streams, Taken,
 };
 
 /// The builder of a server of `h3` on [`Connection`]: a field section of at most
