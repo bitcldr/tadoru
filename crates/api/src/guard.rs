@@ -59,21 +59,42 @@ fn no_door() -> Problem {
     )
 }
 
-/// The address that a request over TCP counts under, made for each request
+/// The address of the peer of a request of a door: the client, or a proxy in front of it. The
+/// accept loop of a TCP door inserts it into every request of the connection, and the adapter of
+/// HTTP/3 of task 19 is to insert it the same way. It is never in the IPv4-mapped form, because
+/// the accept loop closes such a peer first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoorPeer(tadoru_core::PeerAddress);
+
+impl DoorPeer {
+    /// The peer at `address`.
+    #[must_use]
+    pub const fn new(address: tadoru_core::PeerAddress) -> Self {
+        Self(address)
+    }
+
+    /// Its address.
+    #[must_use]
+    pub const fn address(self) -> tadoru_core::PeerAddress {
+        self.0
+    }
+}
+
+/// The address that a request of a door counts under, made for each request
 /// (`10-web-console/01-console-listener.md`, "The address of a caller and `api_trust`").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remote {
-    /// The TCP peer: the client, or a proxy in front of it. Nothing reads it yet. The audit rows
-    /// of a login will carry it (`01-console-listener.md`, "The address of a caller").
+    /// The peer of the door: the client, or a proxy in front of it. Nothing reads it yet. The
+    /// audit rows of a login will carry it (`01-console-listener.md`, "The address of a caller").
     pub peer: tadoru_core::PeerAddress,
     /// The client. The peer, or the address that a proxy of `api_trust` named in this request.
     pub client: std::net::IpAddr,
 }
 
-/// The client that the failures of a request count under: [`Remote::client`] on a TCP door, and
-/// none on the socket, whose keys carry the uid instead.
+/// The client that the failures of a request count under: [`Remote::client`] on a door of the
+/// network, and none on the socket, whose keys carry the uid instead.
 ///
-/// It fails closed. A request of a TCP door with no [`Remote`] answers 500, because counting its
+/// It fails closed. A request of a door with no [`Remote`] answers 500, because counting its
 /// failures under no address would put every client of the door in the buckets of the socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Client(pub Option<std::net::IpAddr>);
@@ -100,12 +121,12 @@ where
     }
 }
 
-/// The answer to a request of a TCP door that came with no peer.
+/// The answer to a request of a door that came with no peer.
 fn no_peer() -> Problem {
     Problem::new(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "no-peer",
-        "The request came with no TCP peer",
+        "The request came with no peer",
         "the accept loop of this door gave the request no peer, so the server cannot tell whose \
          failures it counts",
     )
@@ -125,15 +146,15 @@ pub fn trusts(node: &config::Node, peer: std::net::IpAddr) -> bool {
     node.api_trust().allows(peer)
 }
 
-/// The layer of a TCP door that makes the [`Remote`] of each request, outside the guard of the
-/// role, which counts failed attempts under its client. The socket has none, and passes.
+/// The layer of a door that makes the [`Remote`] of each request, outside the guard of the role,
+/// which counts failed attempts under its client. The socket has none, and passes.
 ///
 /// A peer in `api_trust` is a proxy, and the client is the last entry of the last field of
 /// `api_client_header`: the proxy appends the address that it saw, so that entry is its own, and
 /// the ones before it are the client's word. A proxy that names no single address answers 400
 /// `proxy-header`, so a proxy set up wrong shows at once rather than as one user. Any other peer
-/// is the client, and its header changes nothing (ADR-033). A request of a TCP door with no
-/// `TcpPeer` fails closed with 500.
+/// is the client, and its header changes nothing (ADR-033). A request of a door with no
+/// [`DoorPeer`] fails closed with 500.
 pub async fn remote(
     axum::extract::State(state): axum::extract::State<crate::ApiState>,
     mut request: axum::extract::Request,
@@ -143,8 +164,11 @@ pub async fn remote(
     if request.extensions().get::<Door>() == Some(&Door::Socket) {
         return next.run(request).await;
     }
-    let Some(crate::tcp::TcpPeer(peer)) =
-        request.extensions().get::<crate::tcp::TcpPeer>().copied()
+    let Some(peer) = request
+        .extensions()
+        .get::<DoorPeer>()
+        .copied()
+        .map(DoorPeer::address)
     else {
         return no_peer().into_response();
     };
