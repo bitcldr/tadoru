@@ -1841,3 +1841,351 @@ mod unpack_payload {
         payload.refused(&payload.sha, host, None, "SHA256SUMS does not list");
     }
 }
+
+/// The job `publish` of the release workflow: "Publication" in
+/// `docs/18-ops-polish/01-packaging-final.md`. The tests read its text, and run its own steps,
+/// in order, against fake `gh`, `skopeo`, `apt-get`, `curl` and helper: a gate that fails stops
+/// the job before the helper runs, and the login is removed after every end.
+#[cfg(unix)]
+mod publish_job {
+    use std::process::Command;
+
+    use super::{block_after, jobs, release_workflow, root, steps};
+
+    /// The text of the job `publish`.
+    fn job() -> String {
+        let (_, job) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "publish")
+            .expect("release.yml has a job publish");
+        job
+    }
+
+    /// The step `name` of `job`, without its comment lines.
+    fn step(job: &str, name: &str) -> String {
+        let first = format!("name: {name}");
+        steps(job)
+            .into_iter()
+            .find(|step| step.lines().next() == Some(first.as_str()))
+            .unwrap_or_else(|| panic!("the job has no step `{name}`"))
+    }
+
+    /// The names of the steps of `job`, in order.
+    fn names(job: &str) -> Vec<String> {
+        steps(job)
+            .iter()
+            .filter_map(|step| step.lines().next()?.strip_prefix("name: "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The script of a step, as bash gets it.
+    fn script(step: &str) -> String {
+        let lines: Vec<&str> = step.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.trim() == "run: |")
+            .unwrap_or_else(|| panic!("the step runs no script: {step}"));
+        let mut out = String::new();
+        for line in &lines[at + 1..] {
+            if !line.is_empty() && !line.starts_with("          ") {
+                break;
+            }
+            out.push_str(line.get(10..).unwrap_or_default());
+            out.push('\n');
+        }
+        out
+    }
+
+    /// The `env` of a step, name and value as the file writes them.
+    fn step_env(step: &str) -> Vec<(String, String)> {
+        let lines: Vec<&str> = step.lines().collect();
+        let Some(at) = lines.iter().position(|line| *line == "        env:") else {
+            return Vec::new();
+        };
+        lines[at + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("          "))
+            .map(|line| {
+                let (name, value) = line.trim().split_once(": ").expect("a variable");
+                (name.to_owned(), value.to_owned())
+            })
+            .collect()
+    }
+
+    /// The value of `const NAME: Duration = Duration::from_secs(N)`, or of the field `name` of a
+    /// constant, in seconds, as a source file of the helper writes it.
+    fn seconds(file: &str, prefix: &str) -> u64 {
+        let path = root().join("xtask/src").join(file);
+        let text = std::fs::read_to_string(&path).expect("a source file of xtask");
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{file} has no `{prefix}`"));
+        let rest = &line[line.find("from_secs(").expect("a duration in seconds") + 10..];
+        rest[..rest.find(')').expect("a closed call")]
+            .parse()
+            .expect("a number of seconds")
+    }
+
+    fn minutes(step: &str) -> u64 {
+        step.lines()
+            .find_map(|line| line.trim().strip_prefix("timeout-minutes: "))
+            .unwrap_or_else(|| panic!("the step has no limit: {step}"))
+            .parse()
+            .expect("a number of minutes")
+    }
+
+    /// `publish` needs the tests, runs where the ADR puts it, holds two write permissions and
+    /// no more, and is the one writer of W3.
+    #[test]
+    fn publish_runs_after_the_tests_as_the_one_writer() {
+        let job = job();
+        for line in [
+            "needs: [plan, build, test]",
+            "if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true",
+            "runs-on: ubuntu-24.04",
+            "LC_ALL: C",
+        ] {
+            assert!(
+                job.lines().any(|found| found.trim() == line),
+                "the job publish lacks `{line}`"
+            );
+        }
+        let text = format!("  publish:\n{job}");
+        assert_eq!(
+            block_after(&text, "    permissions:", 4),
+            "contents: write packages: write"
+        );
+        assert_eq!(
+            block_after(&text, "    concurrency:", 4),
+            "group: release-publish queue: max cancel-in-progress: false"
+        );
+        for (name, other) in jobs(&release_workflow()) {
+            assert!(
+                name == "publish" || !other.contains(": write"),
+                "the job {name} holds a write permission"
+            );
+        }
+    }
+
+    /// W2: no checkout, no build, and nothing that keeps a file past the job. Each action of
+    /// publish runs with the write token, and the actions of the other jobs hand it what it runs,
+    /// so every action of the workflow is pinned by its commit. The downloads take the IDs of this
+    /// run.
+    #[test]
+    fn publish_builds_nothing_and_pins_its_actions() {
+        let job = job();
+        for word in [
+            "actions/checkout",
+            "cargo",
+            "mise",
+            "actions/cache",
+            "upload-artifact",
+        ] {
+            assert!(!job.contains(word), "the job publish names {word}");
+        }
+        let uses: Vec<&str> = job
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("uses: "))
+            .collect();
+        assert_eq!(
+            uses.len(),
+            3,
+            "publish downloads the plan, the helper and the payload"
+        );
+        // The actions of `plan` and `build` make the helper and the payload that publish runs,
+        // so every action of the workflow is pinned, not only those of publish.
+        let workflow = release_workflow();
+        let all: Vec<&str> = workflow
+            .lines()
+            .filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("uses: "))
+            .filter(|found| !found.starts_with("./"))
+            .collect();
+        assert!(all.len() > uses.len(), "the workflow names no other action");
+        for found in all {
+            let (action, version) = found.split_once(" # v").expect("a pin names its version");
+            let (_, commit) = action.split_once('@').expect("a pinned action");
+            assert!(
+                commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{action} is not pinned by a commit"
+            );
+            assert!(!version.is_empty());
+        }
+        for (name, id) in [
+            ("Download the plan", "needs.plan.outputs.plan-artifact-id"),
+            (
+                "Download the helper",
+                "needs.plan.outputs.helper-artifact-id",
+            ),
+            (
+                "Download the payload",
+                "needs.build.outputs.payload-artifact-id",
+            ),
+        ] {
+            let line = format!("artifact-ids: ${{{{ {id} }}}}");
+            assert!(
+                step(&job, name).lines().any(|found| found.trim() == line),
+                "{name} takes another artifact"
+            );
+        }
+    }
+
+    /// The order of the gates, the token only where a script needs it, no expression inside a
+    /// script, the same helper check as `build`, and the stop flag on the draft alone.
+    #[test]
+    fn publish_checks_its_tools_and_logs_in_before_the_helper() {
+        let job = job();
+        assert_eq!(
+            names(&job),
+            [
+                "Name the files",
+                "Check gh",
+                "Install skopeo",
+                "Download the plan",
+                "Download the helper",
+                "Download the payload",
+                "Check the helper",
+                "Log in to the registry",
+                "Publish the draft",
+                "Publish the release",
+                "Remove the login",
+            ]
+        );
+        let cleanup = step(&job, "Remove the login");
+        assert!(cleanup.lines().any(|line| line.trim() == "if: always()"));
+        for step in steps(&job) {
+            let name = step.lines().next().unwrap_or_default().to_owned();
+            if step.contains("run: |") {
+                assert!(!script(&step).contains("${{"), "{name} reads an expression");
+            }
+            let token = step.contains("github.token");
+            let wants = [
+                "Log in to the registry",
+                "Publish the draft",
+                "Publish the release",
+            ]
+            .iter()
+            .any(|want| name == format!("name: {want}"));
+            assert_eq!(
+                token, wants,
+                "{name}: the token where it is not needed, or not where it is"
+            );
+            if name == "name: Publish the draft" || name == "name: Publish the release" {
+                let env = step_env(&step);
+                for (variable, value) in [
+                    ("SUMS", "${{ needs.build.outputs.sums }}"),
+                    ("IMAGE_DIGEST", "${{ needs.build.outputs.image-digest }}"),
+                ] {
+                    assert!(
+                        env.contains(&(variable.to_owned(), value.to_owned())),
+                        "{name}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            job.matches("github.token").count(),
+            3,
+            "the token reaches publish other than through the login and the two stages"
+        );
+        assert!(!job.contains("secrets."), "publish reads a secret");
+        let (_, build) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "build")
+            .expect("release.yml has a job build");
+        assert_eq!(
+            script(&step(&build, "Check the helper")),
+            script(&step(&job, "Check the helper")),
+            "build and publish check the helper in two ways"
+        );
+        assert!(script(&step(&job, "Publish the draft")).contains("--stop-after-upload"));
+        assert!(!script(&step(&job, "Publish the release")).contains("--stop-after-upload"));
+        let skopeo = std::fs::read_to_string(root().join("xtask/src/registry.rs"))
+            .expect("the registry module of xtask");
+        let line = step_env(&step(&job, "Install skopeo"))
+            .into_iter()
+            .find(|(name, _)| name == "SKOPEO_LINE")
+            .expect("the step names the version line")
+            .1;
+        assert!(
+            skopeo.contains(&format!("pub const SKOPEO_VERSION: &str = \"{line}\\n\";")),
+            "the workflow and the helper want another skopeo"
+        );
+    }
+
+    /// Each helper step outlasts the phases of the helper, and the job outlasts its steps, so the
+    /// helper names its own failure and the cleanup has its time.
+    #[test]
+    fn publish_gives_the_helper_the_time_of_its_phases() {
+        let job = job();
+        let first = seconds("publish.rs", "first:");
+        let settle = seconds("publish.rs", "settle:");
+        let json = seconds("publish/write.rs", "const JSON_WRITE:");
+        let upload = seconds("publish/write.rs", "const UPLOAD:");
+        let push = seconds("publish/write.rs", "const PUSH:");
+        let payload = 15 * 60;
+        // The first read, two comparisons, and per write its guard read, its wait, the write and
+        // the read after it.
+        let start = 3 * first;
+        let draft = start
+            + (settle + first + settle + json + settle)
+            + 3 * (3 * settle + json)
+            + 3 * (3 * settle + upload)
+            + (2 * settle + push);
+        let release = start + (3 * settle + json) + settle;
+        assert!(minutes(&step(&job, "Publish the draft")) * 60 >= draft + payload);
+        assert!(minutes(&step(&job, "Publish the release")) * 60 >= release + payload);
+        let total: u64 = steps(&job).iter().map(|step| minutes(step)).sum();
+        let limit: u64 = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    timeout-minutes: "))
+            .expect("the job has a limit")
+            .parse()
+            .expect("minutes");
+        assert!(
+            limit >= total,
+            "the job limit {limit} is below its steps, {total}"
+        );
+    }
+
+    /// A run by hand refuses `stop_after_upload` without `publish`, before the build.
+    #[test]
+    fn the_plan_refuses_a_stop_without_publication() {
+        let (_, plan) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "plan")
+            .expect("release.yml has a job plan");
+        let inputs = step(&plan, "Check the inputs");
+        assert_eq!(
+            names(&plan).first().map(String::as_str),
+            Some("Check the inputs")
+        );
+        for (publish, stop, passes) in [
+            ("false", "false", true),
+            ("true", "false", true),
+            ("true", "true", true),
+            ("false", "true", false),
+        ] {
+            let ran = Command::new("bash")
+                .args([
+                    "--noprofile",
+                    "--norc",
+                    "-eo",
+                    "pipefail",
+                    "-c",
+                    &script(&inputs),
+                ])
+                .env("PUBLISH", publish)
+                .env("STOP_AFTER_UPLOAD", stop)
+                .output()
+                .expect("bash starts");
+            assert_eq!(
+                ran.status.success(),
+                passes,
+                "publish {publish}, stop {stop}"
+            );
+        }
+    }
+}
