@@ -8,8 +8,9 @@ this page to see your own rules first. To open the page, click "Rules" in the si
 When you open the page, it reads `blocking.toml`. It does not read again by itself.
 
 An `operator` and an `admin` can add, change and remove a blocked name, an allowed name and a
-pattern. "Change the names" and "Change the patterns" below say how. They can also import a file of
-names or of patterns. A `viewer` reads the lists, and every role can export the names as a file.
+pattern. [Change the names](#change-the-names) and [Change the patterns](#change-the-patterns) say
+how. They can also import a file of names or of patterns. A `viewer` reads the lists, and every role
+can export the names as a file.
 
 Import and export show only on a server that has their routes.
 
@@ -95,8 +96,9 @@ changes.". Click it again, or press Escape again, to close the panel and drop wh
 keep the form, click a field: the button says "Cancel" again. The pattern panel below works the
 same way.
 
-The [query log](query-log.md#allow-or-block-the-name) opens the same panel from the path of a
-query, with the name filled in. There, the panel saves the name at once.
+The query log opens the same panel from the path of a query, with the name filled in
+([Allow or block the name](query-log.md#allow-or-block-the-name)). There, the panel saves the name
+at once.
 
 Did you change your mind? Click "Discard" in the bar. The page asks first, then drops every change
 that you did not save.
@@ -159,9 +161,10 @@ after another change.
 5. Click "Review and save", then "Save changes".
 
 An allow pattern gives no answer, so "Allow" leaves the answer and the addresses out of the pattern.
-An answer other than "The addresses below" leaves the addresses out. The panel keeps what you
-typed, so a switch back loses nothing. When you save, the server checks the pattern and the types.
-If it refuses them, its words show as "When the server refuses the change" above says.
+An answer other than "The addresses below" leaves the addresses out. The panel keeps what you typed,
+so a switch back loses nothing. When you save, the server checks the pattern and the types. If it
+refuses them, its words show as
+[When the server refuses the change](#when-the-server-refuses-the-change) says.
 
 A group that the pattern names stays in the list, checked, even where `clients.toml` no longer
 holds it. The server refuses a save while a pattern names such a group. Check it off, or add the

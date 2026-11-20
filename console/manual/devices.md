@@ -1,9 +1,11 @@
 # The Devices
 
-The devices page shows each device that `clients.toml` names on the server, the addresses that
-pick each device, and the group of each device. It also shows each group and what the group
-blocks. Did the query log show a blocked query from a device? Then use this page to find the group
-of that device and the rules of the group. To open the page, click "Devices" in the sidebar.
+The devices page shows each device that `clients.toml` names on the server, the addresses that pick
+each device, and the group of each device. A device is an entry of `clients.toml`, which the server
+manual calls a client ([Clients](../../manual/clients.md)). The page also shows each group and what
+the group blocks. Did the query log show a blocked query from a device? Then use this page to find
+the group of that device and the rules of the group. To open the page, click "Devices" in the
+sidebar.
 
 The page reads the devices at two times: on open, and after a click on "Read again". It does not
 read again by itself.
@@ -236,8 +238,8 @@ At the bottom of the page, a bar counts your changes, with "Discard" and "Review
    saved as revision 42", with "Show in History". The page then reads the devices again.
 
 If the server gives no answer, the review says so. Click "Save changes" again: the same changes
-cannot apply twice. "Errors" below says what the page shows when the server refuses the change, or
-when another change came first.
+cannot apply twice. [Errors](#errors) says what the page shows when the server refuses the change,
+or when another change came first.
 
 ## On a phone
 

@@ -9,8 +9,8 @@ cause. To open the page, click "Blocklists" in the sidebar.
 The page reads the lists when you open the page, when you click "Read again", after you save a
 change, and after each refresh or accept. It does not read again by itself.
 
-An `operator` and an `admin` can add, change, move and remove a list. "Change the lists" below says
-how.
+An `operator` and an `admin` can add, change, move and remove a list.
+[Change the lists](#change-the-lists) says how.
 
 ## The header line
 
@@ -39,13 +39,13 @@ on, and [Moving Around the Console](the-console.md) says what the top bar shows 
 The table has one row for each list:
 
 - "List": the name of the list in `blocking.toml`, and under it, where the server reads the list
-  from. That is a web address, or a file in the configuration directory of the server. A list that
-  allows its names has "Allows names" in gray beside its name. A list that blocks has no such word.
-  A list that reads `blocklists/` and its own name, such as `blocklists/ours.txt`, has "Uploaded"
-  beside its name. That is the place of an upload, so a list that a person wrote there by hand has
-  the word too. A list can have both words.
-  If a newer server gives a list another action, the page shows that word, such as "Action
-  redirect".
+  from. That is a web address, or a file in the config root of the server. The config root is the
+  directory that holds the settings files of the server. A list that allows its names has "Allows
+  names" in gray beside its name. A list that blocks has no such word. A list that reads
+  `blocklists/` and its own name, such as `blocklists/ours.txt`, has "Uploaded" beside its name.
+  That is the place of an upload, so a list that a person wrote there by hand has the word too. A
+  list can have both words. If a newer server gives a list another action, the page shows that word,
+  such as "Action redirect".
 - "State": what the list does now.
   - "Serving" in green: the server uses the rules of this list. A list that blocks blocks its
     names, and a list that allows names allows them.
@@ -185,14 +185,15 @@ it, so you can make several changes and save them together.
 
 - "Add a list": opens a panel for a new list at the right side of the page, beside the table. On a
   phone, it rises from the bottom. Give the list a name, and say where the list is: a web address
-  that starts with `https://`, or a file in the configuration folder of the server. The file must
-  be there already. Click "Done", and the list goes to the end of the table. The third place, "A
-  file from this computer", sends a file of your computer to the server and saves it at once, as
-  "Upload a list from this computer" below says.
+  that starts with `https://`, or "A file in the configuration folder", which is a file in the
+  config root of the server. The file must be there already. Click "Done", and the list goes to the
+  end of the table. The third place, "A file from this computer", sends a file of your computer to
+  the server and saves it at once, as
+  [Upload a list from this computer](#upload-a-list-from-this-computer) says.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
   A list in a file also has "Download the file". An uploaded list has "Upload a new version" and
-  "Delete" in place of "Remove", because a removal leaves its file in the configuration folder.
-  "The file of a list" below says how they work.
+  "Delete" in place of "Remove", because a removal leaves its file in the config root.
+  [The file of a list](#the-file-of-a-list) says how they work.
   - "Edit" opens the same panel. The name of a list that the server already has does not change. To
     rename a list, add a new list, change the groups that name the old one on the Devices page, and
     then remove the old list. For an uploaded list, the panel shows "Where the list is" and the file
@@ -202,9 +203,9 @@ it, so you can make several changes and save them together.
     server then refuses the save until the group stops naming the list. For a list that allows
     names, the question says that other lists can block those names after the save. A removed list stays in the
     table, struck out, with "Undo", until you save.
-- "Add a known list": opens a panel with the lists that this release of Tadoru knows. "Add a known
-  list" below says how to use it. An older server does not know these lists, so the page shows no
-  such button.
+- "Add a known list": opens a panel with the lists that this release of Tadoru knows.
+  [Add a known list](#add-a-known-list) says how to use it. An older server does not know these
+  lists, so the page shows no such button.
 - "What the list does" in the panel has two choices. "Block these names" blocks each name of the
   list. "Allow these names" answers each name of the list as usual, for each group that uses the
   list, whatever another list or your own blocked names say. "Its allow rules cancel" comes right
@@ -247,10 +248,10 @@ server. The server keeps this table itself and does not fetch it.
 5. Change the name if you want, then click "Done". If another list has the name, the form says so,
    and you type another name.
 
-After "Done", the list goes to the end of the table, and the panel shows the known lists again.
-The list that you added now says "In your changes as" and its name, so you cannot pick it twice. A
-list that the server reads already says "In use as" and the name of that list. Nothing goes to the
-server until you save, as "Save the changes" below says.
+After "Done", the list goes to the end of the table, and the panel shows the known lists again. The
+list that you added now says "In your changes as" and its name, so you cannot pick it twice. A list
+that the server reads already says "In use as" and the name of that list. Nothing goes to the server
+until you save, as [Save the changes](#save-the-changes) says.
 
 "Back" in the form, Escape, a click outside, the close button and a swipe go back to the known
 lists, with your pick and your search. If you changed the form, the first of them turns "Back" red,
@@ -268,9 +269,9 @@ lists, it says "The known lists did not load.", with the words of the server and
 ### Upload a list from this computer
 
 "A file from this computer" puts a list file of your computer on the server. The server keeps the
-file as `blocklists/` and the name, such as `blocklists/ours.txt`, in its configuration folder. The
-upload saves at once as a new revision, which History lists. It does not wait for "Save changes".
-An older server cannot take an upload, so the panel then offers two places only.
+file as `blocklists/` and the name, such as `blocklists/ours.txt`, in its config root. The upload
+saves at once as a new revision, which History lists. It does not wait for "Save changes". An older
+server cannot take an upload, so the panel then offers two places only.
 
 1. Click "Add a list", and pick "A file from this computer" under "Where the list is".
 2. Type a "Name": lower case letters, digits and hyphens, 40 at most. The name of a list that the
@@ -320,8 +321,9 @@ saved yet.
   server serves the new list.", with "Show in History".
 - If the server saves the file but does not serve it yet, the message says "ours is saved as
   revision 12, but the server does not serve the new list yet. The row of the list says why.". If
-  "Last read" or the row says "Refused", click "Accept this copy" under the row, as "Accept a
-  refused copy" above says. If the row does not show it yet, click "Read again" first.
+  "Last read" or the row says "Refused", click "Accept this copy" under the row, as
+  [Accept a refused copy](#accept-a-refused-copy) says. If the row does not show it yet, click "Read
+  again" first.
 - If the server still reads the file when it answers, the panel closes, and a message says "ours is
   saved. The server still reads it. Read again in a minute.". Then click "Read again" at the top of
   the page to see the row.
@@ -339,9 +341,9 @@ says so, and the upload never replaces a list that the other change added.
 
 ### The file of a list
 
-A list in a file of the configuration folder has "Download the file" in the menu of its row. Each
-role sees it, so a `viewer` sees a menu with this item alone. A list that the server reads from a web
-address has no such item, and neither does a list that your changes added and that you did not save.
+A list in a file of the config root has "Download the file" in the menu of its row. Each role sees
+it, so a `viewer` sees a menu with this item alone. A list that the server reads from a web address
+has no such item, and neither does a list that your changes added and that you did not save.
 
 - "Download the file" saves the file that the server runs now, byte for byte, as the name of the list
   and `.txt`, such as `ours.txt`. A file that is not UTF-8 keeps its bytes.
@@ -350,13 +352,14 @@ address has no such item, and neither does a list that your changes added and th
   the lists again too.
 
 An uploaded list also has "Upload a new version", for an `operator` and an `admin`. It opens the
-panel of the upload, titled "Upload a new version", with the name of the list as text and its
-action picked. Choose the new file and, if you want, another "What the list does", then click
-"Review and save". The review says "Change ours: file", with "action" where the action changes.
-Then click "Upload and save". The rest goes as "Upload a list from this computer" above says, and the
-check of a name that another list has does not apply. It also waits while the page holds changes
-that you did not save, and then says "Save or discard the changes of the list first.". If another
-change deleted the list, the panel says "ours is gone already.", and "Upload and save" is off.
+panel of the upload, titled "Upload a new version", with the name of the list as text and its action
+picked. Choose the new file and, if you want, another "What the list does", then click "Review and
+save". The review says "Change ours: file", with "action" where the action changes. Then click
+"Upload and save". The rest goes as
+[Upload a list from this computer](#upload-a-list-from-this-computer) says, and the check of a name
+that another list has does not apply. It also waits while the page holds changes that you did not
+save, and then says "Save or discard the changes of the list first.". If another change deleted the
+list, the panel says "ours is gone already.", and "Upload and save" is off.
 
 An uploaded list has "Delete", for an `operator` and an `admin`. It removes the list and its file at
 once, as a new revision, which History lists and can roll back. It does not wait for "Save

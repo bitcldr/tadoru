@@ -1,10 +1,10 @@
 # The Settings
 
-The pages under "Settings" in the sidebar show the settings files of the server. A settings file
-is a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which
-every node shares. A node is one Tadoru server. The This node page shows `node.toml`, which holds
-the settings of one node. The Blocking page shows the single settings of `blocking.toml`, which
-every node shares. The [History](history.md) page shows each change of the files.
+The pages under "Settings" in the sidebar show the settings files of the server. A settings file is
+a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which every
+node shares. A node is one Tadoru server. The This node page shows `node.toml`, which holds the
+settings of one node. The Blocking page shows the single settings of `blocking.toml`, which every
+node shares. [The History](history.md) page shows each change of the files.
 
 ## How a settings form works
 
@@ -24,8 +24,8 @@ again". Click it to read the file again, for example after somebody changed it o
 
 A revision is one saved version of all the settings files of the server. The number goes up by one
 at each change. The running revision is the one that the server uses now. A change of any settings
-file makes a new revision. The header does not show the revision. To see who made each revision
-and what it changed, open the [History](history.md) page.
+file makes a new revision. The header does not show the revision. To see who made each revision and
+what it changed, open the History page ([The History](history.md)).
 
 ### The tabs
 
@@ -125,10 +125,10 @@ setting before the save. It does not show while the other field is empty or does
 number.
 
 Some settings are a list of entries, such as "Forwarding by name". Each entry is a row with its
-suffix and one line that says what it does. See "Lists of entries" below.
+suffix and one line that says what it does. See [Lists of entries](#lists-of-entries).
 
 Some lists of addresses have rows of "Allow" and "Deny", such as "Who can use the resolver",
-"Trusted proxies" and "Trusted API proxies". See "Allow and deny rows" under the This node page.
+"Trusted proxies" and "Trusted API proxies". See [Allow and deny rows](#allow-and-deny-rows).
 
 If the server sends a setting that the console does not know, the form shows it in the last
 tab, "Other settings". The tab shows only when there is such a setting. That tab shows the name and the value, and you cannot change them
@@ -165,7 +165,7 @@ To drop your changes:
 
 The form then goes back to the values of the server.
 
-To save your changes, see "Review and save".
+To save your changes, see [Review and save](#review-and-save).
 
 Do you have changes and click a link in the sidebar or the user menu, or the Back or Forward button
 of the browser? Then the console asks "Leave this page?". Click "Leave" to go and lose the changes.
@@ -183,8 +183,8 @@ To save your changes:
    values. A value too long for its column goes on to the next line. A list shows one entry on
    each line, and the next lines of a long entry are set in a little.
 3. The server checks the changes at once, and saves nothing. Above the list, the review says
-   "Checking the change with the server", then gives the answer. "The check before the save"
-   below tells what each answer means.
+   "Checking the change with the server", then gives the answer.
+   [The check before the save](#the-check-before-the-save) tells what each answer means.
 4. Read the list. Click "Back" to go back to the form and keep your changes.
 5. Click "Save changes". The review says "Saving" until the server answers. Until then, nothing
    closes the panel.
@@ -236,10 +236,10 @@ read does not come, click "Read again".
 ### After the save
 
 When the save works, a message says "Changes saved as revision 42". Click "Show in History" in the
-message to open the row of that revision on the [History](history.md) page. If you made a new
-change after the save, the console asks first, as it does for a link in the sidebar. The form
-shows your saved values at once, then reads the file again. The values of
-the server then replace them. A new save waits for that read.
+message to open the row of that revision on the History page ([The History](history.md)). If you
+made a new change after the save, the console asks first, as it does for a link in the sidebar. The
+form shows your saved values at once, then reads the file again. The values of the server then
+replace them. A new save waits for that read.
 
 If you turned off "Store the names" or "Store the clients", another message can say "The query
 log still holds the names of 4,120 rows". The old rows keep that data until the query log removes
@@ -252,8 +252,9 @@ them. The console cannot clear the old rows yet.
 - The server refused the changes, but named no field of the form. The words of the server show
   above the tabs. A setting of the other file counts as no field of the form. For example, the
   This node page can show a refusal about a setting of `server.toml` there.
-- Another change came first. The form reads the file again and keeps your changes on top of the
-  new values. "When another change comes first" below tells what happens next.
+- Another change came first. The form reads the file again and keeps your changes on top of the new
+  values. [When another change comes first](#when-another-change-comes-first) tells what happens
+  next.
 - The server did not answer, or it was still busy. A message shows the error. A line above the
   form says "The server did not say whether it saved your changes. Save them again to ask. The
   same changes cannot apply twice."
@@ -979,7 +980,9 @@ The row shows the state of the password:
   file belongs to the server account with mode 0600. The status icon of the overview names the
   cause, and its line opens this row.
 - "Set, but the server cannot read the folder of the secrets.", in red, where `secrets/` or
-  `secrets/node/` of the state root is wrong. Each must belong to the server account with mode 0700.
+  `secrets/node/` of the state root is wrong. The state root is the directory that holds the
+  revisions, the databases and the secrets of the server. Each must belong to the server account
+  with mode 0700.
 - "The last change did not end in a known state.", in red. Save the password again.
 
 An admin sees "Set password" where none is set, and "Change password" and "Clear password" where
@@ -1085,9 +1088,8 @@ The section "Log file" comes after "Logging and metrics". A change of each setti
 - "Days of log files", from 0 to 365 days, 0 by default: how many days of log files to keep. 0
   writes no file. Above 0, the server writes one file for each day in the directory `logs` of its
   state root, such as `/var/lib/tadoru/logs/tadoru-2026-11-14.log`. The day is in UTC, or in the
-  time zone of this machine where "Local time in the log" is on. The state root is the directory
-  where the server keeps its data. Only the account of the server can read the files. A lower
-  number deletes the older files at once. Back to 0, the old files stay.
+  time zone of this machine where "Local time in the log" is on. Only the account of the server can
+  read the files. A lower number deletes the older files at once. Back to 0, the old files stay.
 - "Room for log files", from 16 to 65536 MiB, 256 by default: the most room that all the log files
   take together. Past it, the server deletes the oldest file, but never the file of the day. When
   the file of the day alone fills the room, it takes no more lines that day.
@@ -1099,11 +1101,12 @@ Each line still goes to the journal or the container, with the file on or off.
 The section "Query log store" comes after "Disk and API". Both settings apply only after a restart
 of the server.
 
-- "Where the query log lives", `disk` by default: where the query log and the statistics live.
-  With `disk`, they are files in the state root, the directory where the server keeps its data.
-  With `memory`, they live on a tmpfs, a file system in memory, at the runtime root, such as
-  `/run/tadoru`, and never in a file on a disk. A reboot empties them. A stop and a start of the
-  packaged service keep them. The kernel can still move their pages to a swap device.
+- "Where the query log lives", `disk` by default: where the query log and the statistics live. With
+  `disk`, they are files in the state root. With `memory`, they live on a tmpfs, a file system in
+  memory, at the runtime root. The runtime root is the directory that holds the socket of the
+  server, such as `/run/tadoru`. They are then never in a file on a disk. A reboot empties them. A
+  stop and a start of the packaged service keep them. The kernel can still move their pages to a
+  swap device.
 - "Memory for the query log", from 16 to 4096 MiB, 64 by default: the room that a query log in
   memory can take on its tmpfs. With `disk`, it does nothing.
 
@@ -1142,8 +1145,8 @@ these cases:
 - The server published a change while the request ran, such as the save that turns the switch on
   or off. The next request reads the new state.
 - The UDP door of the address does not serve, or has no certificate.
-- The UDP doors refuse every attempt. The troubleshooting page of the server manual says why under
-  "The UDP doors refuse every attempt".
+- The UDP doors refuse every attempt. The server manual says why in
+  [The UDP doors refuse every attempt](../../manual/troubleshooting.md#the-udp-doors-refuse-every-attempt).
 
 The server cannot see three setups that send a browser to the wrong place:
 
@@ -1159,11 +1162,11 @@ Off stops the UDP doors. Each connection then gets up to 10 seconds to end its r
 comes free about 11 and a quarter seconds after the stop. A save that turns the switch on again
 sooner can fail to bind the port. Then save again a moment later.
 
-The server sends no header that clears the old one. So for up to a day, a browser can still try
-the UDP port first. Where nothing answers there, it falls back to TCP. Give that UDP port to no
-other service for a day, because the browser can still send the requests of the console there. The
-troubleshooting page of the server manual says what to do under "The console fails over HTTP/3
-after a change of ports".
+The server sends no header that clears the old one. So for up to a day, a browser can still try the
+UDP port first. Where nothing answers there, it falls back to TCP. Give that UDP port to no other
+service for a day, because the browser can still send the requests of the console there. The server
+manual says what to do in
+[The console fails over HTTP/3 after a change of ports](../../manual/troubleshooting.md#the-console-fails-over-http3-after-a-change-of-ports).
 
 ### The update check
 
@@ -1184,9 +1187,11 @@ else goes. Where "Proxy address" is set and "Requests through the proxy" holds "
 the check goes through the proxy and never goes direct. An entry of "Hosts that go direct" that
 holds `api.github.com`, such as `github.com`, sends the check direct.
 
-This version of the console does not show what the check finds. The log of the server names each failure, in the warning `the update check failed` with its reason. For now, the list of releases of
+This version of the console does not show what the check finds. The log of the server names each
+failure, in the warning `the update check failed` with its reason. For now, the list of releases of
 Tadoru does not answer a request with no login, so each check fails with the reason `unavailable`.
-The troubleshooting page of the server manual lists each reason under "The update check fails".
+The server manual lists each reason in
+[The update check fails](../../manual/troubleshooting.md#the-update-check-fails).
 
 ### The waits of a TCP connection
 
@@ -1244,11 +1249,11 @@ The kernel caps each of the three settings:
 The kernel cuts the backlog at its cap with no warning, so the server writes a warning where the
 setting is higher. Where the kernel gives a buffer less than the setting, the server writes a
 warning that names the cap, and the socket keeps the size that it got. The server cannot raise a
-cap, because its service has no right to pass the caps. Raise the cap on the host, as "The buffers
-of the kernel" in the install page of the server manual says. A cap is in bytes, so a receive buffer
-of 4096 KiB, which is 4 MiB, needs `net.core.rmem_max` of 4194304 or more. Then restart the server,
-so that each socket asks again. A save asks again only where it changes the setting. A container
-shares the caps with its host, so set them on the host.
+cap, because its service has no right to pass the caps. Raise the cap on the host, as
+[The buffers of the kernel](../../manual/install.md#the-buffers-of-the-kernel) in the server manual
+says. A cap is in bytes, so a receive buffer of 4096 KiB, which is 4 MiB, needs `net.core.rmem_max`
+of 4194304 or more. Then restart the server, so that each socket asks again. A save asks again only
+where it changes the setting. A container shares the caps with its host, so set them on the host.
 
 "Use the default" on a buffer gives each socket back the size that the kernel gives by default.
 On Linux, the kernel sets a size that a program asks for in another way than its default. So where
@@ -1344,11 +1349,12 @@ client. In "Trusted API proxies", such a proxy loses its open connections at the
 Then every user behind that proxy counts under the address of the proxy. So one stranger behind it can use up the failed
 logins of all of them. A console that you reach through that proxy also loses its connection.
 
-A server build before this one took some lists that hold every public IPv4 address or every
-public IPv6 address, such as `2000::/3` in either list, or `0.0.0.0/0` in "Trusted proxies". After
-the upgrade, a `node.toml` with such a list stops the start, so you fix the file by hand. A
-rollback to a revision that holds such a list is refused too. "A list of proxies the server will
-not take" in the troubleshooting page of the server manual gives the message.
+A server build before this one took some lists that hold every public IPv4 address or every public
+IPv6 address, such as `2000::/3` in either list, or `0.0.0.0/0` in "Trusted proxies". After the
+upgrade, a `node.toml` with such a list stops the start, so you fix the file by hand. A rollback to
+a revision that holds such a list is refused too.
+[A list of proxies the server will not take](../../manual/troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
+in the server manual gives the message.
 
 If you do not know the addresses of your proxies yet, write `[]` in the list that the message
 names, such as `http_trust = []` in `node.toml`. With an empty "Trusted proxies", "Plain HTTP
@@ -1393,9 +1399,10 @@ it. If the DNS page was open before the save, its next save meets the new revisi
 ## The Blocking page
 
 To open the Blocking page, click "Blocking" under "Settings" in the sidebar. The header says
-"Blocking" and "File blocking.toml, shared by every node". The page holds the settings of the file that
-are not lists. The [Blocklists](blocklists.md) page changes the lists that the server reads, and
-the [Rules](rules.md) page changes your own names and patterns.
+"Blocking" and "File blocking.toml, shared by every node". The page holds the settings of the file
+that are not lists. The blocklists page changes the lists that the server reads
+([The Blocklists](blocklists.md)). The rules page changes your own names and patterns
+([The Rules](rules.md)).
 
 The page has two tabs. Each tab holds these sections:
 

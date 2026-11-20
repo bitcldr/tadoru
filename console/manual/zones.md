@@ -229,8 +229,8 @@ The header has these buttons:
   again by itself.
 - "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
   If the server refuses, a toast shows its words.
-- An operator and an admin also see "Add record" and a menu button there. "Change the records" and
-  "Change a zone" below describe them.
+- An operator and an admin also see "Add record" and a menu button there.
+  [Change the records](#change-the-records) and [Change a zone](#change-a-zone) describe them.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
 has no records and no download. A primary zone has the panels "Transfers and NOTIFY" and "NS
@@ -268,10 +268,11 @@ those servers. The panel shows:
 
 A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY
 is a short message that tells a secondary server that the zone changed, so that it asks for the new
-version at once. Click the title of the panel to read both meanings. Every role reads the panel.
-An operator and an admin change both settings with "Edit" ("Change the transfers of a zone"
-below). On the server, they are in the file `zones/<zone-id>/zone.toml` of the configuration
-root.
+version at once. Click the title of the panel to read both meanings. Every role reads the panel. An
+operator and an admin change both settings with "Edit"
+([Change the transfers of a zone](#change-the-transfers-of-a-zone)). On the server, they are in the
+file `zones/<zone-id>/zone.toml` of the config root, the directory that holds the settings files of
+the server.
 
 The panel has four rows. Each of the first two rows starts with where its value comes from:
 
@@ -412,9 +413,10 @@ its place. A viewer gets neither.
    under the field.
 4. The review shows the "Old value" and the "New value". Click "Save changes".
 
-The answers of the save are those of "Change the transfers of a zone" above. The toast of a save
-that works is "Lifetime of the NS records of home.arpa saved as revision 45". If the server refuses
-the value, its words show under the field, or above it.
+The answers of the save are those of
+[Change the transfers of a zone](#change-the-transfers-of-a-zone). The toast of a save that works is
+"Lifetime of the NS records of home.arpa saved as revision 45". If the server refuses the value, its
+words show under the field, or above it.
 
 ## ANAME records
 
@@ -491,8 +493,9 @@ An operator and an admin can change the records of a primary zone. Your changes 
 until you save them, and the server saves them all as one change. The serial of the zone moves
 forward once.
 
-"Add to a zone" of the [DNS client](dns-client.md#add-records-to-a-zone) opens the page of a zone
-with the records that you picked under "New records". Review and save them as any other change.
+"Add to a zone" of the DNS client opens the page of a zone with the records that you picked under
+"New records" ([Add records to a zone](dns-client.md#add-records-to-a-zone)). Review and save them
+as any other change.
 
 To add a record:
 

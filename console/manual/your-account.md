@@ -71,8 +71,8 @@ so you type them again:
   wrong passwords, the server refuses for some time, and its message says how long to wait. When
   too many passwords wait for their check, the server asks you to try again later.
 
-The password of another account is not on this page. An administrator sets it on the
-[Accounts](accounts.md) page.
+The password of another account is not on this page. An administrator sets it on the Accounts page
+([The Accounts](accounts.md)).
 
 ## Your tokens
 
@@ -88,8 +88,8 @@ On a phone, the label and the time show on a second line, under the token.
 
 When you have no token, the tab says "No tokens yet. A token lets a script use the API as you."
 
-An administrator sees the tokens of every account on the [Accounts](accounts.md) page. This page
-shows only your own tokens, also for an administrator.
+An administrator sees the tokens of every account on the Accounts page
+([The Accounts](accounts.md)). This page shows only your own tokens, also for an administrator.
 
 ### Make a token
 
@@ -143,5 +143,5 @@ A message says "Revoked the token 7a9282af6cc6", and the token goes from the lis
 uses the token can no longer use the API. If the server refuses, a message shows the words of the
 server.
 
-The tokens of other accounts are not on this page. An administrator revokes them on the
-[Accounts](accounts.md) page.
+The tokens of other accounts are not on this page. An administrator revokes them on the Accounts
+page ([The Accounts](accounts.md)).
