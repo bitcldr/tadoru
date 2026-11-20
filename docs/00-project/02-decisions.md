@@ -11515,6 +11515,9 @@ Decided 2026-11-13 by the maintainer, with `11-console-parity/09-update-check.md
 **Point 12 is superseded by ADR-372**: the tests of a release are jobs of `release.yml`, and `packaging.yml`
 goes. Kept as written, because this log is append-only.
 
+**Point 4 and its consequence on hosted runners are superseded by ADR-374**: `plan` and `publish` run on the
+self-hosted runner, with the write token there. Kept as written, because this log is append-only.
+
 Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
 (P1 to P14), and its first docs had two reviews (D1 to D11, E1 to E22).
 
@@ -12298,3 +12301,45 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   - A release test needs no hosted minute.
   - The test jobs run one after the other.
   - A runner lost in a test can leave state until the next test job starts.
+
+## ADR-374: `plan` and `publish` run on the self-hosted runner, with the write token there (supersedes point 4 of ADR-358 and its consequence on hosted runners)
+
+Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
+(P-1 to P-14).
+
+- **Context:**
+  - Point 4 of ADR-358 runs publication on a hosted runner. That job alone holds the write token.
+  - Its consequences keep `plan`, `test` and `publish` on hosted runners, so an outage of hosted minutes stops releases and not CI (review D4).
+  - On 2026-11-20 no hosted job started, so no release ran.
+  - The self-hosted runner already builds each release. A compromise of it can already put hostile code in a binary.
+- **Decision:**
+  1. `plan` and `publish` run on the self-hosted runner. Every job of a release then runs there.
+  2. `publish` still checks out nothing and compiles nothing. It runs the helper only after the check of its digest.
+  3. `plan` and `publish` download gh 2.104.0 in each job, checked by its digest.
+  4. `publish` runs skopeo 1.13.3 from the one-time setup, after a check of its owner and its version line.
+  5. gh and skopeo run with a new home directory in the temporary directory of the job.
+  6. The registry login is a file in that directory. The last step removes these files. This is best effort.
+  7. `plan` builds the helper with a short list of variables and the target of the host.
+  8. `plan` refuses a cargo configuration outside the checkout.
+- **What it changes of older rules:** point 4 of ADR-358, and its consequence that `plan`, `test` and
+  `publish` run on hosted runners. The accepted risk of ADR-358 stands, and this decision widens it.
+- **Accepted risk:**
+  - The write token is now exposed to the runner. A compromise of the runner can publish.
+  - It can read the token while `publish` runs, change the helper after its check, or change the payload.
+  - The token can create tags and releases, push to branches and push images of the package. It ends with the job.
+  - Earlier jobs on the runner already had root through Docker. Before this decision, they did not see the write token.
+  - The code on the runner is the code on main, its dependencies and the actions of its workflows.
+  - So a dependency that main takes in can reach the token of a later release.
+  - The checks of each job keep stale tools and files away from `publish`. They do not stop a hostile earlier job.
+  - The runner tries to empty its temporary directory between jobs. A process left by an earlier job can still read new files.
+  - The control is the one of point 3 of ADR-358. The repository is private and has one collaborator.
+  - Workflows of fork pull requests are off. A pull request runs on hosted runners.
+- **Rejected:**
+  - Publication on a hosted runner: no hosted job starts while billing is blocked.
+  - A second account on the same machine: the first account is root, so the second one is not apart.
+  - A new virtual machine for each job: it keeps jobs apart. It needs a host and a setup that the maintainer does not want now.
+- **Consequences:**
+  - A release needs no hosted minute. An outage of the runner stops CI and releases together.
+  - A release can wait for the CI of newer pushes. After 24 hours in the queue, GitHub cancels its job.
+  - A late run can be refused by the rules of order, and the next push then makes a new version.
+  - Attestations, once the repository is public, come from a self-hosted runner. Their design must say what that proves.

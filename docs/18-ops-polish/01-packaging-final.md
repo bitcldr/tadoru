@@ -48,7 +48,8 @@ emulation takes too long to run on each push.
 ## Design
 
 [ADR-358](../00-project/02-decisions.md), [ADR-359](../00-project/02-decisions.md),
-[ADR-372](../00-project/02-decisions.md) and [ADR-373](../00-project/02-decisions.md) hold the decisions.
+[ADR-372](../00-project/02-decisions.md), [ADR-373](../00-project/02-decisions.md) and
+[ADR-374](../00-project/02-decisions.md) hold the decisions.
 
 ### CI
 
@@ -91,10 +92,10 @@ of main replaces a waiting older one, and that one is skipped.
 
 | Job | Runner | Token | Work |
 | --- | --- | --- | --- |
-| `plan` | hosted | read | The gate, the version, the helper build |
+| `plan` | self-hosted | read | The gate, the version, the helper build |
 | `build` | self-hosted | read | Console once, both binaries, archives, image archive |
 | `image`, `unit`, `oldest-libc`, `arm64-emulated` | self-hosted | read | The tests of the payload |
-| `publish` | hosted | write; OIDC once public | Release, image, check, prune |
+| `publish` | self-hosted | write; OIDC once public | Release, image, check, prune |
 
 - **W1.** The jobs pass `release-plan` (`plan.json`), `release-helper` and `release-payload` by artifact ID,
   kept 30 days. Generated files stay in the temporary directory of the runner. `build` and `publish` check
@@ -114,11 +115,12 @@ of main replaces a waiting older one, and that one is skipped.
   needs "Re-run failed jobs".
 - **W4.** The input `stop_after_upload` of a run by hand is off by default. Where it is on and
   `github.run_attempt` is 1, `publish` fails on purpose after the uploads.
-- **W5.** `plan` refuses a cargo configuration outside its checkout. It builds the helper from an empty
-  environment with a short list of variables, for the host target that rustc names. So no target, compiler or
-  flag of the runner reaches cargo. `plan` and `publish` take gh in one way, and run gh and the helper with a
-  new home in the temporary directory of the job. `build` stops below 30 GB of free disk, and removes the
-  BuildKit builders that earlier runs left.
+- **W5.** Every job of a release runs on the self-hosted runner ([ADR-374](../00-project/02-decisions.md)).
+  `plan` refuses a cargo configuration outside its checkout. It builds the helper from an empty environment
+  with a short list of variables, for the host target that rustc names. So no target, compiler or flag of the
+  runner reaches cargo. `plan` and `publish` take gh in one way, and run gh and the helper with a new home in
+  the temporary directory of the job. `build` stops below 30 GB of free disk, and removes the BuildKit
+  builders that earlier runs left.
 
 ### The xtask
 
@@ -314,21 +316,48 @@ the runner.
 5. The jobs never prune globally. Below the floor of `runner.sh disk`, 30 GB for `build` and 20 GB for a test
    job, the job stops and names the caches. Clear them by hand: `docker image prune`, `docker builder prune`,
    `rm -rf ~/.cargo/registry/cache`. The builders whose name starts with `tadoru-release-` belong to `build`.
+6. skopeo 1.13.3 for `publish`, built once from its tag. Record the source commit, the digest of the Go image
+   and the digest of the binary here.
+
+   ```sh
+   git clone --depth 1 --branch v1.13.3 https://github.com/containers/skopeo /usr/local/src/skopeo-1.13.3
+   git -C /usr/local/src/skopeo-1.13.3 rev-parse HEAD
+   docker run --rm -v /usr/local/src/skopeo-1.13.3:/src -w /src golang:1.21-bookworm@sha256:<digest> \
+     make bin/skopeo DISABLE_CGO=1 GIT_COMMIT=
+   install -o root -g root -m 0755 /usr/local/src/skopeo-1.13.3/bin/skopeo /usr/local/bin/skopeo
+   /usr/local/bin/skopeo --version
+   sha256sum /usr/local/bin/skopeo
+   mkdir -p /etc/containers
+   printf '%s\n' '{"default":[{"type":"insecureAcceptAnything"}],"transports":{"docker-daemon":{"":[{"type":"insecureAcceptAnything"}]}}}' \
+     > /etc/containers/policy.json
+   ```
+
+   The version line must be exactly `skopeo version 1.13.3`, so `GIT_COMMIT` is empty. The Makefile of that
+   tag can lack `DISABLE_CGO`. Then the same container builds it with this command:
+
+   ```sh
+   CGO_ENABLED=0 go build -tags "containers_image_openpgp exclude_graphdriver_btrfs exclude_graphdriver_devicemapper" \
+     -ldflags "-X main.gitCommit=" -o bin/skopeo ./cmd/skopeo
+   ```
+
+   Before the first publication, a proof by hand runs the real binary: the line of C7 for a missing tag, a
+   refused login, and the digest of a push to a throwaway tag.
 
 ### Publication
 
 `publish` logs in with `skopeo` before any registry read. Then: the draft and its missing assets, the image,
 attestations once public, publication, the check, and pruning.
 
-The job runs on a hosted runner, checks out nothing and builds nothing. In each run it downloads
+The job runs on the self-hosted runner, checks out nothing and builds nothing. In each run it downloads
 `gh_2.104.0_linux_amd64.tar.gz` of the cli/cli release, whatever gh the runner has. It requires its SHA-256 from
-that release's checksums file, and links it into `release-bin`, first on the path. It takes the image's skopeo
-where `skopeo --version` prints `skopeo version 1.13.3`. Otherwise it installs an Ubuntu revision of 1.13.3 from
-the Ubuntu 24.04 archive alone, through a source list of its own signed by the Ubuntu archive keyring. Each
-program must then answer with its version, or the job stops before any read. gh, skopeo and the helper run with
-a new home in the temporary directory of the job, with `GH_CONFIG_DIR` under it. They have a `TMPDIR` of their
-own, and the login in `REGISTRY_AUTH_FILE`. So they read no configuration that an earlier job left in the home
-of the runner. The last step removes these files. Every action of `release.yml` is pinned by its commit.
+that release's checksums file, and links it into `release-bin`, first on the path. It takes skopeo 1.13.3 of the
+one-time setup at `/usr/local/bin/skopeo`: a regular file of root with no write bit for its group or others,
+with `/etc/containers/policy.json` beside it. Each program must answer with its version, or the job stops before
+any read. gh, skopeo and the helper run with a new home in the temporary directory of the job, with
+`GH_CONFIG_DIR` under it. They have a `TMPDIR` of their own, and the login in `REGISTRY_AUTH_FILE`. So they read no configuration that an
+earlier job left in the home of the runner. The last step removes these files. This is best effort: a lost
+runner leaves them until the runner tries to empty its temporary directory at its next job. The token in them
+ended with the job. Every action of `release.yml` is pinned by its commit.
 
 The `release-publish` group (W3) is the one writer. Every write of publication and pruning runs in that group,
 one run at a time. A person or tool that writes releases, tags or images at the same time is outside this
@@ -416,11 +445,11 @@ succeeded.
 
 ### Go-live
 
-1. Tasks 1 to 22b are on main. runner01 runs Debian 13 or Ubuntu 24.04 or later, because the helper is built
-   on `ubuntu-24.04`. It has the labels `self-hosted, Linux, X64`, rustup, mise 2026.11.8 or later on the path
-   of its runner, GNU `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner user may use,
-   with network access to the pinned BuildKit and base images. Its cargo config holds no `rustflags` and no
-   `[profile]`. On 2026-11-19 runner01 met all of this with Debian 13, rustup 1.29.3, mise 2026.11.9, buildx
+1. Tasks 1 to 22b are on main. runner01 runs Debian 13 or Ubuntu 24.04 or later. It has the labels
+   `self-hosted, Linux, X64`, rustup, and mise 2026.11.8 or later on the path of its runner. It has GNU
+   `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner user can use. It reaches the pinned
+   BuildKit and base images over the network. It has no cargo configuration outside a checkout, and the one-time setup of "The
+   self-hosted runner". On 2026-11-19 runner01 met all of this with Debian 13, rustup 1.29.3, mise 2026.11.9, buildx
    0.38.1 and no cargo config, so it was not rebuilt.
 2. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
 3. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the

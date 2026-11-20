@@ -62,7 +62,8 @@ jobs:
               || (github.event_name == 'workflow_run'
                   && github.event.workflow_run.event == 'push'
                   && github.event.workflow_run.conclusion == 'success')))
-    runs-on: ubuntu-24.04
+    # The self-hosted runner, as every job of the release (ADR-374).
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1166,8 +1167,9 @@ jobs:
     # Each event that reaches here passed the condition of `plan`. A run by hand also needs its
     # input `publish`, which the other events do not carry.
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
-    runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (291), so each step, and the cleanup last, has its
+    # The self-hosted runner, with the write token there (ADR-374).
+    runs-on: [self-hosted, Linux, X64]
+    # Above the sum of the step limits below (278), so each step, and the cleanup last, has its
     # time.
     timeout-minutes: 295
     # The release, its assets and its tag, and the image. No OIDC token until the attestations
@@ -1205,16 +1207,16 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
 
-      # Say at once which tool the runner lacks. The check of the helper reads the output of GNU
-      # sha256sum.
+      # The runner is a machine of ours, so say at once which tool it lacks. The checks of the
+      # helper and of skopeo read the output of GNU sha256sum and GNU stat.
       - name: Check the tools
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          for tool in curl find grep ln sed sha256sum tar timeout; do
+          for tool in curl find grep ln sed sha256sum stat tar timeout; do
             command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
           done
-          for tool in sha256sum; do
+          for tool in sha256sum stat; do
             "$tool" --version | sed -n 1p | grep -q 'GNU coreutils' \
               || { echo "::error::$tool is not the one of GNU coreutils"; exit 1; }
           done
@@ -1243,52 +1245,36 @@ jobs:
           fi
           echo "$line"
 
-      # C7: skopeo 1.13.3, the version whose message for a missing tag the helper reads. The image
-      # of the runner carries the package of Ubuntu 24.04. Where it does not, the package comes
-      # from the Ubuntu archive alone, checked by the key of the archive, any Ubuntu revision of
-      # 1.13.3. The helper checks the same line again before its first read of the registry.
-      - name: Install skopeo
-        timeout-minutes: 15
+      # C7: skopeo 1.13.3 of the one-time setup of the runner, the version whose message for a
+      # missing tag the helper reads. It is a regular file of root, with no write bit for its group
+      # or others, and the policy of the setup is beside it. Its link in release-bin is the skopeo
+      # of every later step. The helper checks the same line again before its first read of the
+      # registry.
+      - name: Check skopeo
+        timeout-minutes: 2
         env:
           SKOPEO_LINE: skopeo version 1.13.3
-          OS_RELEASE: /etc/os-release
-          KEYRING: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SKOPEO: /usr/local/bin/skopeo
+          POLICY: /etc/containers/policy.json
         run: |
           set -euo pipefail
-          line=$(timeout 30 skopeo --version 2>/dev/null) || line=""
-          if [ "$line" = "$SKOPEO_LINE" ]; then
-            echo "$line"
-            exit 0
-          fi
-          echo "skopeo of the runner: ${line:-no answer}; installing it from the Ubuntu archive"
-          grep -qx 'VERSION_CODENAME=noble' "$OS_RELEASE" \
-            || { echo "::error::this runner is not Ubuntu 24.04"; exit 1; }
-          [ -f "$KEYRING" ] || { echo "::error::$KEYRING is missing"; exit 1; }
-          apt_dir="$RUNNER_TEMP/ubuntu-apt"
-          rm -rf "$apt_dir"
-          # apt makes no partial directory outside its own state and cache directories.
-          mkdir -p "$apt_dir/lists/partial" "$apt_dir/cache/archives/partial" "$apt_dir/parts"
-          {
-            echo "deb [signed-by=$KEYRING] http://archive.ubuntu.com/ubuntu noble main universe"
-            echo "deb [signed-by=$KEYRING] http://archive.ubuntu.com/ubuntu noble-updates main universe"
-            echo "deb [signed-by=$KEYRING] http://security.ubuntu.com/ubuntu noble-security main universe"
-          } > "$apt_dir/sources.list"
-          # These sources alone, for the package and each package that it needs.
-          apt=(-o "Dir::Etc::SourceList=$apt_dir/sources.list" -o "Dir::Etc::SourceParts=$apt_dir/parts"
-            -o "Dir::State::Lists=$apt_dir/lists" -o "Dir::Cache=$apt_dir/cache"
-            -o "APT::Install-Recommends=false")
-          sudo apt-get "${apt[@]}" update
-          candidate=$(apt-cache "${apt[@]}" policy skopeo | sed -n 's/^ *Candidate: //p')
-          if ! [[ "$candidate" =~ ^1\.13\.3\+ds1-[0-9A-Za-z.+~]+$ ]]; then
-            echo "::error::the Ubuntu archive offers skopeo '${candidate:-nothing}', not 1.13.3"
+          setup="Set it up as 'The self-hosted runner' in docs/18-ops-polish/01-packaging-final.md says"
+          if [ ! -f "$SKOPEO" ] || [ -L "$SKOPEO" ]; then
+            echo "::error::skopeo 1.13.3 is missing at $SKOPEO. $setup"
             exit 1
           fi
-          sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y "skopeo=$candidate"
-          line=$(timeout 30 skopeo --version 2>/dev/null) || line=""
+          read -r owner mode < <(stat -c '%u %a' "$SKOPEO")
+          if [ "$owner" != 0 ] || (((8#$mode & 8#022) != 0)); then
+            echo "::error::$SKOPEO has the owner $owner and the mode $mode. It must be root's, with no write bit for its group or others"
+            exit 1
+          fi
+          line=$(timeout 30 "$SKOPEO" --version 2>/dev/null) || line=""
           if [ "$line" != "$SKOPEO_LINE" ]; then
-            echo "::error::skopeo $candidate is installed, and skopeo --version answers '${line:-nothing}'"
+            echo "::error::skopeo 1.13.3 is missing at $SKOPEO, which answers '${line:-nothing}'. $setup"
             exit 1
           fi
+          [ -f "$POLICY" ] || { echo "::error::$POLICY is missing. $setup"; exit 1; }
+          ln -sfn "$SKOPEO" "$RUNNER_TEMP/release-bin/skopeo"
           echo "$line"
 
       # An action of this job runs with its write token, whatever the env of a step gives. So each
@@ -1436,8 +1422,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      # After a failure, a cancel or a timeout of a step too. A runner that is lost or stopped by
-      # force skips it, and then the virtual machine of the hosted runner goes, with the file.
+      # After a failure, a cancel or a timeout of a step too. This is best effort: a runner that is
+      # lost or stopped by force skips it. The files then stay until the runner tries to empty its
+      # temporary directory at its next job. The token in them ended with this job.
       - name: Remove the login
         if: always()
         timeout-minutes: 5

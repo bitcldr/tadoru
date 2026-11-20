@@ -2156,8 +2156,8 @@ mod unpack_payload {
 
 /// The job `publish` of the release workflow: "Publication" in
 /// `docs/18-ops-polish/01-packaging-final.md`. The tests read its text, and run its own steps,
-/// in order, against fake `gh`, `skopeo`, `apt-get`, `curl` and helper: a gate that fails stops
-/// the job before the helper runs, and the login is removed after every end.
+/// in order, against fake `gh`, `skopeo`, `stat`, `curl` and helper: a gate that fails stops the
+/// job before the helper runs, and the login is removed after every end.
 #[cfg(unix)]
 mod publish_job {
     use std::collections::BTreeMap;
@@ -2259,7 +2259,7 @@ mod publish_job {
         for line in [
             "needs: [plan, build, image, unit, oldest-libc, arm64-emulated]",
             "if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true",
-            "runs-on: ubuntu-24.04",
+            "runs-on: [self-hosted, Linux, X64]",
             "LC_ALL: C",
         ] {
             assert!(
@@ -2357,7 +2357,7 @@ mod publish_job {
                 "Name the files",
                 "Check the tools",
                 "Check gh",
-                "Install skopeo",
+                "Check skopeo",
                 "Download the plan",
                 "Download the helper",
                 "Download the payload",
@@ -2431,7 +2431,7 @@ mod publish_job {
         assert!(!script(&step(&job, "Publish the release")).contains("--stop-after-upload"));
         let skopeo = std::fs::read_to_string(root().join("xtask/src/registry.rs"))
             .expect("the registry module of xtask");
-        let line = step_env(&step(&job, "Install skopeo"))
+        let line = step_env(&step(&job, "Check skopeo"))
             .into_iter()
             .find(|(name, _)| name == "SKOPEO_LINE")
             .expect("the step names the version line")
@@ -2583,9 +2583,8 @@ login)
 esac
 "#;
     const FAKE_CURL: &str = "#!/bin/sh\necho \"curl $*\" >> \"$FAKE/log\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncp \"$FAKE_TARBALL\" \"$out\"\n";
-    const FAKE_SUDO: &str = "#!/bin/sh\nexec env \"$@\"\n";
-    const FAKE_APT_GET: &str = "#!/bin/sh\necho \"apt-get $*\" >> \"$FAKE/log\"\nfor arg; do case \"$arg\" in skopeo=*) printf '%s\\n' \"$FAKE_INSTALLED\" > \"$FAKE/skopeo\" ;; esac; done\n";
-    const FAKE_APT_CACHE: &str = "#!/bin/sh\necho \"apt-cache $*\" >> \"$FAKE/log\"\nprintf 'skopeo:\\n  Installed: (none)\\n  Candidate: %s\\n' \"$FAKE_CANDIDATE\"\n";
+    /// GNU `stat` for the check of skopeo: its owner and its mode come from `FAKE_STAT`.
+    const FAKE_STAT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'stat (GNU coreutils) 9.4' ;;\n*) echo \"$FAKE_STAT\" ;;\nesac\n";
     const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\necho \"sees-helper SEES tmp=$TMPDIR\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
 
     impl Runner {
@@ -2613,32 +2612,27 @@ esac
                 let path = which(tool).unwrap_or_else(|| panic!("this host has no {tool}"));
                 std::os::unix::fs::symlink(path, bin.join(tool)).expect("a link");
             }
-            let skopeo = FAKE_SKOPEO.replace("SEES", SEES);
+            // The gh of the runner, which the job never runs, and no skopeo on the path: the job
+            // runs the skopeo of the setup alone.
             for (name, text) in [
                 ("gh", FAKE_GH),
                 ("timeout", FAKE_TIMEOUT),
-                ("skopeo", skopeo.as_str()),
                 ("curl", FAKE_CURL),
-                ("sudo", FAKE_SUDO),
-                ("apt-get", FAKE_APT_GET),
-                ("apt-cache", FAKE_APT_CACHE),
+                ("stat", FAKE_STAT),
             ] {
                 write(&bin.join(name), text, 0o755);
             }
             let fake = dir.path().join("fake");
+            let sees = |text: &str| text.replace("SEES", SEES);
+            write(
+                &fake.join("usr-local-bin/skopeo"),
+                &sees(FAKE_SKOPEO),
+                0o755,
+            );
+            write(&fake.join("policy.json"), "{}", 0o644);
             write(&fake.join("skopeo"), "skopeo version 1.13.3\n", 0o644);
             write(&fake.join("log"), "", 0o644);
-            write(
-                &fake.join("helper"),
-                &FAKE_HELPER.replace("SEES", SEES),
-                0o644,
-            );
-            write(
-                &fake.join("os-release"),
-                "ID=ubuntu\nVERSION_CODENAME=noble\n",
-                0o644,
-            );
-            write(&fake.join("keyring.gpg"), "key", 0o644);
+            write(&fake.join("helper"), &sees(FAKE_HELPER), 0o644);
             std::fs::create_dir(dir.path().join("temp")).expect("the runner's temp");
             // The release of gh that the step installs, with a fake gh of the wanted version.
             let tree = dir.path().join("tree");
@@ -2672,15 +2666,14 @@ esac
                 ("FAKE_HANG", String::new()),
                 ("FAKE_LOGIN", "ok".to_owned()),
                 ("FAKE_TARBALL", tarball.display().to_string()),
-                ("FAKE_CANDIDATE", "1.13.3+ds1-2ubuntu0.24.04.1".to_owned()),
-                ("FAKE_INSTALLED", "skopeo version 1.13.3".to_owned()),
+                ("FAKE_STAT", "0 755".to_owned()),
                 (
                     "FAKE_VERIFIED",
                     "verified=v0.1.0-dev.7\npruned_count=0\npruned_remaining=0".to_owned(),
                 ),
                 ("GH_SHA256", digest),
-                ("OS_RELEASE", format!("{fake_dir}/os-release")),
-                ("KEYRING", format!("{fake_dir}/keyring.gpg")),
+                ("SKOPEO", format!("{fake_dir}/usr-local-bin/skopeo")),
+                ("POLICY", format!("{fake_dir}/policy.json")),
                 ("HOME", format!("{temp}/release-home")),
                 ("GH_CONFIG_DIR", format!("{temp}/release-home/gh")),
                 ("REGISTRY_USER", "owner".to_owned()),
@@ -3016,98 +3009,45 @@ esac
         assert!(runner.helper().is_empty());
     }
 
-    /// A skopeo of another version comes from the Ubuntu archive alone, read with its key, and
-    /// is checked again.
+    /// T-P1: a skopeo that is not the one of the setup stops the job at "Check skopeo", before
+    /// the helper: none, another version, one that hangs, one of another owner, one that others
+    /// can write, and no policy beside it.
     #[test]
-    fn a_skopeo_of_another_version_comes_from_the_ubuntu_archive() {
-        let Some(runner) = Runner::new() else { return };
-        write(
-            &runner.path("fake/skopeo"),
-            "skopeo version 1.14.0\n",
-            0o644,
-        );
-        assert_eq!(runner.job(), None);
-        let log = runner.log();
-        let sources = runner.temp().join("ubuntu-apt/sources.list");
-        let option = format!("Dir::Etc::SourceList={}", sources.display());
-        let calls: Vec<&str> = log
-            .lines()
-            .filter(|line| line.starts_with("apt-"))
-            .collect();
-        assert_eq!(calls.len(), 3, "{log}");
-        for call in &calls {
-            assert!(
-                call.contains(&option) && call.contains("Dir::Etc::SourceParts="),
-                "{call}"
-            );
-        }
-        assert!(calls[2].ends_with("install -y skopeo=1.13.3+ds1-2ubuntu0.24.04.1"));
-        let list = std::fs::read_to_string(sources).expect("the sources");
-        let keyring = runner.path("fake/keyring.gpg");
-        for line in list.lines() {
-            assert!(
-                line.starts_with(&format!("deb [signed-by={}] http://", keyring.display()))
-                    && (line.contains("://archive.ubuntu.com/ubuntu noble")
-                        || line.contains("://security.ubuntu.com/ubuntu noble")),
-                "{line}"
-            );
-        }
-    }
-
-    /// No skopeo, another candidate, another release of Ubuntu, a missing key, or an install
-    /// that answers another version: the job stops before the helper.
-    #[test]
-    fn a_skopeo_that_cannot_be_installed_stops_the_job() {
+    fn a_skopeo_that_is_not_the_setup_stops_the_job() {
         type Change = fn(&mut Runner);
-        let cases: [(&str, Change); 5] = [
-            ("candidate", |runner| {
-                runner.set("FAKE_CANDIDATE", "1.14.0+ds1-1");
+        let cases: [(&str, Change); 6] = [
+            ("missing", |runner| {
+                std::fs::remove_file(runner.path("fake/usr-local-bin/skopeo")).expect("gone");
             }),
-            ("installed", |runner| {
-                runner.set("FAKE_INSTALLED", "skopeo version 1.13.4");
-            }),
-            ("release", |runner| {
+            ("version", |runner| {
                 write(
-                    &runner.path("fake/os-release"),
-                    "VERSION_CODENAME=jammy\n",
+                    &runner.path("fake/skopeo"),
+                    "skopeo version 1.14.0\n",
                     0o644,
                 );
             }),
-            ("key", |runner| {
-                std::fs::remove_file(runner.path("fake/keyring.gpg")).expect("no key");
-            }),
             ("hang", |runner| {
-                let skopeo = runner.path("bin/skopeo").display().to_string();
-                runner.set("FAKE_HANG", &skopeo);
+                let skopeo = runner.path("fake/usr-local-bin/skopeo");
+                runner.set("FAKE_HANG", &skopeo.display().to_string());
+            }),
+            ("owner", |runner| {
+                runner.set("FAKE_STAT", "1000 755");
+            }),
+            ("mode", |runner| {
+                runner.set("FAKE_STAT", "0 775");
+            }),
+            ("policy", |runner| {
+                std::fs::remove_file(runner.path("fake/policy.json")).expect("gone");
             }),
         ];
         for (case, change) in cases {
             let Some(mut runner) = Runner::new() else {
                 return;
             };
-            std::fs::remove_file(runner.path("fake/skopeo")).expect("no skopeo");
             change(&mut runner);
-            assert_eq!(runner.job().as_deref(), Some("Install skopeo"), "{case}");
+            assert_eq!(runner.job().as_deref(), Some("Check skopeo"), "{case}");
             assert!(runner.helper().is_empty(), "{case}");
         }
-    }
-
-    /// `build` checks its floor of free disk and removes the builders of earlier runs, before it
-    /// makes its own builder.
-    #[test]
-    fn build_checks_its_disk_and_removes_old_builders() {
-        let (_, build) = jobs(&release_workflow())
-            .into_iter()
-            .find(|(name, _)| name == "build")
-            .expect("release.yml has a job build");
-        let check = script(&step(&build, "Check the runner"));
-        assert!(check.contains("packaging/runner.sh disk 30 /var/lib/docker \"$RUNNER_TEMP\""));
-        assert!(check.contains(
-            "packaging/runner.sh builders tadoru-release- \"tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\""
-        ));
-        let names = names(&build);
-        let at = |name: &str| names.iter().position(|found| found == name).expect(name);
-        assert!(at("Check the runner") < at("Build the image"));
     }
 
     /// T-P3: a login file that an earlier job left never counts. A login that writes nothing
@@ -3181,7 +3121,7 @@ esac
     }
 
     /// T-P5: the login and the helper run with the new home of the job, the explicit login file,
-    /// and the checked gh. The configuration in the home of the runner reaches none
+    /// and the checked gh and skopeo. The configuration in the home of the runner reaches none
     /// of them.
     #[test]
     fn publish_reads_no_configuration_of_the_runner_home() {
@@ -3205,7 +3145,7 @@ esac
         let temp = runner.temp().display().to_string();
         let want = format!(
             "home={temp}/release-home gh={temp}/release-home/gh auth={temp}/registry-auth.json \
-             files=0 path-gh={temp}/release-bin/gh "
+             files=0 path-gh={temp}/release-bin/gh path-skopeo={temp}/release-bin/skopeo"
         );
         let seen: Vec<String> = runner
             .log()
@@ -3218,6 +3158,24 @@ esac
         for line in seen {
             assert!(line.starts_with(&want), "{line}");
         }
+    }
+
+    /// `build` checks its floor of free disk and removes the builders of earlier runs, before it
+    /// makes its own builder.
+    #[test]
+    fn build_checks_its_disk_and_removes_old_builders() {
+        let (_, build) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "build")
+            .expect("release.yml has a job build");
+        let check = script(&step(&build, "Check the runner"));
+        assert!(check.contains("packaging/runner.sh disk 30 /var/lib/docker \"$RUNNER_TEMP\""));
+        assert!(check.contains(
+            "packaging/runner.sh builders tadoru-release- \"tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\""
+        ));
+        let names = names(&build);
+        let at = |name: &str| names.iter().position(|found| found == name).expect(name);
+        assert!(at("Check the runner") < at("Build the image"));
     }
 
     /// A refused login, even one that leaves a file, a login that leaves no file, and a file
