@@ -323,6 +323,17 @@ pub struct Health {
     /// every secret is set or not set, and on the answer that needs no credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretHealth>,
+    /// Each served listener with a device whose sockets do not all hold the index of the device
+    /// of the name of its entry, as the server last read them, every 10 seconds
+    /// (`11-console-parity/06-transport-settings.md`). It lists the faults that a read saw, not
+    /// every listener. A socket on an index that no device has takes no query. A restart binds the
+    /// device of the name, once a device has it.
+    /// It gives the kernel index of the device of the sockets, the index of the device that has
+    /// the name now, and the new name of a renamed device. Absent where every socket holds the
+    /// device of its name, on a system that is not Linux, and on the answer that needs no
+    /// credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listener_devices: Vec<crate::listener_device_health::ListenerDeviceHealth>,
     /// The state of the query log: `opening` while the database opens, `ready` once it is open,
     /// and `off` when it did not open or this build has no query log
     /// (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
@@ -1090,6 +1101,12 @@ async fn health(
                 })
                 .collect()
         }),
+        listener_devices: state
+            .listener_devices
+            .as_ref()
+            .map_or_else(Vec::new, |published| {
+                crate::listener_device_health::ListenerDeviceHealth::of(&published.load())
+            }),
         blocking_disabled: blocking_disabled_of(
             **state.switch.load(),
             snapshot.blocking.enabled(),
@@ -8283,6 +8300,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::telemetry_health::FullReason,
         crate::telemetry_health::EmptiedReason,
         crate::telemetry_health::OldCopyState,
+        crate::listener_device_health::ListenSetting,
+        crate::listener_device_health::ListenerDeviceState,
         DiscoveryUpgradeKind,
         CertificateHealthState,
         ClockHealthState,

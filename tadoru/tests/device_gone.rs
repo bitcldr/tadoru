@@ -1,8 +1,9 @@
 //! The server warns where the device of a listener that it serves is gone
-//! (`11-console-parity/06-transport-settings.md`, task 18). The unit tests of
-//! `tadoru/src/listeners/device/tests.rs` hold the pass and the watch. This test holds the wiring
-//! in `start` that runs the watch: the binary runs in a user and network namespace of its own,
-//! with a dummy device, and the test deletes that device.
+//! (`11-console-parity/06-transport-settings.md`, task 18), and its health says so (task 18b). The
+//! unit tests of `tadoru/src/listeners/device/tests.rs` hold the pass and the watch. This test
+//! holds the wiring in `start` that runs the watch and hands its report to the API: the binary
+//! runs in a user and network namespace of its own, with a dummy device, and the test deletes that
+//! device.
 //!
 //! It skips where the host has no `unshare`, `ip` or `nsenter`, or allows no user namespace, and
 //! fails instead where `TADORU_REQUIRE_DEVICE_TESTS=1` is set, as in CI.
@@ -222,7 +223,9 @@ fn a_wait_takes_no_line_past_its_deadline() {
 
 /// The server starts in a namespace with `listen` on the dummy device `tdr-start`, and writes its
 /// start line. Once the test deletes the device, the server writes the warning of the watch, with
-/// the entry, the list, and the sockets of each transport.
+/// the entry, the list, and the sockets of each transport. Then `tadoru health --json` and
+/// `tadoru health`, run in the namespace against the runtime root of the server, give the entry of
+/// `listener_devices`, written by hand, and the part of the line, both with exit code 0 (task 18b).
 #[test]
 fn the_server_warns_where_the_device_of_a_listener_is_gone() {
     let probe = bounded(
@@ -297,6 +300,22 @@ fn the_server_warns_where_the_device_of_a_listener_is_gone() {
     .unwrap_or_else(|problem| panic!("{problem}, in {WAIT:?}"));
     // `unshare` and `sh` run the server in their own process, so its id is the id of the child.
     let pid = server.0.id().to_string();
+    let inside = |args: &[&std::ffi::OsStr]| {
+        bounded(
+            Command::new("nsenter")
+                .args(["-t", &pid, "--user", "--net", "--preserve-credentials"])
+                .args(args)
+                .env("PATH", path()),
+            COMMAND,
+        )
+        .unwrap_or_else(|problem| panic!("nsenter: {problem}"))
+    };
+    let shown = inside(&["ip", "-o", "link", "show", "tdr-start"].map(std::ffi::OsStr::new));
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    let index: u32 = shown
+        .split_once(':')
+        .and_then(|(index, _)| index.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no index of tdr-start in {shown:?}"));
     let deleted = bounded(
         Command::new("nsenter")
             .args(["-t", &pid, "--user", "--net", "--preserve-credentials"])
@@ -322,5 +341,48 @@ fn the_server_warns_where_the_device_of_a_listener_is_gone() {
     assert!(
         message.contains("which no device has now, and no device is named \"tdr-start\""),
         "{warning}"
+    );
+
+    // The pass stores the health before it gives back its lock, and the watch writes the warning
+    // after, so the health holds the entry once the warning is in the log.
+    let health = |json: bool| {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            BINARY.as_ref(),
+            "health".as_ref(),
+            "--data-dir".as_ref(),
+            dir.path().as_os_str(),
+            "--runtime-dir".as_ref(),
+            runtime.as_os_str(),
+        ];
+        if json {
+            args.push("--json".as_ref());
+        }
+        inside(&args)
+    };
+    let json = health(true);
+    assert!(
+        json.status.success(),
+        "tadoru health --json: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let answer: serde_json::Value =
+        serde_json::from_slice(&json.stdout).expect("the health answer is JSON");
+    assert_eq!(
+        answer["listener_devices"],
+        serde_json::json!([{
+            "listener": "10.9.7.1:5301@tdr-start",
+            "setting": "listen",
+            "sockets": {"udp": 2, "tcp": 1},
+            "states": [{"state": "gone", "index": index, "sockets": {"udp": 2, "tcp": 1}}],
+        }]),
+        "{answer}"
+    );
+    let line = health(false);
+    let said = String::from_utf8_lossy(&line.stdout);
+    assert!(line.status.success(), "tadoru health: {said}");
+    assert!(
+        said.starts_with("ok, revision ")
+            && said.contains(", 1 listener with sockets on a device index that no device has now"),
+        "{said}"
     );
 }

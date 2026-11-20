@@ -810,8 +810,8 @@ What task 18 built (decision 805, reviews DG-P-001 to DG-P-008):
   The commit writes `asked` under the lock of `running`, and the pass reads it under that lock.
   So the asks and the listeners are of one commit. A new advice for the same sockets is a change, so
   a revision that changes the entry writes the line again (review DG-Z-001).
-- The health answer is not changed: it stays ok during this fault, and task 18b adds the field.
-  `manual/troubleshooting.md` and `manual/install.md` say so.
+- This task did not change the health answer, which stayed ok during this fault. Task 18b added
+  the field.
 - Tests:
   - the reads of `lo`, in `server`.
   - in a namespace of the test: a dummy device deleted, made again and renamed. Also a revision
@@ -820,6 +820,46 @@ What task 18 built (decision 805, reviews DG-P-001 to DG-P-008):
   - the watch on a paused clock, with a signal at the end of each pass.
   - `tadoru/tests/device_gone.rs`: the binary in a namespace, and the warning in its log.
   A skip writes its line past the capture of the test runner, in both modules of device tests.
+
+What task 18b built (decisions 805 and 824, reviews DH-P-001 to DH-P-007):
+
+- `tadoru_core::DeviceFault` is one served listener with a device where the last read saw a
+  socket that does not hold the device of its name: its list, the entry of its bind, the entry
+  that a restart binds where the revision in force names another, its live sockets by protocol in
+  `SocketCounts`, and each `DeviceState` with its sockets. `DeviceHeld` is `Held` of `server`
+  with no `Same`, so a fault cannot hold a socket that is well.
+- The fold counts the sockets by protocol, UDP or TCP, in place of the label of the transport. The
+  lines make the label from the kind of the listener, so their words did not change. The same
+  observation gives the lines and the entry of the health, and `Seen` keeps the entry, built once.
+- A pass prepares what it saw of each bind and the entries of the health under the lock of
+  `running`, and then applies them, with moves alone, and stores the report. A pass that panics
+  while it prepares changes neither what was seen nor the health, so the next pass gives every
+  change that waited (review DH-P-001). The kernel reads stay outside the lock (review DH-P-007).
+- Each commit publishes the report too, under the same lock, so a listener that it stops leaves
+  the health at once. A new bind starts with nothing seen. A pass with the faults of the pass
+  before gives no line, and its entry carries the live sockets of the pass (review DH-P-005).
+- The health and the log come from one observation. The watch writes the lines after the lock is
+  given back, so the health can show a state a moment before its line (review DH-P-002).
+- The field `listener_devices` of the full health (`api::listener_device_health`) holds each
+  entry: `listener`, `setting` (the enum `ListenSetting` of the six lists), `sockets` as
+  `{udp, tcp}`, `states` with `state` (`gone`, `made_again` or `renamed`), `index`, `named`,
+  `name` and `sockets`, and `restart`. The optional keys are absent, never null (review
+  DH-P-003). It is absent where no listener is in this state, and on the answer of liveness. It
+  carries the indexes of the kernel and the new name of a device, which `listen` does not (review
+  DH-P-006).
+- `tadoru health` counts the listeners with sockets on an index that no device has, the listeners
+  whose device has another name, and the listeners in a state of a later server. A listener counts
+  once in each part that applies (review DH-P-004). The exit code stays zero, because the
+  command says whether the server answers on its socket. Whether to restart is a separate choice:
+  a restart binds a device that was made again, and a start while the device is still missing
+  fails (review DH-X-103).
+- Tests: the entry of the health against the lines, a failed read, a pass with the same faults,
+  and a pass that panics while it prepares, in `tadoru`; the report through a device made again,
+  a rename, a rebind of one address inside a pass, a stopped listener, and a listener whose every
+  handle expired, in a namespace; the JSON of each state, the schema and the roles, in `api`; the
+  parts of the line, in `cli.rs`; and `tadoru/tests/device_gone.rs` runs `tadoru health --json`
+  and `tadoru health` in the namespace of the server.
+- The console does not read the field yet. Its status icon can take it in a later task.
 
 ### The limits of queries (decisions 313, 314 and 315)
 
@@ -1706,7 +1746,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       socket keeps that index, and a check compares it with the index of the name now, rather than
       the name alone (decision 805). Tests: a dummy device deleted and made again under its name,
       in a network namespace of the test (review LD-P Q3) [about 150]
-- [ ] 18b. `api`, `core` and `tadoru`: the field of the health answer for a listener whose sockets
+- [x] 18b. `api`, `core` and `tadoru`: the field of the health answer for a listener whose sockets
       do not hold the device of its name, with the state of task 18, and its part in the line of
       `tadoru health`. Until then the health answer stays ok during this fault (decision 805)
       [about 150]

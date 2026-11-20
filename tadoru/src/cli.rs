@@ -5439,7 +5439,10 @@ pub fn regex_running(roots: &Roots, words: &[String], qtype: &str) -> std::proce
 /// refused, and it stays there after the server recovers, so a command that failed on it would
 /// report a server as unhealthy for ever because of one bad edit last week. A blocklist serving no
 /// rules does not either: the server keeps answering, and the source keeps whatever it held. Nor
-/// do the clock and the zones that take no update, because the rest of the server answers.
+/// do the clock and the zones that take no update, because the rest of the server answers. Nor
+/// does a listener whose sockets do not hold the device of their name: this command says whether
+/// the server answers, and a restart is a choice of its own, which fails while the device is still
+/// missing (review DH-X-103).
 pub fn health(roots: &Roots, json: bool) -> std::process::ExitCode {
     match healthy(roots, json) {
         Ok(line) => {
@@ -5674,6 +5677,7 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
             )),
         }
     }
+    said.push_str(&device_part(health));
     if let Some(expiry) = health.get("expiry") {
         said.push_str(&expiry_part(expiry));
     }
@@ -5683,6 +5687,71 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
     }
     if health.get("blocking_disabled").is_some() {
         said.push_str(", with blocking off");
+    }
+    said
+}
+
+/// The states of `listener_devices` that the line knows. A later server can send another, which
+/// the line counts apart (review QP-X-102). A test holds the list to the enum of the API.
+const DEVICE_WORDS: [&str; 3] = ["gone", "made_again", "renamed"];
+
+/// The parts of the line for `listener_devices` of the health report: the listeners with sockets
+/// on an index that no device has, which take no query on those sockets, the listeners whose
+/// device has another name, and the listeners in a state that this build does not know (task 18b
+/// of `11-console-parity/06-transport-settings.md`, review DH-P-004). A listener with sockets in
+/// several states counts once in each part that applies. None of them changes the exit code.
+fn device_part(health: &serde_json::Value) -> String {
+    let Some(listeners) = health
+        .get("listener_devices")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return String::new();
+    };
+    let count = |applies: &dyn Fn(&str) -> bool| {
+        listeners
+            .iter()
+            .filter(|listener| {
+                listener
+                    .get("states")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|states| {
+                        states.iter().any(|state| {
+                            applies(
+                                state
+                                    .get("state")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default(),
+                            )
+                        })
+                    })
+            })
+            .count()
+    };
+    let listeners_of = |count: usize| match count {
+        1 => String::from("1 listener"),
+        more => format!("{more} listeners"),
+    };
+    let mut said = String::new();
+    match count(&|word| word == "gone" || word == "made_again") {
+        0 => {}
+        lost => said.push_str(&format!(
+            ", {} with sockets on a device index that no device has now",
+            listeners_of(lost)
+        )),
+    }
+    match count(&|word| word == "renamed") {
+        0 => {}
+        renamed => said.push_str(&format!(
+            ", {} whose device has another name now",
+            listeners_of(renamed)
+        )),
+    }
+    match count(&|word| !DEVICE_WORDS.contains(&word)) {
+        0 => {}
+        other => said.push_str(&format!(
+            ", {} in another device state",
+            listeners_of(other)
+        )),
     }
     said
 }
@@ -9198,6 +9267,7 @@ mod tests {
             certificates: Vec::new(),
             discovery: None,
             secrets: Vec::new(),
+            listener_devices: Vec::new(),
             query_log: api::routes::QueryLogHealth::Ready,
             telemetry: None,
             zones: vec![
@@ -9241,6 +9311,7 @@ mod tests {
                 certificates: Vec::new(),
                 discovery: None,
                 secrets: Vec::new(),
+                listener_devices: Vec::new(),
                 zones: Vec::new(),
                 expiry: None,
                 query_log: state,
@@ -9390,6 +9461,63 @@ mod tests {
             })
             .collect();
         assert_eq!(words, super::OFF_WORDS);
+    }
+
+    /// The line counts the listeners whose sockets do not hold the device of their name, by what
+    /// the sockets show: a listener with sockets in several states counts once in each part that
+    /// applies, and once only in a part where two of its states apply (review DH-P-004). A state
+    /// of a later server counts apart. Control: no field, no part.
+    /// Break: count the states in place of the listeners.
+    #[test]
+    fn the_health_line_counts_the_listeners_that_lose_their_device() {
+        let listener = |states: &[&str]| {
+            let states: Vec<serde_json::Value> = states
+                .iter()
+                .map(|state| serde_json::json!({"state": state, "index": 7}))
+                .collect();
+            serde_json::json!({"listener": "192.0.2.1:53@wg0", "setting": "listen",
+                               "sockets": {"udp": 2, "tcp": 1}, "states": states})
+        };
+        let line = |listeners: Vec<serde_json::Value>| {
+            super::health_line(12, &serde_json::json!({ "listener_devices": listeners }))
+        };
+        assert_eq!(
+            line(vec![listener(&["gone", "made_again"])]),
+            "ok, revision 12, 1 listener with sockets on a device index that no device has now"
+        );
+        assert_eq!(
+            line(vec![
+                listener(&["gone", "renamed"]),
+                listener(&["made_again"]),
+                listener(&["renamed", "a_later_state"]),
+            ]),
+            "ok, revision 12, 2 listeners with sockets on a device index that no device has now, \
+             2 listeners whose device has another name now, 1 listener in another device state"
+        );
+        assert_eq!(
+            line(vec![listener(&["renamed"])]),
+            "ok, revision 12, 1 listener whose device has another name now"
+        );
+        assert_eq!(
+            super::health_line(12, &serde_json::json!({})),
+            "ok, revision 12"
+        );
+    }
+
+    /// The states that the line knows are the words of the API enum, each once, so a state of
+    /// this build never counts as another. Break: add a state to the enum alone.
+    #[test]
+    fn the_line_knows_every_device_state_of_the_api() {
+        let words: Vec<String> = api::listener_device_health::ListenerDeviceState::ALL
+            .iter()
+            .map(|state| {
+                serde_json::to_value(state)
+                    .ok()
+                    .and_then(|word| word.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(words, super::DEVICE_WORDS);
     }
 
     /// The line counts the zones by what they answer, each part only where it has a zone.
