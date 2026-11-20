@@ -98,7 +98,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 63, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 65, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -221,6 +221,7 @@ const LANDED_FRAME = [
   "settingsSections.node.outboundProxy",
   "settingsSections.node.logFile",
   "settingsSections.node.store",
+  "settingsSections.node.updates",
   "settings.unit.KiB",
   "settings.secret.set",
   "settings.secret.notSet",
@@ -300,6 +301,8 @@ const LANDED_FIELDS = [
   "node.log_file_mib",
   "node.telemetry_storage",
   "node.telemetry_memory_mib",
+  "node.update_check",
+  "node.update_prereleases",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -402,6 +405,30 @@ test("the help of http_help_page quotes the labels of the settings that it uses"
   for (const key of ["https_listen", "http3_listen", "http_listen", "http_socket", "tls_server_name", "http_path"]) {
     assert.ok(help.includes(`"${english(`settingsFields.node.${key}.label`)}"`), key)
   }
+})
+
+// 07.01 task 15: the update check of server 11.09 task 7 never downloads or installs a release,
+// goes through the outbound proxy where "updates" is picked, and goes direct for an entry of the
+// bypass list that holds api.github.com. A pre-release counts on a node that runs one, whatever
+// the switch says, and the switch does nothing while the check is off.
+test("the help of the update check names the proxy settings and what the server never does", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const check = String(english("settingsFields.node.update_check.help"))
+  for (const key of ["outbound_proxy", "outbound_proxy_for", "outbound_proxy_bypass"]) {
+    assert.ok(check.includes(label(key)), key)
+  }
+  assert.ok(check.includes(`"${english("settingsFields.node.outbound_proxy_for.choices.updates")}"`))
+  assert.ok(check.includes("never downloads or installs"))
+  assert.ok(check.includes("api.github.com"))
+  assert.ok(check.includes("unavailable"))
+  // UP-A-002: the console does not show the result yet, so the help names the warning of the log.
+  assert.ok(check.includes("does not show what the check finds"))
+  assert.ok(check.includes('"the update check failed"'))
+  // UP-A-001: the set of the proxy names the update check since server 11.09 task 7.
+  assert.ok(!String(english("settingsFields.node.outbound_proxy_for.help")).includes("later version"))
+  const prereleases = String(english("settingsFields.node.update_prereleases.help"))
+  assert.ok(prereleases.includes(label("update_check")))
+  assert.ok(prereleases.includes("counts pre-releases anyway"))
 })
 
 // 07.01 task 13a: since server 11.07 task 18, the server can make its own certificate, one source

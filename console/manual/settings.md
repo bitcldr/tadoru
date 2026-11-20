@@ -840,7 +840,7 @@ The page has four tabs. Each tab holds these sections:
   and "Outbound proxy".
 - "Encryption": "Encrypted DNS" and "Certificates (ACME)".
 - "Logging and clock": "Logging and metrics", "Log file" and "Clock".
-- "Disk and API": "Disk and API" and "Query log store".
+- "Disk and API": "Disk and API", "Query log store" and "Updates".
 
 The sections hold these settings:
 
@@ -870,6 +870,7 @@ The sections hold these settings:
   of the API, and the proxies in front of them.
 - "Query log store": whether the query log and the statistics live on the disk or in memory, and
   how much memory they can take.
+- "Updates": whether the server asks GitHub for a newer release, and whether a pre-release counts.
 
 "Ports not to send from" takes one entry on each line. Write a number for one port, such as 5353,
 or a range, such as 8000-8100.
@@ -940,8 +941,7 @@ restart.
   blocklists", "Certificate requests (ACME)", "The update check" and "Forwarders". By default, all
   but "Forwarders" are on. With a proxy set, the server refuses a save with no box on, and its
   words show under the boxes. Many HTTP proxies carry port 443 alone, so turn on "Forwarders" only
-  where the proxy carries the ports of your forwarders. "The update check" comes with a later
-  version of the server.
+  where the proxy carries the ports of your forwarders.
 - "Hosts that go direct" takes one entry on each line: a host suffix such as `lan`, which holds
   every name under it, an address, or a subnet. Up to 64 entries.
 - "Proxy user" is the user name that the server gives the proxy, where the proxy asks for one.
@@ -1121,6 +1121,29 @@ room that the days need and the days that fit. Lower the days on the DNS page, o
 
 After a change of "Where the query log lives", the copy at the old place stays until you delete
 it, and the health reports it. A backup carries no query log in memory.
+
+### The update check
+
+The section "Updates" comes after "Query log store", on the tab "Disk and API". Both switches are
+off by default, and a change applies at once, with no restart.
+
+- "Check for updates": the server asks the list of releases of Tadoru on GitHub, about once a day,
+  whether a release newer than the one that runs is out. The server never downloads or installs a
+  release. The first check comes 1 to 10 minutes after you turn it on. After a failed check, the
+  next one waits 1 hour, then 2, 4, 8, 16 and 24 hours, each with up to a quarter more at random.
+  Where GitHub names a longer wait, the check waits for it, up to 30 hours.
+- "Count pre-releases": a pre-release, such as `0.2.0-rc.1`, also counts as a newer release. A node
+  that runs a pre-release itself, such as a build of `main`, counts pre-releases anyway. The switch
+  does nothing while "Check for updates" is off.
+
+GitHub learns the address of this node, or of its proxy, and the version of the server. Nothing
+else goes. Where "Proxy address" is set and "Requests through the proxy" holds "The update check",
+the check goes through the proxy and never goes direct. An entry of "Hosts that go direct" that
+holds `api.github.com`, such as `github.com`, sends the check direct.
+
+This version of the console does not show what the check finds. The log of the server names each failure, in the warning `the update check failed` with its reason. For now, the list of releases of
+Tadoru does not answer a request with no login, so each check fails with the reason `unavailable`.
+The troubleshooting page of the server manual lists each reason under "The update check fails".
 
 ### The waits of a TCP connection
 

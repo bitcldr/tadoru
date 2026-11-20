@@ -2610,6 +2610,7 @@ export type Info = {
      * The wall clock at the start of the process, in seconds since the Unix epoch.
      */
     started_at: number;
+    update?: null | Update;
     /**
      * The seconds since the start, by the monotonic clock. A move of the wall clock leaves it
      * alone.
@@ -3416,6 +3417,12 @@ export type Node = {
      */
     clock_synchronized_file?: string | null;
     /**
+     * Whether each address of `console_listen` also answers HTTP/3 on its UDP port, the same
+     * address and port. `false` by default. No 0-RTT, and the same rules as over TCP. The UDP
+     * port of a door is its own whatever this says, so no DNS listener can take it.
+     */
+    console_http3?: boolean | null;
+    /**
      * Where to serve the web console and the management API, over TLS, on one origin. An address
      * with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
      * entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
@@ -3746,6 +3753,19 @@ export type Node = {
      * this count; an address already served keeps its count until a restart.
      */
     udp_workers?: number | null;
+    /**
+     * Whether the server asks the list of releases of the project on GitHub, about once a day,
+     * for a newer release than the one that runs. `false` by default, and then it asks nothing.
+     * The request takes the route of `updates`. The server names a release in `GET /api/info`, and
+     * never downloads or installs one. A new value takes effect at once.
+     */
+    update_check?: boolean | null;
+    /**
+     * Whether a pre-release counts as a newer release for the update check. `false` by default. A
+     * server that runs a pre-release counts pre-releases whatever this says. A new value takes
+     * effect at once, with no new request.
+     */
+    update_prereleases?: boolean | null;
 };
 
 /**
@@ -3856,6 +3876,12 @@ export type NodePatch = {
      */
     clock_synchronized_file?: string | null;
     /**
+     * Whether each address of `console_listen` also answers HTTP/3 on its UDP port, the same
+     * address and port. `false` by default. No 0-RTT, and the same rules as over TCP. The UDP
+     * port of a door is its own whatever this says, so no DNS listener can take it.
+     */
+    console_http3?: boolean | null;
+    /**
      * Where to serve the web console and the management API, over TLS, on one origin. An address
      * with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
      * entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
@@ -4186,6 +4212,19 @@ export type NodePatch = {
      * this count; an address already served keeps its count until a restart.
      */
     udp_workers?: number | null;
+    /**
+     * Whether the server asks the list of releases of the project on GitHub, about once a day,
+     * for a newer release than the one that runs. `false` by default, and then it asks nothing.
+     * The request takes the route of `updates`. The server names a release in `GET /api/info`, and
+     * never downloads or installs one. A new value takes effect at once.
+     */
+    update_check?: boolean | null;
+    /**
+     * Whether a pre-release counts as a newer release for the update check. `false` by default. A
+     * server that runs a pre-release counts pre-releases whatever this says. A new value takes
+     * effect at once, with no new request.
+     */
+    update_prereleases?: boolean | null;
 };
 
 /**
@@ -7067,6 +7106,50 @@ export type UnusableGate = 'too_large' | 'not_a_list' | 'too_few' | 'too_big' | 
 export type UnwrittenStep = 'before-rename' | 'directory-sync' | 'aside-rename' | 'aside-sync';
 
 /**
+ * The field `update` of `GET /api/info`: what the update check found. Each state has its own
+ * fields, and the others are absent.
+ */
+export type Update = {
+    /**
+     * The end of the last check, good or failed, in seconds since 1970. Absent while `waiting`.
+     */
+    checked_at?: number | null;
+    /**
+     * The end of the last good check, in seconds since 1970, after a failure. Absent otherwise.
+     */
+    good_at?: number | null;
+    /**
+     * The newest counted release of the last good check, without its `v`, such as `1.3.0-rc.1`.
+     * Absent where it found none, or where no check was good yet.
+     */
+    latest?: string | null;
+    /**
+     * Whether `latest` is newer than the running version. `false` where a good check found no
+     * release. Absent where no check was good yet.
+     */
+    newer?: boolean | null;
+    reason?: null | UpdateReason;
+    /**
+     * `waiting` before the first check, `ok` after a good check, `failed` after a failure.
+     */
+    state: UpdateState;
+    /**
+     * The page of that release on GitHub, built from its tag. Present with `latest`.
+     */
+    url?: string | null;
+};
+
+/**
+ * Why the last check failed, as `reason` names it.
+ */
+export type UpdateReason = 'connect' | 'proxy' | 'tls' | 'timeout' | 'unavailable' | 'limit' | 'status' | 'body' | 'version';
+
+/**
+ * The state of the field `update` of `GET /api/info`.
+ */
+export type UpdateState = 'waiting' | 'ok' | 'failed';
+
+/**
  * What the rules of the list do, as the query names it.
  */
 export type UploadAction = 'block' | 'allow';
@@ -9479,7 +9562,7 @@ export type ReadError = ReadErrors[keyof ReadErrors];
 
 export type ReadResponses = {
     /**
-     * What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits
+     * What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
      */
     200: Info;
 };

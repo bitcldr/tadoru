@@ -683,7 +683,8 @@ export const health = <ThrowOnError extends boolean = false>(options?: Options<H
  * What runs, and since when.
  *
  * Role: any role. Not open, because the version and the build tell an attacker which known
- * defects apply. The socket proves nobody here, as for `GET /api/session`.
+ * defects apply. The socket proves nobody here, as for `GET /api/session`. Any role also reads
+ * `update`, by choice, so a viewer of the console learns of a release too.
  */
 export const read = <ThrowOnError extends boolean = false>(options?: Options<ReadData, ThrowOnError>): RequestResult<ReadResponses, ReadErrors, ThrowOnError> => (options?.client ?? client).get<ReadResponses, ReadErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
