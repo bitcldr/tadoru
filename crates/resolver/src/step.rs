@@ -187,6 +187,10 @@ pub enum Useless {
     Sideways,
     /// Every server of a referral is an alias, which RFC 2181 section 10.3 leaves undefined.
     NoServers,
+    /// An alias in the answer section that neither answers the question nor leads to its answer,
+    /// with no SOA that makes the reply a NODATA. A server that repeats the alias that sent the walk
+    /// to this name sends that. Not lame: the server holds the zone and answered something.
+    Unrelated,
     /// Two aliases of one name with two targets, a chain that returns to a name, or a chain past
     /// [`MAX_ALIASES`]. So is a DNAME whose payload is not a name, and a CNAME beside a DNAME that
     /// disagrees with the one the DNAME implies.
@@ -414,8 +418,32 @@ fn authoritative(
     // its referral as a NODATA denies a name that exists. So the referral rules decide, and a
     // referral that breaks one says nothing. Review found the first version answering NODATA here.
     //
-    // Only where this reply led through no alias. A referral after an alias is a delegation of the
-    // target, and the walk asks for that from the closest delegation it knows.
+    // After an alias, a NOERROR with no SOA of the target's zone does not settle the target, NS
+    // set or not. With one, it is a delegation of the target. Without one, it is a server that
+    // stopped at its own alias. RFC 2308 section 2.2 can read that as a NODATA of the target, but
+    // nothing in the reply proves it, and a signed zone sends no proof with it. So the walk asks
+    // for the target from the closest delegation it knows (RFC 1034 section 5.3.3), at the cost of
+    // one more walk down. Read as a NODATA, it gave a SERVFAIL for want of a proof in a signed
+    // zone, and an alias with no address in an unsigned one: `outlook.cloud.microsoft` and the
+    // server of its zone. The SOA that counts is one the denial below would keep: an SOA of a
+    // parent or of another zone bounds no denial of the target, and made the same NODATA with no
+    // SOA. Found by review.
+    if reply.rcode() == Rcode::NOERROR
+        && !records.is_empty()
+        && soa_of(reply, &effective, asked.zone, DenialKind::NoData).is_none()
+    {
+        return Step::Restart {
+            effective,
+            records,
+            evidence: evidence_in(reply, asked.zone),
+        };
+    }
+    // With no alias at the name, an alias in the answer section that leads nowhere makes no NODATA
+    // either. It is a server repeating the alias that sent the walk here, or answering another
+    // question, so the walk asks the next server. Found by the plan pass. Records of another type
+    // at the name stay a NODATA, as before. A shortened query keeps the NODATA reading, which stops
+    // the shortening and asks the whole name: refusing it could end the zone for a name it holds.
+    // Found by review.
     let has_soa = reply
         .authorities
         .iter()
@@ -424,20 +452,24 @@ fn authoritative(
         .authorities
         .iter()
         .any(|record| record.class == Class::IN && record.record_type() == RecordType::NS);
-    if reply.rcode() == Rcode::NOERROR && has_ns && !has_soa {
-        return match records.is_empty() {
-            true => referral(reply, asked, now),
-            false => Step::Restart {
-                effective,
-                records,
-                evidence: evidence_in(reply, asked.zone),
-            },
-        };
+    let stray_alias = reply.answers.iter().any(|record| {
+        record.class == Class::IN
+            && matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME)
+    });
+    if reply.rcode() == Rcode::NOERROR && !has_soa && records.is_empty() {
+        let refuse = asked.query == Query::Whole;
+        match (has_ns, stray_alias && refuse) {
+            (true, _) => return referral(reply, asked, now),
+            (false, true) => return Step::Useless(Useless::Unrelated),
+            // A NODATA with no SOA (RFC 2308 section 2.2, type 3).
+            (false, false) => {}
+        }
     }
 
     // Then a denial. NXDOMAIN says the name does not exist. NOERROR with nothing of this type is
-    // NODATA: an SOA in the authority section says how long it lasts, and a reply with neither an
-    // SOA nor an NS set is NODATA as well (RFC 2308 section 2.2).
+    // NODATA: an SOA in the authority section says how long it lasts, and a reply with no alias,
+    // nothing of this type, and neither an SOA nor an NS set is NODATA as well (RFC 2308 section
+    // 2.2). After an alias, only the first of the two reaches here.
     let kind = match reply.rcode() {
         Rcode::NXDOMAIN => DenialKind::NoName,
         _ => DenialKind::NoData,
@@ -2122,6 +2154,242 @@ mod tests {
         );
     }
 
+    /// A server of the zone that stops at its own alias sends the alias alone: no record of the
+    /// target, no SOA and no referral. That says nothing of the target, so the walk asks for it.
+    /// The same holds where the server adds the zone's own NS set, which is no referral of the
+    /// target. Read as a NODATA of the target, it gave SERVFAIL in a signed zone for want of a
+    /// proof, and an alias with no address in an unsigned one. Break: drop the restart after an
+    /// alias with no SOA in `authoritative`.
+    #[test]
+    fn an_in_zone_alias_with_nothing_after_it_restarts() {
+        let restart = Step::Restart {
+            effective: name("cdn.example.com"),
+            evidence: Evidence::default(),
+            records: vec![cname("www.example.com", "cdn.example.com")],
+        };
+        let mut alone = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        alone
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        assert_eq!(
+            read(&alone, "www.example.com", RecordType::A, "example.com"),
+            restart
+        );
+
+        let mut own_servers = alone.clone();
+        own_servers
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        assert_eq!(
+            read(
+                &own_servers,
+                "www.example.com",
+                RecordType::A,
+                "example.com"
+            ),
+            restart
+        );
+        // With no alias, the zone's own NS set is a referral to the zone asked, which goes no
+        // deeper.
+        let mut no_alias = reply("cdn.example.com", RecordType::A, Rcode::NOERROR, true);
+        no_alias
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        assert_eq!(
+            read(&no_alias, "cdn.example.com", RecordType::A, "example.com"),
+            Step::Useless(Useless::NotDeeper)
+        );
+    }
+
+    /// The shape a signed zone sends where its server stops at its own alias: the CNAME and its
+    /// signature, and nothing else. The walk restarts with both, so the chase judges the alias as a
+    /// link and never looks for a proof that the target holds nothing (`outlook.cloud.microsoft`).
+    #[test]
+    fn a_signed_in_zone_alias_with_nothing_after_it_restarts_with_its_signature() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message
+            .answers
+            .push(rrsig("www.example.com", RecordType::CNAME, "example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("cdn.example.com"),
+                evidence: Evidence::default(),
+                records: vec![
+                    cname("www.example.com", "cdn.example.com"),
+                    rrsig("www.example.com", RecordType::CNAME, "example.com"),
+                ],
+            }
+        );
+    }
+
+    /// A target inside the zone by name can sit below a cut that the reader cannot see. A server
+    /// that stops at the alias sends no referral, and the walk asks the target from the closest
+    /// delegation it knows, which refers it on.
+    #[test]
+    fn an_in_zone_alias_below_a_cut_with_nothing_after_it_restarts() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "host.sub.example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert!(
+            matches!(&step, Step::Restart { effective, .. } if *effective == name("host.sub.example.com")),
+            "{step:?}"
+        );
+    }
+
+    /// An SOA after an alias makes the reply a NODATA of the target, as before, and a signed one
+    /// keeps its proof for the chase.
+    #[test]
+    fn a_nodata_with_an_soa_after_an_alias_is_still_a_denial() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message.authorities.push(soa("example.com"));
+        let Step::Denied { denial, records } =
+            read(&message, "www.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert_eq!(denial.name, name("cdn.example.com"));
+        assert_eq!(denial.kind, DenialKind::NoData);
+        assert!(denial.soa.is_some());
+        assert_eq!(records, vec![cname("www.example.com", "cdn.example.com")]);
+
+        message
+            .authorities
+            .push(rrsig("example.com", RecordType::SOA, "example.com"));
+        message
+            .authorities
+            .push(nsec("cdn.example.com", "z.example.com"));
+        message
+            .authorities
+            .push(rrsig("cdn.example.com", RecordType::NSEC, "example.com"));
+        let Step::Denied { denial, .. } =
+            read(&message, "www.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert_eq!(denial.name, name("cdn.example.com"));
+        assert!(denial.soa.is_some());
+        assert_eq!(denial.evidence.sets().len(), 1);
+        assert_eq!(*denial.evidence.sets()[0].name(), name("cdn.example.com"));
+    }
+
+    /// An NSEC after an alias with no SOA is no NODATA of the target: an NSEC there can be the
+    /// proof of a wildcard that made the alias, and its owner alone proves nothing. The walk asks
+    /// for the target, and the restart keeps the NSEC for the alias. Break: read an NSEC as an SOA
+    /// in `authoritative`.
+    #[test]
+    fn an_nsec_without_an_soa_after_an_alias_restarts_and_keeps_it() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message
+            .authorities
+            .push(nsec("cdn.example.com", "z.example.com"));
+
+        let Step::Restart {
+            effective,
+            evidence,
+            ..
+        } = read(&message, "www.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a restart");
+        };
+        assert_eq!(effective, name("cdn.example.com"));
+        assert_eq!(evidence.sets().len(), 1);
+    }
+
+    /// A DNAME inside the zone with nothing after it restarts at the rewritten name, with the
+    /// DNAME and the CNAME it implies, as one outside the zone does.
+    #[test]
+    fn an_in_zone_dname_with_nothing_after_it_restarts() {
+        let mut message = reply("www.old.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(dname("old.example.com", "new.example.com"));
+
+        let step = read(
+            &message,
+            "www.old.example.com",
+            RecordType::A,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("www.new.example.com"),
+                evidence: Evidence::default(),
+                records: vec![
+                    dname("old.example.com", "new.example.com"),
+                    cname("www.old.example.com", "www.new.example.com"),
+                ],
+            }
+        );
+    }
+
+    /// A server that repeats the alias that sent the walk to the target answers the target with
+    /// an alias that leads nowhere. That is no NODATA of the target, so the walk asks the next
+    /// server. An empty NOERROR with no SOA is still the NODATA of type 3 of RFC 2308 section
+    /// 2.2. Break: read an alias that leads nowhere as a NODATA in `authoritative`.
+    #[test]
+    fn an_alias_that_leads_nowhere_says_nothing() {
+        let mut repeated = reply("cdn.example.com", RecordType::A, Rcode::NOERROR, true);
+        repeated
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        assert_eq!(
+            read(&repeated, "cdn.example.com", RecordType::A, "example.com"),
+            Step::Useless(Useless::Unrelated)
+        );
+        assert!(!Useless::Unrelated.is_lame());
+
+        let empty = reply("cdn.example.com", RecordType::A, Rcode::NOERROR, true);
+        let Step::Denied { denial, .. } =
+            read(&empty, "cdn.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert_eq!(denial.kind, DenialKind::NoData);
+        assert!(denial.is_bare());
+
+        // A record of another type at the name leads nowhere either, but it is no alias, and the
+        // reply stays a NODATA, as before.
+        let mut other_type = reply("cdn.example.com", RecordType::MX, Rcode::NOERROR, true);
+        other_type
+            .answers
+            .push(a("cdn.example.com", [192, 0, 2, 1]));
+        assert!(matches!(
+            read(
+                &other_type,
+                "cdn.example.com",
+                RecordType::MX,
+                "example.com"
+            ),
+            Step::Denied { .. }
+        ));
+
+        // With an SOA, the alias beside it is a NODATA, as before.
+        repeated.authorities.push(soa("example.com"));
+        assert!(matches!(
+            read(&repeated, "cdn.example.com", RecordType::A, "example.com"),
+            Step::Denied { .. }
+        ));
+    }
+
     #[test]
     fn nxdomain_beside_an_answer_contradicts_itself() {
         let mut message = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
@@ -3089,6 +3357,12 @@ mod tests {
             .push(cname("www.example.com", "web.example.com"));
         answer.answers.push(a("web.example.com", [192, 0, 2, 1]));
         write("answer", 1, Query::Whole, &answer);
+
+        // A server that stops at its own alias inside the zone: the alias alone.
+        let mut open = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        open.answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        write("alias-left-open", 1, Query::Whole, &open);
 
         let mut nodata = reply("www.example.com", RecordType::AAAA, Rcode::NOERROR, true);
         nodata.authorities.push(soa("example.com"));
