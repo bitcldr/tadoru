@@ -542,7 +542,7 @@ fn kind_of_field(property: &Value, required: bool) -> String {
     }
 }
 
-/// Whether `schema` takes `null`, in either form that utoipa 5 writes: a `type` list that holds
+/// Whether `schema` takes `null`, in either form that utoipa writes: a `type` list that holds
 /// `null`, or a `oneOf` with a branch of type `null`.
 pub(crate) fn nullable(schema: &Value) -> bool {
     let typed = schema
@@ -595,7 +595,7 @@ fn kind_of(schema: Option<&Value>) -> String {
     if let Some(items) = schema.get("items") {
         return format!("array of {}", kind_of(Some(items)));
     }
-    // `Option<T>` becomes `oneOf [null, T]`. What a reader wants is T, and the required
+    // `Option<T>` becomes a `oneOf` of T and `null`. What a reader wants is T, and the required
     // column already says whether it can be left out. Found by review. A `oneOf` of more than one
     // real branch is each of them, as `anyOf` is (review of task 10, R10C-003).
     if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array) {

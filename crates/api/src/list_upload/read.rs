@@ -84,7 +84,7 @@ impl utoipa::Modify for ListFileIsBinary {
         else {
             return;
         };
-        if let Some(content) = answer.content.get_mut(BYTES) {
+        if let Some(RefOr::T(content)) = answer.content.get_mut(BYTES) {
             content.schema = Some(RefOr::T(Schema::Object(
                 ObjectBuilder::new()
                     .schema_type(Type::String)
