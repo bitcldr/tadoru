@@ -357,7 +357,7 @@ test("topCrumbs links Zones and names the zone on the page of one zone", () => {
     assert.deepEqual(
       topCrumbs(path ?? "", { path: given ?? "", name: "home.arpa" }),
       [SERVE, ZONES_LINK, { kind: "name", name: "home.arpa" }],
-      path,
+      String(path),
     )
   }
 })

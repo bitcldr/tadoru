@@ -3,5 +3,5 @@
 # console/package.json, which the image build reads through corepack (tadoru/tests/packaging.rs).
 [tools]
 just = "1.59.0"
-node = "24"
+node = "26"
 pnpm = "12.14.0"
