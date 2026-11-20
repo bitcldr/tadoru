@@ -1907,6 +1907,13 @@ brackets.
       concurrent admissions with draining predecessors, the stop of a door with backed-off handshake
       timers, churn with a peer cap of one and another peer as the control, and the close code of a
       forced drain. [about 250]
+- [ ] 20b. `http3-quic`, `server` and `api`: the DoQ and DoH3 listeners of `server::quic` count each
+      connection until quinn drops it, with the mechanism of task 20a shared in `http3-quic` (decision
+      842, the plan pass of task 20a, DB-P Q5). Today a place returns when its task ends, a closed
+      connection that quinn still holds is not counted, and a listener that a reload retires takes its
+      budget away with its loop. Plan pass first. Tests: churn past the budget with draining
+      predecessors, a retired listener whose closed connections still count, and a peer that cannot
+      push others out. It does not block task 21. [about 250]
 - [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer, after task
       20a. Tests:
       - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`
@@ -1914,8 +1921,8 @@ brackets.
 
 Notes for Zeus:
 
-- 22 tasks: 1 of docs, 1 of ADRs, 20 of code and tests. Of high risk: 2 (ADRs), 3, 4, 5, 7 to 21
-  and 20a.
+- 23 tasks: 1 of docs, 1 of ADRs, 21 of code and tests. Of high risk: 2 (ADRs), 3, 4, 5, 7 to 21,
+  20a and 20b.
   They change certificates, secrets, the doors of the API, DoH answers to untrusted clients, or
   which client a listener answers. Of medium risk: 1 and 6.
 - Tasks 11 to 13 are the reader of our own, in three parts, each with its own rules.
