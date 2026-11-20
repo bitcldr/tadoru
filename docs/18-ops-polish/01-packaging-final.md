@@ -92,7 +92,7 @@ of main replaces a waiting older one, and that one is skipped.
 | --- | --- | --- | --- |
 | `plan` | hosted | read | The gate, the version, the helper build |
 | `build` | self-hosted | read | Console once, both binaries, archives, image archive |
-| `test` | hosted amd64 and `ubuntu-24.04-arm` | read | `packaging.yml` on the payload |
+| `image`, `unit`, `oldest-libc` | hosted amd64 and `ubuntu-24.04-arm` | read | The tests of the payload |
 | `publish` | hosted | write; OIDC once public | Release, image, check, prune |
 
 - **W1.** The jobs pass `release-plan` (`plan.json`), `release-helper` and `release-payload` by artifact ID,
@@ -202,19 +202,17 @@ On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-z
 
 ### The tests of the payload
 
-`packaging.yml` takes `payload-artifact-id` and `sha`. The calling job gives `contents: read` alone. An
-artifact of the same run downloads without a token, so the jobs need no `actions: read`. Each job checks out
-`sha`. Its group is `packaging-${{ github.workflow }}-${{ github.ref }}`,
-so it never equals the group of its caller. On amd64 and on `ubuntu-24.04-arm`, each with its own bytes:
+`image`, `unit` and `oldest-libc` are jobs of `release.yml`. Each needs `plan` and `build`. It checks out the
+commit of `plan`, and takes the payload of `build` by its artifact ID. Each holds `contents: read` alone. An
+artifact of the same run downloads without a token, so the jobs need no `actions: read`. The jobs have no group
+of their own, and `publish` needs each one. On amd64 and on `ubuntu-24.04-arm`, each with its own bytes:
 
 - `image`: every existing step on the loaded image, the binary equals the archive binary, the version line is
   exact, and port 53 works through the capability.
 - `unit`: the archive's `install.sh` and every existing systemd step.
 - `oldest-libc`: the archive binary in `debian:bullseye` prints its version.
 
-A run without a call keeps its own jobs on amd64, and builds from source. In a call, `image` and `unit` run
-once for each machine, and no job compiles or builds an image. Each job first runs
-`packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong machine and a checkout of
+No job compiles or builds an image. Each job first runs `packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong machine and a checkout of
 another commit. It refuses a plan of another commit, a plan that is not the flat plan of the helper, and a
 sum that does not match. It refuses an archive that holds a link or a name other than its four files. It
 reads the machine of the archive binary from its ELF header. So an arm64 archive with the amd64 binary
