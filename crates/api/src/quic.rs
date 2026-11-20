@@ -27,9 +27,9 @@
 //!
 //! A place, a seat and the count of an unproven attempt come back only once quinn dropped the
 //! connection, three probe timeouts after its close, and its task ended. quinn says nowhere when
-//! one connection drained, so the endpoint runs on a runtime of [`tracking`], which ties them to
-//! the driver of the connection, and each request of the connection holds them too, so they come
-//! back only once the last request dropped (review DB-X-101). A closed connection, a handshake
+//! one connection drained, so the endpoint runs on a runtime of [`http3_quic::tracking`], which
+//! ties them to the driver of the connection, and each request of the connection holds them too,
+//! so they come back only once the last request dropped (review DB-X-101). A closed connection, a handshake
 //! that failed and a door that stopped still count until then (reviews HD-X-102, HD-Y-102,
 //! HD-Y-103). Where an accept starts a connection whose driver took none of them, the doors latch:
 //! they close it, refuse every later attempt before its accept, and log one `ERROR` line.
@@ -52,9 +52,7 @@ use tokio::time::Instant;
 
 use crate::{ApiState, Door};
 
-mod tracking;
-
-use tracking::{Accepted, Tracking};
+use http3_quic::tracking::{Accepted, Drivers, Tracking};
 
 /// The most connections of every UDP door at once.
 pub const CONNECTIONS: usize = 256;
@@ -369,7 +367,7 @@ impl Live {
     ) -> io::Result<Self> {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the UDP door"))?;
-        let tracking = Arc::new(Tracking::new(runtime, drivers));
+        let tracking = Arc::new(Tracking::new(runtime, &Drivers::from(drivers)));
         let config = crypto.map(server_config);
         let endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),

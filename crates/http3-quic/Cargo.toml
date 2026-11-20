@@ -4,15 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The server side of HTTP/3 over QUIC: the glue that lets the h3 library run on quinn, with bounds on what h3 holds of each stream and connection, and a reader of the pseudo-header fields of the head of a request, which h3 folds. It holds no router, no setting, no listener and no DNS, and it opens no file."
+description = "The server side of HTTP/3 over QUIC: the glue that lets the h3 library run on quinn, with bounds on what h3 holds of each stream and connection, a reader of the pseudo-header fields of the head of a request, which h3 folds, and a runtime of quinn that ties a value to the driver of each connection that an endpoint accepts, which every QUIC listener of server and api runs on. It holds no router, no setting, no listener, no metric and no DNS, and it opens no file."
 
 # Rule: no crate of the workspace, so `server` and `api` can both depend on it (ADR-367,
 # `docs/00-project/01-architecture.md`).
 [features]
-default = ["glue"]
+default = ["glue", "tracking"]
 # The glue over quinn. The fuzz target needs the reader alone, so it builds with no default
 # features and takes neither quinn nor h3.
 glue = ["dep:quinn", "dep:h3", "dep:bytes"]
+# The runtime of quinn that ties a value to the driver of each connection (`tracking.rs`).
+tracking = ["dep:quinn"]
+# The hook of a test that makes the runtime spawn a driver with no value, as a quinn would that
+# spawns it elsewhere, so the tests of `api` and `server` reach the path that fails closed.
+test-support = ["tracking"]
 
 [dependencies]
 # The library of QUIC (ADR-001).

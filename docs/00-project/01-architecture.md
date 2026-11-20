@@ -24,7 +24,7 @@ tadoru/
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry, serials, record times. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
-│   ├── http3-quic/   # The server side of h3 over quinn, with bounds on what h3 holds. No crate of the project.
+│   ├── http3-quic/   # The server side of h3 over quinn, with bounds on what h3 holds, and a runtime that follows each QUIC connection. No crate of the project.
 │   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.
 │   ├── outbound/     # The connector of the requests of the server: direct, or through an HTTP or SOCKS5 proxy.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
@@ -58,7 +58,10 @@ Dependency rules that prevent cycles (from external review):
   `resolver/src/http3_quic.rs` (ADR-360, ADR-367).
 - `http3-quic` is the server side of the traits of `h3::quic` over quinn. It depends on `quinn`, `h3`
   and `bytes` alone, and on no crate of the project, so `server` and `api` can both depend on it. It
-  holds no router, no setting, no listener and no DNS (ADR-367).
+  holds no router, no setting, no listener and no DNS (ADR-367). Its module `tracking` is a runtime
+  of quinn that ties a value to the driver of each connection that an endpoint accepts, so the
+  value drops when quinn lets the connection go. The UDP doors of `api` and the DoQ and DoH3
+  listeners of `server` run on it, and keep their places, metrics and rules themselves.
 - `zone` takes master file text and answers from what it compiled. It never opens a file
   or a database. `config` reads the two files of a zone and compiles them while it checks a
   generation. The query path then holds zones that already parsed

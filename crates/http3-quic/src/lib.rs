@@ -5,7 +5,9 @@
 //! peer before `h3` does. [`head`] reads the pseudo-header fields of the head of a request before
 //! `h3` folds them. [`Connection`] is the glue that runs it under `h3`, with the budget of a
 //! connection and the rules of a request stream. [`DataReader`] reads the data of a request to its
-//! true end. [`builder`] is the builder of a server of `h3` for it.
+//! true end. [`builder`] is the builder of a server of `h3` for it. [`tracking`] is the runtime of
+//! quinn that ties a value to the driver of each connection, for the QUIC listeners of `server` and
+//! `api` (task 20b).
 
 #[cfg(feature = "glue")]
 mod data;
@@ -13,6 +15,8 @@ pub mod frames;
 #[cfg(feature = "glue")]
 mod glue;
 pub mod head;
+#[cfg(feature = "tracking")]
+pub mod tracking;
 
 #[cfg(feature = "glue")]
 pub use data::DataReader;

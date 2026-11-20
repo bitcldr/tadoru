@@ -411,6 +411,7 @@ async fn a_place_returns_once_quinn_dropped_the_connection() {
 /// it elsewhere, the door closes it, and refuses every later attempt before its accept, so no
 /// connection escapes the budget. Both count as `untracked`, and no place stays taken. Break: no
 /// latch, and the second attempt is served (review DB-P-006).
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_accept_that_quinn_does_not_track_refuses_every_attempt() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
