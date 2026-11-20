@@ -3,8 +3,8 @@ name: Release
 # The release of one commit: docs/18-ops-polish/01-packaging-final.md and ADR-358. `plan` decides
 # whether this run may release and which commit and version, and builds the helper. `build` makes
 # the payload of both targets and the image on the self-hosted runner. `image`, `unit` and
-# `oldest-libc` test those bytes, on amd64 and on arm64. `publish` writes the release and the image
-# from those bytes.
+# `oldest-libc` test those bytes on amd64, and `arm64-emulated` the arm64 payload under emulation, on
+# the same runner. `publish` writes the release and the image from those bytes.
 on:
   # A CI run of a push to main that passed. The run is in the context of the default branch, and
   # its commit is `workflow_run.head_sha`, never `github.sha` (G2).
@@ -342,23 +342,20 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # "The tests of the payload": the image, the unit and glibc 2.31, on the bytes of `build`, on a
-  # hosted runner of each machine. Each job first recovers what an earlier test job left, and its
-  # last step removes what it made. A read of the checkout is all that they need: an artifact of the
-  # same run downloads without a token. No job compiles or builds an image.
+  # "The tests of the payload": the image, the unit and glibc 2.31 on amd64, and the arm64 payload
+  # under emulation, on the bytes of `build`. They run on the self-hosted runner, one job at a
+  # time, in any order. Each job first recovers what an earlier test job left, and its last step
+  # removes what it made. A read of the checkout is all that they need: an artifact of the same run
+  # downloads without a token. No job compiles or builds an image.
   image:
-    name: the image of the payload answers (${{ matrix.arch }})
+    name: the image of the payload answers (amd64)
     needs: [plan, build]
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     permissions:
       contents: read
     env:
-      ARCH: ${{ matrix.arch }}
+      ARCH: amd64
       SHA: ${{ needs.plan.outputs.sha }}
       TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.image
       # The image that reads the volume, by the digest of its index.
@@ -374,14 +371,11 @@ jobs:
       - name: Check the runner
         run: |
           set -euo pipefail
+          packaging/runner.sh tools docker dig ss awk cmp od git sha256sum skopeo tar
+          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
           packaging/runner.sh recover
           packaging/runner.sh foreign
           packaging/runner.sh ports 53 5300
-
-      # The runner image carries `dig` today. This step keeps the job from failing on the day it
-      # stops carrying it.
-      - name: Make sure that dig is there
-        run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
 
       # `merge-multiple` puts the files of the artifact in `path` itself.
       - name: Download the payload
@@ -397,14 +391,6 @@ jobs:
           set -euo pipefail
           packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
-
-      # The runner images carry skopeo today. This step keeps the job from failing on the day one
-      # stops carrying it.
-      - name: Make sure that skopeo is there
-        run: |
-          command -v skopeo >/dev/null || {
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
-          }
 
       # Docker reads no OCI archive without a `manifest.json`, and BuildKit writes none. skopeo
       # takes the image of this machine from the index, in the form that `docker load` reads.
@@ -608,18 +594,14 @@ jobs:
         run: packaging/runner.sh recover
 
   unit:
-    name: the unit of the payload starts, serves and restarts (${{ matrix.arch }})
+    name: the unit of the payload starts, serves and restarts (amd64)
     needs: [plan, build]
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 25
     permissions:
       contents: read
     env:
-      ARCH: ${{ matrix.arch }}
+      ARCH: amd64
       SHA: ${{ needs.plan.outputs.sha }}
       TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.unit
     steps:
@@ -633,13 +615,13 @@ jobs:
       - name: Check the runner
         run: |
           set -euo pipefail
+          packaging/runner.sh tools docker systemctl systemd-analyze systemd-run journalctl install
+          packaging/runner.sh tools getent stat dig ss awk od tar sha256sum
+          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
           packaging/runner.sh recover
           packaging/runner.sh foreign
           packaging/runner.sh host
           packaging/runner.sh ports 53 5300
-
-      - name: Make sure that dig is there
-        run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
 
       - name: Download the payload
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -773,8 +755,8 @@ jobs:
             exit 1
           }
 
-      # Port 53 is the reason the capability is there. systemd-resolved holds 127.0.0.53 on this
-      # runner, so 127.0.0.1:53 is free, and the guard says so if that ever changes.
+      # Port 53 is the reason the capability is there. 127.0.0.1:53 must be free on this runner,
+      # and the guard says so if that ever changes.
       - name: It binds port 53
         run: |
           if ss -lnu | grep -qE '127\.0\.0\.1:53($|[^0-9])'; then
@@ -928,21 +910,17 @@ jobs:
   # the start here. The base is named by its tag and the digest of its index, as in
   # packaging/release/Release.Dockerfile, so only a commit moves it.
   oldest-libc:
-    name: the archive binary runs on glibc 2.31 (${{ matrix.arch }})
+    name: the archive binary runs on glibc 2.31 (amd64)
     needs: [plan, build]
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
     permissions:
       contents: read
     env:
-      ARCH: ${{ matrix.arch }}
+      ARCH: amd64
       SHA: ${{ needs.plan.outputs.sha }}
-      BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
       TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.oldest-libc
+      BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -954,6 +932,8 @@ jobs:
       - name: Check the runner
         run: |
           set -euo pipefail
+          packaging/runner.sh tools docker od git sha256sum tar
+          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
           packaging/runner.sh recover
           packaging/runner.sh foreign
 
@@ -991,13 +971,125 @@ jobs:
         if: always()
         run: packaging/runner.sh recover
 
+  # The arm64 payload under QEMU user emulation on the x86-64 runner (ADR-373). It proves the
+  # archive and its sum, the ELF machine of the binary, the exact version on glibc 2.31, that the
+  # image holds the archive binary, and that the image starts and answers. It does not prove the
+  # behaviour of a native arm64 machine, the unit, the installer, port 53 with the capability, or
+  # the restart. check-payload and publication hold the image digest.
+  arm64-emulated:
+    name: the arm64 payload runs under emulation
+    needs: [plan, build]
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ARCH: arm64
+      SHA: ${{ needs.plan.outputs.sha }}
+      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.arm64-emulated
+      BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      # The recovery of what an earlier test job left, before any check of a port, and the guards
+      # of packaging/runner.sh.
+      - name: Check the runner
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools docker dig ss cmp od git sha256sum skopeo tar
+          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
+          packaging/runner.sh recover
+          packaging/runner.sh foreign
+          packaging/runner.sh ports 5300
+          packaging/runner.sh emulation "$BULLSEYE"
+
+      - name: Download the payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # The checks of every test job, on a runner of the other machine.
+      - name: Check and unpack the payload
+        run: |
+          set -euo pipefail
+          packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
+            "$RUNNER_TEMP/release-archive" --emulated >> "$GITHUB_ENV"
+
+      - name: The version line on Debian 11
+        run: |
+          set -euo pipefail
+          said=$(docker run --rm --label "$TEST_LABEL" --platform linux/arm64 \
+            -v "$ARCHIVE_DIR:/archive:ro" "$BULLSEYE" /archive/tadoru --version)
+          printf '%s\n' "$said"
+          [ "$said" = "$EXPECTED_VERSION" ] || {
+            echo "the version line is '$said', and the plan gives '$EXPECTED_VERSION'" >&2
+            exit 1
+          }
+
+      # As in the job `image`, with the arm64 image of the index.
+      - name: Load the image of the payload
+        run: |
+          set -euo pipefail
+          skopeo copy --override-os linux --override-arch arm64 \
+            "oci-archive:$RUNNER_TEMP/release-payload/tadoru-$VERSION-image.tar" \
+            "docker-archive:$RUNNER_TEMP/image.tar:tadoru-test:arm64"
+          docker load -i "$RUNNER_TEMP/image.tar"
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' tadoru-test:arm64)
+          [ "$platform" = "linux/arm64" ] || {
+            echo "the loaded image is $platform, not linux/arm64" >&2
+            exit 1
+          }
+          id=$(docker create --label "$TEST_LABEL" --platform linux/arm64 tadoru-test:arm64)
+          docker cp "$id:/usr/bin/tadoru" "$RUNNER_TEMP/image-tadoru"
+          docker rm -v "$id"
+          cmp "$RUNNER_TEMP/image-tadoru" "$ARCHIVE_DIR/tadoru" || {
+            echo "the binary of the image is not the binary of the archive" >&2
+            exit 1
+          }
+
+      # Emulation is slow, so the start has 120 seconds.
+      - name: The image starts and answers
+        run: |
+          set -euo pipefail
+          docker volume create --label "$TEST_LABEL" tadoru-arm64-data
+          docker run -d --platform linux/arm64 --name tadoru-arm64 --network host --label "$TEST_LABEL" \
+            -v tadoru-arm64-data:/data tadoru-test:arm64
+          for _ in $(seq 1 120); do
+            if docker exec tadoru-arm64 /usr/bin/tadoru health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec tadoru-arm64 /usr/bin/tadoru health || {
+            echo "the server did not answer its socket in 120 seconds" >&2
+            docker logs tadoru-arm64
+            exit 1
+          }
+          answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
+          [ "$answer" = "127.0.0.1" ] || {
+            echo "localhost A answered '$answer', not 127.0.0.1" >&2
+            docker logs tadoru-arm64
+            exit 1
+          }
+
+      # After a failure, a cancel or a timeout of a step too. This is best effort: a lost runner,
+      # or a cancel by force, skips it, and the first step of the next test job recovers instead.
+      - name: Remove what the test made
+        if: always()
+        run: packaging/runner.sh recover
+
   # "Publication": the draft, its assets and the image, then the publication and the check, from
   # the bytes that the tests passed. It checks out nothing and compiles nothing (W2): it runs the
   # helper of `plan` once its digest matches. Its group is the one writer (W3): one publication at
   # a time across every ref, up to 100 waiting in order.
   publish:
     name: publish
-    needs: [plan, build, image, unit, oldest-libc]
+    needs: [plan, build, image, unit, oldest-libc, arm64-emulated]
     # Each event that reaches here passed the condition of `plan`. A run by hand also needs its
     # input `publish`, which the other events do not carry.
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
