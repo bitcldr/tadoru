@@ -156,8 +156,11 @@ it, and any other build refuses an address there.
 An entry of either list follows the rules of `listen`, but takes no device. A port left out defaults to 5343 for
 `console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the
 network that reaches the API. An address and port of one list cannot be in the other list, or in
-`listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or `metrics_listen`. An
-address in either list needs `tls_certificate_file` and `tls_private_key_file`, `tls_pkcs12_file`,
+`listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or `metrics_listen`. The
+address and port of a door of `console_listen` is kept over UDP too, for HTTP/3, so `quic_listen` and
+`http3_listen` cannot take it either. An address with a scope counts as the same address without it,
+unless it is link-local. A link-local address without a scope, such as one that names a device,
+counts as each scope of that address. An address in either list needs `tls_certificate_file` and `tls_private_key_file`, `tls_pkcs12_file`,
 or `acme_names`.
 
 Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in

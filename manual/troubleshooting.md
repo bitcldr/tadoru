@@ -2870,6 +2870,22 @@ tadoru: the configuration files were not adopted, so nothing was started: ./data
 The last line comes from the first start of a server, before it runs any revision. See
 [A first start that does not adopt the files](#a-first-start-that-does-not-adopt-the-files).
 
+### The UDP port of a door after an upgrade
+
+A door of `console_listen` keeps the same address and port over UDP, for HTTP/3. No DNS listener
+of UDP can take it: not `listen`, `quic_listen` or `http3_listen`. A `node.toml` that an older
+release loaded can hold such a pair. After the upgrade the start refuses it, and so does the next
+revision:
+
+```
+node.toml, setting console_listen: 192.168.1.2:443 is also in http3_listen. A door of the console keeps its UDP port for HTTP/3, so no DNS listener can take it
+```
+
+A browser keeps the address of HTTP/3 that a door named for a day, so a DNS listener there would
+take the requests of the console. Give the door or the DNS listener another port. An address with
+a scope that names no device, such as `[2001:db8::1%7]:443`, is the same socket as the address
+without it, and the message names the other spelling after `as`.
+
 ## A first start that does not adopt the files
 
 The first start of a server takes the files of the config root as its first revision. When it
