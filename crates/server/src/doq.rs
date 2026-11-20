@@ -152,14 +152,15 @@ async fn serve_within(
                     relays: pipeline::Relays::Quic { http: None },
                     gate: None,
                 };
-                streams.spawn(answer(
+                // The task holds the places of the connection until it drops, with its streams.
+                streams.spawn(admission.holding(answer(
                     send,
                     recv,
                     context,
                     service.clone(),
                     Arc::clone(&closing),
                     read_timeout,
-                ));
+                )));
             }
             Some(joined) = streams.join_next() => match joined {
                 Ok(Ended::Done) | Err(_) => {}
@@ -1441,5 +1442,78 @@ mod tests {
         assert_eq!(rcode(&over_doq), dns_proto::Rcode::NOERROR);
         let parsed = dns_proto::Message::parse(unframe(&over_doq).unwrap()).unwrap();
         assert_eq!(parsed.answers.len(), 1);
+    }
+
+    /// Whether `done` holds within 20 seconds, read every few milliseconds.
+    async fn within(done: impl Fn() -> bool) -> bool {
+        let start = std::time::Instant::now();
+        while !done() {
+            if start.elapsed() > Duration::from_secs(20) {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        true
+    }
+
+    /// Each task of a stream holds the places of its connection, so they come back only once the
+    /// task has dropped its streams (review DQ-P-001): three streams whose queries wait for their
+    /// bodies are three holders, beside the one of the serving of the connection, and the place
+    /// comes back after they end. Break: a stream task of `serve_within` spawned without
+    /// `holding`: one holder.
+    #[test]
+    fn a_task_of_a_doq_stream_holds_the_place() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (certified, root) = testing::another_certified();
+            let tuning = quic::Tuning {
+                idle_timeout: Duration::from_secs(30),
+                max_streams: 100,
+                backlog: 256,
+            };
+            let crypto = quic::crypto(certified, Protocol::Doq).unwrap();
+            let config = quic::server_config(crypto, tuning, Protocol::Doq);
+            let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = bound.address();
+            let endpoint = bound.endpoint(Some(config)).unwrap();
+            let places = quic::Places::default();
+            let service = DnsService::new();
+            let serving = service.clone();
+            tokio::spawn(quic::accept_loop(
+                endpoint,
+                Protocol::Doq,
+                service,
+                places.clone(),
+                move |connection, admission| {
+                    serve_within(
+                        connection,
+                        admission,
+                        address,
+                        serving.clone(),
+                        1232,
+                        Duration::from_secs(30),
+                    )
+                },
+            ));
+            let connection = connect(address, root).await;
+            let mut waiting = Vec::new();
+            for _ in 0..3 {
+                let (mut send, recv) = connection.open_bi().await.unwrap();
+                // The length of a query of 30 octets, and none of them.
+                send.write_all(&[0, 30]).await.unwrap();
+                waiting.push((send, recv));
+            }
+            assert!(
+                within(|| places.holders_now() == 4).await,
+                "the tasks of the streams hold no places: {}",
+                places.holders_now()
+            );
+            assert_eq!(places.held_now(), 1);
+            connection.close(quinn::VarInt::from_u32(0), b"");
+            assert!(within(|| places.holders_now() == 0 && places.held_now() == 0).await);
+        });
     }
 }

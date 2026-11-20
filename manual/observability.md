@@ -690,7 +690,8 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_tls_certificate_expiry_seconds`  | gauge   |                     | When the certificate of DNS over TLS expires                  |
 | `dns_https_responses_total`           | counter | `status`, `version` | Answers of the DNS over HTTPS listeners, by HTTP status and by HTTP version |
 | `dns_quic_connections_open`           | gauge   | `protocol`          | QUIC connections served now: `doq` or `h3`                    |
-| `dns_quic_connections_refused_total`  | counter | `reason`            | QUIC connections refused: `budget` for a full listener, `client` for a client at its cap |
+| `dns_quic_connections_held`           | gauge   |                     | QUIC connections of DoQ and DoH3 that hold a place of the 1000 of their listener now: open, in their handshake, closed and not yet gone, which takes three probe timeouts after the close, or still held by a task of the server. It can read more than `dns_quic_connections_open` |
+| `dns_quic_connections_refused_total`  | counter | `reason`            | QUIC connections refused: `budget` for a listener that holds 1000 connections, closed ones not yet gone included, `client` for a client at its cap, and `untracked` for every attempt once the server cannot see when a connection is gone, which a log line at `ERROR` reports |
 | `dns_quic_retries_total`              | counter |                     | QUIC connections asked to prove their address first           |
 | `dns_quic_ticket_key_failures_total`  | counter |                     | New ticket keys of DoQ and DoH3, which share them, that the server could not make. Until one is made, connections get no ticket to resume |
 | `dns_quic_handshake_failures_total`   | counter | `reason`            | QUIC handshakes that did not finish: `timeout` or `protocol`  |
