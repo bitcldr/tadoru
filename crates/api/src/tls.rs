@@ -60,6 +60,52 @@ pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Er
     Ok(config)
 }
 
+/// The application protocol of a UDP door of the console (RFC 9114 section 3.1).
+pub const QUIC_ALPN: &[u8] = b"h3";
+
+/// Why the QUIC configuration of the UDP doors could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum QuicConfigError {
+    /// rustls refused the configuration.
+    #[error("{0}")]
+    Tls(#[from] rustls::Error),
+    /// The provider has no cipher suite for the initial packets of QUIC.
+    #[error("{0}")]
+    NoInitialSuite(#[from] quinn::crypto::rustls::NoInitialCipherSuite),
+}
+
+/// The TLS configuration of the UDP doors of `console_listen` for `certified`, in the form quinn
+/// takes (`11-console-parity/07-web-service.md`, "HTTP/3 for the console", ADR-345 point 3).
+///
+/// TLS 1.3 alone, which QUIC always is, ALPN `h3` alone, and no client certificate. Its ticketer
+/// is its own, made with each build, and every UDP door of the build shares it. So a ticket of
+/// DoQ, of DoH3 or of a TCP door opens nothing here, and a new certificate voids every ticket of
+/// the old one (decision 348). No store of sessions and no early data: rustls takes 0-RTT only
+/// for a session that it stored, and only with `max_early_data_size` above 0, so both hold it off.
+/// A request in 0-RTT data could run twice (RFC 9001 section 4.6).
+pub fn quic_config(
+    certified: CertifiedKey,
+) -> Result<Arc<quinn::crypto::rustls::QuicServerConfig>, QuicConfigError> {
+    let config = quic_tls(certified)?;
+    Ok(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(
+        Arc::new(config),
+    )?))
+}
+
+/// The rustls half of [`quic_config`], which a test reads.
+pub(crate) fn quic_tls(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+    config.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.max_early_data_size = 0;
+    Ok(config)
+}
+
 /// Why a handshake of a door did not finish, as the label of its count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -347,6 +393,21 @@ mod tests {
         let config = server_config(certified).unwrap();
         assert_eq!(config.max_early_data_size, 0);
         assert!(!config.session_storage.can_cache());
+    }
+
+    /// The configuration of the UDP doors keeps both protections of 0-RTT: no early data, and no
+    /// store of sessions, for which alone rustls takes early data. TLS 1.3 alone and `h3` alone.
+    /// Break: `max_early_data_size = u32::MAX`, or a store that caches, each fails this alone
+    /// (review HD-P-006).
+    #[test]
+    fn a_udp_door_takes_no_early_data_and_keeps_no_sessions() {
+        let (certified, _) = certificate();
+        let config = quic_tls(certified.clone()).unwrap();
+        assert_eq!(config.max_early_data_size, 0);
+        assert!(!config.session_storage.can_cache());
+        assert!(config.ticketer.enabled());
+        assert_eq!(config.alpn_protocols, vec![b"h3".to_vec()]);
+        assert!(quic_config(certified).is_ok());
     }
 
     /// A ClientHello that arrives, and then nothing, ends at the one deadline of the handshake,

@@ -82,10 +82,6 @@ impl Waits {
     /// The setup has the bound of a handshake of a TCP door, a head and the idle the bound of a
     /// head there, each act of an answer [`WRITE_WAIT`], and a drain the bound of a shutdown of a
     /// TCP door.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the UDP doors of task 20.2b serve with it")
-    )]
     pub(crate) const SERVED: Self = Self {
         setup: crate::tls::HANDSHAKE_TIMEOUT,
         head: crate::tcp::IDLE_TIMEOUT,
@@ -98,10 +94,6 @@ impl Waits {
 /// What a connection shares with its door: the places of the requests of every UDP door and of
 /// each peer, the test of trust of a peer that opened exempt, and the stop of the door.
 #[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the UDP doors of task 20.2b make it")
-)]
 pub(crate) struct Shared {
     /// The requests of HTTP/3 that run at once on every UDP door. A request past them resets with
     /// `H3_REQUEST_REJECTED` before the router sees it.
@@ -158,10 +150,6 @@ fn quic_code(code: Code) -> quinn::VarInt {
 /// Serve the requests of one connection of HTTP/3 of `door` with `app`, until it closes.
 /// `max_streams` is the limit of request streams of the connection: twice as many heads that drop
 /// before they resolve close it, because `h3` keeps the ID of each (ADR-367 point 5).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the UDP doors of task 20.2b call it")
-)]
 pub(crate) async fn serve(
     connection: quinn::Connection,
     app: axum::Router,

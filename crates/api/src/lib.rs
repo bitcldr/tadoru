@@ -40,6 +40,7 @@ pub mod list_upload;
 pub mod logs;
 pub mod node_secrets;
 pub mod problem;
+pub mod quic;
 pub mod reference;
 pub mod routes;
 pub mod search;

@@ -130,7 +130,7 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
 /// The router of `door`. With the feature `console`, a door of `console_listen` serves the files
 /// of the embedded console beside the API (`10-web-console/01-console-listener.md`, "The doors in
 /// code"). Without it, the binary refuses `console_listen`, and every door serves the API alone.
-fn router(state: ApiState, door: Door) -> axum::Router {
+pub(crate) fn router(state: ApiState, door: Door) -> axum::Router {
     #[cfg(feature = "console")]
     if door == Door::Console {
         return crate::console::router(state, console_files::Files::embedded());
@@ -602,6 +602,21 @@ impl Peers {
             counted: Arc::default(),
             cap,
         }
+    }
+
+    /// Whether a connection of `peer` would find a seat now. An `exempt` peer always does. A UDP
+    /// door asks this before the handshake, to send a Retry, and takes the seat after it.
+    pub(crate) fn has_room(&self, peer: IpAddr, exempt: bool) -> bool {
+        if exempt {
+            return true;
+        }
+        let counted = self
+            .counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        counted
+            .get(&peer_key(peer))
+            .is_none_or(|count| *count < self.cap)
     }
 
     /// A seat for a connection of `peer`, or `None` where its key has the cap already. An `exempt`
