@@ -3408,6 +3408,7 @@ async fn run(
         certificates: Some(certificates),
         discovery: Some(discovery),
         secrets: Some(api::Published::new(secrets)),
+        listener_devices: Some(api::Published::new(listeners.device_report())),
         node_secrets: Some(node_secrets),
         stubs_in_force,
         anames,

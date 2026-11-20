@@ -904,6 +904,38 @@ fn change(
     }
 }
 
+/// A count of sockets, `udp` of UDP and `tcp` of TCP.
+fn counts(udp: usize, tcp: usize) -> SocketCounts {
+    SocketCounts { udp, tcp }
+}
+
+/// The entry of the health of the listener of `list` on `address`, bound to `device`, with its
+/// live `sockets`, each state with its sockets, and the entry that a restart binds.
+fn fault(
+    list: ListenList,
+    address: &str,
+    device: &str,
+    sockets: SocketCounts,
+    states: Vec<(DeviceHeld, SocketCounts)>,
+    restart: Option<&str>,
+) -> DeviceFault {
+    DeviceFault {
+        list,
+        entry: ListenEntry::new(address.parse().unwrap(), Some(Device::new(device).unwrap())),
+        restart: restart.map(|text| ListenEntry::parse(text, 53).unwrap()),
+        sockets,
+        states: states
+            .into_iter()
+            .map(|(held, sockets)| DeviceState { held, sockets })
+            .collect(),
+    }
+}
+
+/// What the health of the devices holds now.
+fn report(listeners: &Listeners) -> Vec<DeviceFault> {
+    (**listeners.device_report().load()).clone()
+}
+
 /// A warning for `sockets`.
 fn warn(sockets: &str, words: String) -> Line {
     Line::Warn {
@@ -973,6 +1005,29 @@ fn a_device_made_again_is_found_by_its_index() {
                          udp_workers = 2\nhttp_listen = [\"10.9.2.1:5302@tdr-again\"]\n";
             apply(&listeners, &snapshot(1, lists), &service).unwrap();
             assert_eq!(listeners.check_devices(), Vec::new(), "a fresh bind");
+            assert_eq!(report(&listeners), Vec::new(), "a fresh bind");
+            // The entries of the health of both listeners of `tdr-again`, whose sockets are all in
+            // the state `held` (task 18b).
+            let both_held = |held: DeviceHeld| {
+                vec![
+                    fault(
+                        ListenList::Listen,
+                        "10.9.2.1:5301",
+                        "tdr-again",
+                        counts(2, 1),
+                        vec![(held.clone(), counts(2, 1))],
+                        None,
+                    ),
+                    fault(
+                        ListenList::HttpListen,
+                        "10.9.2.1:5302",
+                        "tdr-again",
+                        counts(0, 1),
+                        vec![(held, counts(0, 1))],
+                        None,
+                    ),
+                ]
+            };
 
             let old = index_of("tdr-again");
             run("ip", &["link", "del", "tdr-again"]).unwrap();
@@ -998,6 +1053,10 @@ fn a_device_made_again_is_found_by_its_index() {
                 sorted(listeners.check_devices()),
                 sorted(both(gone(old, "tdr-again")))
             );
+            assert_eq!(
+                report(&listeners),
+                both_held(DeviceHeld::Gone { index: old })
+            );
             // The pass keeps the state of each socket, which a read that fails later keeps
             // (review DG-X-101).
             let key = (Kind::Plain, "10.9.2.1:5301".parse().unwrap());
@@ -1010,6 +1069,11 @@ fn a_device_made_again_is_found_by_its_index() {
                 Vec::new(),
                 "the same state again"
             );
+            assert_eq!(
+                report(&listeners),
+                both_held(DeviceHeld::Gone { index: old }),
+                "the same state again"
+            );
 
             dummy("tdr-again", "10.9.2.1/24").unwrap();
             let new = index_of("tdr-again");
@@ -1018,6 +1082,11 @@ fn a_device_made_again_is_found_by_its_index() {
                 sorted(listeners.check_devices()),
                 sorted(both(made_again(old, new, "tdr-again")))
             );
+            let made = both_held(DeviceHeld::MadeAgain {
+                index: old,
+                named: new,
+            });
+            assert_eq!(report(&listeners), made);
 
             let name = index_of("tdr-name");
             run("ip", &["link", "set", "tdr-name", "down"]).unwrap();
@@ -1038,6 +1107,26 @@ fn a_device_made_again_is_found_by_its_index() {
                     )]
                 )]
             );
+            let renamed = fault(
+                ListenList::Listen,
+                "10.9.3.1:5303",
+                "tdr-name",
+                counts(2, 1),
+                vec![(
+                    DeviceHeld::Renamed {
+                        index: name,
+                        name: String::from("tdr-moved"),
+                        named: None,
+                    },
+                    counts(2, 1),
+                )],
+                None,
+            );
+            assert_eq!(
+                report(&listeners),
+                vec![made[0].clone(), renamed, made[1].clone()],
+                "in the order of the lists, then of the addresses"
+            );
             run("ip", &["link", "set", "tdr-moved", "name", "tdr-name"]).unwrap();
             assert_eq!(
                 listeners.check_devices(),
@@ -1048,6 +1137,11 @@ fn a_device_made_again_is_found_by_its_index() {
                     "listen",
                     vec![back("tdr-name")]
                 )]
+            );
+            assert_eq!(
+                report(&listeners),
+                made,
+                "the sockets hold the device again"
             );
 
             let rebinding = Arc::clone(&listeners);
@@ -1067,11 +1161,23 @@ fn a_device_made_again_is_found_by_its_index() {
                 Vec::new(),
                 "a pass wrote what it read of a bind into the bind that replaced it"
             );
+            // The old observation of `5301` is not the health of its new bind (review DH-P-005).
+            assert_eq!(report(&listeners), vec![made[1].clone()]);
             assert_eq!(
                 listeners.check_devices(),
                 Vec::new(),
                 "the new bind does not hold the device made again"
             );
+            assert_eq!(report(&listeners), vec![made[1].clone()]);
+
+            // A revision that stops `5302` takes it out of the health at once, with no pass.
+            let stopped = snapshot(
+                4,
+                "listen = [\"10.9.2.1:5301@tdr-again\", \"10.9.3.1:5303@tdr-name\"]\n\
+                 udp_workers = 2\n",
+            );
+            apply(&listeners, &stopped, &service).unwrap();
+            assert_eq!(report(&listeners), Vec::new(), "a stopped listener");
         },
     );
 }
@@ -1142,6 +1248,26 @@ fn the_advice_names_the_entry_of_the_revision_in_force() {
                     ),
                 ]
             );
+            // The entries of the health carry the same advice: the entry that a restart binds
+            // where the revision in force names another device, and none where it names the device
+            // of the bind (review DH-A-102).
+            let entry = |address: &str, restart: Option<&str>| {
+                fault(
+                    ListenList::Listen,
+                    address,
+                    "tdr-old",
+                    counts(1, 1),
+                    vec![(DeviceHeld::Gone { index: old }, counts(1, 1))],
+                    restart,
+                )
+            };
+            assert_eq!(
+                report(&listeners),
+                vec![
+                    entry("10.9.8.1:5301", Some("10.9.8.1:5301@tdr-new")),
+                    entry("10.9.8.1:5302", None),
+                ]
+            );
 
             // A revision that changes the device of `5302` runs between the read of a pass and its
             // write. The pass gives the advice of that revision, though its sockets read as before,
@@ -1172,11 +1298,21 @@ fn the_advice_names_the_entry_of_the_revision_in_force() {
                     )]
                 )]
             );
+            let moved = vec![
+                entry("10.9.8.1:5301", Some("10.9.8.1:5301@tdr-new")),
+                entry("10.9.8.1:5302", Some("10.9.8.1:5302@tdr-new")),
+            ];
+            assert_eq!(
+                report(&listeners),
+                moved,
+                "the advice of the revision in force"
+            );
             assert_eq!(
                 listeners.check_devices(),
                 Vec::new(),
                 "the same advice again"
             );
+            assert_eq!(report(&listeners), moved, "the same advice again");
         },
     );
 }
@@ -1189,12 +1325,9 @@ fn the_advice_names_the_entry_of_the_revision_in_force() {
 fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
     use server::device::Held as Kernel;
     let device = Device::new("wg0").unwrap();
-    let observed = |faults: Vec<(Kernel, Vec<(&'static str, usize)>)>| Observed {
-        faults: faults
-            .into_iter()
-            .map(|(held, transports)| (held, transports.into_iter().collect()))
-            .collect(),
-        totals: vec![("UDP", 3), ("TCP", 1)],
+    let observed = |faults: Vec<(Kernel, SocketCounts)>| Observed {
+        faults: faults.into_iter().collect(),
+        totals: counts(3, 1),
         sockets: Vec::new(),
     };
 
@@ -1202,10 +1335,11 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
     // listener holds the device of the name.
     assert_eq!(
         lines(
+            Kind::Plain,
             &device,
             &observed(vec![(
                 Kernel::MadeAgain { index: 7, named: 9 },
-                vec![("UDP", 1)]
+                counts(1, 0)
             )]),
             None
         ),
@@ -1214,6 +1348,7 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
     // Two states at once, in the order of the states.
     assert_eq!(
         lines(
+            Kind::Plain,
             &device,
             &observed(vec![
                 (
@@ -1222,9 +1357,9 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
                         name: String::from("wg9"),
                         named: Some(9),
                     },
-                    vec![("UDP", 2), ("TCP", 1)]
+                    counts(2, 1)
                 ),
-                (Kernel::Gone { index: 7 }, vec![("UDP", 1)]),
+                (Kernel::Gone { index: 7 }, counts(1, 0)),
             ]),
             None
         ),
@@ -1240,7 +1375,7 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
         ]
     );
     assert_eq!(
-        lines(&device, &observed(Vec::new()), None),
+        lines(Kind::Plain, &device, &observed(Vec::new()), None),
         vec![back("wg0")]
     );
 
@@ -1253,17 +1388,18 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
     let restart = " A restart binds 192.0.2.1:53@eth1, which the revision in force names";
     assert_eq!(
         lines(
+            Kind::Plain,
             &device,
             &observed(vec![
-                (Kernel::Gone { index: 7 }, vec![("UDP", 1)]),
-                (Kernel::MadeAgain { index: 7, named: 9 }, vec![("TCP", 1)]),
+                (Kernel::Gone { index: 7 }, counts(1, 0)),
+                (Kernel::MadeAgain { index: 7, named: 9 }, counts(0, 1)),
                 (
                     Kernel::Renamed {
                         index: 7,
                         name: String::from("wg9"),
                         named: None,
                     },
-                    vec![("UDP", 2)]
+                    counts(2, 0)
                 ),
             ]),
             Some(&wanted)
@@ -1309,23 +1445,26 @@ fn a_failed_read_keeps_the_state_of_the_pass_before() {
     let failed = || Some(Err(std::io::Error::other("a read that fails")));
 
     let kept = fold(
-        vec![("UDP", failed()), ("TCP", Some(Ok(Kernel::Same)))],
+        vec![
+            (Protocol::Udp, failed()),
+            (Protocol::Tcp, Some(Ok(Kernel::Same))),
+        ],
         &last,
     )
     .unwrap();
     assert_eq!(
         kept.faults,
-        [(gone.clone(), [("UDP", 1)].into_iter().collect())]
+        [(gone.clone(), counts(1, 0))]
             .into_iter()
             .collect::<Faults>()
     );
-    assert_eq!(kept.totals, vec![("UDP", 1), ("TCP", 1)]);
+    assert_eq!(kept.totals, counts(1, 1));
     assert_eq!(kept.sockets, last);
 
     let recovered = fold(
         vec![
-            ("UDP", Some(Ok(Kernel::Same))),
-            ("TCP", Some(Ok(Kernel::Same))),
+            (Protocol::Udp, Some(Ok(Kernel::Same))),
+            (Protocol::Tcp, Some(Ok(Kernel::Same))),
         ],
         &last,
     )
@@ -1333,15 +1472,382 @@ fn a_failed_read_keeps_the_state_of_the_pass_before() {
     assert_eq!(recovered.faults, Faults::new());
     assert_eq!(recovered.sockets, vec![Kernel::Same, Kernel::Same]);
 
-    let expired = fold(vec![("UDP", None), ("TCP", Some(Ok(Kernel::Same)))], &last).unwrap();
+    let expired = fold(
+        vec![
+            (Protocol::Udp, None),
+            (Protocol::Tcp, Some(Ok(Kernel::Same))),
+        ],
+        &last,
+    )
+    .unwrap();
     assert_eq!(expired.faults, Faults::new());
-    assert_eq!(expired.totals, vec![("TCP", 1)]);
+    assert_eq!(expired.totals, counts(0, 1));
     assert_eq!(expired.sockets, last);
 
-    assert!(fold(vec![("UDP", None), ("TCP", None)], &last).is_none());
+    assert!(fold(vec![(Protocol::Udp, None), (Protocol::Tcp, None)], &last).is_none());
     // A first pass with no state before reads a failed read as `Same`, the state of the bind.
-    let first = fold(vec![("UDP", failed())], &[]).unwrap();
+    let first = fold(vec![(Protocol::Udp, failed())], &[]).unwrap();
     assert_eq!(first.sockets, vec![Kernel::Same]);
+}
+
+/// The entry of the health of a listener comes from the observation that gives its lines: each
+/// state with its sockets by protocol, in the order of the lines, and the live sockets, written by
+/// hand (task 18b). The advice of a restart is the entry that the lines name. Control: where every
+/// live socket holds the device, there is no entry, and the lines give the info line.
+/// Break: count the TCP sockets of a state as UDP in `fault_of`, or leave its advice out.
+#[test]
+fn the_entry_of_the_health_is_the_observation_of_the_lines() {
+    use server::device::Held as Kernel;
+    let device = Device::new("wg0").unwrap();
+    let address: SocketAddr = "192.0.2.1:53".parse().unwrap();
+    let entry = ListenEntry::new(address, Some(device.clone()));
+    let observed = Observed {
+        faults: [
+            (Kernel::MadeAgain { index: 7, named: 9 }, counts(2, 0)),
+            (Kernel::Gone { index: 7 }, counts(0, 1)),
+            (
+                Kernel::Renamed {
+                    index: 8,
+                    name: String::from("wg9"),
+                    named: None,
+                },
+                counts(1, 0),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        totals: counts(4, 1),
+        sockets: Vec::new(),
+    };
+    let sockets: Vec<String> = lines(Kind::Plain, &device, &observed, None)
+        .into_iter()
+        .map(|line| match line {
+            Line::Warn { sockets, .. } => sockets,
+            Line::Info { words } => words,
+        })
+        .collect();
+    assert_eq!(sockets, ["TCP 1 of 1", "UDP 2 of 4", "UDP 1 of 4"]);
+    let wanted = "192.0.2.1:53@eth1";
+    let expected = fault(
+        ListenList::Listen,
+        "192.0.2.1:53",
+        "wg0",
+        counts(4, 1),
+        vec![
+            (DeviceHeld::Gone { index: 7 }, counts(0, 1)),
+            (DeviceHeld::MadeAgain { index: 7, named: 9 }, counts(2, 0)),
+            (
+                DeviceHeld::Renamed {
+                    index: 8,
+                    name: String::from("wg9"),
+                    named: None,
+                },
+                counts(1, 0),
+            ),
+        ],
+        Some(wanted),
+    );
+    let restart = ListenEntry::parse(wanted, 53).unwrap();
+    assert_eq!(
+        fault_of(ListenList::Listen, &entry, &observed, Some(&restart)),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        fault_of(ListenList::Listen, &entry, &observed, None),
+        Some(DeviceFault {
+            restart: None,
+            ..expected
+        })
+    );
+
+    let well = Observed {
+        faults: Faults::new(),
+        totals: counts(4, 1),
+        sockets: Vec::new(),
+    };
+    assert_eq!(fault_of(ListenList::Listen, &entry, &well, None), None);
+    assert_eq!(lines(Kind::Plain, &device, &well, None), vec![back("wg0")]);
+}
+
+/// A socket whose read fails keeps its fault in the entry of the health, as in the lines (review
+/// DG-X-101). Control: the same pass with a read that gives `Same` leaves no entry.
+/// Break: read a failed read as `Same` in `fold`.
+#[test]
+fn a_failed_read_keeps_the_entry_of_the_health() {
+    use server::device::Held as Kernel;
+    let entry = ListenEntry::new(
+        "192.0.2.1:53".parse().unwrap(),
+        Some(Device::new("wg0").unwrap()),
+    );
+    let last = vec![Kernel::Gone { index: 7 }, Kernel::Same];
+    let kept = fold(
+        vec![
+            (
+                Protocol::Udp,
+                Some(Err(std::io::Error::other("a read that fails"))),
+            ),
+            (Protocol::Tcp, Some(Ok(Kernel::Same))),
+        ],
+        &last,
+    )
+    .unwrap();
+    assert_eq!(
+        fault_of(ListenList::Listen, &entry, &kept, None),
+        Some(fault(
+            ListenList::Listen,
+            "192.0.2.1:53",
+            "wg0",
+            counts(1, 1),
+            vec![(DeviceHeld::Gone { index: 7 }, counts(1, 0))],
+            None,
+        ))
+    );
+    let recovered = fold(
+        vec![
+            (Protocol::Udp, Some(Ok(Kernel::Same))),
+            (Protocol::Tcp, Some(Ok(Kernel::Same))),
+        ],
+        &last,
+    )
+    .unwrap();
+    assert_eq!(fault_of(ListenList::Listen, &entry, &recovered, None), None);
+}
+
+/// A pass whose faults are those of the pass before gives no change, and its entry of the health
+/// still carries the live sockets that it read, as where a socket that holds the device expired
+/// (review DH-P-005). Control: the first pass gives a change. The bind of what it prepared is the
+/// bind that it read.
+/// Break: keep the entry of the pass before where nothing changed.
+#[test]
+fn a_pass_with_the_same_faults_gives_its_live_sockets_to_the_health() {
+    use server::device::Held as Kernel;
+    let device = Device::new("wg0").unwrap();
+    let address: SocketAddr = "192.0.2.1:53".parse().unwrap();
+    let bind = Arc::new(());
+    let look = || Look {
+        key: (Kind::Plain, address),
+        bind: Arc::clone(&bind),
+        device: device.clone(),
+        udp: Vec::new(),
+        tcp: None,
+        last: Vec::new(),
+    };
+    let gone = Kernel::Gone { index: 7 };
+    let observed = |totals: SocketCounts, sockets: Vec<Kernel>| Observed {
+        faults: [(gone.clone(), counts(1, 0))].into_iter().collect(),
+        totals,
+        sockets,
+    };
+    let first = prepare(
+        look(),
+        ListenList::Listen,
+        observed(counts(2, 1), vec![gone.clone(), Kernel::Same, Kernel::Same]),
+        &Seen::default(),
+        None,
+    );
+    assert!(first.change.is_some(), "the first pass that sees the fault");
+    assert_eq!(
+        first.seen.report.as_ref().map(|fault| fault.sockets),
+        Some(counts(2, 1))
+    );
+    let second = prepare(
+        look(),
+        ListenList::Listen,
+        observed(counts(1, 1), vec![gone.clone(), Kernel::Same, Kernel::Same]),
+        &first.seen,
+        None,
+    );
+    assert_eq!(second.change, None);
+    assert_eq!(
+        second.seen.report,
+        Some(fault(
+            ListenList::Listen,
+            "192.0.2.1:53",
+            "wg0",
+            counts(1, 1),
+            vec![(DeviceHeld::Gone { index: 7 }, counts(1, 0))],
+            None,
+        ))
+    );
+    assert!(Arc::ptr_eq(&second.seen.bind, &bind));
+}
+
+/// In a namespace: both devices of two listeners are deleted, and a pass panics once it prepared
+/// the first of them. Neither what was seen nor the health changed, so the next pass gives both
+/// changes and both entries (review DH-P-001). Control: the hook ran, so the pass did panic.
+/// Break: write what a pass saw of each bind as it is prepared.
+#[test]
+fn a_pass_that_panics_while_it_prepares_changes_nothing() {
+    in_namespace(
+        "a_pass_that_panics_while_it_prepares_changes_nothing",
+        || {
+            namespace_base()?;
+            dummy("tdr-p1", "10.9.9.1/24")?;
+            dummy("tdr-p2", "10.9.10.1/24")
+        },
+        || {
+            let runtime = runtime();
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
+            let service = DnsService::new();
+            let lists =
+                "listen = [\"10.9.9.1:5301@tdr-p1\", \"10.9.10.1:5302@tdr-p2\"]\nudp_workers = 1\n";
+            apply(&listeners, &snapshot(1, lists), &service).unwrap();
+            let (p1, p2) = (index_of("tdr-p1"), index_of("tdr-p2"));
+            run("ip", &["link", "del", "tdr-p1"]).unwrap();
+            run("ip", &["link", "del", "tdr-p2"]).unwrap();
+
+            *listeners.device_prepared.lock().unwrap() = Some(Box::new(|| {
+                panic!("a pass of a test that panics once it prepared one bind");
+            }));
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                listeners.check_devices()
+            }));
+            assert!(panicked.is_err(), "the pass did not panic");
+            assert_eq!(report(&listeners), Vec::new(), "the health after the panic");
+            {
+                let running = listeners
+                    .running
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for served in running.values() {
+                    assert_eq!(served.seen.faults, Faults::new(), "seen after the panic");
+                    assert_eq!(served.seen.sockets, Vec::new(), "seen after the panic");
+                }
+            }
+
+            assert_eq!(
+                sorted(listeners.check_devices()),
+                vec![
+                    change(
+                        Kind::Plain,
+                        "10.9.9.1:5301",
+                        "tdr-p1",
+                        "listen",
+                        vec![warn("UDP 1 of 1, TCP 1 of 1", gone(p1, "tdr-p1"))]
+                    ),
+                    change(
+                        Kind::Plain,
+                        "10.9.10.1:5302",
+                        "tdr-p2",
+                        "listen",
+                        vec![warn("UDP 1 of 1, TCP 1 of 1", gone(p2, "tdr-p2"))]
+                    ),
+                ]
+            );
+            assert_eq!(
+                report(&listeners),
+                vec![
+                    fault(
+                        ListenList::Listen,
+                        "10.9.9.1:5301",
+                        "tdr-p1",
+                        counts(1, 1),
+                        vec![(DeviceHeld::Gone { index: p1 }, counts(1, 1))],
+                        None,
+                    ),
+                    fault(
+                        ListenList::Listen,
+                        "10.9.10.1:5302",
+                        "tdr-p2",
+                        counts(1, 1),
+                        vec![(DeviceHeld::Gone { index: p2 }, counts(1, 1))],
+                        None,
+                    ),
+                ]
+            );
+        },
+    );
+}
+
+/// In a namespace: a listener on `tdr-t1` keeps its sockets after the device is made again, and
+/// a socket bound on the new device is counted with them, so the pass reads one UDP socket that
+/// holds the device of the name beside two that do not. Once that socket closes, the next pass
+/// gives no change, as its faults are the same, and it still stores the entry of the health with
+/// the live sockets that it read (reviews DH-X-102 and DH-A-103). Control: the pass before gave its
+/// change and the totals with that socket.
+/// Break: store the report only where a pass gives a change.
+#[test]
+fn a_pass_with_no_change_stores_the_live_sockets_of_the_health() {
+    in_namespace(
+        "a_pass_with_no_change_stores_the_live_sockets_of_the_health",
+        || {
+            namespace_base()?;
+            dummy("tdr-t1", "10.9.11.1/24")
+        },
+        || {
+            let runtime = runtime();
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                runtime.handle().clone(),
+                std::env::temp_dir(),
+                crate::secrets::SecretBook::unset(),
+            );
+            let service = DnsService::new();
+            let lists = "listen = [\"10.9.11.1:5301@tdr-t1\"]\nudp_workers = 1\n";
+            apply(&listeners, &snapshot(1, lists), &service).unwrap();
+            let old = index_of("tdr-t1");
+            run("ip", &["link", "del", "tdr-t1"]).unwrap();
+            dummy("tdr-t1", "10.9.11.1/24").unwrap();
+            let new = index_of("tdr-t1");
+
+            // A socket on the device of the name now, among the sockets of the listener.
+            let entry = ListenEntry::parse("10.9.11.1:0@tdr-t1", 53).unwrap();
+            let bound =
+                server::udp::bind_all_with(&entry, 1, server::handle::Buffers::KERNEL).unwrap();
+            let key = (Kind::Plain, "10.9.11.1:5301".parse().unwrap());
+            listeners
+                .running
+                .lock()
+                .unwrap()
+                .get_mut(&key)
+                .unwrap()
+                .handles
+                .udp
+                .push(bound.handles()[0].downgrade());
+
+            let made = DeviceHeld::MadeAgain {
+                index: old,
+                named: new,
+            };
+            let health = |udp: usize| {
+                vec![fault(
+                    ListenList::Listen,
+                    "10.9.11.1:5301",
+                    "tdr-t1",
+                    counts(udp, 1),
+                    vec![(made.clone(), counts(1, 1))],
+                    None,
+                )]
+            };
+            assert_eq!(
+                listeners.check_devices(),
+                vec![change(
+                    Kind::Plain,
+                    "10.9.11.1:5301",
+                    "tdr-t1",
+                    "listen",
+                    vec![warn(
+                        "UDP 1 of 2, TCP 1 of 1",
+                        made_again(old, new, "tdr-t1")
+                    )]
+                )]
+            );
+            assert_eq!(
+                report(&listeners),
+                health(2),
+                "with the socket on the new device"
+            );
+
+            drop(bound);
+            assert_eq!(listeners.check_devices(), Vec::new(), "the same faults");
+            assert_eq!(report(&listeners), health(1), "once that socket closed");
+        },
+    );
 }
 
 /// In a namespace, with a peer behind a pair of virtual Ethernet devices: a listener on `tdr-va`
@@ -1612,6 +2118,35 @@ async fn watching() {
         tokio::time::advance(period).await;
         assert_eq!(next_pass(&mut passes).await, (tick(k), Vec::new()), "{k}");
     }
+    // The health keeps the last entry of a listener whose every handle expired, as the log keeps
+    // its state, and the entry of `quic` that is still made again (review DH-P-005).
+    assert_eq!(
+        report(&listeners),
+        vec![
+            fault(
+                ListenList::Listen,
+                other,
+                "tdr-w2",
+                counts(3, 1),
+                vec![(DeviceHeld::Gone { index: w2 }, counts(3, 1))],
+                None,
+            ),
+            fault(
+                ListenList::QuicListen,
+                quic,
+                "tdr-w1",
+                counts(1, 0),
+                vec![(
+                    DeviceHeld::MadeAgain {
+                        index: w1,
+                        named: w1_again,
+                    },
+                    counts(1, 0),
+                )],
+                None,
+            ),
+        ]
+    );
 
     // A pass that panics sends nothing, and the watch makes the pass of the next period. The test
     // waits for the pass to run before the next period, so that period is not one that it missed.

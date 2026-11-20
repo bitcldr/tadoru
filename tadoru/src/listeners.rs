@@ -677,6 +677,10 @@ pub struct Listeners {
     /// that every change of certificate writes again, because a certificate changes without a
     /// revision (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
     discovery: Arc<ArcSwap<tadoru_core::DiscoveryReport>>,
+    /// Each served listener whose sockets do not hold the device of their name, for the health
+    /// answer. Each pass of the watch of the devices and each commit write it, under the lock of
+    /// `running` (`11-console-parity/06-transport-settings.md`, task 18b).
+    device_report: Arc<ArcSwap<Vec<tadoru_core::DeviceFault>>>,
     /// The tokens of the pending HTTP-01 challenges, which the ACME task writes and the responder
     /// reads.
     http01: acme::responder::Http01Tokens,
@@ -768,6 +772,10 @@ pub struct Listeners {
     /// its write of what it saw.
     #[cfg(test)]
     device_between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What a test runs in a pass of the watch of the devices once it prepared its first bind,
+    /// before it applies anything.
+    #[cfg(test)]
+    device_prepared: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Listeners {
@@ -794,6 +802,7 @@ impl Listeners {
                 certificate: Mutex::new(Slots::default()),
                 report: Arc::default(),
                 discovery: Arc::default(),
+                device_report: Arc::default(),
                 http01: acme::responder::Http01Tokens::default(),
                 challenges: server::tls::Challenges::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
@@ -824,6 +833,8 @@ impl Listeners {
                 device_passes: Mutex::new(None),
                 #[cfg(test)]
                 device_between: Mutex::new(None),
+                #[cfg(test)]
+                device_prepared: Mutex::new(None),
             }),
             stopping,
         )
@@ -1454,6 +1465,8 @@ impl Listeners {
                 tracing::info!(%address, ?kind, "stopped listening");
             }
         }
+        // A listener stopped leaves the health of the devices at once, and a new bind is not in it.
+        self.publish_devices(&running);
 
         // The options of this revision, on the sockets that served before it. Published already,
         // so a call that fails warns and leaves its socket as it was.
@@ -6209,6 +6222,7 @@ pub(crate) mod tests {
             certificates: None,
             discovery: None,
             secrets: None,
+            listener_devices: None,
             node_secrets: None,
             stubs_in_force: api::Published::default(),
             anames: api::Published::default(),

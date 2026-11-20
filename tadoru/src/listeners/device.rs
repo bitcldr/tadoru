@@ -12,7 +12,8 @@
 //! A socket keeps the index of the device of its bind, so a device that is deleted and made again
 //! under its name is not the device of the socket. The watch of [`watch_devices`] reads each
 //! socket of a served listener with a device every [`DEVICE_PERIOD`], and writes a line where
-//! what it reads changes (task 18).
+//! what it reads changes (task 18). The same observation gives the entry of the listener in the
+//! health answer, which each pass and each commit publish (task 18b).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -21,17 +22,34 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use server::device::Held;
-use tadoru_core::{Device, ListenEntry, ListenList};
+use tadoru_core::{
+    Device, DeviceFault, DeviceHeld, DeviceState, ListenEntry, ListenList, SocketCounts,
+};
 
-use super::{Kind, Listeners};
+use super::{Kind, Listeners, Running};
 
 /// How often the watch of the devices reads the sockets. It polls, so a change that is undone
 /// within one period can go unseen.
 pub(super) const DEVICE_PERIOD: Duration = Duration::from_secs(10);
 
 /// The sockets of one bind that do not hold the device of the name of their entry, by what the
-/// kernel shows of them and then by transport, with their count.
-type Faults = BTreeMap<Held, BTreeMap<&'static str, usize>>;
+/// kernel shows of them, with their count by protocol.
+type Faults = BTreeMap<Held, SocketCounts>;
+
+/// The protocol of a socket of a listener: its UDP sockets, or its TCP socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Protocol {
+    Udp,
+    Tcp,
+}
+
+/// Add one socket of `protocol` to `counts`.
+fn count(counts: &mut SocketCounts, protocol: Protocol) {
+    match protocol {
+        Protocol::Udp => counts.udp += 1,
+        Protocol::Tcp => counts.tcp += 1,
+    }
+}
 
 /// What the watch last saw of the sockets of one bind of a listener.
 #[derive(Debug, Default)]
@@ -46,6 +64,9 @@ pub(super) struct Seen {
     /// The entry that a restart binds, which the last line named where it is not the entry of the
     /// bind. A change of it is a change too, so a corrected advice is written (review DG-Z-001).
     restart: Option<ListenEntry>,
+    /// The entry of the health answer, built once from the observation of the last pass that
+    /// gave `faults`, with the live sockets of that pass. `None` where `faults` is empty.
+    report: Option<DeviceFault>,
 }
 
 /// What a pass copies of one running listener with a device, under the lock of `running`. The
@@ -63,15 +84,23 @@ struct Look {
 /// What a pass saw of the sockets of one listener whose handles are live.
 struct Observed {
     faults: Faults,
-    /// The live sockets, by transport, in the order of the read: UDP before TCP.
-    totals: Vec<(&'static str, usize)>,
+    /// The live sockets, by protocol.
+    totals: SocketCounts,
     /// The state of each socket, in the order of [`Seen::sockets`].
     sockets: Vec<Held>,
 }
 
-/// One socket in a pass: the name of its transport, and what its read gave, or `None` where its
-/// handle expired.
-type Read = (&'static str, Option<io::Result<Held>>);
+/// One socket in a pass: its protocol, and what its read gave, or `None` where its handle expired.
+type Read = (Protocol, Option<io::Result<Held>>);
+
+/// What a pass prepares for one bind before it applies anything: what it saw, and its change. A
+/// pass that panics while it prepares changes neither what was seen nor the health, so the next
+/// pass finds every change that waited (review DH-P-001).
+struct Pending {
+    key: (Kind, SocketAddr),
+    seen: Seen,
+    change: Option<Change>,
+}
 
 /// A listener whose sockets a pass saw in another state than the pass before, with its lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +195,12 @@ fn words(held: &Held, device: &Device, restart: Option<&ListenEntry>) -> String 
 /// each state of the sockets that do not hold the device of the name, with the count of each
 /// transport against the live sockets of that transport. An info line where every live socket
 /// holds it. `restart` as in [`words`].
-fn lines(device: &Device, observed: &Observed, restart: Option<&ListenEntry>) -> Vec<Line> {
+fn lines(
+    kind: Kind,
+    device: &Device,
+    observed: &Observed,
+    restart: Option<&ListenEntry>,
+) -> Vec<Line> {
     if observed.faults.is_empty() {
         return vec![Line::Info {
             words: format!(
@@ -178,19 +212,65 @@ fn lines(device: &Device, observed: &Observed, restart: Option<&ListenEntry>) ->
     observed
         .faults
         .iter()
-        .map(|(held, transports)| Line::Warn {
-            sockets: observed
-                .totals
-                .iter()
-                .filter_map(|(transport, of)| {
-                    let count = transports.get(transport)?;
-                    Some(format!("{transport} {count} of {of}"))
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
+        .map(|(held, counts)| Line::Warn {
+            sockets: [
+                (true, counts.udp, observed.totals.udp),
+                (false, counts.tcp, observed.totals.tcp),
+            ]
+            .into_iter()
+            .filter(|(_, count, _)| *count > 0)
+            .map(|(udp, count, of)| format!("{} {count} of {of}", transport(kind, udp)))
+            .collect::<Vec<_>>()
+            .join(", "),
             words: words(held, device, restart),
         })
         .collect()
+}
+
+/// The state of the health answer of a socket that the kernel shows as `held`, or `None` where it
+/// holds the device of the name.
+fn fault_state(held: &Held) -> Option<DeviceHeld> {
+    match held {
+        Held::Same => None,
+        Held::Gone { index } => Some(DeviceHeld::Gone { index: *index }),
+        Held::MadeAgain { index, named } => Some(DeviceHeld::MadeAgain {
+            index: *index,
+            named: *named,
+        }),
+        Held::Renamed { index, name, named } => Some(DeviceHeld::Renamed {
+            index: *index,
+            name: name.clone(),
+            named: *named,
+        }),
+    }
+}
+
+/// The entry of the health answer of the listener of `list` bound as `entry`, from the same
+/// observation as its lines, or `None` where every live socket holds the device. `restart` as in
+/// [`words`].
+fn fault_of(
+    list: ListenList,
+    entry: &ListenEntry,
+    observed: &Observed,
+    restart: Option<&ListenEntry>,
+) -> Option<DeviceFault> {
+    let states: Vec<DeviceState> = observed
+        .faults
+        .iter()
+        .filter_map(|(held, sockets)| {
+            Some(DeviceState {
+                held: fault_state(held)?,
+                sockets: *sockets,
+            })
+        })
+        .collect();
+    (!states.is_empty()).then(|| DeviceFault {
+        list,
+        entry: entry.clone(),
+        restart: restart.cloned(),
+        sockets: observed.totals,
+        states,
+    })
 }
 
 /// What a pass saw of a listener from the `reads` of its sockets, in the order of `last`, which
@@ -201,63 +281,97 @@ fn lines(device: &Device, observed: &Observed, restart: Option<&ListenEntry>) ->
 fn fold(reads: Vec<Read>, last: &[Held]) -> Option<Observed> {
     let mut observed = Observed {
         faults: Faults::new(),
-        totals: Vec::new(),
+        totals: SocketCounts::default(),
         sockets: Vec::with_capacity(reads.len()),
     };
-    for (slot, (transport, read)) in reads.into_iter().enumerate() {
+    for (slot, (protocol, read)) in reads.into_iter().enumerate() {
         let before = last.get(slot).cloned().unwrap_or(Held::Same);
         let Some(read) = read else {
             observed.sockets.push(before);
             continue;
         };
         let held = read.unwrap_or(before);
-        match observed
-            .totals
-            .iter_mut()
-            .find(|(counted, _)| *counted == transport)
-        {
-            Some((_, count)) => *count += 1,
-            None => observed.totals.push((transport, 1)),
-        }
+        count(&mut observed.totals, protocol);
         if held != Held::Same {
-            *observed
-                .faults
-                .entry(held.clone())
-                .or_default()
-                .entry(transport)
-                .or_default() += 1;
+            count(observed.faults.entry(held.clone()).or_default(), protocol);
         }
         observed.sockets.push(held);
     }
-    (!observed.totals.is_empty()).then_some(observed)
+    (observed.totals != SocketCounts::default()).then_some(observed)
 }
 
 /// Read each live socket of `look`, each handle upgraded for its read alone, and fold the reads
 /// with what the pass before saw. A read that fails writes a debug line.
 fn observe(look: &Look) -> Option<Observed> {
     let entry = ListenEntry::new(look.key.1, Some(look.device.clone()));
-    let read = |transport: &'static str, held: Option<io::Result<Held>>| {
+    let read = |protocol: Protocol, held: Option<io::Result<Held>>| {
         if let Some(Err(error)) = &held {
             tracing::debug!(
-                listener = %entry, transport, %error,
+                listener = %entry, transport = transport(look.key.0, protocol == Protocol::Udp),
+                %error,
                 "the device of a socket of this listener did not read, and the watch reads it again"
             );
         }
-        (transport, held)
+        (protocol, held)
     };
     let mut reads: Vec<Read> = look
         .udp
         .iter()
         .map(|weak| {
             let held = weak.upgrade().map(|handle| handle.held(&look.device));
-            read(transport(look.key.0, true), held)
+            read(Protocol::Udp, held)
         })
         .collect();
     if let Some(weak) = &look.tcp {
         let held = weak.upgrade().map(|handle| handle.held(&look.device));
-        reads.push(read(transport(look.key.0, false), held));
+        reads.push(read(Protocol::Tcp, held));
     }
     fold(reads, &look.last)
+}
+
+/// What a pass makes of `observed`, the sockets of the bind of `look` in the list `list`, against
+/// `before`, what the pass before saw of that bind: what it sees now, and its change where its
+/// faults or its advice moved. `restart` is the entry that a restart binds, as in [`words`]. It
+/// changes nothing, so a pass applies all that it prepared or none of it (review DH-P-001). The
+/// entry of the health comes from the same observation as the lines, with the live sockets of this
+/// pass even where nothing else moved (review DH-P-005).
+fn prepare(
+    look: Look,
+    list: ListenList,
+    observed: Observed,
+    before: &Seen,
+    restart: Option<ListenEntry>,
+) -> Pending {
+    let (kind, address) = look.key;
+    // The advice counts only where a line gives it, that is where a socket is not well.
+    let advised = (!observed.faults.is_empty()).then_some(restart).flatten();
+    let entry = ListenEntry::new(address, Some(look.device.clone()));
+    let change = (before.faults != observed.faults || before.restart != advised).then(|| Change {
+        kind,
+        address,
+        setting: list.setting(),
+        entry: entry.clone(),
+        lines: lines(kind, &look.device, &observed, advised.as_ref()),
+    });
+    let report = fault_of(list, &entry, &observed, advised.as_ref());
+    Pending {
+        key: look.key,
+        seen: Seen {
+            bind: look.bind,
+            sockets: observed.sockets,
+            faults: observed.faults,
+            restart: advised,
+            report,
+        },
+        change,
+    }
+}
+
+/// The entries of the health answer, in the order of their lists and then of their addresses.
+fn report_of<'a>(entries: impl Iterator<Item = &'a DeviceFault>) -> Vec<DeviceFault> {
+    let mut report: Vec<DeviceFault> = entries.cloned().collect();
+    report.sort_by_key(|fault| (fault.list, fault.entry.address()));
+    report
 }
 
 /// Watch the devices of the served listeners: one pass every [`DEVICE_PERIOD`], the first one
@@ -351,6 +465,12 @@ impl Listeners {
     /// The handles are copied under the lock of `running` and read outside it. Each result is
     /// written only into the bind that it read: a listener that a revision removed or bound again
     /// since the copy is left out. A listener whose every handle expired keeps what was seen.
+    ///
+    /// Under the lock, the pass prepares what it saw of each bind and the entries of the health,
+    /// and then applies them together, with the health. The changes it gives come from the same
+    /// observation, and the watch writes their lines after the lock is given back, so the health
+    /// can show a state before its line is in the log (reviews DH-P-001 and DH-P-002). The work
+    /// under the lock grows with the listeners with a device and the states that they hold.
     pub(super) fn check_devices(&self) -> Vec<Change> {
         let looks: Vec<Look> = {
             let running = match self.running.lock() {
@@ -396,38 +516,79 @@ impl Listeners {
             Ok(asked) => asked.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
-        let mut changes = Vec::new();
-        for (look, mut observed) in observed {
-            let Some(served) = running.get_mut(&look.key) else {
+        // Prepare first, and change nothing: a panic here leaves what was seen and the health as
+        // the pass before left them (review DH-P-001).
+        let mut pending: Vec<Pending> = Vec::with_capacity(observed.len());
+        for (look, observed) in observed {
+            let Some(served) = running.get(&look.key) else {
                 continue;
             };
             if !Arc::ptr_eq(&served.seen.bind, &look.bind) {
                 continue;
             }
-            served.seen.sockets = std::mem::take(&mut observed.sockets);
-            let (kind, address) = look.key;
-            let restart = kind
-                .list()
-                .and_then(|list| asked.get(&(list, address)))
+            let Some(list) = look.key.0.list() else {
+                continue;
+            };
+            let address = look.key.1;
+            let restart = asked
+                .get(&(list, address))
                 .filter(|wanted| wanted.as_ref() != Some(&look.device))
                 .map(|wanted| ListenEntry::new(address, wanted.clone()));
-            // The advice counts only where a line gives it, that is where a socket is not well.
-            let advised = (!observed.faults.is_empty()).then_some(restart).flatten();
-            if served.seen.faults == observed.faults && served.seen.restart == advised {
-                continue;
+            pending.push(prepare(look, list, observed, &served.seen, restart));
+            #[cfg(test)]
+            if let Some(prepared) = match self.device_prepared.lock() {
+                Ok(mut prepared) => prepared.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            } {
+                prepared();
             }
-            let lines = lines(&look.device, &observed, advised.as_ref());
-            served.seen.faults = observed.faults;
-            served.seen.restart = advised;
-            changes.push(Change {
-                kind,
-                address,
-                setting: kind.list().map_or("", ListenList::setting),
-                entry: ListenEntry::new(address, Some(look.device)),
-                lines,
-            });
         }
+        // The keys of what was prepared, so the report takes each running listener once, in a time
+        // that grows with the listeners alone (review DH-X-101).
+        let prepared: std::collections::HashSet<(Kind, SocketAddr)> =
+            pending.iter().map(|pending| pending.key).collect();
+        let report = report_of(
+            running
+                .iter()
+                .filter(|(key, _)| !prepared.contains(*key))
+                .filter_map(|(_, served)| served.seen.report.as_ref())
+                .chain(
+                    pending
+                        .iter()
+                        .filter_map(|pending| pending.seen.report.as_ref()),
+                ),
+        );
+        // Then apply, with moves alone.
+        let mut changes = Vec::with_capacity(pending.len());
+        for Pending { key, seen, change } in pending {
+            if let Some(served) = running.get_mut(&key) {
+                served.seen = seen;
+            }
+            changes.extend(change);
+        }
+        self.device_report.store(Arc::new(report));
         changes
+    }
+
+    /// Publish the entries of the health answer that the binds of `running` keep, from the
+    /// observations of the passes before. A commit calls it under the lock of `running`, so a
+    /// listener that it stops leaves the health at once, and a new bind, which starts with nothing
+    /// seen, is not in it.
+    pub(super) fn publish_devices(
+        &self,
+        running: &std::collections::HashMap<(Kind, SocketAddr), Running>,
+    ) {
+        self.device_report.store(Arc::new(report_of(
+            running
+                .values()
+                .filter_map(|served| served.seen.report.as_ref()),
+        )));
+    }
+
+    /// What the health answer reads of the listeners whose sockets do not hold the device of their
+    /// name, which each pass of the watch and each commit publish.
+    pub fn device_report(&self) -> Arc<arc_swap::ArcSwap<Vec<DeviceFault>>> {
+        Arc::clone(&self.device_report)
     }
 
     /// Tell a test the tick of a pass of the watch of the devices, and its changes.

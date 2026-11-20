@@ -23,6 +23,7 @@ pub mod forwarder;
 pub mod identity;
 pub mod key;
 pub mod listen_entry;
+pub mod listener_device;
 pub mod negative;
 pub mod node_secret;
 pub mod prefetch;
@@ -72,6 +73,7 @@ pub use forwarder::{
 pub use identity::{Delegated, Derived, Identity, Observed, PeerAddress};
 pub use key::{CacheKey, Generation, PartRoute, Partition};
 pub use listen_entry::{Device, ListenEntry, ListenEntryProblem, ListenList};
+pub use listener_device::{DeviceFault, DeviceHeld, DeviceState, SocketCounts};
 pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
 pub use node_secret::{
     BadValue, NodeSecret, Refusal, Reload, ReloadFailure, SecretFault, SecretProblem,
