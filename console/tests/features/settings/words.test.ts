@@ -98,7 +98,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 65, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 70, node: 66, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -301,6 +301,7 @@ const LANDED_FIELDS = [
   "node.log_file_mib",
   "node.telemetry_storage",
   "node.telemetry_memory_mib",
+  "node.console_http3",
   "node.update_check",
   "node.update_prereleases",
 ]
@@ -405,6 +406,23 @@ test("the help of http_help_page quotes the labels of the settings that it uses"
   for (const key of ["https_listen", "http3_listen", "http_listen", "http_socket", "tls_server_name", "http_path"]) {
     assert.ok(help.includes(`"${english(`settingsFields.node.${key}.label`)}"`), key)
   }
+})
+
+// 07.01 task 13b: since server 11.07 tasks 20 and 21, the doors of console_listen answer HTTP/3 on
+// the same UDP port, and an answer over TCP names it in Alt-Svc for a day. No header goes to a
+// proxy of api_trust, or where a DNS listener holds that UDP port, and no answer sends a clear.
+test("the help of console_http3 names its doors, Alt-Svc and each case with no header", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const help = String(english("settingsFields.node.console_http3.help"))
+  for (const key of ["console_listen", "api_listen", "api_trust", "listen", "quic_listen", "http3_listen"]) {
+    assert.ok(help.includes(label(key)), key)
+  }
+  assert.ok(help.includes("same address and port"))
+  assert.ok(help.includes("Alt-Svc"))
+  assert.ok(help.includes("for one day"))
+  assert.ok(help.includes("no header that clears the old one"))
+  assert.ok(help.includes("a browser can still try the UDP port first"))
+  assert.ok(help.includes("no 0-RTT"))
 })
 
 // 07.01 task 15: the update check of server 11.09 task 7 never downloads or installs a release,

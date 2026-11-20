@@ -357,6 +357,10 @@ export const FIELDS: readonly Field[] = [
   ...section("node", "diskAndApi", [
     whole("cache_snapshot_minutes", "minutes"),
     { ...list("console_listen"), readOnly: true },
+    // HTTP/3 on the UDP port of each address of console_listen, which a browser learns from the
+    // Alt-Svc of an answer over TCP (server 11.07 tasks 20 and 21). The console can change it,
+    // because the doors over TCP stay as they are.
+    flag("console_http3"),
     { ...list("api_listen"), readOnly: true },
     access("api_trust"),
     text("api_client_header"),

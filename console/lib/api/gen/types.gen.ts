@@ -780,12 +780,12 @@ export type CacheView = {
      * The labels directly below the name, in canonical order.
      */
     below: Array<BelowEntry>;
-    delegation?: null | CutEntry;
+    delegation?: CutEntry | null;
     /**
      * The closest name above that holds a denial of the whole name, which answers this name too.
      */
     denied_by?: string | null;
-    does_not_exist?: null | NameDenied;
+    does_not_exist?: NameDenied | null;
     /**
      * One per type.
      */
@@ -924,7 +924,7 @@ export type CertificateHealth = {
      * `pki/self-signed/current` for the certificate that the server makes.
      */
     file: string;
-    fingerprints?: null | CertificateFingerprints;
+    fingerprints?: CertificateFingerprints | null;
     /**
      * Whether `state` is `ok`.
      */
@@ -1535,7 +1535,7 @@ export type DiscoveryCertificate = {
  * zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false.
  */
 export type DiscoveryHealth = {
-    certificate?: null | DiscoveryCertificate;
+    certificate?: DiscoveryCertificate | null;
     /**
      * The addresses that the local zones of this node give the name.
      */
@@ -1703,7 +1703,7 @@ export type DnsClientMessage = {
      */
     authority: Array<DnsClientRecord>;
     counts: DnsClientCounts;
-    edns?: null | DnsClientEdns;
+    edns?: DnsClientEdns | null;
     flags: DnsClientFlags;
     /**
      * The ID of the reply.
@@ -1834,7 +1834,7 @@ export type DnsClientRecord = {
      * RFC 3597 (decision 495).
      */
     data: string;
-    not_addable?: null | NotAddableReason;
+    not_addable?: NotAddableReason | null;
     /**
      * The owner, in the case that the server wrote, escaped as a zone file escapes it.
      */
@@ -1866,7 +1866,7 @@ export type DnsClientRecord = {
  */
 export type DnsClientReply = {
     attempts: Array<DnsClientAttempt>;
-    message?: null | DnsClientMessage;
+    message?: DnsClientMessage | null;
     outcome: DnsClientOutcome;
     /**
      * What went wrong with the query itself, where the attempts do not say it. Absent where the
@@ -1922,7 +1922,7 @@ export type DnsClientTransport = 'udp' | 'tcp' | 'tls' | 'https' | 'quic' | 'h3'
  * name under it, and this server does not turn validation off by itself.
  */
 export type DnssecHealth = {
-    anchors?: null | AnchorsHealth;
+    anchors?: AnchorsHealth | null;
     /**
      * Each `[[negative_trust_anchor]]` of the running configuration, in the order of the file, and
      * where it stands. Absent where the file holds none. An entry does not change `ok`, because an
@@ -2324,29 +2324,41 @@ export type GroupSources = 'all' | 'named';
  * Whether the server is answering, and what it is answering with.
  */
 export type Health = {
-    blocking?: null | BlockingHealth;
-    blocking_disabled?: null | BlockingState;
+    blocking?: BlockingHealth | null;
+    blocking_disabled?: BlockingState | null;
     /**
      * Each certificate that the encrypted listeners serve, or wait for
      * (`08-encrypted-transports/01-dot.md`, `06-acme.md`). Absent where `node.toml` names no
      * certificate files and no ACME names.
      */
     certificates?: Array<CertificateHealth>;
-    clock?: null | ClockHealth;
-    discovery?: null | DiscoveryHealth;
-    dnssec?: null | DnssecHealth;
+    clock?: ClockHealth | null;
+    discovery?: DiscoveryHealth | null;
+    dnssec?: DnssecHealth | null;
     /**
      * What blocks the removal of records at their expiry times: the zone clock and the clock
      * gate once, and each zone whose last sweep a check refused or that failed. Absent where
      * nothing blocks, and on the answer that needs no credential.
      */
     expiry?: ExpiryHealth;
-    last_failure?: null | Failure;
+    last_failure?: Failure | null;
     /**
      * Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
      * with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`.
      */
     listen: Array<string>;
+    /**
+     * Each served listener with a device whose sockets do not all hold the index of the device
+     * of the name of its entry, as the server last read them, every 10 seconds
+     * (`11-console-parity/06-transport-settings.md`). It lists the faults that a read saw, not
+     * every listener. A socket on an index that no device has takes no query. A restart binds the
+     * device of the name, once a device has it.
+     * It gives the kernel index of the device of the sockets, the index of the device that has
+     * the name now, and the new name of a renamed device. Absent where every socket holds the
+     * device of its name, on a system that is not Linux, and on the answer that needs no
+     * credential.
+     */
+    listener_devices?: Array<ListenerDeviceHealth>;
     /**
      * Always `true` in a response: a server that cannot answer this does not
      * answer at all, which is the only honest liveness check.
@@ -2517,7 +2529,7 @@ export type Hour = {
      * Absent for an hour that an older build counted.
      */
     synthesized?: number | null;
-    transports?: null | HourTransports;
+    transports?: HourTransports | null;
 };
 
 /**
@@ -2610,7 +2622,7 @@ export type Info = {
      * The wall clock at the start of the process, in seconds since the Unix epoch.
      */
     started_at: number;
-    update?: null | Update;
+    update?: Update | null;
     /**
      * The seconds since the start, by the monotonic clock. A move of the wall clock leaves it
      * alone.
@@ -2705,9 +2717,9 @@ export type Latency = {
      * none of its questions before its first fold. It is true then too, and `behind` says so.
      */
     counting: boolean;
-    p50?: null | LatencyBand;
-    p95?: null | LatencyBand;
-    p99?: null | LatencyBand;
+    p50?: LatencyBand | null;
+    p95?: LatencyBand | null;
+    p99?: LatencyBand | null;
     /**
      * How many questions the range holds, as `GET /api/stats/hourly` sums them. More than
      * `answers` where an hour keeps no bands: an hour that an older build counted, before the
@@ -3016,6 +3028,75 @@ export type ListUploaded = {
 };
 
 /**
+ * The six DNS listen lists of `node.toml`. The set is closed.
+ */
+export type ListenSetting = 'listen' | 'tls_listen' | 'https_listen' | 'http_listen' | 'quic_listen' | 'http3_listen';
+
+/**
+ * A served listener with a device, where the last read saw at least one socket that does not
+ * hold the index of the device of the name of its entry.
+ */
+export type ListenerDeviceHealth = {
+    /**
+     * The entry of the bind, as `node.toml` writes it: the address with its port, and `@` with
+     * the device that the sockets were bound to.
+     */
+    listener: string;
+    /**
+     * The entry that a restart binds, where the revision in force names another device for the
+     * address. It comes with the next read after the revision. Absent where the revision names
+     * the device of the bind.
+     */
+    restart?: string;
+    /**
+     * The list of the entry in `node.toml`.
+     */
+    setting: ListenSetting;
+    /**
+     * The live sockets of the listener that the read saw.
+     */
+    sockets: SocketCountsHealth;
+    /**
+     * Each state of the sockets that do not hold the device, with their count. Never empty.
+     */
+    states: Array<ListenerDeviceStateHealth>;
+};
+
+/**
+ * What the kernel showed of a socket that does not hold the index of the device of the name of
+ * its entry. The set is closed. A client that meets a word that it does not know, from a later
+ * build, shows it as other.
+ */
+export type ListenerDeviceState = 'gone' | 'made_again' | 'renamed';
+
+/**
+ * The sockets of a listener in one state.
+ */
+export type ListenerDeviceStateHealth = {
+    /**
+     * The index of the device that these sockets hold.
+     */
+    index: number;
+    /**
+     * The name that the device of `index` has now. Present for `renamed` alone.
+     */
+    name?: string;
+    /**
+     * The index of the device that has the name of the entry now. Present for `made_again`, and
+     * for `renamed` where a device has the name. Absent for `gone`.
+     */
+    named?: number;
+    /**
+     * The sockets in this state.
+     */
+    sockets: SocketCountsHealth;
+    /**
+     * What the kernel showed of these sockets.
+     */
+    state: ListenerDeviceState;
+};
+
+/**
  * The open answer of `/api/health` on a TCP door, to a caller with no credential.
  */
 export type Liveness = {
@@ -3296,7 +3377,7 @@ export type NewZone = {
      * list.
      */
     primaries?: Array<string> | null;
-    serial?: null | SerialScheme;
+    serial?: SerialScheme | null;
     /**
      * The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and
      * the addresses of each server inside the zone. One to eight.
@@ -4241,7 +4322,7 @@ export type NodeSecretEntry = {
      * Whether the server read the value. `false` comes with `reason`.
      */
     readable: boolean;
-    reason?: null | SecretHealthReason;
+    reason?: SecretHealthReason | null;
     /**
      * Whether a value is set. `true` with `readable: false` means that a file is there or may be
      * there: `unsettled` does not prove that a file exists.
@@ -4588,7 +4669,7 @@ export type Query = {
      * or of an earlier release holds it so. Absent for a row written with `store_names` off.
      */
     name?: string | null;
-    path?: null | QueryPath;
+    path?: QueryPath | null;
     /**
      * Whether the blocking policy ran for this query. `applied` covers a query it ran for,
      * whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy
@@ -4611,7 +4692,7 @@ export type Query = {
      * `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`.
      */
     source: QuerySource;
-    transport?: null | QueryTransport;
+    transport?: QueryTransport | null;
     /**
      * Which upstream answered a forwarded or a recursed query: the address and port of the server
      * whose reply the client got, such as `9.9.9.9:853`, a failure code included, or its name and
@@ -5173,7 +5254,7 @@ export type ReplicationRow = {
      * changes nothing.
      */
     notify: Array<string> | null;
-    transfer: null | TransferRow;
+    transfer: TransferRow | null;
 };
 
 /**
@@ -5389,7 +5470,7 @@ export type SearchRule = {
  * What a change that is in place and durable answers.
  */
 export type SecretChanged = {
-    reason?: null | SecretReloadReason;
+    reason?: SecretReloadReason | null;
     reload: SecretReload;
 };
 
@@ -5857,7 +5938,7 @@ export type Server = {
      * where `forwarder_timeout_ms` is absent.
      */
     upstream_timeout_ms?: number | null;
-    zones?: null | ZoneDefaults;
+    zones?: ZoneDefaults | null;
 };
 
 /**
@@ -6485,6 +6566,22 @@ export type SetupState = {
 };
 
 /**
+ * A count of sockets by protocol, 0 where the listener has none of it. The list of the listener
+ * names the transport on top: the UDP socket of `quic_listen` carries DNS over QUIC.
+ */
+export type SocketCountsHealth = {
+    /**
+     * The TCP socket of `listen`, or the socket of a listener of TLS, HTTPS or HTTP.
+     */
+    tcp: number;
+    /**
+     * The UDP sockets: one for each UDP worker of `listen`, or the socket of a listener of QUIC or
+     * HTTP/3.
+     */
+    udp: number;
+};
+
+/**
  * What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
  * pattern rule.
  */
@@ -6561,7 +6658,7 @@ export type SourceReport = {
      * `next_at` gives, and not the half minute a source that did not answer is tried again on.
      */
     interval_minutes?: number | null;
-    last_attempt?: null | LastAttempt;
+    last_attempt?: LastAttempt | null;
     /**
      * When the timer reads this source next, in seconds since the epoch. An estimate.
      *
@@ -6579,7 +6676,7 @@ export type SourceReport = {
      * Where it reads from now: the URL, or the path inside the config root.
      */
     origin: string;
-    serving?: null | Serving;
+    serving?: Serving | null;
     /**
      * What this source is serving: `ok`, `refused` or `empty`.
      *
@@ -6606,7 +6703,7 @@ export type SourceReportState = 'ok' | 'refused' | 'empty';
  * What the run did with one source.
  */
 export type SourceRun = {
-    attempt?: null | LastAttempt;
+    attempt?: LastAttempt | null;
     /**
      * The id, as the configuration named it when the run started.
      */
@@ -6615,7 +6712,7 @@ export type SourceRun = {
      * What its pass did.
      */
     outcome: SourceRunOutcome;
-    report?: null | SourceReport;
+    report?: SourceReport | null;
 };
 
 /**
@@ -7128,7 +7225,7 @@ export type Update = {
      * release. Absent where no check was good yet.
      */
     newer?: boolean | null;
-    reason?: null | UpdateReason;
+    reason?: UpdateReason | null;
     /**
      * `waiting` before the first check, `ok` after a good check, `failed` after a failure.
      */
@@ -7283,7 +7380,7 @@ export type ZoneDefaults = {
      * default.
      */
     soa_ttl?: number | null;
-    transfer?: null | ZoneTransfer;
+    transfer?: ZoneTransfer | null;
 };
 
 /**
@@ -11351,7 +11448,7 @@ export type CreateTokenData = {
     /**
      * A label, or no body at all for a token with none
      */
-    body?: null | NewToken;
+    body?: NewToken | null;
     headers?: {
         /**
          * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
@@ -12443,7 +12540,7 @@ export type ThawData = {
     /**
      * Optional. `serial_bump` moves the serial of the edited file by the scheme of the zone first
      */
-    body?: null | ThawAsked;
+    body?: ThawAsked | null;
     headers?: {
         /**
          * Names this thaw, so sending it again answers with the first outcome, a refusal included, rather than thawing again

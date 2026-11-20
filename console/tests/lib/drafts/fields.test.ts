@@ -189,7 +189,14 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     logging: ["log_level", "log_format", "log_resolution_errors", "log_local_time", "metrics_listen"],
     logFile: ["log_file_days", "log_file_mib"],
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
-    diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
+    diskAndApi: [
+      "cache_snapshot_minutes",
+      "console_listen",
+      "console_http3",
+      "api_listen",
+      "api_trust",
+      "api_client_header",
+    ],
     store: ["telemetry_storage", "telemetry_memory_mib"],
     updates: ["update_check", "update_prereleases"],
   },
@@ -217,7 +224,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: { console_http3: "07.01 task 13b" },
+  node: {},
   blocking: {},
 }
 
@@ -848,6 +855,21 @@ test("tls_pkcs12_file is a text field right after tls_private_key_file, and its 
   assert.equal(keys[keys.indexOf("tls_private_key_file") + 1], "tls_pkcs12_file")
   assert.equal(fieldsOf("node").find((field) => field.key === "tls_pkcs12_file")?.kind, "text")
   assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
+})
+
+// 07.01 task 13b: console_http3 of server 11.07 task 20 is a switch right after console_listen,
+// off by default. Unlike console_listen, the console can change it: the doors over TCP stay.
+test("console_http3 is a switch that the console can change, right after console_listen", () => {
+  const field = fieldOf("console_http3")
+  assert.equal(field.file, "node")
+  assert.equal(field.section, "diskAndApi")
+  assert.equal(field.restart, false)
+  assert.equal(field.kind, "switch")
+  assert.equal(field.initial, false)
+  assert.equal(field.readOnly, false)
+  assert.equal(field.onIsDefault, undefined)
+  const keys = fieldsOf("node").map((entry) => entry.key)
+  assert.equal(keys.indexOf("console_http3"), keys.indexOf("console_listen") + 1)
 })
 
 // 07.01 task 15: the section "Updates" of server 11.09 task 7 ends the tab Disk and API, after

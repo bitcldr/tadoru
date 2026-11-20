@@ -128,7 +128,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.07          | `tls_pkcs12_file`                                                                                                                | 15           | Yes            |
 | 11.07          | A wider check of `tls_server_name`, new help                                                                                     | 17           | Yes            |
 | 11.07          | `tls_self_signed`                                                                                                                | 18           | Yes            |
-| 11.07          | `console_http3`                                                                                                                  | 20, 21       | No             |
+| 11.07          | `console_http3`                                                                                                                  | 20, 21       | Yes            |
 | 11.08          | `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass`, `outbound_proxy_user`, and the secret `outbound_proxy_password` | 13, 14, 15   | Yes            |
 | 11.09          | `update_check`, `update_prereleases`                                                                                             | 7            | Yes            |
 
@@ -1151,9 +1151,29 @@ Server feature 11.07:
     `docs/99-reference/server-requests.md`: the first is met, and the console does not show the
     second (decision 362). The Overview help of a problem of a self-signed certificate is task
     13c (decision 836).
-- [ ] 13b. `console_http3` after `console_listen`, after 11.07 tasks 20 and 21, because the browser
+- [x] 13b. `console_http3` after `console_listen`, after 11.07 tasks 20 and 21, because the browser
       finds HTTP/3 only through the `Alt-Svc` of task 21. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - As built: the fixture and `lib/api/gen/` come from the document of server 80c21b030, the
+    commit of 11.07 task 21. It also holds `listener_devices` of the full health (11.06 task
+    18b), which no page shows yet. `console_http3` leaves `WAITING` of
+    `tests/lib/drafts/fields.test.ts`. It is a switch right after "Console address", off by
+    default, with no restart mark, and the console can change it, because the doors over TCP
+    stay as they are. The help says that each address of "Console address" answers HTTP/3 on the
+    same UDP port with the same rules, that "API address" stays on TCP, and that no request runs
+    before the handshake. It says that a browser learns of HTTP/3 from `Alt-Svc` for one day, that
+    no header goes to a proxy in "Trusted API proxies" or where a DNS listener holds the same UDP
+    port, and that off sends no header that clears the old one. `tests/features/settings/words.test.ts`
+    holds those labels and facts. The row of `console_http3` leaves
+    `docs/99-reference/server-requests.md`, and the row "Disk and API" of the sections table of
+    `docs/04-server/03-this-node.md` names it. `manual/settings.md` gains "The console over
+    HTTP/3".
+  - As built, after the review (CH-A-001 to CH-A-005): the manual lists each case with no
+    `Alt-Svc`, the latch of the UDP doors and a door with no certificate among them, and the three
+    setups that send a browser to the wrong place. It says that the port comes free about 11 and a
+    quarter seconds after the stop, so a save that turns the switch on again sooner can fail. The
+    help says that for up to a day, a browser can still try the UDP port first. The test of the
+    field also holds its file and no restart mark.
 - [x] 13c. The Overview help of `expired`, `expires_soon` and `renewal_failing` for a certificate
       with `file: "pki/self-signed/current"` names the source that the server makes, not ACME
       (decision 836). It says that the server tries again every minute, that a busy store, such
