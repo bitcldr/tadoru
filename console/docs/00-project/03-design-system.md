@@ -132,8 +132,8 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 - A switch with a label beside it sits on the first line of the label, in the middle of a box as
   high as that line, and its short help starts under the label, not under the switch (ADR-086). A
   list of switches puts them first in their group, so they share one edge. A field that needs
-  another one stands under it, indented to the start of its label, and is disabled while the other
-  is off, in place of a hide, so no field moves. The DNS client follows this. The source form of
+  another one stands under it, on the same edge with no indent (ADR-087), and is disabled while the
+  other is off, in place of a hide, so no field moves. The DNS client follows this. The source form of
   Blocklists, the group form of Devices and the pattern form of Rules wait for task 8i of
   `docs/07-parity/04-tools.md`.
 - A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of

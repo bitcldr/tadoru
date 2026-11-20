@@ -2829,3 +2829,24 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - `FORM_ORDER` follows the groups, so "Class" comes after CD for the focus of a refusal.
   - A new option goes into the group of its meaning, switches before inputs. A new group is a new
     cell of the grid.
+
+## ADR-087: DO and the payload size of the DNS client stand on the edge of "Send EDNS", with no indent (supersedes the indent of point 5 of ADR-086)
+
+- **Context:** ADR-086 indented DO and "Payload size" by the width of a switch and its gap, so
+  they started where the label of "Send EDNS" starts. The switch of DO then stood under the label
+  of "Send EDNS", and its own label stood further in. On 2026-11-19 the maintainer found the two
+  fields not aligned with "Send EDNS", and asked to align them.
+- **Decision:** DO and "Payload size" stand under "Send EDNS" in one block with no indent. The
+  switch of DO and the input of "Payload size" start on the edge of the switch of "Send EDNS", and
+  the three labels start on one line. The rest of point 5 of ADR-086 holds: without EDNS the two
+  are disabled, not hidden, and the query does not send them. The design system says the same of
+  each field that needs another one.
+- **Options rejected:**
+  - The indent of ADR-086. It said that the two need EDNS, but the maintainer read it as a fault
+    of alignment.
+  - A smaller indent. It lines up with nothing.
+- **Consequences:**
+  - The group "Extensions (EDNS)" and the order of its fields say that DO and "Payload size" need
+    EDNS. Their disabled state says it while EDNS is off.
+  - The two groups of the first row of Options share one edge in each column, row by row.
+  - Task 8i follows this rule for the other forms with a switch.

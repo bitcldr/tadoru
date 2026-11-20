@@ -653,9 +653,10 @@ the text of "Server" and these three fields as it treats a password that the use
   of `FieldHead`), so the switch, its label and its info button share that line. A label that
   wraps on a phone keeps the switch on its first line. The short help starts under the label.
   Task 8h fixed a switch that sat 3 px above the line of its label.
-- DO and "Payload size" stand under "Send EDNS", indented by the width of a switch and its gap,
-  so they start where the label of "Send EDNS" starts. That indent says that they need EDNS.
-  While "Send EDNS" is off they stay in place, disabled, so no field moves (task 8h, ADR-086).
+- DO and "Payload size" stand under "Send EDNS", on its edge with no indent, so the switch of DO
+  and the input of "Payload size" line up with the switch of "Send EDNS" (task 8j, ADR-087). The
+  group and their place under "Send EDNS" say that they need EDNS. While "Send EDNS" is off they
+  stay in place, disabled, so no field moves (task 8h, ADR-086).
 - The groups start at the top of their row. The sketch shortens the labels of the switches.
 - The result, the header and the records take the full width of the content area, as on Search
   lists. Where the form is under 56rem wide, the main fields stand in one column in the order of
@@ -1509,6 +1510,10 @@ build it. "The form of the DNS client" and "The known servers" give the design.
       (`features/rules/pattern-dialog.tsx`). Each switch sits on the first line of its label, and
       its help starts under the label. A field that needs another one is disabled, not hidden,
       such as "Exceptions" of the source form for an allowlist. Tests of each form. About 60 lines.
+- [x] 8j. Line up DO and "Payload size" with "Send EDNS" (the maintainer, 2026-11-19: the two are
+      not aligned with "Send EDNS"). The block under "Send EDNS" loses its indent of `pl-10`, so
+      the three share one edge (ADR-087). `tests/features/dns-client/form.test.ts` refuses an
+      indent on the block.
 
 ## Testing
 
@@ -1636,7 +1641,7 @@ The tests of the DNS client:
   the attempts in that order, and the fields of each group in their order. A group is a
   `FieldSet` with its `FieldLegend`. The panel has no border and no indent, and the gap of the main
   fields. No part of the form hides without EDNS: DO and "Payload size" take
-  `disabled={locked.has(...)}`, in one block indented by `pl-10` after "Send EDNS", and `Toggle`
+  `disabled={locked.has(...)}`, in one block after "Send EDNS" with no indent (task 8j), and `Toggle`
   and `NumberField` pass `disabled` to the control and to `data-disabled`. While locked, the two
   name the short help of EDNS in `aria-describedby` too (`lockedBy`). The switch sits in a box of
   `h-6`, the first line of `FieldHead`, and the label and the short help come after it.
