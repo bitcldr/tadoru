@@ -263,10 +263,14 @@ The design stays small, so a change after the review is cheap.
 - `action` joins `SOURCE_MEMBERS` of `features/blocklists/sources.ts`, as a choice with the fallback
   `block`. The test of the members holds it to `BlockingSource` of the fixture. A new entry leaves
   it out at `block`, and an entry of the read keeps its `null`, as for `exceptions` today.
-- With "Allow these names", "Its allow rules cancel" (`exceptions`) does not show. The entry then
-  has no `exceptions`: `null` where the read held the key, and no key for a new entry. The form
-  keeps what the user picked there, so a switch back to "Block these names" loses nothing. The
-  pattern form of the Rules page does the same with `mode`.
+- "Its allow rules cancel" (`exceptions`) stands right under "What the list does". With "Allow
+  these names", it is grayed out in place (disabled), and its description names the help of the
+  action (07.04 task 8i, decision 841). The entry then has no `exceptions`: `null` where the read
+  held the key, and no key for a new entry. The form keeps what the user picked there, so a switch
+  back to "Block these names" loses nothing. The pattern form of the Rules page does the same
+  with `mode` and the two addresses for "Allow": they are grayed out in place, and their
+  description names the short help of "What a match does", "An allow rule takes no answer and no
+  address."
 - Some words of the form and of the questions follow the action, because an allow list blocks
   nothing. `actionWords(action)` of `sources.ts` gives the keys:
   - The line under the title of the form: `blocklists.dialog.about` or

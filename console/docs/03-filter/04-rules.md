@@ -106,11 +106,13 @@ the server by hand.
   - "Pattern", in the mono face. The help says that it matches anywhere in the name.
     - "What a match does": "Block" or "Allow". A change to "Allow" takes `mode`, `block_v4` and
       `block_v6` out of the entry, because the server refuses them on an allow rule.
+  - "Answer", right under "What a match does": "The answer of the group", with no `mode`, or one
+    of the four modes. The two addresses show only for `address`, and another mode leaves them out
+    of the entry. For "Allow", the answer and the addresses are grayed out in place (disabled)
+    (07.04 task 8i, decision 841). The form keeps what the user typed, so a switch back to
+    `address` or to "Block" loses nothing.
   - "Match the names that the pattern does not match": the switch `invert`. Its help says that an
     inverted block blocks every other name.
-  - "Answer", only for a block: "The answer of the group", with no `mode`, or one of the four modes.
-    The two addresses show only for `address`, and another mode leaves them out of the entry. The
-    form keeps what the user typed, so a switch back to `address` or to "Block" loses nothing.
   - "Types": the query types, one on each line. Empty means every type.
   - "Groups": a check box for each group of `GET /api/clients`. None checked means every group, and
     the entry then leaves out `groups`. A group that the entry names and the read does not hold
@@ -209,6 +211,7 @@ the server by hand.
 | `rules.dialog.modeOf.address`    | The addresses below                                                                         |
 | `rules.dialog.block_v4`          | IPv4 address                                                                                |
 | `rules.dialog.block_v6`          | IPv6 address                                                                                |
+| `rules.dialog.help.action`       | An allow rule takes no answer and no address.                                               |
 | `rules.dialog.help.answer`       | What a blocked name gets. With the answer of the group, the group decides.                  |
 | `rules.dialog.help.address`      | Give one address or both. A question of the other type gets an empty answer.                |
 | `rules.dialog.help.types`        | One query type on each line, such as A or AAAA. Empty means every type.                     |

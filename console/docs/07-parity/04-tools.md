@@ -1503,13 +1503,34 @@ build it. "The form of the DNS client" and "The known servers" give the design.
     description of the two locked fields, a refusal under the form for a field that is locked as
     the reply lands (`placeOf(problem, locked)`, with the lock that the form reports through
     `onLockChange`), `disabled={locked.has("transport")}`, and task 8i for the other forms.
-- [ ] 8i. Hold the other forms with a switch to the rule of switches of `03-design-system.md`
+- [x] 8i. Hold the other forms with a switch to the rule of switches of `03-design-system.md`
       (ADR-086, the maintainer, 2026-11-19): the source form of Blocklists
       (`features/blocklists/source-dialog.tsx`), the group form of Devices
       (`features/devices/group-form.tsx`) and the pattern form of Rules
       (`features/rules/pattern-dialog.tsx`). Each switch sits on the first line of its label, and
       its help starts under the label. A field that needs another one is disabled, not hidden,
       such as "Exceptions" of the source form for an allowlist. Tests of each form. About 60 lines.
+  - As built: `SwitchField` of `components/forms/switch-field.tsx` draws the switch of the three
+    forms: the switch in a box of `h-5` beside a label of `leading-5`, both in a horizontal `Field`
+    with `FieldContent`, so the help starts under the label. Before, the switch stood in the middle
+    of the label and its help, 13 to 75 px below the middle of the first line of the label. Now
+    it is within 0.1 px at 1280 and 360 px, also where the label of the pattern form wraps.
+    "Its allow rules cancel" of the source form moves right under "What the list does", and it is
+    disabled for an allowlist, with the help of the action in its description (`Row` of
+    `features/blocklists/form-row.tsx` takes `disabled`). The same holds for "Answer" of the
+    pattern form, which moves right under "What a match does". The two addresses of the pattern
+    form still show only for the answer "address", and are disabled for an allow rule. The lists of
+    the group form, which show only for "Only these lists", stay as they were. The maintainer chose
+    this split (decision 841): a field that an on/off choice controls, a switch or block or allow,
+    is grayed out in place where that choice makes the server drop or refuse it, and a field that
+    belongs to one value of a choice among several shows only while that value is picked. The
+    lists and names of a group stay enabled while its "Block for this group" is off, because the
+    server keeps them and they apply again when blocking turns back on. "What a match does" of the
+    pattern form gets the short help `rules.dialog.help.action`, "An allow rule takes no answer and
+    no address.", which the answer and the addresses name in their description while disabled, as
+    "Its allow rules cancel" names the help of the action (review SR-A-001 to 007). The inputs
+    keep each disabled value, and `sourceOf` and `patternOf` already leave them out, so no rule of
+    a body changed. The help of the action is the one new word.
 - [x] 8j. Line up DO and "Payload size" with "Send EDNS" (the maintainer, 2026-11-19: the two are
       not aligned with "Send EDNS"). The block under "Send EDNS" loses its indent of `pl-10`, so
       the three share one edge (ADR-087). `tests/features/dns-client/form.test.ts` refuses an
@@ -1654,6 +1675,12 @@ The tests of the DNS client:
   the middle of each switch is on the middle of the first line of its label, "Class" starts and
   ends on the lines of "Name", and no field moves when EDNS goes off. At 360 px the label of the
   switch of TCP wraps, and the switch stays on its first line.
+- `tests/components/switch-field.test.ts` (task 8i), a scan of the source: `SwitchField` puts the
+  switch in a box of `h-5` beside a label of `leading-5`, with the help in `FieldContent` and
+  named only where it shows. The source form, the group form and the pattern form draw each switch
+  with it and no bare `Switch`. "Its allow rules cancel" and "Answer" stand right under their
+  action with nothing but a comment between, are disabled for allow, and name the help of the
+  action. The two addresses are disabled for allow and name it too. `Row` takes `data-disabled`.
 - `tests/features/dns-client/ask.test.ts` (task 8e): `FORM_ORDER` starts with Name, Server,
   Transport and Type, so an error of Server comes before one of Transport, and one of Transport
   before one of Type.

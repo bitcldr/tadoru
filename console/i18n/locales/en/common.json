@@ -3528,6 +3528,7 @@
         "note": "Why you added the name, for whoever reads blocking.toml later. The server does not read it.",
         "pattern": "A regular expression, a short text that describes the shape of a name. It matches anywhere in the name, in lower case and with no dot at the end. A dot alone matches any character, so write \\. for a dot. For example, ads\\. matches img.ads.example.com, and ^ads\\. matches only a name whose first label is ads, such as ads.example.com.",
         "invert": "An inverted block blocks every name that the pattern does not match, and an inverted allow allows every such name. For example, an inverted block of ^school\\. for the group kids blocks every name whose first label is not school.",
+        "action": "An allow rule takes no answer and no address.",
         "answer": "What a blocked name gets. With the answer of the group, the group decides.",
         "address": "Give one address or both. A question of the other type gets an empty answer.",
         "types": "One query type on each line, such as A or AAAA. Empty means every type.",

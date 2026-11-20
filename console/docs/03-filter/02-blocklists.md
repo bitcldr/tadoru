@@ -314,8 +314,10 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
   - "Where the list is": "A web address" (`url`) or "A file in the configuration folder" (`path`).
     The body holds only the one that the user picks. The help of the file says that the file must be
     in the folder already, because the console cannot upload it (C10).
-  - "Read as" (`format`), "Its allow rules cancel" (`exceptions`), "Block the names under each name"
-    (`subtree`) and "Read every" (`refresh_hours`, in hours).
+  - "Its allow rules cancel" (`exceptions`), right under "What the list does" (`action`) where
+    the server offers it, then "Read as" (`format`), "Block the names under each name" (`subtree`)
+    and "Read every" (`refresh_hours`, in hours). For an allow list, "Its allow rules cancel" is
+    grayed out in place (07.04 task 8i).
     - "Checks of a new copy", a disclosure with the six gates of the source: `max_source_bytes`,
       `max_invalid_percent`, `min_rules`, `min_share_percent`, `max_compiled_bytes` and
       `max_count_drift_percent`. An empty field takes the gate of the file. For a source with a

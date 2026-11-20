@@ -6,13 +6,13 @@ import { Loading } from "@/components/feedback/states"
 import { EditTitle } from "@/components/forms/edit-title"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import {
   type GroupInputs,
@@ -163,20 +163,14 @@ function GroupFields({ entry, taken, onDone }: Omit<GroupFormProps, "open" | "on
             />
           </Row>
         ) : null}
-        <Field orientation="horizontal">
-          <Switch
-            id={`${id}-blocking`}
-            checked={inputs.blocking}
-            aria-describedby={inputs.blocking ? undefined : `${id}-blocking-help`}
-            onCheckedChange={(on) => set("blocking", on)}
-          />
-          <div className="flex flex-col gap-1">
-            <FieldLabel htmlFor={`${id}-blocking`}>{t("devices.form.blocking")}</FieldLabel>
-            {inputs.blocking ? null : (
-              <FieldDescription id={`${id}-blocking-help`}>{t("devices.form.blockingOff")}</FieldDescription>
-            )}
-          </div>
-        </Field>
+        {/* The help shows while blocking is off, and says what that turns off. */}
+        <SwitchField
+          id={`${id}-blocking`}
+          label={t("devices.form.blocking")}
+          help={inputs.blocking ? undefined : t("devices.form.blockingOff")}
+          checked={inputs.blocking}
+          onCheckedChange={(on) => set("blocking", on)}
+        />
         <FieldSet>
           <FieldLegend variant="label">{t("devices.form.lists")}</FieldLegend>
           {/* A word of a later server checks neither choice until the user picks one. */}

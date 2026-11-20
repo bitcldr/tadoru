@@ -130,12 +130,21 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   each field fills its column, and narrower it is one column (ADR-085). The short help stays
   under the input.
 - A switch with a label beside it sits on the first line of the label, in the middle of a box as
-  high as that line, and its short help starts under the label, not under the switch (ADR-086). A
-  list of switches puts them first in their group, so they share one edge. A field that needs
-  another one stands under it, on the same edge with no indent (ADR-087), and is disabled while the
-  other is off, in place of a hide, so no field moves. The DNS client follows this. The source form of
-  Blocklists, the group form of Devices and the pattern form of Rules wait for task 8i of
-  `docs/07-parity/04-tools.md`.
+  high as that line, and its short help starts under the label, not under the switch (ADR-086).
+  `SwitchField` of `components/forms/switch-field.tsx` draws such a switch, and the DNS client
+  draws its own, with an info button. A list of switches puts them first in their group, so they
+  share one edge.
+- A field that an on/off choice controls, a switch or a choice of two such as block or allow,
+  stands under that choice and is grayed out in place (disabled) where that choice makes the server
+  drop or refuse it, so no field moves. Its description names the help of the choice, which says
+  why. It stands on the same edge as the choice, with no indent (ADR-087). Examples are DO and
+  "Payload size" without "Send EDNS" of the DNS client, and "Its allow rules cancel" of a list and
+  "Answer" of a pattern for an allow list or rule. A field that the server keeps and that applies
+  again when the choice turns back stays enabled: the lists and names of a group of devices stay
+  enabled while its "Block for this group" is off. A field that belongs to one value of a choice
+  among several shows only while that value is picked, such as the addresses of the answer "The
+  addresses below" of a pattern, and the lists of "Only these lists" of a group (decision 841, task
+  8i of `docs/07-parity/04-tools.md`).
 - A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of
   `components/forms/choice-box.tsx`, never a native select (ADR-076). The list follows the theme,
   and the choice in its button is the text of a field, at 400.
