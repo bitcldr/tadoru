@@ -73,6 +73,13 @@ const CERTIFICATE_STATES = {
   waiting_for_files: true,
 } satisfies Record<Exclude<Certificate["state"], "ok">, true>
 
+// The file by which the health names the certificate that the server makes itself with
+// tls_self_signed (server 11.07 task 18). Its end and its renewal have causes of their own, such
+// as a busy store or a clock that the server does not trust yet, so these three states give a help
+// of their own for it. Its other states keep the help of their key.
+const SELF_SIGNED_FILE = "pki/self-signed/current"
+const SELF_SIGNED_STATES = new Set<string>(["expired", "expires_soon", "renewal_failing"])
+
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
 // others answer from their files or as before. A newer state gets `other`.
@@ -216,12 +223,16 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
   else if (typeof certificate.expires_at === "number") {
     values.count = Math.max(0, Math.floor((certificate.expires_at * 1000 - now) / DAY_MS))
   }
+  const selfSigned = certificate.file === SELF_SIGNED_FILE && SELF_SIGNED_STATES.has(certificate.state)
   return {
     key: `overview.health.certificate.${known ? certificate.state : "other"}`,
     level: certificate.state === "expired" ? "failing" : "degraded",
     values,
     ...(certificate.problem ? { detail: certificate.problem } : {}),
     href: "/settings/node/",
+    ...(selfSigned
+      ? { help: { key: `overview.health.help.certificate.selfSigned.${certificate.state}`, values: {} } }
+      : {}),
   }
 }
 
