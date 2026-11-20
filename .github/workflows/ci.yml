@@ -406,9 +406,10 @@ jobs:
         run: '"$RUNNER_TEMP/jactionlint" -color .github/workflows/*.yml'
 
       # jactionlint reads the `run:` text of the workflows alone. The packaging tests of a release
-      # run these scripts, so they get the same shellcheck here.
+      # run these scripts, and the guards of the self-hosted runner, so they get the same
+      # shellcheck here.
       - name: shellcheck of the scripts of the release
-        run: shellcheck packaging/release/*.sh
+        run: shellcheck packaging/release/*.sh packaging/runner.sh
 
       # The rules of cookbook/CONTRIBUTING.md that a script can hold: each script passes
       # shellcheck and can run, each recipe has a row in the index, and each row has a recipe.
