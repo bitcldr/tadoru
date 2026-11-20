@@ -121,13 +121,21 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 - A form is one column. Each field shows its name, its help text and its error, in that order.
   A settings form puts the label and the input of each setting side by side from 56rem
   (ADR-025). The DNS client form puts two fields in each row from 56rem of the form, read across:
-  Name and Server, then Transport and Type with Ask at the end, then the Options (ADR-082,
-  ADR-083). A form that puts fields side by side uses `ColumnLayout` of
+  Name and Server, then Transport and Type with Ask at the end (ADR-083). Its Options stand in
+  groups with a heading each, a `FieldSet` with its `FieldLegend`, and each cell of the same two
+  columns is one whole group, with no border and no indent (ADR-086). A form that puts fields side by side uses `ColumnLayout` of
   `components/forms/column-layout.tsx`, and only where an ADR names the form. It goes inside an
   element with `@container`, such as the form, or inside a `FieldGroup`. Its columns are equal
   and share the full width of the form, two from 56rem, three from 72rem and four from 80rem,
   each field fills its column, and narrower it is one column (ADR-085). The short help stays
   under the input.
+- A switch with a label beside it sits on the first line of the label, in the middle of a box as
+  high as that line, and its short help starts under the label, not under the switch (ADR-086). A
+  list of switches puts them first in their group, so they share one edge. A field that needs
+  another one stands under it, indented to the start of its label, and is disabled while the other
+  is off, in place of a hide, so no field moves. The DNS client follows this. The source form of
+  Blocklists, the group form of Devices and the pattern form of Rules wait for task 8i of
+  `docs/07-parity/04-tools.md`.
 - A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of
   `components/forms/choice-box.tsx`, never a native select (ADR-076). The list follows the theme,
   and the choice in its button is the text of a field, at 400.

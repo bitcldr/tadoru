@@ -489,7 +489,7 @@ test("inheritedPhrase shows the line for a null read with a blank input", () => 
     )
   }
   // A key that the answer lacks counts as null too.
-  const { forwarder_timeout_ms: _, ...lacking } = READ
+  const lacking = Object.fromEntries(Object.entries(READ).filter(([key]) => key !== "forwarder_timeout_ms"))
   assert.equal(inherited("forwarder_timeout_ms", {}, lacking)?.key, "settings.inherits")
 })
 

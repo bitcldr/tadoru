@@ -13,20 +13,27 @@ const UNAVAILABLE = "/problems/dns-client-unavailable"
 // refusal of the body that names no field, or in the result for an answer and every other problem.
 export type Place = { at: "field"; field: AskField } | { at: "form" } | { at: "result" }
 
+// No field locked, the default of placeOf and refusalOf.
+const NO_FIELDS: ReadonlySet<AskField> = new Set()
+
 // The place of the problem of an ask, or of its answer where the problem is null. The page shows
 // the problem there, and the focus goes there when the ask ends.
-export function placeOf(problem: Problem | null): Place {
+//
+// `locked` holds the fields that are locked as the problem lands (lockedFields of ask.ts). A
+// refusal of such a field cannot show under it, because the field is disabled and shows no error,
+// so it shows under the form (ADR-086).
+export function placeOf(problem: Problem | null, locked: ReadonlySet<AskField> = NO_FIELDS): Place {
   if (problem === null) return { at: "result" }
   const field = fieldOf(problem)
-  if (field !== null) return { at: "field", field }
+  if (field !== null && !locked.has(field)) return { at: "field", field }
   if (problem.status === 422) return { at: "form" }
   return { at: "result" }
 }
 
 // The error that a refusal gives the field that it names: the words of the server. Every other end
 // of an ask gives the form no error.
-export function refusalOf(problem: Problem | null): AskErrors {
-  const place = placeOf(problem)
+export function refusalOf(problem: Problem | null, locked: ReadonlySet<AskField> = NO_FIELDS): AskErrors {
+  const place = placeOf(problem, locked)
   if (problem === null || place.at !== "field") return {}
   return { [place.field]: problem.detail ?? problem.title }
 }

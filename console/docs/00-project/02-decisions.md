@@ -2572,7 +2572,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
 - **Consequences:** A later field of free text with suggestions, such as a name, follows this
   pattern. If the shadcn registry adds an `Autocomplete`, a new ADR can move the field to it.
 
-## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025, the container of point 1 and point 6 superseded by ADR-083, the cap of point 1 superseded by ADR-085)
+## ADR-082: The Options of the DNS client take two columns on a wide form (an exception to a consequence of ADR-025, the container of point 1 and point 6 superseded by ADR-083, the cap of point 1 superseded by ADR-085, the cells of points 1 to 3 and the row of DO and the payload size superseded by ADR-086)
 
 - **Context:** ADR-025 says that a form other than the settings forms stays one column, and
   `03-design-system.md` says that a form is one column. "Options" of the DNS client holds eight
@@ -2619,7 +2619,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - A new field of Options goes in the order of the source. Where it hides with another field, the
     two go in one row, or a field changes its column when they hide.
 
-## ADR-083: The main fields of the DNS client take two rows of two columns on a wide form (supersedes point 6 of ADR-082, replaces the rows of decision 740, the cap of point 1 superseded by ADR-085)
+## ADR-083: The main fields of the DNS client take two rows of two columns on a wide form (supersedes point 6 of ADR-082, replaces the rows of decision 740, the cap of point 1 superseded by ADR-085, the gap of point 3 superseded by ADR-086)
 
 - **Context:** Decision 740 put "Transport", "Name", "Type" and "Ask" in the first row of the DNS
   client form, and "Server" alone in the second row, at the full width. ADR-082 put the fields of
@@ -2711,7 +2711,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - No other part of the console reads the text of a target. A later need to read more of it
     needs its own ADR.
 
-## ADR-085: A form can lay out its fields in equal columns that stretch to its width, and the DNS client does (supersedes the cap of 64rem of point 1 of ADR-082 and of point 1 of ADR-083)
+## ADR-085: A form can lay out its fields in equal columns that stretch to its width, and the DNS client does (supersedes the cap of 64rem of point 1 of ADR-082 and of point 1 of ADR-083, the gaps of point 6 and point 8 superseded by ADR-086)
 
 - **Context:** ADR-082 and ADR-083 put the main fields and the Options of the DNS client in two
   columns from 56rem of the form, in a grid at most 64rem wide (`@4xl:max-w-5xl`). The answer
@@ -2777,3 +2777,55 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - "Ask" stays at the end of the second row, so on a wide screen it sits at the right edge of
     the form, on the line of the right edge of the answer.
   - The labels of the switches fit on one line in their column at every width from 56rem up.
+
+## ADR-086: The Options of the DNS client stand in three groups, each a whole cell of the columns of the main fields (supersedes the cells of points 1 to 3 of ADR-082 and its row of DO and the payload size, point 3 of ADR-083, and the gaps of points 6 and 8 of ADR-085)
+
+- **Context:** ADR-082 put each of the eight fields of Options in its own cell of two columns, read
+  across. So related fields landed far apart: "Payload size" sat in the other column from "Send
+  EDNS", which it needs, and the switch of TCP sat alone at the bottom of the first column. A
+  number field beside a switch left a hole under the switch. Each switch sat 3 px above the line
+  of its label, because the switch is 18 px high and the line of the label is 24 px. Options had a
+  border and an indent of 1rem, so "Class" was wider than "Name" and did not start on its line
+  (point 8 of ADR-085). On 2026-11-19 the maintainer found the labels of the switches unaligned
+  and the fields "chaotically placed", and asked for a better layout of Options.
+- **Decision:**
+  1. Options stands in three groups, in this order: "The question" (RD, CD, "Class"), "Extensions
+     (EDNS)" ("Send EDNS", DO, "Payload size") and "Attempts" (the switch of TCP, "Time of one
+     attempt"). Each group is a `FieldSet` with its heading in a `FieldLegend` of shadcn, so a
+     screen reader names the group of each field.
+  2. The groups are the cells of the `ColumnLayout` of Options, of two columns from 56rem of the
+     form (ADR-085). Each cell is one whole group. The grid reads across, so "The question" and
+     "Extensions (EDNS)" share the first row, and "Attempts" takes the first column of the second
+     row. The order of the source stays the order of the eye, the Tab key and a screen reader.
+     Narrower, the groups stand in one column.
+  3. In each group, the switches come first, and the field with an input last. So the switches
+     form one list with one edge, and the two groups of the first row line up row by row.
+  4. Each switch sits in the middle of a box as high as the first line of its label, so the switch,
+     its label and its info button share that line. A label that wraps keeps the switch on its
+     first line. The short help starts under the label.
+  5. DO and "Payload size" stand under "Send EDNS", indented to the start of its label, because
+     they live in the OPT record. While "Send EDNS" is off, they are disabled, not hidden, so no
+     field moves. The query does not send them, they do not count in "Options (N changed)", and
+     an error under them from an earlier ask does not show until EDNS is on again. A refusal of
+     one of them that lands while it is locked shows under the form.
+  6. Options has no border and no indent, and the gap of columns of the main fields, 3rem. So its
+     two columns are the two main columns, and "Class" starts and ends on the lines of "Name".
+- **Options rejected:**
+  - DO in "The question", as the brief proposed. The DO bit is a flag of the OPT record, and the
+    server refuses it without EDNS, so it belongs with EDNS.
+  - DO and "Payload size" hidden without EDNS, as before. A switch of EDNS then changes the height
+    of its group, and the user does not see what EDNS turns on.
+  - Three columns, one for each group. The columns of Options then do not line up with the two
+    main columns, and three columns start only at 72rem of the form (ADR-085).
+  - A grid that reads down, with "Attempts" under "Extensions (EDNS)". The first column then holds
+    one group and the second two, and the order of the Tab key differs from the order of the rows.
+  - "Class" first in "The question". The switches of the two groups of the first row then do not
+    line up.
+- **Consequences:**
+  - From 56rem of the form, Options is two groups high. The second column of the second row stays
+    empty, at the end of the flow, as the last line of a paragraph does.
+  - A disabled switch and a disabled input leave the order of the Tab key, as "Transport" under a
+    scheme does (ADR-084). Their info buttons stay in it.
+  - `FORM_ORDER` follows the groups, so "Class" comes after CD for the focus of a refusal.
+  - A new option goes into the group of its meaning, switches before inputs. A new group is a new
+    cell of the grid.

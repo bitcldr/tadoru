@@ -558,17 +558,20 @@ the text of "Server" and these three fields as it treats a password that the use
 | How the query reaches the server.        A type such as AAAA, or empty     |
 |                                          for A.                            |
 | v Options (2 changed)                                                      |
-| | Class (i)                              (on)  RD: resolve the name (i)    |
-| | [IN, the usual class      v]                 Its short help.             |
-| | Its short help.                                                          |
-| | (on)  CD: do not check signatures (i)  (on)  Send EDNS (i)               |
-| |       Its short help.                        Its short help.             |
-| | (on)  DO: ask for DNSSEC records (i)   Payload size (i)                  |
-| |       Its short help.                  [1232          ]                  |
-| |                                        Its short help.                   |
-| | (on)  TCP after a cut reply (i)        Time of one attempt (i)           |
-| |       Its short help.                  [3000          ]                  |
-| |                                        Its short help.                   |
+| The question                             Extensions (EDNS)                 |
+| (on)  RD: resolve the name (i)           (on)  Send EDNS (i)               |
+|       Its short help.                          Its short help.             |
+| (on)  CD: do not check signatures (i)          (on)  DO: DNSSEC records (i)|
+|       Its short help.                                Its short help.       |
+| Class (i)                                      Payload size (i)            |
+| [IN, the usual class               v]          [1232                     ] |
+| Its short help.                                Its short help.             |
+| Attempts                                                                   |
+| (on)  TCP after a cut reply (i)                                            |
+|       Its short help.                                                      |
+| Time of one attempt (i)                                                    |
+| [3000                              ]                                       |
+| Its short help.                                                            |
 +----------------------------------------------------------------------------+
 | Answered in 23 ms NOERROR (tip)                                            |
 |                                                                            |
@@ -616,13 +619,10 @@ the text of "Server" and these three fields as it treats a password that the use
   equal and share the full width of the form, as the answer under them does, so the right edge
   of "Server", "Ask" and Options is the right edge of the answer (the maintainer, 2026-11-18,
   decisions 800 and 802). Each field fills its column. Task 8g removed the cap of 64rem.
-- "Class" fills the first column of Options too. That column starts and ends 1rem and 1 px to the
-  right of the first main column, because of the border and the indent of Options, so the right
-  edge of "Class" is not on the line of the right edge of "Name" and "Transport" (ADR-085).
-- The gap of the main fields is 3rem: the gap of Options and its indent. So the columns of the
-  main fields are as wide as those of Options, and the second column starts on the line of the
-  second column of Options. The first columns do not, because Options has a border and an
-  indent.
+- Options has no border and no indent, and the gap of 3rem of the main fields, so its two columns
+  are the two main columns: "Class" starts and ends on the lines of "Name" and "Transport", and
+  the second column starts on the line of "Server" and "Type" (the maintainer, 2026-11-19,
+  ADR-086). Task 8h replaced the border, the indent of 1rem and the gap of 2rem of task 8d.
 - "Ask" shares the second column with "Type", and "Type" takes the rest of it. "Ask" sits on the
   line of the input of "Type", not on the line of its label. The order of the source is Name,
   Server, Transport, Type, Ask, Options, so the eye, the keyboard and a screen reader meet the
@@ -638,14 +638,25 @@ the text of "Server" and these three fields as it treats a password that the use
   held sideways: at 932 px with the sidebar folded to its rail, the form is about 49rem wide. A
   tablet held sideways can reach 56rem, such as at 1180 px with the rail, and then both have two
   columns.
-- The options read across. The grid fills each row from left to right, in the order of the source,
-  so the eye, the Tab key and a screen reader meet them in one order: "Class" and RD, CD and "Send
-  EDNS", DO and "Payload size", then the switch of TCP and "Time of one attempt". A grid that
-  reads down needs a fixed count of rows. "Send EDNS" changes the count, so fields then jump from
-  one column to the other. Across, DO and "Payload size" fill one row, so "Send EDNS" adds or takes
-  that whole row, and no field changes its column.
-- Each cell starts at the top of its row, so the label of a switch is on the line of the label of
-  the field beside it. The sketch shortens the labels of the switches.
+- The options stand in three groups, in a fixed order, each a `FieldSet` with its heading in a
+  `FieldLegend` of shadcn (the maintainer, 2026-11-19, ADR-086): "The question" (RD, CD,
+  "Class"), "Extensions (EDNS)" ("Send EDNS", DO, "Payload size") and "Attempts" (the switch of
+  TCP, "Time of one attempt"). Each cell of the grid is one whole group, so the fields that belong
+  together stay together. The grid reads across: "The question" and "Extensions (EDNS)" share the
+  first row, and "Attempts" takes the first column of the second. The eye, the Tab key and a
+  screen reader meet the groups in one order. Task 8h replaced the flow of single fields of task
+  8d, which put "Payload size" far from "Send EDNS" and left holes in the columns.
+- In each group, the switches come first, then the field with an input. So the switches form one
+  list with one edge, and the two groups of the first row line up row by row: RD beside "Send
+  EDNS", CD beside DO, "Class" beside "Payload size".
+- Each switch sits in the middle of a box as high as the first line of its label (`h-6`, the line
+  of `FieldHead`), so the switch, its label and its info button share that line. A label that
+  wraps on a phone keeps the switch on its first line. The short help starts under the label.
+  Task 8h fixed a switch that sat 3 px above the line of its label.
+- DO and "Payload size" stand under "Send EDNS", indented by the width of a switch and its gap,
+  so they start where the label of "Send EDNS" starts. That indent says that they need EDNS.
+  While "Send EDNS" is off they stay in place, disabled, so no field moves (task 8h, ADR-086).
+- The groups start at the top of their row. The sketch shortens the labels of the switches.
 - The result, the header and the records take the full width of the content area, as on Search
   lists. Where the form is under 56rem wide, the main fields stand in one column in the order of
   the source, at most 42rem wide, as Options does, and "Ask" comes under "Type" and above
@@ -718,16 +729,27 @@ the text of "Server" and these three fields as it treats a password that the use
   default of the server, `PAYLOAD_SIZE_DEFAULT` (1232) and `TIMEOUT_DEFAULT_MS` (3000), which
   their placeholders show too. An empty field, the default typed, and text that is no whole
   number do not count. While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size"
-  hide and the query does not send them, so they do not count. "Send EDNS" itself then counts.
+  are disabled and the query does not send them, so they do not count. "Send EDNS" itself then
+  counts.
   - "Class", a `ChoiceBox` of IN and CH. IN is the default and sends nothing.
   - Four switches: "Ask the server to resolve the name (RD)", on. "Ask for DNSSEC records (DO)",
     off. "Ask the server not to check signatures (CD)", off. "Send EDNS (an OPT record)", on.
   - "Payload size", in bytes, empty by default.
   - "Ask again over TCP when a UDP reply is cut short", a switch, on.
   - "Time of one attempt", in milliseconds, empty by default.
-  - While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide, and the query does
-    not send them. The DO bit and the payload size live in the OPT record, so the server refuses
-    them without it.
+  - While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" stay on the screen,
+    disabled, and the query does not send them (task 8h, in place of a hide). The DO bit and the
+    payload size live in the OPT record, so the server refuses them without it. Their values stay,
+    and go again when EDNS comes back on. `lockedFields(fields)` of `ask.ts` names each field that
+    another field sets: "Transport" under a scheme, and these two without EDNS. Each one is
+    disabled, and `shownErrors` drops its error, which can only come from an ask before the lock.
+    A disabled switch and input leave the order of the Tab key. Their info buttons stay in it.
+    While locked, DO and "Payload size" name the short help of "Send EDNS" in their
+    `aria-describedby`, so a screen reader says why they are disabled.
+  - The user can lock a field while a query runs, such as by a switch of EDNS to off. A refusal of
+    that field then shows under the form, in place of under the disabled field, and the focus goes
+    there. The form tells the page each change of its lock (`onLockChange`), and the page keeps the
+    lock that held as the problem landed, so a later change does not move it (`placeOf`).
   - "Payload size" and "Time of one attempt" take a whole number. Any other text, and a number
     too large to send exactly, gives "Type a whole number." and sends nothing. The server checks the range, and its refusal shows under
     the field.
@@ -875,7 +897,8 @@ needed. `localServers(node)` of `servers.ts` gives its entries:
   that field, and a refusal that names no field moves it to its words under the form. The focus
   moves after React shows the end of the ask, so its target is in the page. "Try again" moves the
   focus to the result before it asks, so the focus stays on the result while it loads.
-  `placeOf(problem)` of `features/dns-client/states.ts` gives the place of the end of an ask.
+  `placeOf(problem, locked)` of `features/dns-client/states.ts` gives the place of the end of an
+  ask. A refusal of a field that is locked as it lands ends under the form (task 8h).
 
 ### The result
 
@@ -1024,8 +1047,9 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
   "Server" and its list. `components/forms/help-tip.tsx`: `HelpTip`, the info button and its
   popup, which the settings pages use too.
 - `features/dns-client/asking.ts`: `askWithRetry` and `isClientBusy`. `use-ask.ts`: the mutation.
-- `features/dns-client/states.ts`: `placeOf(problem)`, the place where a problem shows and where
-  the focus goes, `refusalOf(problem)`, the error of the field that a refusal names, and
+- `features/dns-client/states.ts`: `placeOf(problem, locked)`, the place where a problem shows and
+  where the focus goes, `refusalOf(problem, locked)`, the error of the field that a refusal names,
+  and
   `shownProblem(problem, t)`, the words of a problem in the result.
 - `features/dns-client/reply.ts`: the phrases of the result. `features/dns-client/zone-pick.ts`:
   the records that the drawer offers, the reasons, and `zoneFor(names, zones)`.
@@ -1073,6 +1097,9 @@ message)` and `sectionsOf(reply)`. A time goes through `formatDuration`, such as
 | `dnsClient.options.payloadSize`         | Payload size                                                                                                                                                                     |
 | `dnsClient.options.tcpAfterTruncation`  | Ask again over TCP when a UDP reply is cut short                                                                                                                                 |
 | `dnsClient.options.timeout`             | Time of one attempt                                                                                                                                                              |
+| `dnsClient.options.groups.question`     | The question                                                                                                                                                                     |
+| `dnsClient.options.groups.edns`         | Extensions (EDNS)                                                                                                                                                                |
+| `dnsClient.options.groups.attempts`     | Attempts                                                                                                                                                                         |
 | `dnsClient.wholeNumber`                 | Type a whole number.                                                                                                                                                             |
 | `dnsClient.submit`                      | Ask                                                                                                                                                                              |
 | `dnsClient.asking`                      | Asking                                                                                                                                                                           |
@@ -1448,6 +1475,40 @@ build it. "The form of the DNS client" and "The known servers" give the design.
     stay on one line. ADR-085 records the layout and supersedes the cap of ADR-082 and ADR-083.
     The sketch needed no change, because it drew the fields to the right edge already. No field,
     word or help changed.
+- [x] 8h. Lay out Options again (the maintainer, 2026-11-19: the labels of the switches are not
+      aligned, and the fields are placed at random). Put each switch on the line of its label,
+      with its short help under the label. Group the options by meaning, each group with a heading,
+      in a fixed order: the question, EDNS and the attempts. Put "Payload size" and DO under "Send
+      EDNS", and show that they need it. Each column holds whole groups, and one column at 360 px.
+      Align the edges of Options with the main fields. Keep every field, rule and word, and add the
+      words of the headings. Update the sketch, ADR-082 and ADR-085 with a new ADR,
+      `03-design-system.md` and `manual/dns-client.md`. About 400 lines, most of them the fields of
+      Options that move into their groups.
+  - As built: three `FieldSet` groups with a `FieldLegend` of shadcn, "The question" (RD, CD,
+    "Class"), "Extensions (EDNS)" ("Send EDNS", DO, "Payload size") and "Attempts" (the switch of
+    TCP, "Time of one attempt"), are the three cells of the `ColumnLayout` of Options. So from
+    56rem the first row holds the question and EDNS, and the attempts fill the first column of the
+    second row. The brief put DO in the question. It moved to EDNS, because the DO bit lives in
+    the OPT record and the server refuses it without EDNS. In each group the switches come first,
+    so the two groups of the first row line up row by row, and `FORM_ORDER` moves "Class" after CD.
+    The switch sits in a box of `h-6`, the line of `FieldHead`, so its middle is 0.4 px from the
+    middle of its label at 1280 px, where it was 3.2 px above it. DO and "Payload size" stand in
+    a block indented by `pl-10` under "Send EDNS". Without EDNS they are disabled in place of
+    hidden, so a switch of EDNS moves no field. `lockedFields` and `shownErrors` of `ask.ts` give
+    the locked fields and drop their errors, and they replace the rule of the transport error in
+    the form. Options lost its border and its indent and takes the gap of 3rem of the main fields,
+    so "Class" is as wide as "Name" and starts on its line. Three keys of headings are new. ADR-086
+    records the layout. The review (C88-A-001 to 007) added the short help of EDNS to the
+    description of the two locked fields, a refusal under the form for a field that is locked as
+    the reply lands (`placeOf(problem, locked)`, with the lock that the form reports through
+    `onLockChange`), `disabled={locked.has("transport")}`, and task 8i for the other forms.
+- [ ] 8i. Hold the other forms with a switch to the rule of switches of `03-design-system.md`
+      (ADR-086, the maintainer, 2026-11-19): the source form of Blocklists
+      (`features/blocklists/source-dialog.tsx`), the group form of Devices
+      (`features/devices/group-form.tsx`) and the pattern form of Rules
+      (`features/rules/pattern-dialog.tsx`). Each switch sits on the first line of its label, and
+      its help starts under the label. A field that needs another one is disabled, not hidden,
+      such as "Exceptions" of the source form for an allowlist. Tests of each form. About 60 lines.
 
 ## Testing
 
@@ -1539,14 +1600,16 @@ The tests of the DNS client:
   column at most 42rem wide, and two columns from `@4xl`, across the full width since task 8g. No
   class of the panel, of `Toggle`, of `NumberField` or of `FieldHead` moves a field out of the
   order of the source: no flow by column or dense flow, no CSS columns, no `order-`, no start, end or span of
-  a column or a row, and no reverse. "Ask for DNSSEC records" and "Payload size" are the fifth
-  and sixth options and the only two that hide without EDNS, so they hide as one row.
+  a column or a row, and no reverse. Until task 8h, "Ask for DNSSEC records" and "Payload size"
+  were the fifth and sixth options, so they hid as one row without EDNS. Task 8h holds the groups
+  in place of that row.
 - The same file (task 8e): the source keeps the order Name, Server, Transport, Type, Ask,
   Options. The grid of the main fields holds the four fields in that order, with "Type" and
   "Ask" in its last cell, and the empty line above "Ask" shows from `@4xl`. The grid has the
   widths of Options: one column at most 42rem wide, and two from `@4xl`, across the full width
-  since task 8g. Its gap of columns is the gap of Options and its indent, so the columns are as
-  wide as those of Options and the second columns start on one line. No class of the grid moves a
+  since task 8g. Its gap of columns was the gap of Options and its indent, so the columns were as
+  wide as those of Options and the second columns started on one line. Since task 8h, both have
+  the gap of 3rem and Options has no indent. No class of the grid moves a
   field out of the order of the source. `FieldHead` is as high as the empty line above "Ask": its line is
   `min-h-6 leading-6`, and the label and the button sit at the top of it (`align-top`).
 - `tests/lib/columns.test.ts` (task 8g): `columnClasses` gives a grid as wide as its container,
@@ -1563,6 +1626,29 @@ The tests of the DNS client:
 - By hand (task 8g): at 1280, 1440, 1920 and 2560 px with the sidebar open, in both themes, the
   right edge of "Server", "Ask" and Options is the right edge of the answer, the second columns
   start on one line, and each label of a switch is one line. At 360 px, the form is one column.
+- `tests/features/dns-client/ask.test.ts` (task 8h): `FORM_ORDER` follows the groups of Options:
+  RD, CD, "Class", then "Send EDNS", DO, "Payload size", then the switch of TCP and "Time of one
+  attempt". `lockedFields` gives DO and "Payload size" without EDNS, "Transport" under a scheme
+  that the server reads, both together, and nothing for `udp://`. `queryOf` sends no locked field.
+  `shownErrors` drops the error of each locked field alone, and shows it again when the lock goes.
+- `tests/features/dns-client/form.test.ts` (task 8h), a scan of `form.tsx`: the panel of Options
+  holds three `OptionGroup` cells and nothing else, with the headings of the question, EDNS and
+  the attempts in that order, and the fields of each group in their order. A group is a
+  `FieldSet` with its `FieldLegend`. The panel has no border and no indent, and the gap of the main
+  fields. No part of the form hides without EDNS: DO and "Payload size" take
+  `disabled={locked.has(...)}`, in one block indented by `pl-10` after "Send EDNS", and `Toggle`
+  and `NumberField` pass `disabled` to the control and to `data-disabled`. While locked, the two
+  name the short help of EDNS in `aria-describedby` too (`lockedBy`). The switch sits in a box of
+  `h-6`, the first line of `FieldHead`, and the label and the short help come after it.
+  `Transport` takes `disabled={locked.has("transport")}`. The page keeps the lock that held as the
+  last problem landed (`onLockChange`, `placeOf(problem, landed.locked)`).
+- `tests/features/dns-client/states.test.ts` (task 8h): a refusal of a field that is locked as it
+  lands ends under the form, and `refusalOf` gives it no field. A lock of another field changes
+  nothing, and a problem of the result stays in the result.
+- By hand (task 8h): at 1280 px and 360 px, in both themes, with Options open and with EDNS off,
+  the middle of each switch is on the middle of the first line of its label, "Class" starts and
+  ends on the lines of "Name", and no field moves when EDNS goes off. At 360 px the label of the
+  switch of TCP wraps, and the switch stays on its first line.
 - `tests/features/dns-client/ask.test.ts` (task 8e): `FORM_ORDER` starts with Name, Server,
   Transport and Type, so an error of Server comes before one of Transport, and one of Transport
   before one of Type.
@@ -1703,3 +1789,11 @@ on a wide screen, and asked for the layout of task 8g. Decisions 800 and 802 rec
 25. The main fields and Options stretch evenly to the width of the form, with no cap, in a shared
     `ColumnLayout` where each field fills its column. The short help stays under the input. A
     wider cap was the other option (ADR-085).
+
+The maintainer found on 2026-11-19 that the switches of Options sat above the line of their
+labels, and that the options were placed at random, and asked for a better layout of Options with
+task 8h.
+
+26. Options stands in three groups with headings, in a fixed order, and each cell of its two
+    columns is one whole group. DO and "Payload size" stand under "Send EDNS", disabled while it is
+    off. Options has the columns of the main fields, with no border and no indent (ADR-086).

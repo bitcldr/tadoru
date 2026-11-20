@@ -80,3 +80,21 @@ test("every other problem shows as it came", () => {
     assert.equal(shownProblem(each, t), each, `${each.status} ${each.type}`)
   }
 })
+
+// C88-A-006: a refusal of a field that is locked as the reply lands, such as the payload size after
+// a switch of EDNS to off while the query ran, cannot show under that field, which is disabled and
+// shows no error. So it ends under the form, and the focus goes there (ADR-086).
+const PAYLOAD = problem(422, "/problems/unusable-query", { setting: "payload_size", detail: "payload_size: too large" })
+const TRANSPORT = problem(422, "/problems/target-refused", { setting: "transport", detail: "transport: no" })
+
+test("a refusal of a field that is locked as it lands ends under the form", () => {
+  assert.deepEqual(placeOf(PAYLOAD), { at: "field", field: "payloadSize" })
+  assert.deepEqual(placeOf(PAYLOAD, new Set(["payloadSize", "dnssec"])), { at: "form" })
+  assert.deepEqual(refusalOf(PAYLOAD, new Set(["payloadSize", "dnssec"])), {})
+  assert.deepEqual(placeOf(TRANSPORT, new Set(["transport"])), { at: "form" })
+  // A lock of another field changes nothing.
+  assert.deepEqual(placeOf(PAYLOAD, new Set(["transport"])), { at: "field", field: "payloadSize" })
+  assert.deepEqual(refusalOf(PAYLOAD, new Set(["transport"])), { payloadSize: "payload_size: too large" })
+  // A problem that ends in the result stays there.
+  assert.deepEqual(placeOf(BUSY, new Set(["payloadSize"])), { at: "result" })
+})
