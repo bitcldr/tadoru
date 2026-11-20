@@ -2560,13 +2560,15 @@ top. The estimate of each is in brackets.
       mounted. The two tests of `TADORU_TEST_SMALL_TMPFS` cannot run in such a namespace. There the
       directories of the real root belong to user 65534, so the trusted path refuses the store with
       `open_path` before it measures the room. Those two tests wait for a run with root, and so does
-      the test of the packaged service. The maintainer chose to run all three in CI (decision 831):
-      the job `unit` of `packaging.yml` runs them as root on its runner, only where the workflow
-      runs on its own and not in a release call (decision 835). It removes the store on the disk
-      first, makes the marker file, and checks that each run counted the tests that it names. The
-      precondition of the service test had counted the bookkeeping row of `stats_lists_pages`, so it
-      refused every store. It now leaves out that table and `stats_watermark`, and a test without
-      root holds it (decision 837). The task stays open until a run of that job passes and is
+      the test of the packaged service. The maintainer chose to run all three in CI (decision 831).
+      The job `unit` of `packaging.yml` ran them as root, only where the workflow ran on its own
+      and not in a release call (decision 835). Those runs stopped on 2026-10-21. So the three
+      tests run nowhere until a scheduled workflow takes them. The steps are kept in
+      `.github/workflows/packaging.yml` at commit 5781bd295, lines 633-726. They remove the store
+      on the disk first, make the marker file, and check that each run counted the tests that
+      they name. The precondition of the service test had counted the bookkeeping row of
+      `stats_lists_pages`, so it refused every store. It now leaves out that table and `stats_watermark`, and a test without
+      root holds it (decision 837). The task stays open until a run of those tests passes and is
       recorded here with its commit.
 - [x] 21. `state`, `api` and `tadoru`: `name_contains` on `GET /api/queries`, a match of part of the
       name (decision 620, plan pass NC-P, decision 627). `state::NamePart` holds 1 to 255 bytes from `!`
@@ -2640,6 +2642,10 @@ top. The estimate of each is in brackets.
 - [x] 23e. `state`: the line of a slow turn of the writer, with its parts, once a minute, with the
       losses of the turns that it held back, and the warning of the rows lost while the log opened.
       Tests: the parts and the rate, the held-back losses, a queued fold, and the open [about 450]
+- [ ] A scheduled workflow runs the three tests that need root on the self-hosted runner: the service test
+      and the two tmpfs tests (decision 831). It reuses the steps of `.github/workflows/packaging.yml` at
+      commit 5781bd295, lines 633-726, with the guard and the recovery of `packaging/runner.sh`. It waits for
+      a decision of the maintainer on its schedule and on whether `ci passed` needs it.
 
 Notes for Zeus:
 
