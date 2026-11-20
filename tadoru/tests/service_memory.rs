@@ -4,7 +4,7 @@
 //! (`RuntimeDirectoryPreserve=yes`), and a reboot empties it.
 //!
 //! The test is `#[ignore]`, and it changes the service, so it runs only on a host that is there for
-//! tests, such as the runner of `packaging.yml` or a virtual machine (decision 822). It refuses to
+//! tests, such as a virtual machine (decision 822). It refuses to
 //! run, and changes nothing, unless all of these hold:
 //!
 //! - it runs as root, and `TADORU_TEST_SYSTEMD` names the DNS listener of the service;
