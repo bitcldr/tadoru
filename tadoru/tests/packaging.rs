@@ -890,7 +890,7 @@ fn a_call_tests_the_image_of_the_payload_on_both_machines() {
 
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
 /// jactionlint uses it too, whatever the runner carries. It runs on every script of
-/// `packaging/release/`, which jactionlint does not read.
+/// `packaging/release/` and on `packaging/runner.sh`, which jactionlint does not read.
 #[test]
 fn the_workflow_lint_checks_each_script_of_the_release() {
     let ci = workflow("ci.yml");
@@ -907,7 +907,7 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
     let unpacked = at("tar -xJf \"$RUNNER_TEMP/$archive\" -C \"$RUNNER_TEMP\"");
     let first = at("echo \"$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}\" >> \"$GITHUB_PATH\"");
     let lint = at("run: '\"$RUNNER_TEMP/jactionlint\" -color .github/workflows/*.yml'");
-    let scripts = at("run: shellcheck packaging/release/*.sh");
+    let scripts = at("run: shellcheck packaging/release/*.sh packaging/runner.sh");
     assert!(
         checked < unpacked && unpacked < first && first < lint && lint < scripts,
         "shellcheck is not checked, unpacked and first on the path before jactionlint runs"
@@ -2863,6 +2863,241 @@ fn the_release_notes_group_by_the_labels_of_the_pull_requests() {
                 .iter()
                 .any(|list| list.split(", ").any(|found| found == label)),
             "the notes have no group for {label}"
+        );
+    }
+}
+
+/// `packaging/runner.sh` run for real against fake `docker`, `ss` and `df`, with the paths of the
+/// file system under a temporary root. The fakes keep the objects of Docker in files.
+#[cfg(unix)]
+mod runner_script {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use super::root;
+
+    /// The tools that the script and the fakes call besides the fakes.
+    const TOOLS: [&str; 17] = [
+        "sh", "awk", "cat", "cut", "dirname", "env", "grep", "head", "ls", "mkdir", "mv", "rm",
+        "sed", "touch", "tr", "true", "wc",
+    ];
+
+    const FAKE_DOCKER: &str = r#"#!/bin/sh
+d="$FAKE/docker"
+echo "docker $*" >> "$FAKE/log"
+eval "last=\${$#}"
+fails() { case " ${FAKE_DOCKER_FAIL:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+find_container() {
+  for c in "$d"/containers/*; do
+    [ -d "$c" ] || continue
+    if [ "${c##*/}" = "$1" ] || [ "$(cat "$c/name")" = "$1" ]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+drop() { { grep -vxF "$1" "$2" || true; } > "$2.new"; mv "$2.new" "$2"; }
+case "$1" in
+ps) for c in "$d"/containers/*; do [ -f "$c/label" ] && echo "${c##*/}"; done; exit 0 ;;
+container) c=$(find_container "$last") || { echo "No such container: $last" >&2; exit 1; }
+  cat "$c/label" 2>/dev/null; echo ;;
+rm) fails container && exit 1
+  c=$(find_container "$last") || exit 1
+  for v in $(cat "$c/anonymous" 2>/dev/null); do rm -rf "$d/volumes/$v"; done
+  rm -rf "$c" ;;
+volume) case "$2" in
+  ls) for v in "$d"/volumes/*; do [ -f "$v/label" ] && echo "${v##*/}"; done; exit 0 ;;
+  inspect) [ -d "$d/volumes/$last" ] || exit 1; cat "$d/volumes/$last/label" 2>/dev/null; echo ;;
+  rm) fails volume && exit 1; [ -d "$d/volumes/$last" ] || exit 1; rm -rf "$d/volumes/$last" ;;
+  esac ;;
+image) case "$2" in
+  ls) grep "^$last:" "$d/images"; exit 0 ;;
+  rm) fails image && exit 1; grep -qxF "$last" "$d/images" || exit 1; drop "$last" "$d/images" ;;
+  esac ;;
+buildx) case "$2" in
+  ls) cat "$d/builders" "$d/nodes" ;;
+  inspect) grep -qxF "$last" "$d/builders" ;;
+  rm) fails builder && exit 1; drop "$last" "$d/builders" ;;
+  esac ;;
+run) echo "$FAKE_UNAME" ;;
+*) exit 9 ;;
+esac
+"#;
+    const FAKE_SS: &str = r#"#!/bin/sh
+case "$1" in *u) cat "$FAKE/ss-udp" 2>/dev/null ;; *) cat "$FAKE/ss-tcp" 2>/dev/null ;; esac
+for c in "$FAKE"/docker/containers/*; do
+  [ -f "$c/port" ] && echo "UNCONN 0 0 $(cat "$c/port") 0.0.0.0:*"
+done
+[ -f "$FAKE/active" ] && echo "UNCONN 0 0 127.0.0.1:53 0.0.0.0:*"
+exit 0
+"#;
+    const FAKE_DF: &str = "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"/dev/x 1 1 $FAKE_DF_KB 1% /\"\n";
+
+    fn write(path: &Path, text: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
+        std::fs::write(path, text).expect("the file");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("the mode");
+    }
+
+    fn which(tool: &str) -> PathBuf {
+        std::env::var_os("PATH")
+            .and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(tool))
+                    .find(|candidate| candidate.is_file())
+            })
+            .unwrap_or_else(|| panic!("this host has no {tool}"))
+    }
+
+    /// The runner of the tests: its fakes, its root, and the state of the fakes.
+    pub(super) struct Runner {
+        dir: tempfile::TempDir,
+        vars: Vec<(String, String)>,
+    }
+
+    impl Runner {
+        pub(super) fn new() -> Self {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let bin = dir.path().join("bin");
+            std::fs::create_dir(&bin).expect("bin");
+            for tool in TOOLS {
+                std::os::unix::fs::symlink(which(tool), bin.join(tool)).expect("a link");
+            }
+            for (name, text) in [("docker", FAKE_DOCKER), ("ss", FAKE_SS), ("df", FAKE_DF)] {
+                write(&bin.join(name), text, 0o755);
+            }
+            let runner = Self {
+                dir,
+                vars: Vec::new(),
+            };
+            for (name, text) in [
+                ("log", ""),
+                ("docker/images", ""),
+                ("docker/builders", ""),
+                ("docker/nodes", ""),
+            ] {
+                write(&runner.fake(name), text, 0o644);
+            }
+            std::fs::create_dir_all(runner.fake("docker/containers")).expect("containers");
+            std::fs::create_dir_all(runner.fake("docker/volumes")).expect("volumes");
+            std::fs::create_dir_all(runner.path("root/etc")).expect("the root");
+            runner
+        }
+
+        pub(super) fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        pub(super) fn fake(&self, name: &str) -> PathBuf {
+            self.path("fake").join(name)
+        }
+
+        pub(super) fn set(&mut self, name: &str, value: &str) {
+            self.vars.push((name.to_owned(), value.to_owned()));
+        }
+
+        /// Runs `script` with the shell, as a step of a job runs it.
+        pub(super) fn shell(&self, script: &str) -> Output {
+            let mut command = Command::new(self.path("bin/sh"));
+            command
+                .args(["-c", script])
+                .current_dir(root())
+                .env_clear()
+                .env("PATH", self.path("bin"))
+                .env("HOME", self.path("home"))
+                .env("FAKE", self.path("fake"))
+                .env("TADORU_RUNNER_ROOT", self.path("root"))
+                .env("TEST_LABEL", "org.tadoru.test=1.1.test");
+            for (name, value) in &self.vars {
+                command.env(name, value);
+            }
+            let out = command.output().expect("sh starts");
+            eprintln!(
+                "{script}\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        }
+
+        /// Runs `runner.sh` with `args`, and its status and output.
+        pub(super) fn run(&self, args: &str) -> (bool, String) {
+            let out = self.shell(&format!("packaging/runner.sh {args}"));
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        }
+
+        pub(super) fn passes(&self, args: &str) -> String {
+            let (passed, said) = self.run(args);
+            assert!(passed, "runner.sh {args} failed: {said}");
+            said
+        }
+
+        pub(super) fn refuses(&self, args: &str, message: &str) {
+            let (passed, said) = self.run(args);
+            assert!(!passed, "runner.sh {args} passed: {said}");
+            assert!(
+                said.contains(&format!("::error::{message}")) || said.contains(message),
+                "runner.sh {args} did not say `{message}`: {said}"
+            );
+        }
+    }
+
+    /// T-R6: a listener on the loopback or a wildcard holds the port, over UDP and TCP. The
+    /// address of systemd-resolved does not.
+    #[test]
+    fn ports_refuses_a_listener_on_the_loopback_or_a_wildcard() {
+        for protocol in ["udp", "tcp"] {
+            for address in ["127.0.0.1", "0.0.0.0", "*", "[::]", "0.0.0.0%lo"] {
+                let runner = Runner::new();
+                let line = format!("UNCONN 0 0 {address}:53 0.0.0.0:*\n");
+                write(&runner.fake(&format!("ss-{protocol}")), &line, 0o644);
+                runner.refuses("ports 5300 53", "holds port 53");
+            }
+            let runner = Runner::new();
+            let line =
+                "UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*\nUNCONN 0 0 127.0.0.1:5353 0.0.0.0:*\n";
+            write(&runner.fake(&format!("ss-{protocol}")), line, 0o644);
+            runner.passes("ports 53");
+        }
+    }
+
+    /// T-R9: the old builders of the release go. The current one, a node and the others stay.
+    #[test]
+    fn builders_removes_the_old_builders_of_the_release() {
+        let runner = Runner::new();
+        let all = "default\ntadoru-release-1-1\ntadoru-release-2-1\nother\n";
+        write(&runner.fake("docker/builders"), all, 0o644);
+        write(
+            &runner.fake("docker/nodes"),
+            " \\_ tadoru-release-2-10\n",
+            0o644,
+        );
+        runner.passes("builders tadoru-release- tadoru-release-2-1");
+        let left = std::fs::read_to_string(runner.fake("docker/builders")).expect("builders");
+        assert_eq!(left, "default\ntadoru-release-2-1\nother\n");
+    }
+
+    /// T-R10: `disk` passes at its floor and refuses below it, and names the caches. `tools`
+    /// names each missing tool.
+    #[test]
+    fn disk_refuses_below_its_floor() {
+        let gb = 1024 * 1024;
+        let mut runner = Runner::new();
+        runner.set("FAKE_DF_KB", &(20 * gb).to_string());
+        runner.passes("disk 20 /var/lib/docker /tmp");
+        let mut runner = Runner::new();
+        runner.set("FAKE_DF_KB", &(20 * gb - 1).to_string());
+        runner.refuses(
+            "disk 20 /var/lib/docker",
+            "has 19 GB free, and this job needs 20 GB",
+        );
+        runner.refuses("disk 20 /var/lib/docker", "docker builder prune");
+        runner.passes("tools docker sh");
+        runner.refuses(
+            "tools docker no-such-tool",
+            "no-such-tool is missing on this runner",
         );
     }
 }
