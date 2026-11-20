@@ -186,6 +186,11 @@ pub struct ApiState {
     /// the start and after each change (`11-console-parity/07-web-service.md`). `None` where the
     /// state is built by hand, and then the `secrets` list is absent.
     pub secrets: Option<Published<Vec<tadoru_core::SecretProblem>>>,
+    /// Each served listener whose sockets do not all hold the device of the name of their entry,
+    /// which the binary publishes after each pass of its watch of the devices and each commit
+    /// (`11-console-parity/06-transport-settings.md`, task 18b). `None` where the state is built
+    /// by hand, and then the health names no such listener.
+    pub listener_devices: Option<Published<Vec<tadoru_core::DeviceFault>>>,
     /// The channel to the task of the binary that hands the changes of a secret of the node to the
     /// secret task, the one writer of `secrets/node/` (`11-console-parity/07-web-service.md`).
     /// `None` where nothing answers it, and the three routes of the secrets then answer 503.
@@ -1172,6 +1177,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             secrets: None,
+            listener_devices: None,
             node_secrets: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
@@ -1452,6 +1458,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             secrets: None,
+            listener_devices: None,
             node_secrets: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
