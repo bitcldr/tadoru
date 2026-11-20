@@ -11200,6 +11200,9 @@ and UC-A-001 to UC-A-007, UC-C-001 to UC-C-003. The landing fixes the number.
 
 ## ADR-350: Four workflows separate checks, packaging, external checks and long fuzzing
 
+**The list of workflows is amended by ADR-372**: `packaging.yml` goes, and the tests of a release are jobs of
+`release.yml`. Kept as written, because this log is append-only.
+
 - **Context:** On 2026-11-09, the maintainer approved consolidation of the GitHub workflows.
 - **Decision:** Keep `ci.yml` for the existing checks and short fuzz runs. Keep `nightly-fuzz.yml`
   for manual long fuzz runs. Move the manual AMD64 and ARM64 image job into `packaging.yml`,
@@ -11505,6 +11508,9 @@ Decided 2026-11-13 by the maintainer, with `11-console-parity/09-update-check.md
   - The website keeps its own repository, which this decision does not name.
 
 ## ADR-358: One workflow publishes each release, built once and never replaced (amends ADR-350)
+
+**Point 12 is superseded by ADR-372**: the tests of a release are jobs of `release.yml`, and `packaging.yml`
+goes. Kept as written, because this log is append-only.
 
 Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
 (P1 to P14), and its first docs had two reviews (D1 to D11, E1 to E22).
@@ -12215,3 +12221,35 @@ the plan pass SB-P-001 to SB-P-005.
     narrows the case (decision 821).
   - An older build reads version 3 as a later version. A downgrade needs a fresh state root, as before.
   - The manual drops its warning to check the path of an old copy against a copied state root.
+
+## ADR-372: The tests of a release are jobs of `release.yml`, and `packaging.yml` goes (amends ADR-350, supersedes point 12 of ADR-358)
+
+Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
+(P-1 to P-14).
+
+- **Context:**
+  - `packaging.yml` had two modes. A call from `release.yml` tested the payload of a release.
+  - A run on its own built the image from source and ran the root tests.
+  - Each job split into the two modes, with 31 conditions on one input.
+  - The maintainer turned off its own runs on 2026-10-21. Only the call from `release.yml` still ran.
+  - Since that day, nothing built `packaging/Dockerfile` from source or ran the three root tests of decision 831.
+- **Decision:**
+  1. The tests of a release are jobs of `release.yml`: `image`, `unit` and `oldest-libc`.
+  2. They need `plan` and `build`, and take the commit and the payload from the outputs of those jobs.
+  3. `publish` needs each test job.
+  4. `packaging.yml` goes. Four workflows stay: `ci.yml`, `nightly-fuzz.yml`, `extended-checks.yml` and `release.yml`.
+  5. The job `image-source` of `ci.yml` builds `packaging/Dockerfile` from source, starts it and asks it one query.
+  6. `image-source` builds only where a change touches `packaging/`, `.dockerignore`, `console/` or `ci.yml`.
+  7. `ci passed` does not need `image-source`. A release uses `Release.Dockerfile`, not this file.
+  8. The manual build of both machines from source goes.
+  9. The three root tests run nowhere until a later workflow takes them. An open task holds that work.
+- **What it changes of older rules:** the list of workflows of ADR-350 and ADR-358. Point 12 of ADR-358,
+  where `release.yml` calls `packaging.yml`.
+- **Rejected:**
+  - Keep `packaging.yml` as a called workflow: 31 conditions split each job, and one mode no longer ran.
+  - The root tests in `ci.yml`: each push then builds a release binary and installs the service. Each release waits for that.
+  - `image-source` under `ci passed`: a fault of the source image does not change the bytes of a release.
+- **Consequences:**
+  - The check names of the tests lose the prefix `test /`.
+  - A tag made before this change still calls `packaging.yml` at its tag.
+  - A change to the console makes CI of that push longer by one image build.

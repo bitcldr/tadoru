@@ -246,8 +246,8 @@ jobs run at a time, and each runs at most half as many fuzzers as the host has c
 differ, and `crates/dns-proto/tests/fuzz_schedule.rs` holds both workflows to every fuzz workspace, `tadoru/fuzz/` too, so
 a new target or a new fuzz crate needs its name in both. A newer push cancels an older run of the same
 branch, on `main` too.
-`packaging.yml` runs the image and systemd tests, with an optional ARM64 build on manual runs.
-The job `image-source` of `ci.yml` builds the image of `packaging/Dockerfile` from source where a change
+`release.yml` tests the payload of each release: its image, its systemd unit and its binary on glibc 2.31
+(ADR-372). The job `image-source` of `ci.yml` builds the image of `packaging/Dockerfile` from source where a change
 touches its files, and `ci passed` does not need it.
 `nightly-fuzz.yml` keeps the long fuzz runs separate and runs by hand.
 
