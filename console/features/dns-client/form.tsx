@@ -296,9 +296,9 @@ export function AskForm({ id, refusal, busy, onAsk, onLockChange }: AskFormProps
               onChange={(on) => set("edns", on)}
             />
             {/* The DO bit and the payload size live in the OPT record, so they stand under "Send
-                EDNS", at the start of its label: the indent is the width of a switch and its gap.
-                Without EDNS they stay in place, disabled, and the query does not send them. */}
-            <div className="flex flex-col gap-5 pl-10">
+                EDNS", on its edge, with no indent (ADR-087). Without EDNS they stay in place,
+                disabled, and the query does not send them. */}
+            <div className="flex flex-col gap-5">
               <Toggle
                 id={fieldId(id, "dnssec")}
                 label={t("dnsClient.options.dnssec")}

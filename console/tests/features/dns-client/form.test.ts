@@ -139,7 +139,7 @@ test("Options stands in three groups: the question, EDNS and the attempts", () =
   assert.doesNotMatch(panel.slice(0, panel.indexOf(">")), /\bborder|\bp[lx]-/)
 })
 
-// Task 8h: the DO bit and the payload size stand under "Send EDNS", at the start of its label, and
+// Task 8h: the DO bit and the payload size stand under "Send EDNS", and
 // they are disabled while EDNS is off, in place of a hide, so no field moves (ADR-086).
 test("the DO bit and the payload size stand under Send EDNS and are disabled without it", () => {
   const panel = panelOf()
@@ -147,15 +147,16 @@ test("the DO bit and the payload size stand under Send EDNS and are disabled wit
   assert.match(SOURCE, /const locked = lockedFields\(fields\)/)
   assert.match(partOf("dnssec"), /disabled=\{locked\.has\("dnssec"\)\}/)
   assert.match(partOf("payloadSize"), /disabled=\{locked\.has\("payloadSize"\)\}/)
-  // The two sit in one block after the switch of EDNS, indented by the width of a switch (2rem)
-  // and the gap of the Field of shadcn (0.5rem), which is where the label of EDNS starts.
-  const blockAt = panel.indexOf('<div className="flex flex-col gap-5 pl-10">')
+  // The two sit in one block after the switch of EDNS, on its edge with no indent, so the switch of
+  // DO and the input of the payload size line up with the switch of EDNS (task 8j, ADR-087).
+  const blockAt = panel.indexOf('<div className="flex flex-col gap-5">')
   const ednsAt = panel.indexOf('fieldId(id, "edns")')
   assert.ok(blockAt >= 0, "no block under Send EDNS")
   assert.ok(ednsAt >= 0, "no switch of EDNS in the panel")
   const block = panel.slice(blockAt)
   assert.deepEqual(fieldsIn(block.slice(0, block.indexOf("</div>"))), ["dnssec", "payloadSize"])
   assert.ok(ednsAt < blockAt, "the block comes after the switch of EDNS")
+  assert.doesNotMatch(block.slice(0, block.indexOf(">")), /\b(pl|ml|ps|ms)-/, "the block under EDNS has an indent")
   // While locked, the two name the short help of EDNS too, so a screen reader says why
   // (C88-A-005). describedIds adds it only while the control is disabled.
   for (const field of ["dnssec", "payloadSize"]) {
