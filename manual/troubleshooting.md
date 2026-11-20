@@ -2950,8 +2950,38 @@ count of what it holds. The TCP doors of `console_listen` and `api_listen` are n
 browsers fall back to HTTP/2 there and the console keeps working.
 
 - Report the fault with the output of `tadoru --version`.
-- Set `console_http3 = false` until a fixed release, so the browsers stop trying HTTP/3. A
-  restart does not help: the doors refuse again from the first connection.
+- Set `console_http3 = false` until a fixed release, so the doors stop naming HTTP/3 in
+  `Alt-Svc`. A browser that holds the header can try HTTP/3 for up to a day, and can fall back to
+  TCP. A restart does not help: the doors refuse again from the first connection.
+
+### The browser does not use HTTP/3 for the console
+
+A door of `console_listen` names its UDP door in the `Alt-Svc` header of an answer over TCP. Look
+for it with `curl -sI https://<name>:<port>/ | grep -i alt-svc`. Where it is missing:
+
+- `console_http3` is off, or the revision that turned it on did not land.
+- The client is a proxy of `api_trust`. The door sends no header to a proxy. Set it at the proxy.
+- A DNS listener holds the same UDP port on another address of the node, in `listen`,
+  `quic_listen` or `http3_listen`. Give the door or the DNS listener another port.
+- The door has no certificate yet, such as before the first order of ACME.
+
+Where the header is there and the browser still uses TCP:
+
+- The UDP port is closed in a firewall, or a router forwards it to another port.
+- The certificate is not valid for the name in the address bar.
+- The browser has not loaded a page over TCP since the door started. The header comes with an
+  answer over TCP.
+
+The browser decides when to switch, and some wait for a later connection.
+
+### The console fails over HTTP/3 after a change of ports
+
+A browser keeps the header for a day. If the name of the console resolves to another address of
+the node whose UDP port is a DNS listener of HTTP/3, the browser can send its requests there, and
+they get the answers of DNS over HTTPS. The door sends no header while a DNS listener of the node
+holds the port, but a browser can hold an older one. Make each address of the name serve the
+console on its port, or nothing on its UDP port. A new connection of the browser after a day goes
+over TCP again.
 
 ## A first start that does not adopt the files
 

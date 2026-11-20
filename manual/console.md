@@ -206,8 +206,9 @@ console_listen = ["192.168.1.2:5343"]
 console_http3 = true
 ```
 
-Open UDP port 5343 in the firewall as well as TCP port 5343. A client reaches the door over HTTP/3 only where it asks
-for it. A request over HTTP/3 meets the same rules as over TCP: the certificate, the session, the forgery token, the
+Open UDP port 5343 in the firewall as well as TCP port 5343. A browser learns of the door from the `Alt-Svc` header,
+which [How a browser finds HTTP/3](#how-a-browser-finds-http3) explains. A request over HTTP/3 meets the same rules as
+over TCP: the certificate, the session, the forgery token, the
 failed attempts, the body limits, the policy of the pages, and the rule of a proxy of `api_trust`. The address of a
 client is the address that its QUIC handshake proved.
 
@@ -236,3 +237,45 @@ a moment later.
 
 Four metrics count the handshakes in progress, the connections that hold a place, the Retries and the refusals of the UDP doors.
 [Logs and metrics](observability.md#the-doors-of-the-api) lists them.
+
+#### How a browser finds HTTP/3
+
+An answer of a door of `console_listen` over TCP names its UDP door in a header, such as:
+
+```
+Alt-Svc: h3=":5343"; ma=86400
+```
+
+The header names the UDP port of the same address, for one day. A browser can then send its next requests over HTTP/3,
+and it can fall back to TCP when HTTP/3 does not answer. The door sends the header only where all of these hold:
+
+- The UDP door of that address serves. The header starts with the revision that starts the door, and it stops with
+  the revision that turns `console_http3` off or takes the address out of `console_listen`.
+- The UDP door has a certificate. The certificate must be valid for the name in the address bar of the browser, as over
+  TCP.
+- No DNS listener holds the same UDP port on any address of the node, in either family: not `listen`, `quic_listen` or
+  `http3_listen`. A browser can try the port at each address of the name that it asked for, and a DNS listener there
+  can take the requests of the console.
+- The UDP doors take attempts. While they refuse every attempt, as
+  [The UDP doors refuse every attempt](troubleshooting.md#the-udp-doors-refuse-every-attempt) says, no door is named.
+- The client is not a proxy of `api_trust`.
+- Nothing was published while the request ran: no revision and no update of a zone.
+
+An answer over HTTP/3 does not carry the header, and neither does an answer of `api_listen`. The door never sends
+`Alt-Svc: clear`, so a browser can keep the header for up to a day after the door stops. Its HTTP/3 connections end
+when the door stops, but while it holds the header it can try the port again. There it can find nothing and fall back
+to TCP, or it can reach another service on that port, as
+[The console fails over HTTP/3 after a change of ports](troubleshooting.md#the-console-fails-over-http3-after-a-change-of-ports)
+says.
+
+The server cannot see two setups that send a browser to the wrong place:
+
+- The name of the console resolves to an address that does not serve the console on that port, such as an IPv6
+  address beside the IPv4 address of `console_listen`. Make each address of the name serve the console on that port,
+  or nothing on its UDP port.
+- A router forwards another port to the door, such as TCP port 443 to 5343. The header names 5343, which the browser
+  then tries on the router. Forward the same port number for TCP and UDP.
+
+Behind a reverse proxy, put the proxy in `api_trust`: the door then sends no `Alt-Svc`, because the browser cannot reach
+the port of the door. Set `Alt-Svc` at the proxy where the proxy serves HTTP/3 itself. A proxy that is not in
+`api_trust` passes the header on to the browser, unless it removes it.

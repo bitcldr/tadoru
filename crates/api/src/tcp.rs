@@ -141,18 +141,37 @@ pub(crate) fn router(state: ApiState, door: Door) -> axum::Router {
 /// Answer on `bound` as `door`, with the TLS of `tls`, until `stop` resolves. A peer for which
 /// `exempt` holds has no cap of its own. A connection that was exempt asks `exempt` again for each
 /// request, so a revision that takes the peer out of `api_trust` closes it (`Exempt`).
+///
+/// A door of `console_listen` names in `Alt-Svc` what `alternative` holds for its address
+/// ([`crate::alt_svc`]). A door of `api_listen` names nothing, whatever it holds.
 pub async fn serve(
     bound: Bound,
     door: Door,
     state: ApiState,
     tls: crate::tls::Live,
     exempt: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
+    alternative: crate::alt_svc::Alternative,
     stop: impl std::future::Future<Output = ()>,
 ) -> io::Result<()> {
-    serve_with(bound, door, state, tls, exempt, stop, Limits::default()).await
+    let advert = (door == Door::Console).then(|| Advert {
+        alternative,
+        live: Arc::clone(&state.live),
+    });
+    let app = router(state, door);
+    serve_app(
+        bound,
+        door,
+        app,
+        tls,
+        exempt,
+        advert,
+        stop,
+        Limits::default(),
+    )
+    .await
 }
 
-/// [`serve`], with `limits`.
+/// [`serve`], with `limits`, and no `Alt-Svc` on any answer.
 pub async fn serve_with(
     bound: Bound,
     door: Door,
@@ -162,16 +181,37 @@ pub async fn serve_with(
     stop: impl std::future::Future<Output = ()>,
     limits: Limits,
 ) -> io::Result<()> {
-    serve_app(bound, door, router(state, door), tls, exempt, stop, limits).await
+    serve_app(
+        bound,
+        door,
+        router(state, door),
+        tls,
+        exempt,
+        None,
+        stop,
+        limits,
+    )
+    .await
 }
 
-/// [`serve_with`], with the router `app`, which a test can give a route of its own.
-async fn serve_app(
+/// What a TCP door of `console_listen` reads for the `Alt-Svc` of each answer: the names of the
+/// UDP doors, and the configuration that runs, for the trust that the guard sees.
+#[derive(Debug, Clone)]
+pub(crate) struct Advert {
+    pub(crate) alternative: crate::alt_svc::Alternative,
+    pub(crate) live: Arc<config::Live>,
+}
+
+/// [`serve_with`], with the router `app`, which a test can give a route of its own, and the
+/// `Alt-Svc` of `advert`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_app(
     bound: Bound,
     door: Door,
     app: axum::Router,
     tls: crate::tls::Live,
     exempt: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
+    advert: Option<Advert>,
     stop: impl std::future::Future<Output = ()>,
     limits: Limits,
 ) -> io::Result<()> {
@@ -226,6 +266,7 @@ async fn serve_app(
                     },
                     app.clone(),
                     Arc::clone(&tls),
+                    advert.clone(),
                     closed.clone(),
                     (place, seat, crate::telemetry::Open::start(door)),
                     limits,
@@ -280,6 +321,7 @@ struct Peer {
 }
 
 /// Serve one connection: its handshake, then HTTP until it ends, idles out or the door closes.
+#[allow(clippy::too_many_arguments)]
 async fn connection(
     stream: tokio::net::TcpStream,
     Peer {
@@ -288,6 +330,7 @@ async fn connection(
     }: Peer,
     app: axum::Router,
     tls: crate::tls::Live,
+    advert: Option<Advert>,
     mut closed: tokio::sync::watch::Receiver<bool>,
     places: (
         tokio::sync::OwnedSemaphorePermit,
@@ -308,7 +351,14 @@ async fn connection(
     let activity = Arc::new(Activity::new(limits.idle));
     // The deadline of each page of the log that this connection serves (task 8b).
     let watch = crate::logs::Watch::new();
-    let handler = handler(app, peer, exempt, Arc::clone(&activity), watch.clone());
+    let handler = handler(
+        app,
+        peer,
+        exempt,
+        advert,
+        Arc::clone(&activity),
+        watch.clone(),
+    );
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -428,10 +478,15 @@ async fn connection(
 /// there closes the connection with no response at all. Served as an ordinary client instead, the
 /// proxy kept connections that its cap never counted. This is the rule of DoH
 /// (`crates/server/src/https.rs`, `answer`).
+///
+/// An answer of the router carries the `Alt-Svc` of `advert` ([`crate::alt_svc::Alternative`]):
+/// the door takes the snapshot that runs before the router and again after it, so it knows that the
+/// guard saw the same one. An answer that the door makes itself carries none.
 fn handler(
     app: axum::Router,
     peer: tadoru_core::PeerAddress,
     exempt: Option<Exempt>,
+    advert: Option<Advert>,
     activity: Arc<Activity>,
     watch: crate::logs::Watch,
 ) -> impl hyper::service::Service<
@@ -446,6 +501,10 @@ fn handler(
         let app = app.clone();
         let activity = Arc::clone(&activity);
         let dropped = exempt.as_ref().is_some_and(|exempt| !exempt(peer.ip()));
+        // Before the router, so the guard reads the pointer after this.
+        let advert = advert
+            .clone()
+            .map(|advert| (advert.live.snapshot(), advert));
         async move {
             use axum::response::IntoResponse as _;
             use tower::ServiceExt as _;
@@ -470,7 +529,18 @@ fn handler(
             let flight = Flight::start(&activity);
             let answer = app.oneshot(request).await;
             drop(flight);
-            answer.map_err(|never| match never {})
+            let Ok(mut answer) = answer;
+            if let Some((began, advert)) = advert
+                && let Some(value) =
+                    advert
+                        .alternative
+                        .header(&began, &advert.live.snapshot(), peer.ip())
+            {
+                answer
+                    .headers_mut()
+                    .insert(axum::http::header::ALT_SVC, value);
+            }
+            Ok(answer)
         }
     })
 }
@@ -826,6 +896,7 @@ pub(crate) mod tests {
             app,
             tls,
             |_| false,
+            None,
             async {
                 let _ = stopped.await;
             },
@@ -851,6 +922,7 @@ pub(crate) mod tests {
             app,
             tls,
             move |_| trust.load(Ordering::SeqCst),
+            None,
             async {
                 let _ = stopped.await;
             },
@@ -1565,7 +1637,7 @@ pub(crate) mod tests {
         let activity = Arc::new(Activity::new(SMALL.idle));
         activity.close();
         let peer = tadoru_core::PeerAddress::new("127.0.0.1:1".parse().unwrap()).unwrap();
-        let service = handler(app, peer, None, activity, crate::logs::Watch::new());
+        let service = handler(app, peer, None, None, activity, crate::logs::Watch::new());
         let (near, far) = tokio::io::duplex(1 << 16);
         tokio::spawn(
             hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(far), service),

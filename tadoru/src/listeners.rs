@@ -862,6 +862,10 @@ impl Listeners {
         // is bound here, or this bind fails against our own leftovers when the
         // new generation asks for the same address. Found by review.
         self.forget_prepared();
+        // Before any bind, so no answer names a UDP door on a port that a DNS listener of this
+        // revision takes, until a refused bind drops them or the commit serves them (task 21).
+        let alternatives = self.udp_places.alternatives();
+        let held = alternatives.hold_candidate(console_http3::dns_udp_ports(&snapshot.node));
         let Built(certificate) = certificate;
 
         let served: Vec<(Kind, SocketAddr)> = match self.running.lock() {
@@ -1048,6 +1052,7 @@ impl Listeners {
             Ok(mut waiting) => *waiting = Some(candidate),
             Err(poisoned) => *poisoned.into_inner() = Some(candidate),
         }
+        held.keep();
         Ok(())
     }
 
@@ -1470,6 +1475,9 @@ impl Listeners {
                 tracing::info!(%address, ?kind, "stopped listening");
             }
         }
+        // The DNS listeners of this revision alone hold UDP ports from here on (task 21).
+        let alternatives = self.udp_places.alternatives();
+        alternatives.commit_dns_ports(console_http3::dns_udp_ports(node));
         // A listener stopped leaves the health of the devices at once, and a new bind is not in it.
         self.publish_devices(&running);
 
@@ -2329,6 +2337,8 @@ impl Listeners {
         let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
         let mut api = self.api.subscribe();
         let stopped = self.stopped.clone();
+        // What `Alt-Svc` names for this address, which only a door of the console reads (task 21).
+        let alternative = self.udp_places.alternatives().of(address);
         let task = self.runtime.spawn(async move {
             // A dropped sender stops the door too, so a door never outlives its entry.
             let mut stopping = std::pin::pin!(async {
@@ -2348,8 +2358,16 @@ impl Listeners {
             let live = Arc::clone(&state.live);
             let exempt = move |peer| api::guard::trusts(&live.snapshot().node, peer);
             // The loop ends with `Ok` only when it was asked to stop, which is no news.
-            if let Err(error) =
-                api::tcp::serve(bound, door.api(), state, certificate, exempt, stopping).await
+            if let Err(error) = api::tcp::serve(
+                bound,
+                door.api(),
+                state,
+                certificate,
+                exempt,
+                alternative,
+                stopping,
+            )
+            .await
             {
                 let _ = stopped.send(format!(
                     "the {} listener on {address} failed: {error}",

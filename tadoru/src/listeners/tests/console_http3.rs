@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use super::*;
 
+mod alt_svc;
+
 /// How long a test waits for what must come.
 const AT_MOST: Duration = Duration::from_secs(10);
 

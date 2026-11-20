@@ -160,6 +160,8 @@ pub struct Places {
     /// The stops of a door that aborted connections past their deadline, for a test.
     #[cfg(test)]
     forced: Arc<std::sync::atomic::AtomicUsize>,
+    /// The doors that the TCP doors of the console name in `Alt-Svc` (task 21).
+    alternatives: crate::alt_svc::Alternatives,
     limits: Limits,
 }
 
@@ -168,6 +170,9 @@ pub struct Places {
 struct Doors {
     next: u64,
     endpoints: std::collections::BTreeMap<u64, quinn::Endpoint>,
+    /// Set by [`Places::close`], after which a door that enlists closes at once (review
+    /// AS-Y-101).
+    closed: bool,
 }
 
 /// The place of one door among [`Places::doors`], which it leaves when this drops, at the end of
@@ -193,6 +198,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Places {
     /// The places of `limits`, all free.
     pub fn new(limits: Limits) -> Self {
+        let untracked = Arc::<AtomicBool>::default();
         Self {
             held: Arc::default(),
             pressing: Arc::default(),
@@ -201,11 +207,24 @@ impl Places {
             requests: Arc::new(Semaphore::new(limits.requests)),
             peer_requests: crate::tcp::Peers::new(limits.peer_requests),
             doors: Arc::default(),
-            untracked: Arc::default(),
+            untracked: Arc::clone(&untracked),
             #[cfg(test)]
             forced: Arc::default(),
+            alternatives: crate::alt_svc::Alternatives::watching(untracked),
             limits,
         }
+    }
+
+    /// The doors that the TCP doors of the console name in `Alt-Svc`, for the life of the process.
+    #[must_use]
+    pub fn alternatives(&self) -> &crate::alt_svc::Alternatives {
+        &self.alternatives
+    }
+
+    /// Set the latch of `untracked`, as an accept that starts an untracked driver does, for a test.
+    #[cfg(test)]
+    pub(crate) fn latch_for_tests(&self) {
+        self.untracked.store(true, Ordering::SeqCst);
     }
 
     /// Put `endpoint` among the doors until the value that this returns drops.
@@ -214,6 +233,10 @@ impl Places {
         let number = doors.next;
         doors.next += 1;
         doors.endpoints.insert(number, endpoint.clone());
+        // A door whose task first ran after the stop of the process began, so its loop ends at once.
+        if doors.closed {
+            endpoint.close(quinn::VarInt::from_u32(H3_NO_ERROR), b"");
+        }
         Enlisted {
             doors: Arc::clone(&self.doors),
             number,
@@ -242,10 +265,14 @@ impl Places {
 
     /// Close every door that runs or drains with `H3_NO_ERROR` at once, at the stop of the
     /// process, a door that a revision removed and that still drains among them (review
-    /// HD-X-103). The future resolves once each endpoint is idle, which the caller bounds.
+    /// HD-X-103). A door whose loop starts after this closes at once (review AS-Y-101). The future
+    /// resolves once each endpoint is idle, which the caller bounds.
     pub fn close(&self) -> impl Future<Output = ()> + Send + use<> {
-        let endpoints: Vec<quinn::Endpoint> =
-            lock(&self.doors).endpoints.values().cloned().collect();
+        let endpoints: Vec<quinn::Endpoint> = {
+            let mut doors = lock(&self.doors);
+            doors.closed = true;
+            doors.endpoints.values().cloned().collect()
+        };
         for endpoint in &endpoints {
             endpoint.close(quinn::VarInt::from_u32(H3_NO_ERROR), b"");
         }
@@ -341,6 +368,8 @@ pub struct Live {
     config: Option<quinn::ServerConfig>,
     /// The runtime of the endpoint, which ties the places of a connection to its driver.
     tracking: Arc<Tracking<Arc<Kept>>>,
+    /// The name of the door in `Alt-Svc`, which ends when this drops (task 21).
+    named: Option<crate::alt_svc::Naming>,
 }
 
 /// The endpoint of a door and its runtime, for [`serve`] alone.
@@ -348,6 +377,8 @@ pub struct Live {
 pub struct Accepting {
     endpoint: quinn::Endpoint,
     tracking: Arc<Tracking<Arc<Kept>>>,
+    /// The other copy of the name, which ends it when the accept loop ends.
+    named: Option<crate::alt_svc::Naming>,
 }
 
 impl Live {
@@ -379,7 +410,18 @@ impl Live {
             endpoint,
             config,
             tracking,
+            named: None,
         })
+    }
+
+    /// Name this door, the UDP door of the address `address` of `console_listen`, on its bound
+    /// port in `alternatives`, so the TCP door of that address names it in `Alt-Svc` while it has a
+    /// certificate. The name ends when this `Live` drops, or the accept loop of an [`Accepting`]
+    /// taken after this ends. A door whose address cannot be read stays unnamed.
+    pub fn name(&mut self, alternatives: &crate::alt_svc::Alternatives, address: SocketAddr) {
+        if let Ok(bound) = self.address() {
+            self.named = Some(alternatives.name(address, bound.port(), self.config.is_some()));
+        }
     }
 
     /// The endpoint, for [`serve`].
@@ -387,6 +429,7 @@ impl Live {
         Accepting {
             endpoint: self.endpoint.clone(),
             tracking: Arc::clone(&self.tracking),
+            named: self.named.as_ref().map(crate::alt_svc::Naming::copy),
         }
     }
 
@@ -400,6 +443,10 @@ impl Live {
     /// wait, so a caller can hold a lock across it.
     pub fn install(&mut self, crypto: Option<Arc<QuicServerConfig>>) {
         let Some(crypto) = crypto else {
+            // The name goes first, so no TCP door names a door that refuses (review AS-X-102).
+            if let Some(named) = &self.named {
+                named.certify(false);
+            }
             self.endpoint.set_server_config(None);
             return;
         };
@@ -413,6 +460,11 @@ impl Live {
         let config = fixed(config);
         self.endpoint.set_server_config(Some(config.clone()));
         self.config = Some(config);
+        // The name comes after the configuration, so no TCP door names a door that cannot take a
+        // handshake yet.
+        if let Some(named) = &self.named {
+            named.certify(true);
+        }
     }
 
     /// The configuration that the door serves, as quinn writes it, for a test.
@@ -510,7 +562,11 @@ pub async fn serve(
 
 /// [`serve`], with the router `app`, which a test can give a route of its own.
 pub(crate) async fn serve_app(
-    Accepting { endpoint, tracking }: Accepting,
+    Accepting {
+        endpoint,
+        tracking,
+        named,
+    }: Accepting,
     door: Door,
     app: axum::Router,
     places: Places,
@@ -557,7 +613,9 @@ pub(crate) async fn serve_app(
         );
         connections.spawn(connection);
     }
-    // No new handshake from here on: quinn refuses an attempt that finds no configuration.
+    // No TCP door names the door from here on, then no new handshake: quinn refuses an attempt that
+    // finds no configuration.
+    drop(named);
     endpoint.set_server_config(None);
     // One deadline for the door and each connection, so each connection closes itself with
     // `H3_NO_ERROR` by then, and the abort meets only a task that overran it (review HD-Y-104).
