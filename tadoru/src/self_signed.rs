@@ -59,9 +59,10 @@ use crate::certificates;
 pub(crate) mod make;
 pub(crate) mod names;
 
-/// The mode of each directory of the store, and of each file.
-const DIRECTORY_MODE: u32 = 0o700;
-const FILE_MODE: u32 = 0o600;
+/// The mode of each directory of the store, and of each file. `RawMode` is `u32` on Linux and `u16`
+/// on macOS, as `st_mode` is.
+const DIRECTORY_MODE: rustix::fs::RawMode = 0o700;
+const FILE_MODE: rustix::fs::RawMode = 0o600;
 /// The names that the store makes in `pki/self-signed/`, beside the directory of each generation.
 const POINTER: &str = "current";
 const TEMPORARY: &str = ".current.tmp";
@@ -1121,7 +1122,10 @@ impl Shared {
                 "is not of the user that runs the server",
             ));
         }
-        if metadata.mode() & 0o7777 != FILE_MODE {
+        // `mode_t` is a `u32` on Linux and a `u16` on macOS.
+        #[allow(clippy::useless_conversion)]
+        let file_mode = u32::from(FILE_MODE);
+        if metadata.mode() & 0o7777 != file_mode {
             return Err(StoreError::refused(path, "does not have mode 0600"));
         }
         let mut bytes = Vec::new();
