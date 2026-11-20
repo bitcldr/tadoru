@@ -187,7 +187,7 @@ updates `manual/` in the same commit. Every task line cites its report in `docs/
       audit of 2026-11-20 is fixed", the row of phase 11 in `docs/README.md`, and the move of the six reports to
       `docs/99-reference/audit-2026-11-20/`. The line of `AGENTS.md` that says "about 400 changed lines" says about
       600 (decision 863). [docs]
-- [ ] 2. `tadoru`: the test `the_quic_listeners_answer_and_close_with_the_revision` (`tadoru/src/listeners.rs:5709`)
+- [x] 2. `tadoru`: the test `the_quic_listeners_answer_and_close_with_the_revision` (`tadoru/src/listeners.rs:5709`)
       waits for a fact rather than 200 ms (`:5740`). It waits until the server confirms the handshake of both
       connections, for example through one answered request on each, under a deadline. Tests: the test fails where
       the wait is taken out, and passes 50 runs in a row. (review DC-A-101) [about 40]
