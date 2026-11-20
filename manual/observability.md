@@ -947,7 +947,9 @@ writes the witness first. Look at the disk of the state root then.
 ### The doors of the API
 
 These count the addresses of `api_listen` and of `console_listen`. `door` is `api` or `console`.
-The socket `api.sock` counts in none of them.
+The socket `api.sock` counts in none of them. A connection over HTTP/3 of `console_http3` counts in
+`dns_api_connections_open` and `dns_api_tls_handshake_failures_total` under `console`, with the
+reasons `timeout` and `protocol`, and the three metrics of QUIC count the UDP doors alone.
 
 | Metric                                 | Type    | Labels           | What it counts                                              |
 | -------------------------------------- | ------- | ---------------- | ----------------------------------------------------------- |
@@ -956,6 +958,9 @@ The socket `api.sock` counts in none of them.
 | `dns_api_attempts_refused_total`       | counter | `door`, `class`  | Answers of 429 after too many failed attempts: `login` for passwords and setup tokens, `credential` for API tokens and session cookies |
 | `dns_api_bodies_waiting_total`         | counter | `door`           | Answers of 503 `busy`, because the request bodies in flight filled their budget |
 | `dns_api_forged_peers_total`           | counter | `door`           | Connections closed at once because their source was an IPv4 address in IPv6 form, which no real client has here |
+| `dns_api_quic_handshakes`              | gauge   |                  | QUIC handshakes in progress on the UDP doors of `console_http3` |
+| `dns_api_quic_retries_total`           | counter |                  | Attempts on the UDP doors that had to prove their address first with a Retry, because 64 handshakes ran or the client was at its cap |
+| `dns_api_quic_refused_total`           | counter | `reason`         | Attempts and requests that the UDP doors refused: `budget` for the 256 connections of all the doors, `client` for the cap of one client, `requests` for the 1024 requests of all the doors |
 
 A failed login writes an `INFO` line with the door, the client address and the name, cut to 64
 characters. The first refusal of a name or an address in its minute writes a `WARN` line. No line

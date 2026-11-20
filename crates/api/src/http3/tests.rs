@@ -14,6 +14,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use super::body::{Event, Length, Outcome};
 use super::*;
 
+mod drain;
 mod layers;
 
 /// The name of the certificate of the doors of the tests.
@@ -25,7 +26,23 @@ const SHORT: Waits = Waits {
     setup: Duration::from_millis(300),
     head: Duration::from_millis(300),
     write: Duration::from_millis(300),
+    idle: Duration::from_secs(30),
+    drain: Duration::from_secs(10),
 };
+
+/// What a connection of a test shares with its door: places for every request, no peer of
+/// `api_trust`, and a stop that never comes.
+pub(super) fn shared() -> Shared {
+    let (stop, closing) = tokio::sync::watch::channel(false);
+    // Kept for the life of the test process, because a dropped sender stops the connection.
+    std::mem::forget(stop);
+    Shared {
+        requests: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
+        peer_requests: crate::tcp::Peers::new(64),
+        exempt: None,
+        closing,
+    }
+}
 
 /// How long a test waits for what must come: far past every deadline that it waits for.
 const AT_MOST: Duration = Duration::from_secs(10);
@@ -88,6 +105,16 @@ fn door_on(
     app: axum::Router,
     waits: Waits,
 ) -> (SocketAddr, CertificateDer<'static>) {
+    door_sharing(socket, app, waits, shared())
+}
+
+/// [`door_on`], where each connection shares `shared` with the door.
+fn door_sharing(
+    socket: std::net::UdpSocket,
+    app: axum::Router,
+    waits: Waits,
+    shared: Shared,
+) -> (SocketAddr, CertificateDer<'static>) {
     let (der, key) = certified();
     let endpoint = quinn::Endpoint::new(
         quinn::EndpointConfig::default(),
@@ -100,9 +127,10 @@ fn door_on(
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let app = app.clone();
+            let shared = shared.clone();
             tokio::spawn(async move {
                 if let Ok(connection) = incoming.await {
-                    serve(connection, app, crate::Door::Console, 100, waits).await;
+                    serve(connection, app, crate::Door::Console, 100, waits, shared).await;
                 }
             });
         }

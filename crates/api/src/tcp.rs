@@ -270,7 +270,7 @@ fn reaped(ended: Result<(), tokio::task::JoinError>) {
 }
 
 /// Whether a peer has no cap of its own: a proxy of `api_trust`.
-type Exempt = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+pub(crate) type Exempt = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
 /// The peer of one connection.
 struct Peer {
@@ -574,9 +574,10 @@ impl Drop for Flight {
     }
 }
 
-/// The connections of each peer of a door, with the cap of one peer.
+/// The connections of each peer of a door, with the cap of one peer. The UDP doors share one for
+/// all of them, and another for the requests of each peer (`crate::http3`).
 #[derive(Debug, Clone)]
-struct Peers {
+pub(crate) struct Peers {
     counted: Arc<Mutex<HashMap<IpAddr, usize>>>,
     cap: usize,
 }
@@ -596,7 +597,7 @@ fn peer_key(peer: IpAddr) -> IpAddr {
 }
 
 impl Peers {
-    fn new(cap: usize) -> Self {
+    pub(crate) fn new(cap: usize) -> Self {
         Self {
             counted: Arc::default(),
             cap,
@@ -605,7 +606,7 @@ impl Peers {
 
     /// A seat for a connection of `peer`, or `None` where its key has the cap already. An `exempt`
     /// peer takes a seat that counts nothing.
-    fn take(&self, peer: IpAddr, exempt: bool) -> Option<Seat> {
+    pub(crate) fn take(&self, peer: IpAddr, exempt: bool) -> Option<Seat> {
         if exempt {
             return Some(Seat(None));
         }
@@ -625,7 +626,7 @@ impl Peers {
 
 /// The seat of one connection of a peer, given back when the connection ends.
 #[derive(Debug)]
-struct Seat(Option<(Peers, IpAddr)>);
+pub(crate) struct Seat(Option<(Peers, IpAddr)>);
 
 impl Drop for Seat {
     fn drop(&mut self) {
