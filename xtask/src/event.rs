@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_run_of_another_workflow_is_refused() {
-        let path = ".github/workflows/packaging.yml";
+        let path = ".github/workflows/release.yml";
         let found = ci_run_with("path", json!(path));
         assert!(matches!(found, Err(Error::RunOtherWorkflow { path: p }) if p == path));
     }

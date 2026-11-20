@@ -162,8 +162,9 @@ cannot come back without a failing test.
 ## Continuous integration
 
 CI runs the three commands above and a one-minute fuzz of each target on every pull request and on every push to
-`main`. One job runs nightly: it fetches seven published blocklists and holds the reader to them. Two more jobs run by
-hand from the Actions tab. One fuzzes each target for an hour. One builds the container image for amd64 and arm64.
+`main`. One job runs nightly: it fetches seven published blocklists and holds the reader to them. One more job runs by
+hand from the Actions tab: it fuzzes each target for an hour. CI also builds the container image from source where a
+change touches its files.
 
 CI does not run the checks of the console yet. For now, run them yourself, as
 [Building and Testing the Console from Its Source](../console/manual/building.md) says.
