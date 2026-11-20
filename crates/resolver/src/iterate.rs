@@ -4544,6 +4544,7 @@ fn chase_of_sets(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod alias;
+    mod alias_denial;
     mod alias_trust;
     mod bare;
     mod fallback;
