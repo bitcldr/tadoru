@@ -44,7 +44,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | An encrypted forwarder with no addresses, and an `.onion` name, through a SOCKS5 proxy (11.08)                                           | none   | DNS, the forwarders field                           |
 | The profile of the hidden resolver in the catalog of forwarders, with `needs: "socks5"` (11.08)                                          | none   | DNS, the forwarders field, the picker               |
 | The refusals of the proxy, its settings, and a forwarder through it (11.08)                                                              | none   | This node and DNS, the review list and each field   |
-| `update_check` and `update_prereleases` in `/api/node`, both `false` by default (11.09)                                                  | none   | This node, the settings form                        |
 | The six states of `update` in `GET /api/info`, with `reason` on a failure (11.09)                                                        | none   | The status icon, and its popover                    |
 | The new settings of features 04 to 09 in the schema (11.04 to 11.09)                                                                     | none   | The settings forms                                  |
 | The newest release that the update check found (11.09)                                                                                   | none   | The status icon                                     |

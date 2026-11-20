@@ -551,7 +551,8 @@
       "logFile": "Log file",
       "clock": "Clock",
       "diskAndApi": "Disk and API",
-      "store": "Query log store"
+      "store": "Query log store",
+      "updates": "Updates"
     },
     "blocking": {
       "enabled": "Blocking",
@@ -1052,7 +1053,7 @@
       "outbound_proxy_for": {
         "label": "Requests through the proxy",
         "short": "Which requests of the server go through the proxy.",
-        "help": "Which requests of the server go through \"Proxy address\": the downloads of the blocklists, the requests of ACME for a certificate, the update check, and the queries to the forwarders. The update check comes with a later version. By default, all but the forwarders. With a proxy set, pick at least one, or the server refuses the change. Many HTTP proxies carry port 443 alone, so through them a forwarder of DNS over TLS on port 853, or a plain forwarder on port 53, fails, and every forwarded query with it. Pick \"Forwarders\" only where the proxy carries those ports, as a SOCKS5 proxy often does. A forwarder on the LAN then goes through the proxy too, unless \"Hosts that go direct\" names it. Through the proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or HTTP/3 is refused, because a proxy carries TCP alone. Through a SOCKS5 proxy, an encrypted forwarder can name a host with no address, such as tls://dns.example, because the proxy looks the name up. A change of the way to the forwarders empties the cache of answers. A change applies with no restart.",
+        "help": "Which requests of the server go through \"Proxy address\": the downloads of the blocklists, the requests of ACME for a certificate, the update check, and the queries to the forwarders. By default, all but the forwarders. With a proxy set, pick at least one, or the server refuses the change. Many HTTP proxies carry port 443 alone, so through them a forwarder of DNS over TLS on port 853, or a plain forwarder on port 53, fails, and every forwarded query with it. Pick \"Forwarders\" only where the proxy carries those ports, as a SOCKS5 proxy often does. A forwarder on the LAN then goes through the proxy too, unless \"Hosts that go direct\" names it. Through the proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or HTTP/3 is refused, because a proxy carries TCP alone. Through a SOCKS5 proxy, an encrypted forwarder can name a host with no address, such as tls://dns.example, because the proxy looks the name up. A change of the way to the forwarders empties the cache of answers. A change applies with no restart.",
         "choices": {
           "blocklists": "Downloads of blocklists",
           "acme": "Certificate requests (ACME)",
@@ -1269,6 +1270,16 @@
         "label": "Memory for the query log",
         "short": "The room that the query log and the statistics can take in memory.",
         "help": "The room that a query log in memory can take on its tmpfs, in MiB (1 MiB is 1,048,576 bytes): its file, its write-ahead log and its free pages. The rows and the counts take three quarters of it, or \"Room for the query log\" where that is smaller. The hourly counts of \"Keep the hourly counts for\" take a quarter of that, at about 60 KiB a day. So 64 MiB holds 204 days of counts, and the 1826 days by default need 571 MiB. The server refuses a change to memory, or to another room, where the days do not fit, and the refusal names the room that the days need and the days that fit. The tmpfs needs this much free room, with the store that it holds already, and a few MiB more. With \"disk\" in \"Where the query log lives\", it does nothing. 64 by default. A change waits for a restart of the server."
+      },
+      "update_check": {
+        "label": "Check for updates",
+        "short": "The server asks GitHub about once a day whether a newer release exists.",
+        "help": "The server asks the list of releases of Tadoru on GitHub, about once a day, whether a release newer than the one that runs is out. It never downloads or installs a release. The first check comes 1 to 10 minutes after you turn it on, and a failed check tries again after 1 hour, then after longer waits. GitHub learns the address of this node, or of its proxy, and the version of the server, and nothing else. Where \"Proxy address\" is set and \"Requests through the proxy\" holds \"The update check\", the check goes through the proxy. An entry of \"Hosts that go direct\" that holds api.github.com, such as github.com, sends it direct. Off by default. A change applies at once, with no restart. For now, the list of releases does not answer a request with no login, so each check fails with the reason unavailable. This console does not show what the check finds yet. The log of the server names each failure, in the warning \"the update check failed\" with its reason."
+      },
+      "update_prereleases": {
+        "label": "Count pre-releases",
+        "short": "A pre-release also counts as a newer release.",
+        "help": "A pre-release, such as 0.2.0-rc.1, also counts as a newer release. A node that runs a pre-release itself, such as a build of main, counts pre-releases anyway. It does nothing while \"Check for updates\" is off. Off by default. A change applies at once, with no restart."
       }
     },
     "blocking": {

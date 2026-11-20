@@ -191,6 +191,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
     store: ["telemetry_storage", "telemetry_memory_mib"],
+    updates: ["update_check", "update_prereleases"],
   },
   blocking: {
     enabled: ["enabled"],
@@ -216,7 +217,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: {},
+  node: { console_http3: "07.01 task 13b" },
   blocking: {},
 }
 
@@ -728,7 +729,7 @@ test("limitsPhrase gives the days of log files 0 to 365, and their room 16 to 65
 // because a change of either waits for a restart (decision 785).
 test("the section store follows diskAndApi, with the place and the room of the query log, both marked for a restart", () => {
   const disk = TABS.node.find((group) => group.id === "diskAndApi")
-  assert.deepEqual(disk?.sections, ["diskAndApi", "store"])
+  assert.deepEqual(disk?.sections.slice(0, 2), ["diskAndApi", "store"])
   const fields = ["telemetry_storage", "telemetry_memory_mib"].map(fieldOf)
   assert.deepEqual(
     fields.map((field) => [field.key, field.section, field.kind, field.unit, field.restart, field.initial]),
@@ -847,6 +848,21 @@ test("tls_pkcs12_file is a text field right after tls_private_key_file, and its 
   assert.equal(keys[keys.indexOf("tls_private_key_file") + 1], "tls_pkcs12_file")
   assert.equal(fieldsOf("node").find((field) => field.key === "tls_pkcs12_file")?.kind, "text")
   assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
+})
+
+// 07.01 task 15: the section "Updates" of server 11.09 task 7 ends the tab Disk and API, after
+// "Query log store". Both settings are switches, off by default, with no restart mark.
+test("the section updates follows store on the tab Disk and API, with two switches that are off", () => {
+  assert.deepEqual(TABS.node.find((group) => group.id === "diskAndApi")?.sections, ["diskAndApi", "store", "updates"])
+  for (const key of ["update_check", "update_prereleases"]) {
+    const field = fieldOf(key)
+    assert.equal(field.file, "node", key)
+    assert.equal(field.section, "updates", key)
+    assert.equal(field.kind, "switch", key)
+    assert.equal(field.initial, false, key)
+    assert.equal(field.restart, false, key)
+    assert.equal(field.onIsDefault, undefined, key)
+  }
 })
 
 // 07.01 task 13a: tls_self_signed is a switch of the server 11.07 task 18, off by default, with no

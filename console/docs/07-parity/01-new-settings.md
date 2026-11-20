@@ -130,7 +130,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.07          | `tls_self_signed`                                                                                                                | 18           | Yes            |
 | 11.07          | `console_http3`                                                                                                                  | 20, 21       | No             |
 | 11.08          | `outbound_proxy`, `outbound_proxy_for`, `outbound_proxy_bypass`, `outbound_proxy_user`, and the secret `outbound_proxy_password` | 13, 14, 15   | Yes            |
-| 11.09          | `update_check`, `update_prereleases`                                                                                             | 7            | No             |
+| 11.09          | `update_check`, `update_prereleases`                                                                                             | 7            | Yes            |
 
 - The settings of 11.08 come with task 14, but the server refuses a proxy until task 15. So the
   fields of the proxy wait for task 15, and a field never offers a value that the server refuses
@@ -1220,9 +1220,28 @@ Server feature 11.08:
 
 Server feature 11.09:
 
-- [ ] 15. The section "Updates" with `update_check` and `update_prereleases`, after 11.09 task 7.
+- [x] 15. The section "Updates" with `update_check` and `update_prereleases`, after 11.09 task 7.
       About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - As built: the fixture and `lib/api/gen/` come from the document of server 2f22a9c48, the
+    commit of 11.09 task 7. It also holds the field `update` of `GET /api/info`, which
+    `06-update-notice.md` shows, and `console_http3` of 11.07 task 20, so `WAITING` of
+    `tests/lib/drafts/fields.test.ts` names it for task 13b. The section ends the tab Disk and API,
+    after "Query log store". Both settings are switches, off by default, with no restart mark.
+    The help of "Check for updates" says that the server never downloads or installs a release,
+    when the first check comes and how a failed one waits, what GitHub learns, and which of
+    "Proxy address", "Requests through the proxy" and "Hosts that go direct" decide its path. It
+    also says that each check fails with the reason `unavailable` for now, because the list of
+    releases does not answer a request with no login. The help of "Count pre-releases" says that
+    a node that runs a pre-release counts them anyway, and that it does nothing while the check
+    is off. `tests/features/settings/words.test.ts` holds those labels and facts. The row of
+    `docs/99-reference/server-requests.md` for the two settings goes. `manual/settings.md` gains
+    "The update check", and no longer says that "The update check" of the proxy comes later.
+  - As built, after the review (UP-A-001 to UP-A-003): the help of "Requests through the proxy"
+    no longer says that "The update check" comes with a later version. The help of "Check for
+    updates" says that this console does not show what the check finds yet, and that the server
+    log names each failure in the warning "the update check failed". The manual gives the random
+    quarter on each wait, and the longer wait that GitHub can name, up to 30 hours.
 - [x] 16. The label of a refused field above the review list (decision 616). Where a refused check
       names a field of the form that has no row in the list, the review shows the label of the
       field before the words of the server, as "{{label}}: {{detail}}" of `settings.check.named`.

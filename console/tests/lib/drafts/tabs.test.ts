@@ -45,7 +45,7 @@ test("the This node page has the four tabs that the maintainer asked for", () =>
       ["listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy", "outboundProxy"]],
       ["encryption", ["encrypted", "acme"]],
       ["loggingAndClock", ["logging", "logFile", "clock"]],
-      ["diskAndApi", ["diskAndApi", "store"]],
+      ["diskAndApi", ["diskAndApi", "store", "updates"]],
     ],
   )
 })

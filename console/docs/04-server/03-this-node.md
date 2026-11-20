@@ -56,6 +56,7 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | Clock                   | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                                                                                                            |
 | Disk and API            | `cache_snapshot_minutes`, `console_listen` and `api_listen` (read-only), `api_trust`, `api_client_header`                                                                                                                                                                                                        |
 | Query log store         | `telemetry_storage`, `telemetry_memory_mib`                                                                                                                                                                                                                                                                      |
+| Updates                 | `update_check`, `update_prereleases`                                                                                                                                                                                                                                                                             |
 
 The sections are in the order of the page. "Behind a proxy" comes before "Encrypted DNS", so
 that each tab holds its sections in that order (ADR-024). "Outbound proxy" follows "Behind a
@@ -72,7 +73,7 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
 | Listening         | Name, Listeners, Connections and buffers, Who can ask, Behind a proxy, Outbound proxy |
 | Encryption        | Encrypted DNS, Certificates (ACME)                                                    |
 | Logging and clock | Logging and metrics, Log file, Clock                                                  |
-| Disk and API      | Disk and API, Query log store                                                         |
+| Disk and API      | Disk and API, Query log store, Updates                                                |
 
 ### Notes on the settings
 

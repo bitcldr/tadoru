@@ -91,7 +91,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("node", "listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy", "outboundProxy"]),
     tab("node", "encryption", ["encrypted", "acme"]),
     tab("node", "loggingAndClock", ["logging", "logFile", "clock"]),
-    tab("node", "diskAndApi", ["diskAndApi", "store"]),
+    tab("node", "diskAndApi", ["diskAndApi", "store", "updates"]),
   ],
   blocking: [
     tab("blocking", "answers", ["enabled", "answer", "alsoBlocks", "never"]),
@@ -365,6 +365,9 @@ export const FIELDS: readonly Field[] = [
   // (server 11.04 task 19). Both wait for a restart, so their schema carries
   // x-restart (decision 361 places them here, beside the cache on the disk).
   ...section("node", "store", [choice("telemetry_storage"), whole("telemetry_memory_mib", "MiB")]),
+  // The check of a newer release on GitHub, about once a day, and whether a pre-release counts
+  // (server 11.09 task 7). Both are off by default, and a change applies at once.
+  ...section("node", "updates", [flag("update_check"), flag("update_prereleases")]),
   // Off turns blocking off for every device, as a revision that a restart
   // keeps. The switch of the top bar is the other state, in memory
   // (docs/07-parity/03-blocklists.md, "The setting Blocking and the top bar").
