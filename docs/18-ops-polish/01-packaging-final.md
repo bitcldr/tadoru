@@ -116,8 +116,9 @@ of main replaces a waiting older one, and that one is skipped.
   `github.run_attempt` is 1, `publish` fails on purpose after the uploads.
 - **W5.** `plan` refuses a cargo configuration outside its checkout. It builds the helper from an empty
   environment with a short list of variables, for the host target that rustc names. So no target, compiler or
-  flag of the runner reaches cargo. `build` stops below 30 GB of free disk, and removes the BuildKit builders
-  that earlier runs left.
+  flag of the runner reaches cargo. `plan` and `publish` take gh in one way, and run gh and the helper with a
+  new home in the temporary directory of the job. `build` stops below 30 GB of free disk, and removes the
+  BuildKit builders that earlier runs left.
 
 ### The xtask
 
@@ -319,14 +320,15 @@ the runner.
 `publish` logs in with `skopeo` before any registry read. Then: the draft and its missing assets, the image,
 attestations once public, publication, the check, and pruning.
 
-The job runs on a hosted runner, checks out nothing and builds nothing. It takes the image's gh where
-`gh --version` answers 2.104.0 or later. Otherwise it downloads `gh_2.104.0_linux_amd64.tar.gz` of the cli/cli
-release, requires its SHA-256 from that release's checksums file, and puts it first on the path. The hosted
-`ubuntu-24.04` image shipped gh 2.103.3 on 2026-11-18, so this install runs. It takes the image's skopeo where
-`skopeo --version` prints `skopeo version 1.13.3`. Otherwise it installs an Ubuntu revision of 1.13.3 from the
-Ubuntu 24.04 archive alone, through a source list of its own signed by the Ubuntu archive keyring. Each program
-must then answer with its version, or the job stops before any read. Every action of `release.yml` is pinned by
-its commit.
+The job runs on a hosted runner, checks out nothing and builds nothing. In each run it downloads
+`gh_2.104.0_linux_amd64.tar.gz` of the cli/cli release, whatever gh the runner has. It requires its SHA-256 from
+that release's checksums file, and links it into `release-bin`, first on the path. It takes the image's skopeo
+where `skopeo --version` prints `skopeo version 1.13.3`. Otherwise it installs an Ubuntu revision of 1.13.3 from
+the Ubuntu 24.04 archive alone, through a source list of its own signed by the Ubuntu archive keyring. Each
+program must then answer with its version, or the job stops before any read. gh, skopeo and the helper run with
+a new home in the temporary directory of the job, with `GH_CONFIG_DIR` under it. They have a `TMPDIR` of their
+own, and the login in `REGISTRY_AUTH_FILE`. So they read no configuration that an earlier job left in the home
+of the runner. The last step removes these files. Every action of `release.yml` is pinned by its commit.
 
 The `release-publish` group (W3) is the one writer. Every write of publication and pruning runs in that group,
 one run at a time. A person or tool that writes releases, tags or images at the same time is outside this
