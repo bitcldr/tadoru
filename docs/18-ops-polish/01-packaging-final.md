@@ -55,8 +55,8 @@ emulation takes too long to run on each push.
   lint` and `ci passed` included. A pull request or a run by hand runs on hosted runners with a read-only
   token. The routing is not the security control: a pull request can change it. The control is the private
   repository, fork pull request workflows turned off, and one collaborator.
-- **R2.** `ci passed` needs every other job and fails unless each one succeeded. The release reads that job
-  alone.
+- **R2.** `ci passed` needs every other job except `image-source`, and fails unless each one succeeded. The
+  release reads that job alone.
 - **R3.** The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Each Rust job reads the
   channel from `rust-toolchain.toml`, sets `RUSTUP_TOOLCHAIN` itself, installs the channel with clippy and
   rustfmt, and checks that `rustc --version` names it.
@@ -67,7 +67,14 @@ emulation takes too long to run on each push.
 - **R6.** The group of `ci.yml` names the event, so a run by hand on main never cancels the push run.
 - **R7.** `workflow lint` runs jactionlint 1.8.2, the oldest release of the maintained fork of actionlint
   that knows `queue`. Its
-  download is checked against the published SHA-256.
+  download is checked against the published SHA-256. It also runs shellcheck on the scripts of
+  `packaging/release/` and on `packaging/runner.sh`.
+- **R8.** `image-source` builds `packaging/Dockerfile` from source, starts the image, and asks it its health
+  and one query. Its version line must name the commit. It builds only where the event changes a file under
+  `packaging/`, `.dockerignore`, `console/` or `.github/workflows/ci.yml`. A run by hand, and a push with no
+  earlier commit, build too. A release takes no part of this image, so `ci passed` does not need the job. On
+  the self-hosted runner, `packaging/runner.sh` recovers what an earlier test left before the build, and again
+  as the last step.
 
 Only a commit with a push CI run of its own can pass the gate. After several pushes in a row, a cancelled run
 can be re-run with "Re-run all jobs", and then that commit can be tagged. The re-run cancels a newer push run
