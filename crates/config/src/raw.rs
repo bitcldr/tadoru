@@ -296,6 +296,15 @@ pub struct Node {
     /// no colon and no control character. Not set by default. The node secret
     /// `outbound_proxy_password` holds its password.
     pub outbound_proxy_user: Option<String>,
+    /// Whether the server asks the list of releases of the project on GitHub, about once a day,
+    /// for a newer release than the one that runs. `false` by default, and then it asks nothing.
+    /// The request takes the route of `updates`. The server names a release in `GET /api/info`, and
+    /// never downloads or installs one. A new value takes effect at once.
+    pub update_check: Option<bool>,
+    /// Whether a pre-release counts as a newer release for the update check. `false` by default. A
+    /// server that runs a pre-release counts pre-releases whatever this says. A new value takes
+    /// effect at once, with no new request.
+    pub update_prereleases: Option<bool>,
     /// How often the answer cache is written to disk, in minutes, so a restart starts warm.
     /// 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file.
     pub cache_snapshot_minutes: Option<u32>,

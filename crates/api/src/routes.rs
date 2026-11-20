@@ -11611,6 +11611,7 @@ mod tests {
             build: None,
             started: crate::info::Started::now(),
             host_name: Some("host-a".to_owned()),
+            update: None,
         }));
         let router = crate::testing::router(state, crate::Door::Socket);
         let node = |body: &str| {
@@ -11656,6 +11657,7 @@ mod tests {
             build: None,
             started: crate::info::Started::now(),
             host_name: None,
+            update: None,
         }));
         // What a process that started with the running revision serves, with one UDP worker on
         // each address.

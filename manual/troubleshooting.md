@@ -77,6 +77,26 @@ server holds a failure that long. A move of the forwarders to another proxy, or 
 taken away, empties the cache of answers at once. A new password, or another user, does not. Run `tadoru cache flush` to
 clear the held failures at once ([Command line](cli.md)).
 
+## The update check fails
+
+With `update_check = true` ([Configuration](configuration.md#the-update-check)), a check that
+fails shows in `GET /api/info` as `update.state` `failed`, with its `reason`. It keeps what the last
+good check found, and the check tries again after its wait. The log has one warning for each kind of
+failure in a row, `the update check failed`, with the reason and a message that names the status or
+the kind of failure. No field at all means that the check is off.
+
+| `reason`      | What it means                                                                                     | What to do                                                                                              |
+| ------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `connect`     | Direct, the lookup of `api.github.com` failed, gave no address, or no address took the connection | Check the resolver and the route of this machine to the internet, or set a proxy for `updates`         |
+| `proxy`       | Through the proxy, the proxy refused or did not answer, or its password cannot go with its user  | Check the proxy, as [A request that fails through the proxy](#a-request-that-fails-through-the-proxy) says |
+| `tls`         | The TLS handshake failed, or the certificate does not name `api.github.com`                      | A proxy or a firewall that looks inside TLS needs its own authority in the trust store of the machine   |
+| `timeout`     | A page took more than 30 seconds, or the whole check more than 2 minutes                         | Check the speed of the route, or of the proxy                                                           |
+| `unavailable` | GitHub answered 404 or a redirect: the list of releases cannot be read with no login             | Nothing to do on the server: today the list of releases of the project is not open to such a request   |
+| `limit`       | GitHub limits the address: a 429, or a 403 that says so                                          | Nothing to do: the check waits for the wait that GitHub names. Many nodes behind one address reach it  |
+| `status`      | GitHub answered another status, or an answer that does not read as HTTP                          | Try again later. Where it stays, a proxy or a firewall may answer in place of GitHub                    |
+| `body`        | The answer was not JSON, passed 4 MiB, was not a list, or broke after its head                    | Try again later. Where it stays, a proxy or a firewall may answer in place of GitHub                    |
+| `version`     | The version of this server does not read as a version, so no release can be compared with it      | The check does not run, and the log warns at each turn of the check from off to on. Use a build of a release, or of `main` |
+
 ## A file or a value that does not read as TOML
 
 A change of one setting reads the file and the value as TOML before it edits them. This covers a

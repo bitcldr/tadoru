@@ -631,6 +631,27 @@ mod tests {
         assert_eq!(at("NodePatch", "telemetry_memory_mib", "default"), None);
     }
 
+    /// `update_check` and `update_prereleases` are booleans, off by default in the schema that the
+    /// console reads, and neither waits for a restart (11.09 task 7). Break: a default of `true`,
+    /// or an `x-restart`.
+    #[test]
+    fn the_schema_of_the_update_check() {
+        let document = document();
+        for setting in ["update_check", "update_prereleases"] {
+            let at = |component: &str, keyword: &str| {
+                node(&document, component, setting).get(keyword).cloned()
+            };
+            assert_eq!(at("Node", "default"), Some(json!(false)), "{setting}");
+            assert_eq!(at("Node", "x-restart"), None, "{setting}");
+            assert_eq!(at("NodePatch", "default"), None, "{setting}");
+            assert_eq!(
+                at("NodePatch", "type"),
+                Some(json!(["boolean", "null"])),
+                "{setting}"
+            );
+        }
+    }
+
     /// `log_local_time` is off by default in the schema that the console reads, and it does not wait
     /// for a restart (11.04 task 12). Break: a default of `true`, or an `x-restart`.
     #[test]

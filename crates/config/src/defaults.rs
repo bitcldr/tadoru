@@ -531,6 +531,20 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # outbound_proxy_bypass = []
 
+#: Whether the server asks the list of releases of the project on GitHub, about
+#: once a day, for a newer release than the one that runs. It names one in
+#: GET /api/info, and never downloads or installs it. Off by
+#: default, and then it asks nothing. The request takes the route of "updates"
+#: above. GitHub learns the address of this node or of its proxy, and the version
+#: of the server.
+
+# update_check = false
+
+#: Whether a pre-release counts as a newer release. A server that runs a
+#: pre-release counts pre-releases whatever this says.
+
+# update_prereleases = false
+
 #: How often the answer cache is written to disk, in minutes, so a restart
 #: starts with the names the house already asked for. 0 turns this off and
 #: deletes the file. A longer interval writes less, which matters on an SD card.
@@ -1981,9 +1995,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
-        // buffers are not among the 56, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 58, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 56);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 58);
         // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

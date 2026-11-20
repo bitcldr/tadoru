@@ -179,9 +179,9 @@ A tag counts only where it is `v`, then a version, with nothing else. The gramma
 - A pre-release part after `-`: identifiers split by `.`, each one or more of `[0-9A-Za-z-]`. A
   numeric identifier has no leading zero and at most 19 digits. The part is at most 48 bytes.
 - A tag with build metadata, after `+`, is refused, so two tags never name one version.
-- The running version is `CARGO_PKG_VERSION` today. Task 7 moves it to `RELEASE_VERSION`, the release
-  version of the binary (ADR-358), so a node on a dev build counts pre-releases. Its build metadata,
-  where it has any, takes no part in the order, as section 11 says.
+- The running version is `RELEASE_VERSION`, the release version of the binary (ADR-358, task 7), so
+  a node on a dev build counts pre-releases. Its build metadata, where it has any, takes no part in
+  the order, as section 11 says.
 - Every refusal is a value, never a panic.
 
 The order is section 11, written as a small function of our own in `tadoru-core`. Its tests:
@@ -489,6 +489,41 @@ only the binary calls, so the code stays where it is, and the reader does what i
 - Task 10a put the target in `ci.yml` and `nightly-fuzz.yml`, as the crate `tadoru` with a `dir` of
   `tadoru`, and `fuzz_schedule.rs` reads `tadoru/fuzz/` too.
 
+### What task 7 built
+
+The settings, the call of the check in each commit, and the field, with the plan pass UC-P-001 to
+UC-P-006 folded in (decision 816).
+
+- `update_check` and `update_prereleases` in `node.toml`, both `false`, and neither waits for a
+  restart. They are independent: the choice of pre-releases is kept while the check is off.
+- The start builds the check through `release_check()` in `tadoru/src/main.rs`, on the way of
+  `updates` of the handles of feature 08 (`Ways::updates`), with the feed of the project and
+  `RELEASE_VERSION`. `Reload` holds it, and `Process` of `api` holds its slot, so the field exists
+  only where the start handed the check to both.
+- `Reload::commit` turns the check off before it sets the routes of the revision, and on after
+  them (review UC-P-002). So no page of the check starts on the routes of a revision that has it
+  off, and a check that a revision turns on starts on that revision's routes. A test hook sees the
+  order; the race between threads that it guards is not one that a test can force.
+- The stop closes the check for good, in `run()` right after the stop is chosen, before the stop
+  of the expiry sweep and of the zone clock, which can wait for a writer (reviews UC-P-003,
+  UC-X-101 and UC-A-102). So a revision that a writer commits during the stop starts no check. The
+  stop in `start` closes it again, for a run that ended before it chose its stop, such as on a
+  signal before the serve. An early stop
+  of the start needs no such step, because it stops the runtime at once, and the task with it. A
+  lookup that already runs on the blocking pool can finish, and nothing reads it.
+  A test holds `wind_down`, which closes the check before the waits of the stop. No test drives
+  `run`, so review alone holds that `run` calls it (review UC-Y-102).
+- `Process::info` takes the `node.toml` of the snapshot that the reader loaded, and gives `update`
+  only where `update_check` is on there. The handler loads the snapshot first and the slot second.
+  Test hooks around the load hold that order through the real handler (review UC-P-004).
+- The OpenAPI document gives seven examples of the answer: the check off, and the six states. A
+  test holds each to the object written by hand and to what the slot gives.
+- `CONTRACT_VERSION` stays `3`: an optional field breaks no client.
+- A test of the binary runs it in a user and network namespace of its own, with `update_check` on
+  (review UC-P-001). The feed is fixed, so that is what keeps its request from GitHub. It skips
+  where the host gives no such namespace, as the test of a gone device does. The unit tests run the
+  check of the start to a finished check against a fake feed.
+
 ### The ADR this feature needs
 
 ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub about once a day for a
@@ -633,7 +668,7 @@ brackets.
               RC-P-004)
             - the log lines: each kind of failure in a row once, and each newer version once until
               another one is named (review RC-P-009) [about 350]
-- [ ] 7. `config`, `api` and `tadoru`: `update_check` and `update_prereleases`, the call of `apply`
+- [x] 7. `config`, `api` and `tadoru`: `update_check` and `update_prereleases`, the call of `apply`
       inside `Reload::commit`, and the field `update` of `GET /api/info` with its states and their
       examples. The running version is `RELEASE_VERSION`, not `CARGO_PKG_VERSION` (ADR-358). Needs
       feature 08 task 15, so that the check never goes direct where a proxy covers
@@ -700,7 +735,7 @@ Notes for Zeus:
   supersedes the name of decision 351). The
   check is off by default, so a private repository costs a failed check, `unavailable`, and nothing
   more. An old owner name that somebody else takes costs more, so the project holds each one.
-- Tasks 3 to 6 land dormant. Task 7 turns them on with the settings, and alone calls `apply`.
+- Tasks 3 to 6 landed dormant. Task 7 turned them on with the settings, and alone calls `apply`.
 
 ## Testing
 

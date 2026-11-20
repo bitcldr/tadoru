@@ -114,6 +114,8 @@ enum Run {
     Off,
     /// On. `None` only where the running version does not read, so no task can compare.
     On(Option<JoinHandle<()>>),
+    /// Closed by the stop of the server, for good: no `apply` turns it on again.
+    Closed,
 }
 
 /// The update check of this node: the task that runs it, started and stopped through the handle of
@@ -125,8 +127,9 @@ pub(crate) struct ReleaseCheck {
     /// that does not read leaves no task to run, and the report says so.
     running: Result<Version, String>,
     slot: Arc<UpdateSlot>,
-    /// Only [`ReleaseCheck::apply`] and `Drop` take it, and the commit of a revision runs one
-    /// `apply` at a time.
+    /// [`ReleaseCheck::apply`], [`ReleaseCheck::close`] and `Drop` take it. The commit of a revision
+    /// runs one `apply` at a time, and the stop of the server calls `close` on its own thread while a
+    /// writer can still commit, so the lock orders the two.
     run: Mutex<Run>,
 }
 
@@ -158,6 +161,7 @@ impl ReleaseCheck {
     }
 
     /// The routes and the password that each page reads.
+    #[cfg(test)]
     pub(crate) fn way(&self) -> &Way {
         &self.parts.way
     }
@@ -185,6 +189,7 @@ impl ReleaseCheck {
     pub(crate) fn apply(&self, check: Option<Prereleases>) {
         let mut run = self.lock();
         *run = match (check, std::mem::replace(&mut *run, Run::Off)) {
+            (_, Run::Closed) => Run::Closed,
             (None, Run::Off) => Run::Off,
             (None, Run::On(task)) => {
                 self.slot.stop();
@@ -206,6 +211,22 @@ impl ReleaseCheck {
                 Run::On(self.spawn(epoch))
             }
         };
+    }
+
+    /// Close the check for the stop of the server: as `apply(None)`, and no later `apply` turns it
+    /// on again. So a revision that a writer commits while the stop waits for it starts no check
+    /// (review UC-P-003). A lookup of the name that already runs on the blocking pool can finish
+    /// there, and nothing reads its answer.
+    pub(crate) fn close(&self) {
+        // One hold of the lock, so no `apply` of another thread comes between the stop and the
+        // latch.
+        let mut run = self.lock();
+        if let Run::On(task) = std::mem::replace(&mut *run, Run::Closed) {
+            self.slot.stop();
+            if let Some(task) = task {
+                task.abort();
+            }
+        }
     }
 
     /// The task of `epoch`. With no running version, none: the report says why.
@@ -243,6 +264,24 @@ impl ReleaseCheck {
     #[cfg(test)]
     pub(crate) fn ended(&self) -> bool {
         matches!(&*self.lock(), Run::On(Some(task)) if task.is_finished())
+    }
+
+    /// Whether the check is on, for a test of the order of a commit.
+    #[cfg(test)]
+    pub(crate) fn on(&self) -> bool {
+        matches!(&*self.lock(), Run::On(_))
+    }
+
+    /// The routes that the next page of the check reads, for a test of the wiring of the start.
+    #[cfg(test)]
+    pub(crate) fn routes(&self) -> Arc<tadoru_core::Routes> {
+        self.parts.way.routes()
+    }
+
+    /// The running version that the check compares with, for a test of the wiring of the start.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> Option<&Version> {
+        self.running.as_ref().ok()
     }
 }
 

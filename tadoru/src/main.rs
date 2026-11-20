@@ -136,15 +136,31 @@ pub(crate) const RELEASE_VERSION: &str = env!("TADORU_EFFECTIVE_VERSION");
 static VERSION: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| version_line(RELEASE_VERSION, BUILD));
 
-/// What `GET /api/info` describes: this build, the start of this run, and the host name of the
-/// machine, read here once.
-fn process(started: api::info::Started) -> api::info::Process {
+/// What `GET /api/info` describes: this build, the start of this run, the host name of the
+/// machine, read here once, and the slot of the update check of this run, where it has one.
+fn process(
+    started: api::info::Started,
+    update: Option<Arc<api::info::UpdateSlot>>,
+) -> api::info::Process {
     api::info::Process {
         version: RELEASE_VERSION,
         build: BUILD,
         started,
         host_name: read_host_name(std::path::Path::new(HOST_NAME_FILE)),
+        update,
     }
+}
+
+/// The update check of this run: the feed `feed`, on the way of `updates` of `ways`, which each
+/// commit gives the routes of its revision and the secret task each password, and the version that
+/// this build names (ADR-358 point 8). The start passes the feed of the project, and only a test
+/// another one (`11-console-parity/09-update-check.md`).
+fn release_check(
+    runtime: tokio::runtime::Handle,
+    feed: release_check::Feed,
+    ways: &outbound_ways::Ways,
+) -> release_check::ReleaseCheck {
+    release_check::ReleaseCheck::new(runtime, feed, ways.updates().clone(), RELEASE_VERSION)
 }
 
 /// Where Linux gives the host name. A plain read needs no new dependency, where the `uname` of
@@ -1025,6 +1041,12 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         let _runtime = runtime.enter();
         trust.clients().map(resolver::Encrypted::new)
     };
+    // Off until the first commit applies `update_check`, and on the roots that ACME trusts.
+    let updates = release_check(
+        runtime.handle().clone(),
+        release_check::Feed::github(trust.roots()),
+        &proxy_ways,
+    );
     let reload = Arc::new(Reload {
         learned: learned::Start::new(roots.state.path.clone(), Arc::clone(&learned_stubs)),
         trust,
@@ -1052,6 +1074,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         telemetry: std::sync::OnceLock::new(),
         auth: Some(Arc::clone(&auth)),
         ways: proxy_ways.clone(),
+        release_check: Some(updates),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -1653,6 +1676,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 listeners: &listeners,
                 zones: zone_handles(&service, aname_read),
                 started,
+                update_check: reload.release_check.as_ref(),
                 serving: Arc::clone(&reload.serving),
                 logs: pipe.logs(),
                 updates: service.update_queue().unwrap_or_default(),
@@ -1667,6 +1691,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // A signal from here on ends the stop where it stands, so a stop that waits on a writer with
     // no bound can still be ended without SIGKILL (review R-NTB2-002).
     stops.begin_stop();
+    // The update check for good, as the stop of `run` closed it already where `run` chose its stop:
+    // a run that ended before that, and the commit of a writer that the stop waits for below,
+    // start no check (review UC-P-003). An early stop needs no such step, because it stops the
+    // runtime at once, and with it the task of the check.
+    reload.close_release_check();
     held_for_tests("TADORU_TEST_HOLD_IN_STOP");
     // NOTIFY first, and joined: a change that commits during the stop would else send a NOTIFY
     // while the listeners go, and the transfer that it asks for would fail. The stop cuts each
@@ -2571,6 +2600,16 @@ fn retention(settings: &config::Server) -> Retention {
     }
 }
 
+/// The choice of the update check that `node` asks for: `None` while `update_check` is off, so an
+/// off check has no choice (decision 666), and else whether pre-releases count.
+fn update_choice(node: &config::Node) -> Option<tadoru_core::Prereleases> {
+    node.update_check()
+        .then(|| match node.update_prereleases() {
+            true => tadoru_core::Prereleases::Count,
+            false => tadoru_core::Prereleases::Skip,
+        })
+}
+
 /// The TTL bounds and the size a generation asks the cache for.
 fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, usize) {
     // `config` holds the stale answer time to live to at least one second, so `new` refuses
@@ -2796,6 +2835,9 @@ struct Reload {
     /// The handles of the outbound proxy of the run, which each commit gives the routes of its
     /// revision (`11-console-parity/08-outbound-proxy.md`, task 15).
     ways: outbound_ways::Ways,
+    /// The update check, which each commit turns on or off by `update_check`, and the stop closes
+    /// (`11-console-parity/09-update-check.md`). `None` in the tests that build no check.
+    release_check: Option<release_check::ReleaseCheck>,
 }
 
 /// What the check half of the preflight built, for the bind half of the same snapshot
@@ -2826,6 +2868,21 @@ fn with_hooks(manager: config::ConfigManager, reload: &Arc<Reload>) -> config::C
 }
 
 impl Reload {
+    /// The update check by the choice of a revision, where this run has one.
+    fn apply_release_check(&self, check: Option<tadoru_core::Prereleases>) {
+        if let Some(release_check) = &self.release_check {
+            release_check.apply(check);
+        }
+    }
+
+    /// Close the update check for the stop, so a revision that commits during the stop starts no
+    /// check (review UC-P-003).
+    fn close_release_check(&self) {
+        if let Some(release_check) = &self.release_check {
+            release_check.close();
+        }
+    }
+
     /// Bind what this generation needs, and refuse it when that fails: the check half, then the
     /// bind half, once each.
     fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), String> {
@@ -2968,7 +3025,22 @@ impl Reload {
         // change of its password. Before the publish of the revision, which wakes the task of ACME,
         // so no request of the revision goes on the routes of the one before. The forwarders take
         // theirs with the settings of the pipeline below (`08-outbound-proxy.md`, task 15).
+        //
+        // The update check around them: a revision that turns it off stops it before the routes
+        // change, so a page of the check never starts on the routes of a revision that has it off,
+        // and a revision that turns it on starts it after, on its own routes (review UC-P-002).
+        let check = update_choice(&snapshot.node);
+        if check.is_none() {
+            self.apply_release_check(None);
+        }
+        #[cfg(test)]
+        tests::update_check::around_routes(self, false);
         self.ways.set_routes(snapshot.node.routes());
+        #[cfg(test)]
+        tests::update_check::around_routes(self, true);
+        if check.is_some() {
+            self.apply_release_check(check);
+        }
 
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
@@ -3163,6 +3235,8 @@ struct Parts<'a> {
     zones: ZoneHandles,
     /// When `main` started, for `GET /api/info`.
     started: api::info::Started,
+    /// The update check, whose slot `GET /api/info` reads, and which the stop closes first.
+    update_check: Option<&'a release_check::ReleaseCheck>,
     /// What the process serves that only a restart moves, which each commit writes.
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
     /// The reader of the ring of recent lines of the log, for `GET /api/logs`.
@@ -3234,6 +3308,7 @@ async fn run(
         listeners,
         zones: (stubs_in_force, anames),
         started,
+        update_check,
         serving,
         logs,
         updates,
@@ -3336,7 +3411,10 @@ async fn run(
         node_secrets: Some(node_secrets),
         stubs_in_force,
         anames,
-        info: Some(Arc::new(process(started))),
+        info: Some(Arc::new(process(
+            started,
+            update_check.map(release_check::ReleaseCheck::slot),
+        ))),
         serving: Some(serving),
         logs: Some(api::logs::Served::new(logs)),
     };
@@ -3444,14 +3522,33 @@ async fn run(
             Ok(())
         }
     };
-    // The expiry sweep first: its stop waits for the sweep in flight, which can wait for a writer,
-    // so a second signal ends the process from here on (review SC21-P-005). Then the zone clock,
-    // before the process ends. A resume that comes after it is refused, so no write of the zone
-    // clock follows its stop.
-    stops.begin_stop();
-    sweeping.stop().await;
-    zone_clock.stop().await;
+    // The update check first, before any wait of the stop. Then the expiry sweep: its stop waits
+    // for the sweep in flight, which can wait for a writer, so a second signal ends the process
+    // from here on (review SC21-P-005). Then the zone clock, before the process ends. A resume that
+    // comes after it is refused, so no write of the zone clock follows its stop. No test drives
+    // `run`, so this call of `wind_down` is held by review alone; the tests of `wind_down` hold
+    // what it does (review UC-Y-102).
+    wind_down(update_check, async {
+        stops.begin_stop();
+        sweeping.stop().await;
+        zone_clock.stop().await;
+    })
+    .await;
     stopped.map_err(Into::into)
+}
+
+/// The stop of a run once it is chosen: the update check closes for good, and then `waits` runs,
+/// the waits of the stop. A writer that one of them waits for can commit a revision that turns
+/// the check on, and that revision starts no check, so nothing of the check goes out while the
+/// stop waits (reviews UC-X-101 and UC-A-102).
+async fn wind_down(
+    check: Option<&release_check::ReleaseCheck>,
+    waits: impl std::future::Future<Output = ()>,
+) {
+    if let Some(check) = check {
+        check.close();
+    }
+    waits.await;
 }
 
 /// The signals that mean "stop": `SIGTERM`, which a supervisor sends, and `SIGINT`, which a
@@ -4052,6 +4149,9 @@ fn refuse_a_lost_pointer(
 mod tests {
     use super::*;
 
+    /// The update check through the commit of a revision and the start (`09-update-check.md`,
+    /// task 7).
+    pub(crate) mod update_check;
     /// `recursion_parallel` through the binary (11.05 task 10). The routes of the walk need debug
     /// assertions.
     #[cfg(debug_assertions)]
@@ -4384,7 +4484,7 @@ mod tests {
     /// The process the API describes carries the version that this build names.
     #[test]
     fn the_process_names_the_version_of_the_build() {
-        let process = process(api::info::Started::now());
+        let process = process(api::info::Started::now(), None);
         assert_eq!(process.version, named_version());
         assert_eq!(process.build, BUILD);
     }
@@ -6387,6 +6487,7 @@ mod tests {
             telemetry: std::sync::OnceLock::new(),
             auth: None,
             ways: outbound_ways::Ways::new(&secrets::Held::Unset),
+            release_check: None,
             clock,
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),

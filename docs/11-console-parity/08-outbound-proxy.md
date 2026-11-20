@@ -1292,7 +1292,8 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         moment after the commit (PW-P-008). `spawn_proxied` is gone. The forwarders take the
         routes of their node and the password of the run in `build_forwarding`. The way of the
         update check is written and read by nothing yet: task 7 of `09-update-check.md` hands it
-        to its task.
+        to its task. Task 7 has since done so: the check of the start takes this way, and each page
+        reads its routes and password.
       - **C4, the switch.** The refusal and its gate go. A pass over a list builds its way from the
         routes of the snapshot of its revision (`Refresher::new` takes the password alone), and a
         sweep that a revision overtakes ends at its next source and starts again under the new

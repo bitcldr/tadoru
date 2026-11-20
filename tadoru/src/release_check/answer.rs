@@ -14,7 +14,7 @@ use hyper::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, R
 /// The most bytes of the body of one page.
 pub(crate) const BODY_MAX: u64 = 4 * 1024 * 1024;
 
-/// Why a check failed, as `GET /api/info` will name it (task 7).
+/// Why a check failed, as `GET /api/info` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
     /// Direct: the lookup failed, gave no address, or no address accepted a connection.

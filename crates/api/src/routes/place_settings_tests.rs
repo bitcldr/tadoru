@@ -36,6 +36,7 @@ fn router_serving(served: tadoru_core::TelemetryServed) -> (tempfile::TempDir, a
         build: None,
         started: crate::info::Started::now(),
         host_name: None,
+        update: None,
     }));
     let node = state.live.snapshot().node.clone();
     state.serving = Some(std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
