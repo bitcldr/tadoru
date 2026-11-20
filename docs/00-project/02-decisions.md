@@ -11203,6 +11203,9 @@ and UC-A-001 to UC-A-007, UC-C-001 to UC-C-003. The landing fixes the number.
 **The list of workflows is amended by ADR-372**: `packaging.yml` goes, and the tests of a release are jobs of
 `release.yml`. Kept as written, because this log is append-only.
 
+**The consequence on the systemd test is amended by ADR-373** for a release: the job `unit` runs on the
+self-hosted runner, which the maintainer can rebuild. Kept as written, because this log is append-only.
+
 - **Context:** On 2026-11-09, the maintainer approved consolidation of the GitHub workflows.
 - **Decision:** Keep `ci.yml` for the existing checks and short fuzz runs. Keep `nightly-fuzz.yml`
   for manual long fuzz runs. Move the manual AMD64 and ARM64 image job into `packaging.yml`,
@@ -11592,6 +11595,10 @@ Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   - A tag run uses `release.yml` as it is at the tag.
 
 ## ADR-359: A release image takes the binaries of the release build (supersedes point 8 of ADR-351 for release builds)
+
+**Point 5, its rejection of emulated arm64 tests and its consequence on arm64 minutes are superseded by
+ADR-373**: the tests of a release run on the self-hosted runner, and arm64 runs under emulation. Kept as
+written, because this log is append-only.
 
 Decided 2026-11-16 by the maintainer, with `18-ops-polish/01-packaging-final.md`.
 
@@ -12253,3 +12260,41 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   - The check names of the tests lose the prefix `test /`.
   - A tag made before this change still calls `packaging.yml` at its tag.
   - A change to the console makes CI of that push longer by one image build.
+
+## ADR-373: The tests of a release run on the self-hosted runner, and arm64 runs under emulation (supersedes point 5 of ADR-359)
+
+Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
+(P-1 to P-14).
+
+- **Context:**
+  - Point 5 of ADR-359 runs the full packaging test on a hosted runner of each machine.
+  - On 2026-11-20 the account started no hosted job, because its Actions billing was blocked.
+  - Hosted minutes cost money while the repository is private. The self-hosted runner already builds each release.
+- **Decision:**
+  1. `image`, `unit`, `oldest-libc` and `arm64-emulated` run on the self-hosted runner.
+  2. `image`, `unit` and `oldest-libc` test amd64.
+  3. `arm64-emulated` runs the arm64 payload under QEMU user emulation on the x86-64 runner.
+  4. It checks the exact version on Debian 11, the binary of the image, a start and one answer.
+  5. `unit` installs the archive on the runner with `sudo`. The runner is a dedicated machine that the maintainer can rebuild.
+  6. Each test job first runs one recovery script, `packaging/runner.sh`.
+  7. The script removes what an earlier test left, where a label or a marker proves that a test made it.
+  8. It never removes an object that no test made. It stops the job instead.
+  9. The last step of each job removes what the job made. This is best effort.
+  10. A lost runner or a forced cancel skips that step. The next test job then recovers first.
+  11. The runner needs a one-time setup, which the feature file lists. No job installs a package.
+- **What it changes of older rules:** point 5 of ADR-359, its rejection of emulated arm64 tests, and its
+  consequence on hosted arm64 minutes. For a release, the consequence of ADR-350 that the systemd test uses a
+  disposable hosted runner.
+- **Accepted risk:**
+  - Emulation runs the arm64 binary on the x86-64 kernel. It does not test native arm64 behaviour.
+  - It does not test the unit, the installer, port 53 or the file capability on arm64.
+  - The Raspberry Pi of the maintainer is a separate manual test. It is not a gate of a release.
+  - The tests run on the machine that built the payload. A second machine no longer checks the bytes.
+- **Rejected:**
+  - The full tests under emulation: slow, and systemd under emulation needs an arm64 system in a container.
+  - `apt-get` in a job: each run then changes the machine.
+  - Removal by name: a name proves nothing about who made the object.
+- **Consequences:**
+  - A release test needs no hosted minute.
+  - The test jobs run one after the other.
+  - A runner lost in a test can leave state until the next test job starts.
