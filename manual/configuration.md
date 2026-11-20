@@ -36,6 +36,7 @@ because every setting in it is about this machine's own network.
 | `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry. On Linux an entry can name a device ([A listener on a device](#a-listener-on-a-device)) |
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Needs a build with the console |
+| `console_http3`      | `false`              | `true`, `false`    | Serve each address of `console_listen` over HTTP/3 too, on its UDP port |
 | `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS                         |
 | `api_trust`          | `[]`                 | Up to 16 entries   | Reverse proxies whose client header the two lists believe      |
 | `api_client_header`  | `"X-Forwarded-For"`  | A header name      | Where a proxy of `api_trust` names the client                  |
@@ -162,6 +163,13 @@ address and port of a door of `console_listen` is kept over UDP too, for HTTP/3,
 unless it is link-local. A link-local address without a scope, such as one that names a device,
 counts as each scope of that address. An address in either list needs `tls_certificate_file` and `tls_private_key_file`, `tls_pkcs12_file`,
 or `acme_names`.
+
+`console_http3 = true` serves each address of `console_listen` over HTTP/3 too, on the UDP port of
+the same address and port, with the same certificate and the same rules as over TCP. It takes no
+0-RTT, so a request is never sent before the handshake proves the client. With `console_listen`
+empty, it binds nothing. `api_listen` takes no HTTP/3. A client reaches the door over HTTP/3 only
+where it asks for it. Open the UDP port in the firewall as well as the TCP port.
+[Console and remote API](console.md#http3) gives its limits.
 
 Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in
 quotes still reads, as an empty list or a list of one.

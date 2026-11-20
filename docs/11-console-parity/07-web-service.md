@@ -1265,15 +1265,18 @@ console (`10-web-console/01-console-listener.md`):
 | Bound                                         | Value                                                              |
 | --------------------------------------------- | ------------------------------------------------------------------ |
 | Connections of HTTP/3, on all doors           | 256. A handshake past it gets a refusal of the connection          |
-| Connections of one peer                       | 16, as the TCP doors. Past it, the handshake is refused            |
-| Handshakes at once                            | 64. Past it, every new client gets a Retry first                    |
+| Connections of one peer                       | 16, as the TCP doors. A proven address takes its seat before the handshake, and an unproven one after it. Past it, the attempt is refused |
+| Handshakes at once                            | The Retry threshold, 64: past it, every new client gets a Retry first. The 256 places bound the handshakes |
 | Streams of a request on one connection        | 100                                                                |
-| Requests of HTTP/3 that run at once, in all   | 1024. A stream past it gets `H3_REQUEST_REJECTED`                   |
+| Requests of HTTP/3 that run at once, in all   | 1024, and 64 of one peer, where a peer of `api_trust` has no cap of its own. A request takes its place after the take of its stream. A stream past it gets `H3_REQUEST_REJECTED` |
 | Receive window of a stream, of a connection   | 64 KiB, 256 KiB, so 256 connections hold at most 64 MiB, as the TCP doors. What the glue gathers, and the trailers that `h3` keeps, take a budget of 256 KiB more per connection, and a frame of up to 17 KiB in the call that decodes it (ADR-367), so about 132 MiB in all |
 | Decoded header section of a request           | 16 KiB                                                             |
 | Unidirectional streams that the peer opens    | 8, as `server::quic`: the control and QPACK streams, and room for the reserved types of RFC 9114 section 6.2.3 |
-| Send window of a connection                   | quinn holds up to 10 MB of answers not yet acknowledged by default, outside the budgets above. Task 20 sets it to 256 KiB, as the receive window of a connection, so 256 connections hold at most 64 MiB more: about 196 MiB in all |
-| Idle timeout                                  | 30 seconds                                                         |
+| Send window of a connection                   | quinn holds up to 10 MB of answers not yet acknowledged by default, outside the budgets above. Task 20 sets it to 256 KiB, as the receive window of a connection, so 256 connections hold at most 64 MiB more |
+| Idle timeout                                  | 30 seconds of QUIC. Apart from it, the HTTP/3 loop ends a connection after 30 seconds with no request in flight |
+| Datagrams, backlog, incoming buffers          | No datagrams. A backlog of 256 attempts, and incoming buffers of 64 KiB per attempt and 4 MiB per door |
+| The GOAWAY and the drain                      | The write of the GOAWAY is bounded at 1 second, and the drain at 10 seconds, as the TCP doors |
+| Memory in all                                 | About 192 MiB of buffer bounds (the three windows and the glue budget above), plus about 130 to 260 MiB of state that passes and is estimated: decoded heads, TLS, and the state of streams and tasks. Add 4 MiB of incoming buffers per door |
 
 - TLS 1.3 alone, which QUIC always is, so ADR-100 holds, with the certificate of the node.
 - Tickets come from a ticketer of the UDP doors, apart from DoQ and DoH3, with no store of sessions
@@ -1287,6 +1290,13 @@ console (`10-web-console/01-console-listener.md`):
 - A new certificate rebuilds the QUIC configuration of each door, and the endpoint takes it for the
   next handshake, as the DoH3 listener does.
 - At a stop, each endpoint closes with `H3_NO_ERROR`, after the drain bound of the TCP doors.
+- As built (task 20): the GOAWAY names the first request that the loop did not take, so a client knows which
+  of its requests to send again. A request takes its place after the take of its stream. At its stop, a door
+  waits up to 1 second for its endpoint to go idle, then moves the endpoint to a spare loopback socket twice,
+  because quinn 0.11 keeps the old socket after a rebind until a packet comes on the new one, so the port is
+  free about 11 seconds after the stop. The doors share one set of places, and the sum of the connections that
+  quinn still holds counts against the 256, so a closed connection counts until quinn drops it. A door stays
+  in that set until its stop ends, so the stop of the process closes a door that still drains.
 
 **Its life.** `console_http3` applies with its revision.
 
@@ -1863,7 +1873,7 @@ brackets.
   - [x] 19.2. `api`: tests only, of the layers over HTTP/3: a write with no forgery token and one
         with it, the keys of a failed login and of a guessed credential, and the rules of a proxy of
         `api_trust`
-- [ ] 20. `config`, `api` and `tadoru`: the UDP door of `console_http3`, the refusal of a UDP port
+- [x] 20. `config`, `api` and `tadoru`: the UDP door of `console_http3`, the refusal of a UDP port
       that a DNS listener holds, its rules of QUIC and its bounds, the reload of its certificate,
       and its stop. `manual/configuration.md` and `manual/console.md`. Tests:
       - a request over HTTP/3 to a door of `console_listen`
@@ -1880,13 +1890,32 @@ brackets.
 
   Its transport sets quinn's `send_window` to 256 KiB, the row of the bounds, with a test that
   reads it back from the `Debug` form of the transport (review H3-A-202).
-- [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer. Tests:
+  - [x] 20.1 `config`: no DNS listener can take the UDP port of a door. A link-local entry with no
+        scope meets every scope of the same address and port, so it fails closed (review HD-X-101).
+  - [x] 20.2a `api`: the HTTP/3 loop drains with a GOAWAY that a client can trust, takes the place of
+        a request after its stream, bounds the requests of one peer, and ends an idle connection.
+  - [x] 20.2b `api`: the UDP doors, `quic.rs`, the QUIC TLS and the shared places of all doors
+        (reviews HD-A-101 to 107, HD-X-102 to 105).
+  - [x] 20.3 `config` and `tadoru`: the setting `console_http3`, the listeners, and the close of the
+        doors at the stop of the process.
+- [ ] 20a. `api`: the bounds of the UDP doors under churn and at a stop, from the short check of task
+      20 (decision 838). Before task 21. Admissions on two doors at once cannot pass the 256
+      together (HD-Y-101). A door that stops stays in the count until quinn drops its closed
+      connections, while its port is freed apart (HD-Y-102). A peer's seat stays taken until quinn
+      drops its connection, including a proven handshake that fails (HD-Y-103). A forced drain closes
+      each connection with `H3_NO_ERROR` before it aborts, on one shared deadline (HD-Y-104). Tests:
+      concurrent admissions with draining predecessors, the stop of a door with backed-off handshake
+      timers, churn with a peer cap of one and another peer as the control, and the close code of a
+      forced drain. [about 250]
+- [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer, after task
+      20a. Tests:
       - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`
       - no `Alt-Svc` before the commit, and none after `console_http3` goes off [about 150]
 
 Notes for Zeus:
 
-- 21 tasks: 1 of docs, 1 of ADRs, 19 of code and tests. Of high risk: 2 (ADRs), 3, 4, 5 and 7 to 21.
+- 22 tasks: 1 of docs, 1 of ADRs, 20 of code and tests. Of high risk: 2 (ADRs), 3, 4, 5, 7 to 21
+  and 20a.
   They change certificates, secrets, the doors of the API, DoH answers to untrusted clients, or
   which client a listener answers. Of medium risk: 1 and 6.
 - Tasks 11 to 13 are the reader of our own, in three parts, each with its own rules.

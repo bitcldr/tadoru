@@ -172,6 +172,7 @@ pub struct Node {
     proxy_protocol_from: Vec<dns_proto::IpNet>,
     metrics_listen: Option<SocketAddr>,
     console_listen: Vec<SocketAddr>,
+    console_http3: bool,
     api_listen: Vec<SocketAddr>,
     api_trust: tadoru_core::AccessList,
     api_client_header: String,
@@ -584,6 +585,13 @@ impl Node {
         &self.console_listen
     }
 
+    /// Whether each address of [`Node::console_listen`] also answers HTTP/3 on its UDP port
+    /// (`11-console-parity/07-web-service.md`, ADR-345). `false` by default. With no address there,
+    /// it binds nothing.
+    pub fn console_http3(&self) -> bool {
+        self.console_http3
+    }
+
     /// Where to serve the API alone over TLS, for a script on another host. Empty for none.
     ///
     /// The socket in the runtime directory is always served. These are the addresses of a door on
@@ -828,6 +836,7 @@ impl Node {
         ),
         Rule::of("metrics_listen", &[]).with_applies(Applies::SometimesAfterRestart),
         Rule::of("console_listen", &[]),
+        Rule::of("console_http3", &[]),
         Rule::of("api_listen", &[]),
         Rule::of("api_trust", &[Limit::MostItems(MAX_API_TRUST)]),
         Rule::of("api_client_header", &[]),
@@ -1545,6 +1554,7 @@ impl Node {
             proxy_protocol_from,
             metrics_listen,
             console_listen,
+            console_http3: raw.console_http3.unwrap_or(defaults.console_http3),
             api_listen,
             api_trust,
             api_client_header,
@@ -1668,6 +1678,7 @@ impl Default for Node {
             // The socket alone. An address on the network is the operator's decision, and it needs
             // a certificate.
             console_listen: Vec::new(),
+            console_http3: false,
             api_listen: Vec::new(),
             api_trust: tadoru_core::AccessList::default(),
             api_client_header: String::from(HTTP_CLIENT_HEADER),
@@ -2788,6 +2799,7 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            console_http3: Some(node.console_http3),
             api_listen: Some(raw::AddressList(
                 node.api_listen.iter().map(ToString::to_string).collect(),
             )),
@@ -5481,6 +5493,7 @@ mod tests {
         "proxy_protocol_from = [\"10.0.0.1\"]",
         "metrics_listen = \"\"",
         "console_listen = [\"127.0.0.1:9443\"]",
+        "console_http3 = true",
         "api_listen = [\"127.0.0.1:8053\"]",
         "api_trust = [\"10.0.0.1\"]",
         "api_client_header = \"X-Real-IP\"",

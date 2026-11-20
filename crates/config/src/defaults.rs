@@ -437,6 +437,13 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # console_listen = []
 
+#: Whether each address of console_listen also answers HTTP/3, on the UDP port
+#: of the same address and port. The rules and the certificate are those of the
+#: door over TCP, with no 0-RTT. Open the UDP port in the firewall too. The UDP
+#: port of a door is its own either way: no DNS listener can take it.
+
+# console_http3 = false
+
 #: Where to serve the management API alone, over TLS, for a script on another
 #: host. An address with a port after it, or without one to use 8453. The rules
 #: of console_listen apply. Empty by default.
@@ -1974,9 +1981,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
-        // buffers are not among the 55, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 56, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 55);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 56);
         // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
