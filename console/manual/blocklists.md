@@ -210,10 +210,11 @@ it, so you can make several changes and save them together.
   such button.
 - "What the list does" in the panel has two choices. "Block these names" blocks each name of the
   list. "Allow these names" answers each name of the list as usual, for each group that uses the
-  list, whatever another list or your own blocked names say. For an allow list, the panel does not
-  show "Its allow rules cancel", and the switch says "Allow the names under each name". If you
-  pick "Block these names" again, the panel shows "Its allow rules cancel" with your last pick. A
-  server that does not know the choice gets no such field, and each list blocks.
+  list, whatever another list or your own blocked names say. "Its allow rules cancel" comes right
+  under it. For an allow list, that field stays in place but you cannot change it, and the list
+  does not keep its value. The switch then says "Allow the names under each name". If you pick
+  "Block these names" again, "Its allow rules cancel" takes your last pick again. A server that
+  does not know the choice gets no such field, and each list blocks.
 - "Checks of a new copy" in the panel holds the six checks of the server for this one list. An
   empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
   means 1. "Fewest rules" counts the rules of what the list does: block rules for a list that

@@ -3,10 +3,10 @@ import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field"
+import { Field, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { useApi } from "@/contexts/api"
 import { BACK_WORDS } from "@/features/blocklists/catalog"
 import { Row } from "@/features/blocklists/form-row"
@@ -202,14 +202,16 @@ export function SourceForm({
     </Row>
   )
   // The closed words of the schema, in its order. A word that a newer server
-  // wrote stays as one more choice, by its own name.
-  const choice = (key: string) => {
+  // wrote stays as one more choice, by its own name. A disabled choice names
+  // the help of the action too, which says why.
+  const choice = (key: string, disabled = false) => {
     const words = SOURCE_MEMBERS.find((member) => member.key === key)?.choices ?? []
     const value = String(inputs[key] ?? "")
     return (
       <ChoiceBox
         id={`${id}-${key}`}
-        aria-describedby={describe(key)}
+        disabled={disabled}
+        aria-describedby={disabled ? `${describe(key)} ${id}-action-help` : describe(key)}
         value={value}
         choices={[
           ...words.map((word) => ({ value: word, label: t(`blocklists.dialog.${key}Of.${word}`) })),
@@ -297,30 +299,28 @@ export function SourceForm({
           </Row>
         )}
         {actionField}
+        {/* An allowlist takes no "Its allow rules cancel", so the field stands
+            under the action and is disabled for one, in place of a hide, so no
+            field moves (ADR-086). The inputs keep its value, and sourceOf sends
+            none for an allowlist. */}
+        <Row
+          id={`${id}-exceptions`}
+          label={t("blocklists.dialog.exceptions")}
+          help={t("blocklists.dialog.help.exceptions")}
+          disabled={action === "allow"}
+        >
+          {choice("exceptions", action === "allow")}
+        </Row>
         <Row id={`${id}-format`} label={t("blocklists.dialog.format")} help={t("blocklists.dialog.help.format")}>
           {choice("format")}
         </Row>
-        {action === "allow" ? null : (
-          <Row
-            id={`${id}-exceptions`}
-            label={t("blocklists.dialog.exceptions")}
-            help={t("blocklists.dialog.help.exceptions")}
-          >
-            {choice("exceptions")}
-          </Row>
-        )}
-        <Field orientation="horizontal">
-          <Switch
-            id={`${id}-subtree`}
-            checked={inputs.subtree === true}
-            aria-describedby={`${id}-subtree-help`}
-            onCheckedChange={(on) => set("subtree", on)}
-          />
-          <div className="flex flex-col gap-1">
-            <FieldLabel htmlFor={`${id}-subtree`}>{t(actionKeys.subtree)}</FieldLabel>
-            <FieldDescription id={`${id}-subtree-help`}>{t(actionKeys.subtreeHelp)}</FieldDescription>
-          </div>
-        </Field>
+        <SwitchField
+          id={`${id}-subtree`}
+          label={t(actionKeys.subtree)}
+          help={t(actionKeys.subtreeHelp)}
+          checked={inputs.subtree === true}
+          onCheckedChange={(on) => set("subtree", on)}
+        />
         {number("refresh_hours", t("blocklists.dialog.refresh"), {
           key: "blocklists.dialog.help.refresh_hours",
           values: {},

@@ -6,11 +6,11 @@ import { Loading } from "@/components/feedback/states"
 import { EditTitle } from "@/components/forms/edit-title"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { devicesQuery } from "@/lib/api/devices"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -43,10 +43,10 @@ type PatternDialogProps = {
 }
 
 // One [[regex]] pattern in the form drawer (ADR-049). "Done" puts it in the
-// draft, and "Save changes" sends it. "Allow" hides the answer and the
-// addresses, and a mode other than `address` hides the addresses. The inputs
-// keep them, and patternOf leaves them out of the entry, because the server
-// refuses them there. The groups come from GET /api/clients as the form
+// draft, and "Save changes" sends it. "Allow" grays out the answer and the
+// addresses in place, and a mode other than `address` hides the addresses
+// (decision 841). The inputs keep them, and patternOf leaves them out of the
+// entry, because the server refuses them there. The groups come from GET /api/clients as the form
 // opens, through the query of devicesQuery. Where that read fails, the form
 // shows only the groups that the pattern names, with the words of the
 // server. The server checks the query types.
@@ -101,20 +101,27 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
   const help = (key: string) => (
     <FieldDescription id={`${id}-${key}-help`}>{t(`rules.dialog.help.${key}`)}</FieldDescription>
   )
-  const text = (key: "block_v4" | "block_v6" | "note", mono: boolean, helpKey?: string) => (
-    <Field>
+  // A disabled field names the help of the action too, which says why.
+  const text = (key: "block_v4" | "block_v6" | "note", mono: boolean, helpKey?: string, disabled = false) => (
+    <Field data-disabled={disabled || undefined}>
       <FieldLabel htmlFor={`${id}-${key}`}>{t(`rules.dialog.${key}`)}</FieldLabel>
       <Input
         id={`${id}-${key}`}
+        disabled={disabled}
         className={mono ? "font-mono" : undefined}
         spellCheck={!mono}
-        aria-describedby={helpKey ? `${id}-${helpKey}-help` : undefined}
+        aria-describedby={
+          [helpKey ? `${id}-${helpKey}-help` : null, disabled ? `${id}-action-help` : null]
+            .filter((part) => part !== null)
+            .join(" ") || undefined
+        }
         value={inputs[key]}
         onChange={(event) => set(key, event.target.value)}
       />
     </Field>
   )
-  const block = inputs.action !== "allow"
+  // An allow rule takes no answer and no address, so they are disabled for one.
+  const allow = inputs.action === "allow"
   const named = inputs.groups
   const choices = groupChoices(groups.kind === "read" ? groups.names : null, opened.groups)
   const toggle = (name: string, on: boolean) => set("groups", toggleGroup(choices, named, name, on))
@@ -149,46 +156,46 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
               label: word.known ? t(`rules.dialog.actionOf.${word.value}`) : word.value,
             }))}
             onValueChange={(word) => setInputs((old) => withAction(old, word))}
+            aria-describedby={`${id}-action-help`}
           />
+          {help("action")}
         </Field>
-        <Field orientation="horizontal">
-          <Switch
-            id={`${id}-invert`}
-            checked={inputs.invert}
-            aria-describedby={`${id}-invert-help`}
-            onCheckedChange={(on) => set("invert", on)}
+        {/* An allow rule takes no answer and no address, so they stand under the
+            action and are disabled for one, in place of a hide, so no field
+            moves (ADR-086). The inputs keep them, and patternOf sends none for
+            an allow rule. */}
+        <Field data-disabled={allow || undefined}>
+          <FieldLabel htmlFor={`${id}-mode`}>{t("rules.dialog.answer")}</FieldLabel>
+          <ChoiceBox
+            id={`${id}-mode`}
+            value={inputs.mode}
+            disabled={allow}
+            aria-describedby={allow ? `${id}-answer-help ${id}-action-help` : `${id}-answer-help`}
+            choices={[
+              { value: "", label: t("rules.dialog.groupAnswer") },
+              ...patternChoices(MODES, inputs.mode).map((mode) => ({
+                value: mode.value,
+                label: mode.known ? t(`rules.dialog.modeOf.${mode.value}`) : mode.value,
+              })),
+            ]}
+            onValueChange={(mode) => setInputs((old) => withMode(old, mode))}
           />
-          <div className="flex flex-col gap-1">
-            <FieldLabel htmlFor={`${id}-invert`}>{t("rules.dialog.invert")}</FieldLabel>
-            {help("invert")}
-          </div>
+          {help("answer")}
         </Field>
-        {block ? (
-          <Field>
-            <FieldLabel htmlFor={`${id}-mode`}>{t("rules.dialog.answer")}</FieldLabel>
-            <ChoiceBox
-              id={`${id}-mode`}
-              value={inputs.mode}
-              aria-describedby={`${id}-answer-help`}
-              choices={[
-                { value: "", label: t("rules.dialog.groupAnswer") },
-                ...patternChoices(MODES, inputs.mode).map((mode) => ({
-                  value: mode.value,
-                  label: mode.known ? t(`rules.dialog.modeOf.${mode.value}`) : mode.value,
-                })),
-              ]}
-              onValueChange={(mode) => setInputs((old) => withMode(old, mode))}
-            />
-            {help("answer")}
-          </Field>
-        ) : null}
-        {block && inputs.mode === "address" ? (
+        {inputs.mode === "address" ? (
           <div className="flex flex-col gap-2">
-            {text("block_v4", true, "address")}
-            {text("block_v6", true, "address")}
+            {text("block_v4", true, "address", allow)}
+            {text("block_v6", true, "address", allow)}
             {help("address")}
           </div>
         ) : null}
+        <SwitchField
+          id={`${id}-invert`}
+          label={t("rules.dialog.invert")}
+          help={t("rules.dialog.help.invert")}
+          checked={inputs.invert}
+          onCheckedChange={(on) => set("invert", on)}
+        />
         <Field>
           <FieldLabel htmlFor={`${id}-qtype`}>{t("rules.dialog.types")}</FieldLabel>
           <Textarea

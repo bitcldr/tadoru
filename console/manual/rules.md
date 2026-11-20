@@ -144,12 +144,13 @@ after another change.
      matches only a name whose first label is `ads`, such as `ads.example.com`.
    - "What a match does": "Block" or "Allow". An allow pattern wins over every block, the same as
      an allowed name.
+   - "Answer", for a block only: "The answer of the group", "The zero address", "No data",
+     "NXDOMAIN", or "The addresses below". With the last one, give an "IPv4 address", an "IPv6
+     address", or both. For an allow pattern, the answer and the addresses stay in place but you
+     cannot change them.
    - "Match the names that the pattern does not match": the pattern applies to every other name. An
      inverted block blocks every name that the pattern does not match. For example, an inverted
      block of `^school\.` for the group `kids` blocks every name whose first label is not `school`.
-   - "Answer", for a block only: "The answer of the group", "The zero address", "No data",
-     "NXDOMAIN", or "The addresses below". With the last one, give an "IPv4 address", an "IPv6
-     address", or both.
    - "Types": the query types, one on each line, such as `A` or `AAAA`. Leave it empty for every
      type.
    - "Groups": a check box for each group of the Devices page. Leave all of them empty for every
