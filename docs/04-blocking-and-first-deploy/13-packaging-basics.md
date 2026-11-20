@@ -377,7 +377,7 @@ The files themselves live in the repository:
 | `packaging/install.sh`                   | The draft script                               |
 | `packaging/compose.yaml`                 | An example with the capability and the volume  |
 | `tadoru/tests/packaging.rs`             | What the four files must be true of            |
-| `.github/workflows/packaging.yml`        | Running them, on a real systemd and a real Docker |
+| `.github/workflows/ci.yml`, `release.yml` | Running them, on a real systemd and a real Docker |
 
 They are tested rather than only written, and the testing splits in two, because the two halves
 cost different amounts.
@@ -397,20 +397,17 @@ and the code compiles the same two in. A change to `Roots::platform_defaults` ca
 that only mentions them. So that test reads the paths out of `crates/config/src/roots.rs` and holds
 all three to one set.
 
-`.github/workflows/packaging.yml` runs them. For the image it builds, starts, and runs `tadoru
-health` inside the container. That is the smallest thing that proves the image holds a working
+The job `image-source` of `.github/workflows/ci.yml` builds the image from source where a change touches
+its files. It starts the image, and runs `tadoru health` inside the container. That is the smallest thing that proves the image holds a working
 binary and the command that reads it. It also asserts the declared `HEALTHCHECK` reports healthy,
 which is a different code path. Docker runs that one, so a typo there shows up nowhere else.
 
-For the unit it installs on the runner's own systemd. Then it starts the service, changes a setting
-through the socket under `ProtectSystem=strict`, kills the process, and asserts it comes back.
-`systemd-analyze verify` runs first, because an unknown directive name is a typo systemd only warns
-about.
-
-The arm64 image builds under emulation, so it does not run on a push or a pull request.
-A manual run of `packaging.yml` with `multiarch` on builds amd64 and arm64, then runs the arm64
-binary to read its version. The normal amd64 image and systemd tests run on manual runs too.
-Nothing is published to a registry.
+`.github/workflows/release.yml` runs the full tests on the payload of each release, before it
+publishes anything (ADR-372). Its job `image` loads the image of the payload and runs every check of
+the image on it. Its job `unit` installs the unit of the archive on the runner's own systemd. Then
+it starts the service, changes a setting through the socket under `ProtectSystem=strict`, kills the
+process, and asserts it comes back. `systemd-analyze verify` runs first, because an unknown
+directive name is a typo systemd only warns about. The tests run on amd64 and on arm64.
 
 ## Tasks
 
@@ -435,7 +432,7 @@ Nothing is published to a registry.
       `server::udp::bind_all` refuses a wildcard too, for a correctness reason rather than a policy
       one. So the setting cannot work. The third way out is taken and the first is still the one to
       build. `manual/install.md` now documents host networking, which answers a query today and gives
-      up the network namespace, and `.github/workflows/packaging.yml` asserts that it answers one. What is
+      up the network namespace, and the job `image` of `.github/workflows/release.yml` asserts that it answers one. What is
       left is reading the container's own address at start, which needs a dependency and a rule for
       two addresses. Or landing `IP_PKTINFO` (`01-wire-format-and-transports/05-udp-transport.md`),
       which makes a wildcard answer correctly and lifts both refusals at once. Either one is a phase

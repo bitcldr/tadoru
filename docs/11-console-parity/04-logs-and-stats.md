@@ -2562,8 +2562,9 @@ top. The estimate of each is in brackets.
       `open_path` before it measures the room. Those two tests wait for a run with root, and so does
       the test of the packaged service. The maintainer chose to run all three in CI (decision 831).
       The job `unit` of `packaging.yml` ran them as root, only where the workflow ran on its own
-      and not in a release call (decision 835). Those runs stopped on 2026-10-21. So the three
-      tests run nowhere until a scheduled workflow takes them. The steps are kept in
+      and not in a release call (decision 835). Those runs stopped on 2026-10-21, and
+      `packaging.yml` went with ADR-372. So the three tests run nowhere until a scheduled workflow
+      takes them. The steps are kept in
       `.github/workflows/packaging.yml` at commit 5781bd295, lines 633-726. They remove the store
       on the disk first, make the marker file, and check that each run counted the tests that
       they name. The precondition of the service test had counted the bookkeeping row of

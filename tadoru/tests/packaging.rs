@@ -1,9 +1,10 @@
 //! What the files in `packaging/` must be true of.
 //!
 //! Nothing compiles a unit file or a Dockerfile, so without this test they drift from the code
-//! and nobody finds out until an install fails. `.github/workflows/packaging.yml` runs them for
-//! real, which is the other half: it starts the image and installs the unit on a systemd host.
-//! This half is the part that runs in a second, on every `cargo test`, on any platform.
+//! and nobody finds out until an install fails. `.github/workflows/release.yml` and
+//! `.github/workflows/ci.yml` run them for real, which is the other half: they start the image and
+//! install the unit on a systemd host. This half is the part that runs in a second, on every
+//! `cargo test`, on any platform.
 //!
 //! The test that earns its place is the last one. The unit and the installer name two roots as
 //! text, the code compiles them in, and a change to the code cannot fail a file that only
@@ -708,6 +709,10 @@ fn the_release_tests_its_payload_in_its_own_jobs() {
         !workflow.contains("uses: ./.github/workflows/"),
         "release.yml calls another workflow"
     );
+    assert!(
+        !root().join(".github/workflows/packaging.yml").exists(),
+        "packaging.yml is back"
+    );
     for (name, job) in test_jobs() {
         for line in [
             "needs: [plan, build]",
@@ -1064,8 +1069,8 @@ fn runtime(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The release image starts as the image that packaging.yml proves: the same entry point,
-/// arguments, health check with its timings, user and volume.
+/// The release image starts as the image that the job `image-source` of ci.yml proves: the same
+/// entry point, arguments, health check with its timings, user and volume.
 #[test]
 fn the_release_image_runs_as_the_image_of_packaging() {
     let [built, released] = DOCKERFILES.map(runtime);
@@ -1643,7 +1648,7 @@ fn a_file_that_git_ignores_is_no_entry_of_the_console() {
 }
 
 /// `packaging/release/unpack-payload.sh` run for real on a payload made here: the step that every
-/// job of a call runs before it uses a byte of the payload. The script needs GNU tar, `od` and
+/// test job of a release runs before it uses a byte of the payload. The script needs GNU tar, `od` and
 /// `sha256sum`, so this runs on Linux, which CI is. It passes a good payload for the machine of
 /// the host, and refuses each payload that the step must refuse, with the step's own message.
 #[cfg(target_os = "linux")]

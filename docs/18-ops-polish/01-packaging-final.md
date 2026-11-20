@@ -47,7 +47,8 @@ emulation takes too long to run on each push.
 
 ## Design
 
-[ADR-358](../00-project/02-decisions.md) and [ADR-359](../00-project/02-decisions.md) hold the decisions.
+[ADR-358](../00-project/02-decisions.md), [ADR-359](../00-project/02-decisions.md) and
+[ADR-372](../00-project/02-decisions.md) hold the decisions.
 
 ### CI
 
