@@ -218,9 +218,9 @@ client is the address that its QUIC handshake proved.
 
 | Limit                                    | What happens past it                                                         |
 | ---------------------------------------- | ---------------------------------------------------------------------------- |
-| 256 connections on all the UDP doors     | A new attempt is refused                                                     |
-| 16 connections of one client, on all     | A new attempt is refused. A proxy of `api_trust` has no such cap            |
-| 64 handshakes at once                    | A client whose address nothing proved yet must prove it first, with a Retry |
+| 256 connections on all the UDP doors     | A new attempt is refused. A closed connection counts until it is gone: three probe timeouts after its close, about 3 seconds where the client sends no reply, longer for a slow client |
+| 16 connections of one client, on all     | A new attempt is refused. A closed connection counts until it is gone, and so does a handshake that failed after the client proved its address with a Retry. A proxy of `api_trust` has no such cap |
+| 64 handshakes at once                    | A client whose address nothing proved yet must prove it first, with a Retry. An attempt from such an address counts here until it takes its place among the 16 of its client, or until it is gone |
 | 10 seconds for the handshake             | The attempt ends                                                             |
 | 100 requests at once on one connection   | The client waits for one to end                                              |
 | 1024 requests at once on all the doors   | The request is refused, and the client can send it again                     |
@@ -233,5 +233,5 @@ connection learns which requests ran, and those still running get up to 10 secon
 its port is free about a second later. A revision that names the same address again within those 11 seconds can fail to
 bind it. Save it again a moment later.
 
-Three metrics count the handshakes in progress, the Retries and the refusals of the UDP doors.
+Four metrics count the handshakes in progress, the connections that hold a place, the Retries and the refusals of the UDP doors.
 [Logs and metrics](observability.md#the-doors-of-the-api) lists them.

@@ -91,10 +91,18 @@ impl Waits {
     };
 }
 
-/// What a connection shares with its door: the places of the requests of every UDP door and of
-/// each peer, the test of trust of a peer that opened exempt, and the stop of the door.
+/// What each request of a connection holds for its life, opaque to the adapter.
+pub(crate) type Held = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
+/// What a connection shares with its door: what its requests hold, the places of the requests of
+/// every UDP door and of each peer, the test of trust of a peer that opened exempt, and the stop of
+/// the door.
 #[derive(Clone)]
 pub(crate) struct Shared {
+    /// What each request holds until its task drops: the places of its connection at a UDP door,
+    /// so they come back only once no request keeps a stream of the connection. A request task
+    /// that a dropped `JoinSet` aborts drops later than its connection (review DB-X-101).
+    pub(crate) kept: Held,
     /// The requests of HTTP/3 that run at once on every UDP door. A request past them resets with
     /// `H3_REQUEST_REJECTED` before the router sees it.
     pub(crate) requests: std::sync::Arc<tokio::sync::Semaphore>,
@@ -109,9 +117,11 @@ pub(crate) struct Shared {
     pub(crate) closing: tokio::sync::watch::Receiver<bool>,
 }
 
-/// The places of the requests of one connection: those of every UDP door, and those of its peer.
+/// The places of the requests of one connection: those of every UDP door, and those of its peer,
+/// and what each request holds of its connection.
 #[derive(Clone)]
 struct Places {
+    kept: Held,
     all: std::sync::Arc<tokio::sync::Semaphore>,
     peer: crate::tcp::Peers,
     /// The peer opened exempt, so it has no cap of its own.
@@ -187,12 +197,14 @@ pub(crate) async fn serve(
         }
     };
     let Shared {
+        kept,
         requests: places,
         peer_requests,
         exempt,
         mut closing,
     } = shared;
     let places = Places {
+        kept,
         all: places,
         peer: peer_requests,
         exempt: exempt.is_some(),
@@ -247,15 +259,18 @@ pub(crate) async fn serve(
             drop(resolver);
             break Drain::Untrusted;
         }
-        requests.spawn(request(
-            resolver,
-            head_by,
-            streams.clone(),
-            places.clone(),
-            peer,
-            app.clone(),
-            waits.write,
-        ));
+        requests.spawn(Holding {
+            work: Box::pin(request(
+                resolver,
+                head_by,
+                streams.clone(),
+                places.clone(),
+                peer,
+                app.clone(),
+                waits.write,
+            )),
+            _kept: std::sync::Arc::clone(&places.kept),
+        });
     };
     // No `accept` from here on, so no request past the GOAWAY reaches the router. `h3` gives the
     // ID of the last request that it gave out plus the count here, or 0 where it gave out none, so
@@ -290,6 +305,23 @@ pub(crate) async fn serve(
     let _ = tokio::time::timeout(grace, connection.closed()).await;
     tracing::debug!(%peer, ?drain, "a connection of HTTP/3 drained");
     connection.close(quic_code(Code::H3_NO_ERROR), b"");
+}
+
+/// The task of one request, and what it holds of its connection. The fields drop in their order:
+/// the request first, with every stream and all else of the connection that it owns, then what it
+/// holds, so the places of the connection come back only after that (reviews DB-X-101,
+/// DB-Y-101).
+struct Holding<F> {
+    work: Pin<Box<F>>,
+    _kept: Held,
+}
+
+impl<F: Future<Output = ()>> Future for Holding<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut std::task::Context<'_>) -> Poll<()> {
+        self.work.as_mut().poll(context)
+    }
 }
 
 /// Log a task of a request that ended in a panic. An aborted one is no news.

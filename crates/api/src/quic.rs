@@ -6,18 +6,33 @@
 //! before anything proves its source address, so the checks run in this order:
 //!
 //! 0. A peer in the IPv4-mapped form is ignored and counted, before anything else reads it.
-//! 1. A full budget of connections, on every UDP door, refuses the attempt.
-//! 2. An address that nothing proved gets a Retry where the handshakes at once reach their
-//!    threshold, or where its peer is at its cap. A Retry costs this server no state.
+//!    Then, where an accept ever started a connection whose driver took no places, every attempt
+//!    is refused, as the paragraph after this list says (reviews DB-P-006, DB-A-106).
+//! 1. A full budget of connections, on every UDP door, refuses the attempt. The attempt takes its
+//!    place here, in one count of every door, so two doors that admit at once cannot pass it
+//!    together (review HD-Y-101).
+//! 2. An address that nothing proved gets a Retry where its peer is at its cap, or where the
+//!    attempts that press on the threshold of a Retry reach it. Those are the handshakes in flight,
+//!    and the attempts from an address that nothing proved that took no seat, until quinn drops
+//!    them (reviews DB-P-001, DB-P-008). So forged sources whose handshakes fail at once hold no
+//!    more than the threshold of places, and a Retry costs this server no state.
 //! 3. A proven address at its cap is refused, so it costs no handshake.
-//! 4. The attempt takes a place of the budget, and its handshake runs under the deadline of a
-//!    handshake of a TCP door. So the places bound the handshakes too: the threshold of a Retry is
-//!    no bound of its own, because a proven address skips it (review HD-P-005). The budget also
-//!    counts each connection that quinn still holds after its close (review HD-X-102).
+//! 4. The handshake runs under the deadline of a handshake of a TCP door. So the places bound the
+//!    handshakes too: the threshold of a Retry is no bound of its own, because a proven address
+//!    skips it (review HD-P-005).
 //! 5. A proven address takes the seat of its peer before its handshake, so one client cannot fill
 //!    the places with handshakes (review HD-A-101). An address that nothing proved takes it after
-//!    the handshake, so a forged source cannot spend the cap of the address that it names, and its
-//!    handshakes are held by the threshold of a Retry. A peer of `api_trust` has no cap of its own.
+//!    the handshake, so a forged source cannot spend the cap of the address that it names. A peer
+//!    of `api_trust` has no cap of its own.
+//!
+//! A place, a seat and the count of an unproven attempt come back only once quinn dropped the
+//! connection, three probe timeouts after its close, and its task ended. quinn says nowhere when
+//! one connection drained, so the endpoint runs on a runtime of [`tracking`], which ties them to
+//! the driver of the connection, and each request of the connection holds them too, so they come
+//! back only once the last request dropped (review DB-X-101). A closed connection, a handshake
+//! that failed and a door that stopped still count until then (reviews HD-X-102, HD-Y-102,
+//! HD-Y-103). Where an accept starts a connection whose driver took none of them, the doors latch:
+//! they close it, refuse every later attempt before its accept, and log one `ERROR` line.
 //!
 //! Each door serves the router of a TCP door of `console_listen`, through the adapter of
 //! [`crate::http3`]. At its stop it takes no new handshake, every connection drains with a GOAWAY,
@@ -26,6 +41,7 @@
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,11 +51,17 @@ use tokio::time::Instant;
 
 use crate::{ApiState, Door};
 
+mod tracking;
+
+use tracking::{Accepted, Tracking};
+
 /// The most connections of every UDP door at once.
 pub const CONNECTIONS: usize = 256;
 
-/// The handshakes at once from which an attempt from an address that nothing proved gets a Retry.
-/// A threshold, not a bound: the places of [`CONNECTIONS`] bound the handshakes.
+/// The attempts that press on the threshold of a Retry from which an attempt from an address that
+/// nothing proved gets a Retry: the handshakes in flight, and the attempts from an address that
+/// nothing proved that took no seat, until quinn drops them. A threshold, not a bound: the places
+/// of [`CONNECTIONS`] bound the handshakes.
 pub const RETRY_AT: usize = 64;
 
 /// The requests of HTTP/3 that run at once on every UDP door.
@@ -83,11 +105,12 @@ const ATTEMPTS_BUFFER: u64 = 4 * 1024 * 1024;
 /// [`REQUESTS`], and the idle and the drain of a TCP door, by default. A test passes smaller ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The most connections of every UDP door at once, the handshakes included.
+    /// The most connections of every UDP door at once, the handshakes included, and the closed
+    /// ones until quinn drops them.
     pub connections: usize,
     /// The most connections of one peer on every UDP door at once.
     pub per_peer: usize,
-    /// The handshakes at once from which an unproven address gets a Retry.
+    /// The attempts that press on the threshold from which an unproven address gets a Retry.
     pub retry_at: usize,
     /// The most requests of every UDP door at once.
     pub requests: usize,
@@ -119,7 +142,12 @@ impl Default for Limits {
 /// one serves (decision 814, Q2).
 #[derive(Debug, Clone)]
 pub struct Places {
-    connections: Arc<Semaphore>,
+    /// The connections that hold a place: open, in their handshake, and closed but not yet dropped
+    /// by quinn. Its gauge is set under the same lock (review DB-P-009).
+    held: Arc<Mutex<usize>>,
+    /// The attempts that press on the threshold of a Retry: the handshakes in flight, and the
+    /// attempts from an address that nothing proved that took no seat yet.
+    pressing: Arc<Mutex<usize>>,
     /// The handshakes in flight. Its gauge is set under the same lock, so two handshakes that end
     /// at once cannot leave a stale value (review HD-A-103).
     handshaking: Arc<Mutex<usize>>,
@@ -127,6 +155,9 @@ pub struct Places {
     requests: Arc<Semaphore>,
     peer_requests: crate::tcp::Peers,
     doors: Arc<Mutex<Doors>>,
+    /// Set once an accept started a connection whose driver took no places, after which every
+    /// attempt is refused before its accept (review DB-P-006).
+    untracked: Arc<AtomicBool>,
     limits: Limits,
 }
 
@@ -161,12 +192,14 @@ impl Places {
     /// The places of `limits`, all free.
     pub fn new(limits: Limits) -> Self {
         Self {
-            connections: Arc::new(Semaphore::new(limits.connections)),
-            handshaking: Arc::new(Mutex::new(0)),
+            held: Arc::default(),
+            pressing: Arc::default(),
+            handshaking: Arc::default(),
             peers: crate::tcp::Peers::new(limits.per_peer),
             requests: Arc::new(Semaphore::new(limits.requests)),
             peer_requests: crate::tcp::Peers::new(limits.peer_requests),
             doors: Arc::default(),
+            untracked: Arc::default(),
             limits,
         }
     }
@@ -183,15 +216,24 @@ impl Places {
         }
     }
 
-    /// The connections that quinn holds on every door: open, in their handshake, and closed but
-    /// not yet drained, for three probe timeouts after their close.
-    fn held(&self) -> usize {
-        let endpoints: Vec<quinn::Endpoint> =
-            lock(&self.doors).endpoints.values().cloned().collect();
-        endpoints
-            .iter()
-            .map(quinn::Endpoint::open_connections)
-            .sum()
+    /// A count among the attempts that press on the threshold of a Retry, for an attempt from an
+    /// address that nothing proved, or `None` where they reach the threshold. The look and the
+    /// take are one, under the lock of the count, so two doors that admit at once cannot both pass
+    /// it (review DB-X-102).
+    fn reserve_unproven(&self) -> Option<Counted> {
+        Counted::take(&self.pressing, self.limits.retry_at, None)
+    }
+
+    /// The connections that hold a place now, for a test.
+    #[cfg(test)]
+    pub(crate) fn held_now(&self) -> usize {
+        *lock(&self.held)
+    }
+
+    /// The attempts that press on the threshold of a Retry now, for a test.
+    #[cfg(test)]
+    pub(crate) fn pressing_now(&self) -> usize {
+        *lock(&self.pressing)
     }
 
     /// Close every door that runs or drains with `H3_NO_ERROR` at once, at the stop of the
@@ -293,32 +335,55 @@ pub struct Live {
     endpoint: quinn::Endpoint,
     /// `None` while the node has no certificate yet, such as before ACME finished its first order.
     config: Option<quinn::ServerConfig>,
+    /// The runtime of the endpoint, which ties the places of a connection to its driver.
+    tracking: Arc<Tracking<Arc<Kept>>>,
 }
 
-/// The endpoint of a door, for [`serve`] alone.
+/// The endpoint of a door and its runtime, for [`serve`] alone.
 #[derive(Debug)]
-pub struct Accepting(quinn::Endpoint);
+pub struct Accepting {
+    endpoint: quinn::Endpoint,
+    tracking: Arc<Tracking<Arc<Kept>>>,
+}
 
 impl Live {
     /// Start the endpoint of `bound` with `crypto`, or refusing every handshake where it is
     /// `None`. It must run inside the runtime, because quinn starts the task that drives the
     /// socket.
     pub fn start(bound: Bound, crypto: Option<Arc<QuicServerConfig>>) -> io::Result<Self> {
+        Self::start_counting(bound, crypto, Arc::default())
+    }
+
+    /// [`Live::start`], with the drivers that hold places counted in `drivers`, which a test can
+    /// share between doors to read them at one instant (review DB-X-104).
+    pub(crate) fn start_counting(
+        bound: Bound,
+        crypto: Option<Arc<QuicServerConfig>>,
+        drivers: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> io::Result<Self> {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the UDP door"))?;
+        let tracking = Arc::new(Tracking::new(runtime, drivers));
         let config = crypto.map(server_config);
         let endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
             config.clone().map(fixed),
             bound.socket,
-            runtime,
+            Arc::clone(&tracking) as Arc<dyn quinn::Runtime>,
         )?;
-        Ok(Self { endpoint, config })
+        Ok(Self {
+            endpoint,
+            config,
+            tracking,
+        })
     }
 
     /// The endpoint, for [`serve`].
     pub fn accepting(&self) -> Accepting {
-        Accepting(self.endpoint.clone())
+        Accepting {
+            endpoint: self.endpoint.clone(),
+            tracking: Arc::clone(&self.tracking),
+        }
     }
 
     /// The address that the door listens on.
@@ -353,30 +418,68 @@ impl Live {
     }
 }
 
-/// One handshake of a UDP door in progress, in the count of the threshold of a Retry and in
-/// [`crate::telemetry::QUIC_HANDSHAKES`]. Both go down when it drops, however the handshake ends.
-struct Handshaking(Arc<Mutex<usize>>);
+/// One unit of a count of [`Places`], with the gauge of the count where it has one. Both go down
+/// when it drops.
+struct Counted {
+    count: Arc<Mutex<usize>>,
+    gauge: Option<&'static str>,
+}
 
-impl Handshaking {
-    fn new(count: &Arc<Mutex<usize>>) -> Self {
-        moved(count, |now| now.saturating_add(1));
-        Self(Arc::clone(count))
+impl Counted {
+    /// One more in `count`, where it holds fewer than `most`, with `gauge` set to it under the
+    /// same lock, as `telemetry::move_open` does, so two that move at once cannot leave a stale
+    /// value (reviews HD-A-103, DB-P-009).
+    fn take(count: &Arc<Mutex<usize>>, most: usize, gauge: Option<&'static str>) -> Option<Self> {
+        let mut now = lock(count);
+        if *now >= most {
+            return None;
+        }
+        *now += 1;
+        show(gauge, *now);
+        drop(now);
+        Some(Self {
+            count: Arc::clone(count),
+            gauge,
+        })
+    }
+
+    /// One more in `count`, which has no bound, with `gauge`.
+    fn new(count: &Arc<Mutex<usize>>, gauge: Option<&'static str>) -> Self {
+        let mut now = lock(count);
+        *now = now.saturating_add(1);
+        show(gauge, *now);
+        drop(now);
+        Self {
+            count: Arc::clone(count),
+            gauge,
+        }
     }
 }
 
-impl Drop for Handshaking {
+impl Drop for Counted {
     fn drop(&mut self) {
-        moved(&self.0, |now| now.saturating_sub(1));
+        let mut now = lock(&self.count);
+        *now = now.saturating_sub(1);
+        show(self.gauge, *now);
     }
 }
 
-/// Move the count of the handshakes by `change`, and set its gauge to it under the same lock, as
-/// `telemetry::move_open` does.
-fn moved(count: &Mutex<usize>, change: impl FnOnce(usize) -> usize) {
-    let mut now = lock(count);
-    *now = change(*now);
-    let shown = f64::from(u32::try_from(*now).unwrap_or(u32::MAX));
-    metrics::gauge!(crate::telemetry::QUIC_HANDSHAKES).set(shown);
+/// Set `gauge` to `now`, where there is one.
+fn show(gauge: Option<&'static str>, now: usize) {
+    if let Some(gauge) = gauge {
+        metrics::gauge!(gauge).set(f64::from(u32::try_from(now).unwrap_or(u32::MAX)));
+    }
+}
+
+/// What a connection holds until quinn dropped it and its task ended: its place of the budget, the
+/// seat of its peer, and, for an attempt from an address that nothing proved, its count among the
+/// attempts that press on the threshold of a Retry until it takes its seat. The driver of the
+/// connection holds one handle and the task another (`tracking`), and each part comes back when
+/// the last handle drops.
+struct Kept {
+    _place: Counted,
+    seat: Mutex<Option<crate::tcp::Seat>>,
+    pressing: Mutex<Option<Counted>>,
 }
 
 /// Answer on `endpoint` as `door`, with the places of `places`, until `stop` resolves or the
@@ -403,7 +506,7 @@ pub async fn serve(
 
 /// [`serve`], with the router `app`, which a test can give a route of its own.
 pub(crate) async fn serve_app(
-    Accepting(endpoint): Accepting,
+    Accepting { endpoint, tracking }: Accepting,
     door: Door,
     app: axum::Router,
     places: Places,
@@ -419,8 +522,8 @@ pub(crate) async fn serve_app(
         ..crate::http3::Waits::SERVED
     };
     let mut connections = tokio::task::JoinSet::new();
-    // Among the doors until it stopped, so the budget counts what its endpoint holds, and the stop
-    // of the process reaches it while it drains.
+    // Among the doors until it stopped, so the stop of the process reaches it while it drains. Its
+    // connections keep their places after that through their drivers.
     let _enlisted = places.enlist(&endpoint);
     tokio::pin!(stop);
     loop {
@@ -436,7 +539,7 @@ pub(crate) async fn serve_app(
         let Some(incoming) = incoming else {
             break;
         };
-        let Some(admitted) = admit(incoming, door, &places, &exempt) else {
+        let Some(admitted) = admit(incoming, door, &places, &exempt, &tracking) else {
             continue;
         };
         let connection = connected(
@@ -506,25 +609,26 @@ const H3_NO_ERROR: u32 = 0x100;
 /// The code `H3_EXCESSIVE_LOAD` as quinn takes it.
 const H3_EXCESSIVE_LOAD: u32 = 0x107;
 
-/// An attempt that passed the checks before its handshake, with the places that it took.
+/// An attempt that passed the checks before its handshake and that quinn accepted, with the places
+/// that it took.
 struct Admitted {
-    incoming: quinn::Incoming,
+    connecting: quinn::Connecting,
     peer: tadoru_core::PeerAddress,
     trusted: bool,
-    /// The seat of a proven address, taken before the handshake.
-    seat: Option<crate::tcp::Seat>,
-    place: tokio::sync::OwnedSemaphorePermit,
-    started: Handshaking,
+    proven: bool,
+    kept: Arc<Kept>,
+    started: Counted,
     open: crate::telemetry::Open,
 }
 
-/// The checks of an attempt before its handshake, in the order of the module: `None` where the
-/// attempt was ignored, sent a Retry or refused.
+/// The checks of an attempt before its handshake, in the order of the module, and its accept:
+/// `None` where the attempt was ignored, sent a Retry or refused.
 fn admit(
     incoming: quinn::Incoming,
     door: Door,
     places: &Places,
     exempt: &crate::tcp::Exempt,
+    tracking: &Tracking<Arc<Kept>>,
 ) -> Option<Admitted> {
     let reported = incoming.remote_address();
     let Some(peer) = tadoru_core::PeerAddress::new(reported) else {
@@ -533,28 +637,38 @@ fn admit(
         incoming.ignore();
         return None;
     };
-    // Every door takes its places from one set, so another door can take the last one between this
-    // look and the take below, which then refuses. quinn counts a closed connection until it
-    // drained, so a client that connects and closes in a loop does not pass the budget.
-    if places.connections.available_permits() == 0 || places.held() >= places.limits.connections {
+    if places.untracked.load(Ordering::SeqCst) {
+        crate::telemetry::quic_refused("untracked");
+        incoming.refuse();
+        return None;
+    }
+    // One count of every door, taken here, so a place counts from its admission to the drop of
+    // its connection by quinn.
+    let held = Some(crate::telemetry::QUIC_HELD);
+    let Some(place) = Counted::take(&places.held, places.limits.connections, held) else {
         crate::telemetry::quic_refused("budget");
         tracing::debug!(%peer, "a UDP door is full, so it refused an attempt");
         incoming.refuse();
         return None;
-    }
+    };
     let ip = peer.ip();
     let trusted = exempt(ip);
     let room = places.peers.has_room(ip, trusted);
     let proven = incoming.remote_address_validated();
-    let busy = *lock(&places.handshaking) >= places.limits.retry_at;
-    if !proven && (!room || busy) {
+    // A proven address skips the threshold, but presses on it for its handshake.
+    let reserved = match (proven, room) {
+        (true, _) => Some(Counted::new(&places.pressing, None)),
+        (false, true) => places.reserve_unproven(),
+        (false, false) => None,
+    };
+    let Some(pressing) = reserved else {
         crate::telemetry::quic_retried();
         // A Retry fails only for an address already proven, which this one is not.
         if let Err(failed) = incoming.retry() {
             failed.into_incoming().refuse();
         }
         return None;
-    }
+    };
     // A proven address takes its seat now, so its handshakes count in its cap.
     let seat = match proven {
         true => places.peers.take(ip, trusted),
@@ -566,24 +680,47 @@ fn admit(
         incoming.refuse();
         return None;
     }
-    let Ok(place) = Arc::clone(&places.connections).try_acquire_owned() else {
-        crate::telemetry::quic_refused("budget");
-        incoming.refuse();
-        return None;
+    let kept = Arc::new(Kept {
+        _place: place,
+        seat: Mutex::new(seat),
+        pressing: Mutex::new(Some(pressing)),
+    });
+    let started = Counted::new(&places.handshaking, Some(crate::telemetry::QUIC_HANDSHAKES));
+    let open = crate::telemetry::Open::start(door);
+    let connecting = match tracking.accept(incoming, Arc::clone(&kept)) {
+        Accepted::Tracked(connecting) => connecting,
+        Accepted::Untracked(connecting) => {
+            // Nothing would hold its places through its drain, so it closes now, and every later
+            // attempt is refused before its accept.
+            if !places.untracked.swap(true, Ordering::SeqCst) {
+                tracing::error!(
+                    "the UDP doors cannot see when quinn drops a connection, so they refuse every attempt"
+                );
+            }
+            crate::telemetry::quic_refused("untracked");
+            drop(connecting);
+            return None;
+        }
+        Accepted::Failed(error) => {
+            tracing::debug!(%peer, %error, "quinn refused to accept an attempt of a UDP door");
+            open.failed(crate::tls::Failure::Protocol);
+            return None;
+        }
     };
     Some(Admitted {
-        incoming,
+        connecting,
         peer,
         trusted,
-        seat,
-        place,
-        started: Handshaking::new(&places.handshaking),
-        open: crate::telemetry::Open::start(door),
+        proven,
+        kept,
+        started,
+        open,
     })
 }
 
 /// The handshake of an admitted attempt, the seat of its peer, and the requests of its
-/// connection. Every place comes back when this ends, or when it is aborted.
+/// connection. Every place comes back once this ended, or was aborted, and quinn dropped the
+/// connection.
 async fn connected(
     admitted: Admitted,
     door: Door,
@@ -594,15 +731,22 @@ async fn connected(
     waits: crate::http3::Waits,
 ) {
     let Admitted {
-        incoming,
+        connecting,
         peer,
         trusted,
-        seat,
-        place,
+        proven,
+        kept,
         started,
         open,
     } = admitted;
-    let connection = match handshake(incoming).await {
+    let handshake = handshake(connecting).await;
+    drop(started);
+    // A proven address left the threshold with its handshake. One that nothing proved stays in it
+    // until it takes its seat, or until quinn drops its connection.
+    if proven {
+        lock(&kept.pressing).take();
+    }
+    let connection = match handshake {
         Ok(connection) => connection,
         Err(failure) => {
             tracing::debug!(%peer, reason = failure.reason(), "a handshake of a UDP door failed");
@@ -610,29 +754,36 @@ async fn connected(
             return;
         }
     };
-    drop(started);
-    let Some(seat) = seat.or_else(|| places.peers.take(peer.ip(), trusted)) else {
+    let seated = {
+        let mut seat = lock(&kept.seat);
+        if seat.is_none() {
+            *seat = places.peers.take(peer.ip(), trusted);
+        }
+        seat.is_some()
+    };
+    if !seated {
         crate::telemetry::quic_refused("client");
         tracing::debug!(%peer, "a peer of a UDP door is at its cap, so it closed a connection");
         connection.close(quinn::VarInt::from_u32(H3_EXCESSIVE_LOAD), b"");
         return;
-    };
+    }
+    lock(&kept.pressing).take();
     let shared = crate::http3::Shared {
+        kept: Arc::clone(&kept) as crate::http3::Held,
         requests: Arc::clone(&places.requests),
         peer_requests: places.peer_requests.clone(),
         exempt: trusted.then_some(exempt),
         closing: closed,
     };
     crate::http3::serve(connection, app, door, STREAMS, waits, shared).await;
-    drop((place, seat, open));
+    drop((kept, open));
 }
 
-/// Run the handshake of `incoming` under the deadline of a handshake of a TCP door. A handshake
+/// Run the handshake of `connecting` under the deadline of a handshake of a TCP door. A handshake
 /// past it is dropped, which closes the connection.
-async fn handshake(incoming: quinn::Incoming) -> Result<quinn::Connection, crate::tls::Failure> {
-    let connecting = incoming
-        .accept()
-        .map_err(|_| crate::tls::Failure::Protocol)?;
+async fn handshake(
+    connecting: quinn::Connecting,
+) -> Result<quinn::Connection, crate::tls::Failure> {
     match tokio::time::timeout(crate::tls::HANDSHAKE_TIMEOUT, connecting).await {
         Err(_) => Err(crate::tls::Failure::Timeout),
         Ok(Err(_)) => Err(crate::tls::Failure::Protocol),
