@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for a new release of Tadoru each night
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
