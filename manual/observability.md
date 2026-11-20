@@ -949,7 +949,7 @@ writes the witness first. Look at the disk of the state root then.
 These count the addresses of `api_listen` and of `console_listen`. `door` is `api` or `console`.
 The socket `api.sock` counts in none of them. A connection over HTTP/3 of `console_http3` counts in
 `dns_api_connections_open` and `dns_api_tls_handshake_failures_total` under `console`, with the
-reasons `timeout` and `protocol`, and the three metrics of QUIC count the UDP doors alone.
+reasons `timeout` and `protocol`, and the four metrics of QUIC count the UDP doors alone.
 
 | Metric                                 | Type    | Labels           | What it counts                                              |
 | -------------------------------------- | ------- | ---------------- | ----------------------------------------------------------- |
@@ -959,8 +959,9 @@ reasons `timeout` and `protocol`, and the three metrics of QUIC count the UDP do
 | `dns_api_bodies_waiting_total`         | counter | `door`           | Answers of 503 `busy`, because the request bodies in flight filled their budget |
 | `dns_api_forged_peers_total`           | counter | `door`           | Connections closed at once because their source was an IPv4 address in IPv6 form, which no real client has here |
 | `dns_api_quic_handshakes`              | gauge   |                  | QUIC handshakes in progress on the UDP doors of `console_http3` |
-| `dns_api_quic_retries_total`           | counter |                  | Attempts on the UDP doors that had to prove their address first with a Retry, because 64 handshakes ran or the client was at its cap |
-| `dns_api_quic_refused_total`           | counter | `reason`         | Attempts and requests that the UDP doors refused: `budget` for the 256 connections of all the doors, `client` for the cap of one client, `requests` for the 1024 requests of all the doors |
+| `dns_api_quic_connections_held`        | gauge   |                  | QUIC connections that hold a place of the 256 of the UDP doors: open, in their handshake, or closed and not yet gone, which takes three probe timeouts after the close. It can read more than `dns_api_connections_open` |
+| `dns_api_quic_retries_total`           | counter |                  | Attempts on the UDP doors that had to prove their address first with a Retry, because the client was at its cap, or because 64 attempts weighed on the doors: handshakes in progress, and attempts from addresses not yet proven that hold no place of a client |
+| `dns_api_quic_refused_total`           | counter | `reason`         | Attempts and requests that the UDP doors refused: `budget` for the 256 connections of all the doors, closed ones not yet gone included, `client` for the cap of one client, `requests` for the 1024 requests of all the doors, and `untracked` for every attempt once the server could not see when a connection is gone, which a log line at `ERROR` reports |
 
 A failed login writes an `INFO` line with the door, the client address and the name, cut to 64
 characters. The first refusal of a name or an address in its minute writes a `WARN` line. No line

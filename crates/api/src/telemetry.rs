@@ -40,14 +40,21 @@ pub const FORGED_PEERS: &str = "dns_api_forged_peers_total";
 /// counts in [`CONNECTIONS_OPEN`] too, so the two tell open connections from handshakes.
 pub const QUIC_HANDSHAKES: &str = "dns_api_quic_handshakes";
 
-/// Attempts of QUIC on the UDP doors of the console that got a Retry, because the handshakes at
-/// once reached their threshold or the peer was at its cap, from an address that nothing proved.
+/// Attempts of QUIC on the UDP doors of the console that got a Retry, from an address that nothing
+/// proved, because the peer was at its cap, or because the handshakes in flight and the attempts of
+/// such addresses that took no seat yet reached their threshold.
 pub const QUIC_RETRIES: &str = "dns_api_quic_retries_total";
 
 /// Attempts and requests of QUIC on the UDP doors of the console that were refused, labelled
-/// `reason`: `budget` for the connections of every door, `client` for the cap of one peer, and
-/// `requests` for a request past the requests of every door.
+/// `reason`: `budget` for the connections of every door, `client` for the cap of one peer,
+/// `requests` for a request past the requests of every door, and `untracked` for every attempt
+/// once the doors could not see when quinn drops a connection.
 pub const QUIC_REFUSED: &str = "dns_api_quic_refused_total";
+
+/// Connections of QUIC that hold a place of the budget of the UDP doors of the console now: open,
+/// in their handshake, and closed but not yet dropped by quinn, three probe timeouts after their
+/// close.
+pub const QUIC_HELD: &str = "dns_api_quic_connections_held";
 
 /// Count a refusal of a UDP door for `reason`, one of the reasons of [`QUIC_REFUSED`].
 pub(crate) fn quic_refused(reason: &'static str) {
@@ -189,6 +196,7 @@ mod tests {
         assert_eq!(QUIC_HANDSHAKES, "dns_api_quic_handshakes");
         assert_eq!(QUIC_RETRIES, "dns_api_quic_retries_total");
         assert_eq!(QUIC_REFUSED, "dns_api_quic_refused_total");
+        assert_eq!(QUIC_HELD, "dns_api_quic_connections_held");
     }
 
     /// The socket counts in no metric of a door.

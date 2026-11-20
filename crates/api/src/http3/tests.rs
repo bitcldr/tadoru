@@ -37,6 +37,7 @@ pub(super) fn shared() -> Shared {
     // Kept for the life of the test process, because a dropped sender stops the connection.
     std::mem::forget(stop);
     Shared {
+        kept: std::sync::Arc::new(()),
         requests: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
         peer_requests: crate::tcp::Peers::new(64),
         exempt: None,
@@ -1405,4 +1406,44 @@ async fn a_cut_answer_of_h3_resets_and_never_ends_with_fin() {
         }
     }
     assert!(rejected > 0, "no window cut the 431");
+}
+
+/// A value that writes its name to `order` when it drops.
+struct Mark(
+    std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    &'static str,
+);
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push(self.1);
+    }
+}
+
+/// The task of a request drops all that its request owns, a stream among it, before what it holds
+/// of its connection, whether the request had started or not. Break: the fields of `Holding` the
+/// other way round (review DB-Y-101).
+#[test]
+fn a_request_task_drops_its_work_before_what_it_holds() {
+    for started in [false, true] {
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stream = Mark(std::sync::Arc::clone(&order), "stream");
+        let mut task = Holding {
+            work: Box::pin(async move {
+                let _stream = stream;
+                std::future::pending::<()>().await;
+            }),
+            _kept: std::sync::Arc::new(Mark(std::sync::Arc::clone(&order), "kept")),
+        };
+        if started {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(Pin::new(&mut task).poll(&mut context).is_pending());
+        }
+        drop(task);
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["stream", "kept"],
+            "started: {started}"
+        );
+    }
 }

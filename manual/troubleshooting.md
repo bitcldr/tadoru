@@ -2916,6 +2916,24 @@ take the requests of the console. Give the door or the DNS listener another port
 a scope that names no device, such as `[2001:db8::1%7]:443`, is the same socket as the address
 without it, and the message names the other spelling after `as`.
 
+### The UDP doors refuse every attempt
+
+The doors of `console_http3` count each connection until the QUIC library lets it go. If they ever
+cannot see that, they stop taking connections over HTTP/3, and the log says once, at `ERROR`:
+
+```
+the UDP doors cannot see when quinn drops a connection, so they refuse every attempt
+```
+
+From then on, `dns_api_quic_refused_total{reason="untracked"}` counts each attempt. This is a
+fault of the build, not of the configuration or of a client: the server would otherwise lose
+count of what it holds. The TCP doors of `console_listen` and `api_listen` are not touched, so
+browsers fall back to HTTP/2 there and the console keeps working.
+
+- Report the fault with the output of `tadoru --version`.
+- Set `console_http3 = false` until a fixed release, so the browsers stop trying HTTP/3. A
+  restart does not help: the doors refuse again from the first connection.
+
 ## A first start that does not adopt the files
 
 The first start of a server takes the files of the config root as its first revision. When it

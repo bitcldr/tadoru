@@ -10,6 +10,8 @@ use rustls::sign::CertifiedKey;
 
 use super::*;
 
+mod churn;
+
 /// The name of the certificate of the doors of the tests.
 const NAME: &str = "console.example.test";
 
@@ -693,7 +695,7 @@ async fn a_handshake_in_flight_takes_a_place_on_every_door() {
         stalled.push((client, tokio::spawn(connecting)));
     }
     let start = std::time::Instant::now();
-    while places.connections.available_permits() != 0 {
+    while places.held_now() != 2 {
         assert!(start.elapsed() < AT_MOST, "the handshakes took no place");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -1157,7 +1159,10 @@ fn the_gauge_of_the_handshakes_follows_its_count() {
                 metrics::with_local_recorder(&*recorder, || {
                     for _ in 0..ROUNDS {
                         start.wait();
-                        drop(Handshaking::new(&count));
+                        drop(Counted::new(
+                            &count,
+                            Some(crate::telemetry::QUIC_HANDSHAKES),
+                        ));
                         end.wait();
                     }
                 });
@@ -1180,6 +1185,55 @@ fn the_gauge_of_the_handshakes_follows_its_count() {
         stale, 0,
         "the gauge kept a stale count after {stale} rounds"
     );
+}
+
+/// The count of the threshold of a Retry is looked at and taken under one lock: in each of many
+/// rounds, eight threads reserve at once against a threshold of four, and exactly four succeed.
+/// Break: a look at the count and a take after it, apart, which lets more than four through
+/// (review DB-X-102).
+#[test]
+fn the_threshold_is_reserved_under_its_lock() {
+    const THREADS: usize = 8;
+    const ROUNDS: usize = 2_000;
+    let places = Places::new(Limits {
+        retry_at: 4,
+        ..Limits::default()
+    });
+    let taken = Arc::new(AtomicUsize::new(0));
+    let start = Arc::new(std::sync::Barrier::new(THREADS + 1));
+    let end = Arc::new(std::sync::Barrier::new(THREADS + 1));
+    let threads: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let (places, taken) = (places.clone(), Arc::clone(&taken));
+            let (start, end) = (Arc::clone(&start), Arc::clone(&end));
+            std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    let reserved = places.reserve_unproven();
+                    if reserved.is_some() {
+                        taken.fetch_add(1, Ordering::SeqCst);
+                    }
+                    end.wait();
+                    drop(reserved);
+                    end.wait();
+                }
+            })
+        })
+        .collect();
+    let mut past = 0;
+    for _ in 0..ROUNDS {
+        start.wait();
+        end.wait();
+        if taken.swap(0, Ordering::SeqCst) != 4 {
+            past += 1;
+        }
+        end.wait();
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(past, 0, "{past} rounds let other than four through");
+    assert_eq!(places.pressing_now(), 0);
 }
 
 /// The close of the process reaches a door that stopped and still drains: a request held on it
