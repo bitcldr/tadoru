@@ -5736,8 +5736,17 @@ pub(crate) mod tests {
         let h3 = quic_connection(http3, b"h3").await;
         // The client is connected before the server confirms the handshake. A close before the
         // confirmation goes out as a transport APPLICATION_ERROR with no code, by RFC 9000 section
-        // 10.2.3, so the test gives the client's last handshake packet a moment to arrive.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // 10.2.3. The DoQ connection has its answer, which the server sends after it has the
+        // client's last handshake packet. The DoH3 connection gets the same proof: a stream of an
+        // unknown type, which HTTP/3 says to ignore, is finished, and the server acknowledges or
+        // stops it only once it has read that 1-RTT data. The wait runs under a deadline.
+        let mut unknown = h3.open_uni().await.unwrap();
+        unknown.write_all(&[0x40, 0x21]).await.unwrap();
+        unknown.finish().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), unknown.stopped())
+            .await
+            .expect("the server reads the stream within its deadline")
+            .expect("the connection stays open");
 
         let second = serving_quic(2, plain, &[], &[], &chain, &key);
         listeners.bind_for(&second, loaded(&second)).unwrap();
