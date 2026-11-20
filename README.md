@@ -97,6 +97,9 @@ steps.
 | [Build and test from source](manual/building.md)       | Build from source, tests, lints and fuzzing                     |
 | [The crates](manual/crates.md)                         | What each crate of the workspace holds                          |
 
+[The Tadoru Cookbook](cookbook/README.md) has recipes, with their scripts, that put the server to work on one kind of
+machine. The first one runs it on a Raspberry Pi that updates itself each night after a backup.
+
 ## Contributing
 
 Whoever changes the code reads [Tadoru Documentation](docs/README.md) first. It maps the design, the decisions and the
