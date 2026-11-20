@@ -156,6 +156,13 @@ test("each problem that the helpers give has its line of help", () => {
       ).map((state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 })),
       // A refused read before the first certificate has no expires_at.
       { file: "certs/dot.p12", ok: false, state: "reload_failed", problem: "the password does not open the file" },
+      // The certificate that the server makes itself (07.01 task 13c).
+      ...(["expired", "expires_soon", "renewal_failing"] as const).map((state) => ({
+        file: "pki/self-signed/current",
+        ok: false,
+        state,
+        expires_at: 2_000_000_000,
+      })),
     ],
     clock: { state: "wrong", floor: 0, grace: false, graced: 0, now: 0, refused: 0, witnessed: true },
     discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] },
@@ -207,6 +214,9 @@ test("each problem that the helpers give has its line of help", () => {
     "certificate.other",
     "certificate.reload_failed",
     "certificate.waiting_for_files",
+    "certificate.selfSigned.expired",
+    "certificate.selfSigned.expires_soon",
+    "certificate.selfSigned.renewal_failing",
     "zone.stopped",
     "zone.other",
     "secret.mode",
@@ -223,6 +233,40 @@ test("each problem that the helpers give has its line of help", () => {
   for (const key of helps) assert.equal(typeof english(key), "string", key)
   const table = new Set(wordsTable(FEATURE).map(([key]) => key))
   for (const key of helps) assert.ok(table.has(key), `the words table has no ${key}`)
+})
+
+// 07.01 task 13c: the help of a certificate that the server makes names the causes of that source,
+// not ACME, and sends the user to the entry of the troubleshooting page of the server. The clock
+// that the server does not trust yet is the cause of each state, and a busy store, such as a
+// backup, is a cause of a failed renewal, which the server tries again every minute.
+test("the help of a self-signed certificate names its own causes and the troubleshooting entry", () => {
+  const help = (state: string) => String(english(`overview.health.help.certificate.selfSigned.${state}`))
+  const clock = `"${english("settingsFields.node.clock_grace_minutes.label")}"`
+  for (const state of ["expired", "expires_soon", "renewal_failing"]) {
+    assert.ok(help(state).includes('"A self-signed certificate that does not serve"'), state)
+    assert.ok(!help(state).includes("ACME"), state)
+  }
+  // OC-A-001: the server reports a renewal that the clock blocks as renewal_failing, then expired.
+  // So expires_soon means that no renewal ran, and its help points to the store, the log and a
+  // restart, and names the line of a failed renewal for the clock.
+  for (const state of ["expired", "renewal_failing"]) {
+    assert.ok(help(state).includes("does not trust the clock"), state)
+    assert.ok(help(state).includes(clock), state)
+    // OC-A-003: an untrusted clock stops only a certificate that ends later.
+    assert.ok(help(state).includes("cannot make a certificate that ends later"), state)
+  }
+  assert.ok(help("expires_soon").includes("no renewal ran"))
+  assert.ok(help("expires_soon").includes("pki/self-signed/"))
+  assert.ok(help("expires_soon").includes("tadoru health"))
+  assert.ok(help("expires_soon").includes("restart"))
+  const failed = String(english("overview.health.certificate.renewal_failing")).split("}} ")[1]
+  assert.ok(help("expires_soon").includes(`"${failed}"`))
+  assert.ok(!help("expires_soon").includes(clock))
+  // OC-A-002: a certificate that waits is tried every minute, and the rest at the hourly check.
+  assert.ok(help("renewal_failing").includes("backup"))
+  assert.ok(help("renewal_failing").includes("every minute"))
+  assert.ok(help("renewal_failing").includes("every hour"))
+  assert.ok(help("expired").includes("tadoru health"))
 })
 
 // FS-A-002: a refused read of the files is reload_failed both where an older

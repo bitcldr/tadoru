@@ -447,6 +447,41 @@ test("a certificate gives the words of the server on why it failed", () => {
   ])
 })
 
+// 07.01 task 13c: the server makes a certificate of its own with tls_self_signed, and names it by
+// the file pki/self-signed/current (server 11.07 task 18). Its expiry, its end near and a failed
+// renewal have other causes than ACME and the files: a busy store, a write that failed, or a clock
+// that the server does not trust yet. So those three states get a help of their own. The other
+// states, and every state of another file, keep the help of their key.
+const SELF_SIGNED = "pki/self-signed/current"
+
+for (const state of ["expired", "expires_soon", "renewal_failing"] as const) {
+  test(`a self-signed certificate in state ${state} gives the help of the source that the server makes`, () => {
+    const made = { ...certificate(state, NOW / 1000 + 5 * DAY_SECONDS + 3600), file: SELF_SIGNED }
+    const [problem] = healthProblems({ ...BASE, certificates: [made] }, NOW, null)
+    assert.equal(problem?.key, `overview.health.certificate.${state}`)
+    assert.deepEqual(problem.values, { file: SELF_SIGNED, count: 5 })
+    assert.deepEqual(problemHelp(problem), { key: `overview.health.help.certificate.selfSigned.${state}`, values: {} })
+  })
+}
+
+test("a certificate of ACME or of a file keeps the help of its state", () => {
+  for (const file of ["pki/acme/current", "/etc/tadoru/tls/dot.pem"]) {
+    const failing = { ...certificate("renewal_failing"), file }
+    const [problem] = healthProblems({ ...BASE, certificates: [failing] }, NOW, null)
+    assert.ok(problem, file)
+    assert.equal(problem.help, undefined, file)
+    assert.equal(problemHelp(problem).key, "overview.health.help.certificate.renewal_failing", file)
+  }
+})
+
+test("a self-signed certificate in another state keeps the help of its state", () => {
+  for (const state of ["reload_failed", "waiting_for_files", laterWord<CertificateState>("revoked")] as const) {
+    const made = { ...certificate(state), file: SELF_SIGNED }
+    const [problem] = healthProblems({ ...BASE, certificates: [made] }, NOW, null)
+    assert.equal(problem?.help, undefined, state)
+  }
+})
+
 test("only the certificates that are not ok give a problem", () => {
   const problems = healthProblems(
     { ...BASE, certificates: [certificate("ok"), certificate("expired"), certificate("ok")] },

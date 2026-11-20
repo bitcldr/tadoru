@@ -1154,13 +1154,30 @@ Server feature 11.07:
 - [ ] 13b. `console_http3` after `console_listen`, after 11.07 tasks 20 and 21, because the browser
       finds HTTP/3 only through the `Alt-Svc` of task 21. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
-- [ ] 13c. The Overview help of `expired`, `expires_soon` and `renewal_failing` for a certificate
+- [x] 13c. The Overview help of `expired`, `expires_soon` and `renewal_failing` for a certificate
       with `file: "pki/self-signed/current"` names the source that the server makes, not ACME
       (decision 836). It says that the server tries again every minute, that a busy store, such
       as a backup, or a clock that is not trusted yet can stop a new certificate, and links to
       the troubleshooting entry of the server. About 30 lines. Tests:
   - `tests/features/overview/health.test.ts`: the help of each of the three states for a
     self-signed certificate, and the help of ACME for `pki/acme/current`
+  - As built: `certificateProblem` of `features/overview/health.ts` gives its own `help`,
+    `overview.health.help.certificate.selfSigned.<state>`, where the `file` is
+    `pki/self-signed/current`, the name that the server gives that certificate. Its other states,
+    and every state of another file, keep the help of their key. No fixture change. The help of
+    `expired` and the help of `renewal_failing` name the clock that the server does not trust yet, with "Clock wait after a start", as
+    the cause of `expired` and `renewal_failing`. The help of `renewal_failing` also names a
+    new certificate that waits, after a busy store at a save, such as a backup, or a `current`
+    that could not be written, which the server tries again every minute, and the other causes,
+    which it tries again at its check every hour. The server reports a blocked renewal as
+    `renewal_failing`, so the help of `expires_soon` says that no renewal ran, such as with no
+    store in `pki/self-signed/`, and names the log, `tadoru health` and a restart (review
+    OC-A-001 to OC-A-003). The help of `expired` says to compare the new fingerprint with `tadoru health`.
+    Each help names the entry "A self-signed certificate that does not serve" of the server
+    troubleshooting page as text, because the popup links only to pages of the console. The
+    help keys have their rows in the words table of `docs/02-monitor/02-overview.md`, with a
+    bullet in its certificate rules. `tests/features/overview/words.test.ts` holds the causes and
+    the entry, and `manual/overview.md` gains a paragraph.
 
 Server feature 11.08:
 

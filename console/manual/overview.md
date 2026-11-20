@@ -97,6 +97,18 @@ nothing: the next read takes it. "Waits for its first read" comes
 after a change of the password of a PKCS #12 file. The server reads the file again at once, and
 no certificate serves until then.
 
+The certificate that the server makes itself, with "Make a certificate" on the This node page,
+shows as `pki/self-signed/current`. Under "has expired", "expires in" and "could not be renewed",
+its gray line names the causes of that source, not ACME. "Has expired" and "could not be renewed"
+come most often from a clock that the server does not trust yet. Then it cannot make a certificate
+that ends later. Set up a time client on the machine, or wait for the end of "Clock wait after a
+start". Where a new certificate waits, such as after a save while a backup held the store, the
+server tries again every minute. For the other causes, it tries again at its check every hour.
+"Expires in" means that no renewal ran, because the server renews 30 days before the end. Read the
+log of the server and the output of `tadoru health`, make sure that `pki/self-signed/` of the
+state root is in place, or restart the server. The troubleshooting page of the server manual lists
+each cause under "A self-signed certificate that does not serve".
+
 A secret of this node, such as a password, is a file under `secrets/node/` of the state root of
 the server. When the server cannot read one, the panel names the secret and the reason, for
 example "The server cannot read the secret tls_pkcs12_password: the mode of its file is not 0600".
