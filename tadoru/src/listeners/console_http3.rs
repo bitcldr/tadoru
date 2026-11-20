@@ -5,7 +5,8 @@
 //! it with the certificate that serves now. A change of certificate installs on each door, as on
 //! DoH3. A revision that drops the door, or turns `console_http3` off, takes it out of the doors
 //! that take a certificate and sends its stop: the door drains its connections for 10 seconds at
-//! most, and closes. The places of the doors are one set for the life of the process
+//! most, closes them, and frees its port about 11 and a quarter seconds after the stop. The places
+//! of the doors are one set for the life of the process
 //! ([`api::quic::Places`]).
 
 use std::net::SocketAddr;

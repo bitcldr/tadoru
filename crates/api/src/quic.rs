@@ -36,7 +36,8 @@
 //!
 //! Each door serves the router of a TCP door of `console_listen`, through the adapter of
 //! [`crate::http3`]. At its stop it takes no new handshake, every connection drains with a GOAWAY,
-//! and what is left closes with `H3_NO_ERROR` after [`Limits::drain`].
+//! and each connection whose handshake ended closes with `H3_NO_ERROR` by the deadline of the
+//! stop, [`Limits::drain`] after it.
 
 use std::future::Future;
 use std::io;
@@ -158,6 +159,9 @@ pub struct Places {
     /// Set once an accept started a connection whose driver took no places, after which every
     /// attempt is refused before its accept (review DB-P-006).
     untracked: Arc<AtomicBool>,
+    /// The stops of a door that aborted connections past their deadline, for a test.
+    #[cfg(test)]
+    forced: Arc<std::sync::atomic::AtomicUsize>,
     limits: Limits,
 }
 
@@ -200,6 +204,8 @@ impl Places {
             peer_requests: crate::tcp::Peers::new(limits.peer_requests),
             doors: Arc::default(),
             untracked: Arc::default(),
+            #[cfg(test)]
+            forced: Arc::default(),
             limits,
         }
     }
@@ -514,7 +520,7 @@ pub(crate) async fn serve_app(
     stop: impl Future<Output = ()>,
 ) {
     let exempt: crate::tcp::Exempt = Arc::new(exempt);
-    let (closing, closed) = tokio::sync::watch::channel(false);
+    let (closing, closed) = tokio::sync::watch::channel(None);
     let limits = places.limits;
     let waits = crate::http3::Waits {
         idle: limits.idle,
@@ -555,12 +561,17 @@ pub(crate) async fn serve_app(
     }
     // No new handshake from here on: quinn refuses an attempt that finds no configuration.
     endpoint.set_server_config(None);
-    let _ = closing.send(true);
-    let bound = Instant::now() + limits.drain;
+    // One deadline for the door and each connection, so each connection closes itself with
+    // `H3_NO_ERROR` by then, and the abort meets only a task that overran it (review HD-Y-104).
+    let deadline = Instant::now() + limits.drain;
+    let _ = closing.send(Some(deadline));
+    let bound = deadline + OVERRUN;
     while !connections.is_empty() {
         tokio::select! {
             Some(ended) = connections.join_next() => reaped(ended),
             () = tokio::time::sleep_until(bound) => {
+                #[cfg(test)]
+                places.forced.fetch_add(1, Ordering::SeqCst);
                 tracing::debug!(
                     left = connections.len(),
                     "a UDP door dropped the connections that outlived its stop"
@@ -598,6 +609,10 @@ pub(crate) async fn serve_app(
     }
     tracing::debug!(?address, "a UDP door stopped");
 }
+
+/// How long past the deadline of its stop a door waits for the tasks of connections that closed
+/// by it to end, before it aborts them.
+const OVERRUN: Duration = Duration::from_millis(250);
 
 /// How long a stopped door gives the closes of its connections to go out before it lets its
 /// port go.
@@ -727,7 +742,7 @@ async fn connected(
     app: axum::Router,
     places: Places,
     exempt: crate::tcp::Exempt,
-    closed: tokio::sync::watch::Receiver<bool>,
+    closed: tokio::sync::watch::Receiver<Option<Instant>>,
     waits: crate::http3::Waits,
 ) {
     let Admitted {
@@ -754,6 +769,7 @@ async fn connected(
             return;
         }
     };
+    let _closer = Closer(connection.clone());
     let seated = {
         let mut seat = lock(&kept.seat);
         if seat.is_none() {
@@ -777,6 +793,20 @@ async fn connected(
     };
     crate::http3::serve(connection, app, door, STREAMS, waits, shared).await;
     drop((kept, open));
+}
+
+/// A connection whose handshake ended, which closes with `H3_NO_ERROR` when this drops, where
+/// nothing closed it before. It holds a handle, so the last handle cannot drop before it, and an
+/// abort or a panic of its task never lets quinn close it with code 0 (review HD-Y-104). A
+/// connection still in its handshake has no `Closer`, so a handshake that its deadline or an abort
+/// cuts can still close with code 0 (review DB-A-102). A second close is a no-op on the wire, so a
+/// connection keeps the code that it closed with.
+struct Closer(quinn::Connection);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        self.0.close(quinn::VarInt::from_u32(H3_NO_ERROR), b"");
+    }
 }
 
 /// Run the handshake of `connecting` under the deadline of a handshake of a TCP door. A handshake

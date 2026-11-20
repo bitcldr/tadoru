@@ -33,7 +33,7 @@ const SHORT: Waits = Waits {
 /// What a connection of a test shares with its door: places for every request, no peer of
 /// `api_trust`, and a stop that never comes.
 pub(super) fn shared() -> Shared {
-    let (stop, closing) = tokio::sync::watch::channel(false);
+    let (stop, closing) = tokio::sync::watch::channel(None);
     // Kept for the life of the test process, because a dropped sender stops the connection.
     std::mem::forget(stop);
     Shared {
@@ -1446,4 +1446,35 @@ fn a_request_task_drops_its_work_before_what_it_holds() {
             "started: {started}"
         );
     }
+}
+
+/// A stop that the door published is read before a bound is made from it, with no wait: a deadline
+/// in the past is taken as it is, and a door that dropped its sender gives the drain of the
+/// connection. So the timer of a setup that wins its race with the watch cannot hide a deadline of
+/// the door that came first. Break: no read of the published stop (review DB-Y-102).
+#[tokio::test]
+async fn a_published_stop_is_read_before_a_bound() {
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("a second after the start of the clock");
+    let (published, closing) = tokio::sync::watch::channel(Some(past));
+    let mut stop = Stop {
+        closing,
+        by: None,
+        drain: Duration::from_secs(10),
+    };
+    stop.look();
+    assert_eq!(stop.by, Some(past));
+    let before = Instant::now();
+    let (dropped, closing) = tokio::sync::watch::channel(None);
+    drop(dropped);
+    let mut stop = Stop {
+        closing,
+        by: None,
+        drain: Duration::from_secs(10),
+    };
+    stop.look();
+    let by = stop.by.expect("a door that dropped its sender stopped");
+    assert!(by >= before + Duration::from_secs(10));
+    drop(published);
 }

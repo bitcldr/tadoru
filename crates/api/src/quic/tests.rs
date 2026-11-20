@@ -11,6 +11,7 @@ use rustls::sign::CertifiedKey;
 use super::*;
 
 mod churn;
+mod stop;
 
 /// The name of the certificate of the doors of the tests.
 const NAME: &str = "console.example.test";

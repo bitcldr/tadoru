@@ -229,9 +229,10 @@ client is the address that its QUIC handshake proved.
 | 16 KiB for the head of a request         | The request never reaches a route                                            |
 
 A revision that turns `console_http3` off, or that takes an address out of `console_listen`, stops the UDP door. Each
-connection learns which requests ran, and those still running get up to 10 seconds to finish. Then the door closes, and
-its port is free about a second later. A revision that names the same address again within those 11 seconds can fail to
-bind it. Save it again a moment later.
+connection learns which requests ran, and those still running get up to 10 seconds in all to finish. Then each connection
+whose handshake ended closes with the code of no error, the door closes, and its port is free about 11 and a quarter
+seconds after the stop. A revision that names the same address again within that time can fail to bind it. Save it again
+a moment later.
 
 Four metrics count the handshakes in progress, the connections that hold a place, the Retries and the refusals of the UDP doors.
 [Logs and metrics](observability.md#the-doors-of-the-api) lists them.

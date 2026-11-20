@@ -10,8 +10,8 @@ use super::*;
 const GOAWAY: u64 = 0x07;
 
 /// A shared state whose stop the test fires, and the sender that fires it.
-fn stoppable() -> (Shared, tokio::sync::watch::Sender<bool>) {
-    let (stop, closing) = tokio::sync::watch::channel(false);
+fn stoppable() -> (Shared, tokio::sync::watch::Sender<Option<Instant>>) {
+    let (stop, closing) = tokio::sync::watch::channel(None);
     let shared = Shared {
         closing,
         ..shared()
@@ -76,6 +76,11 @@ async fn goaway_of(control: &mut quinn::RecvStream) -> u64 {
     .expect("a GOAWAY within its deadline")
 }
 
+/// A deadline of a stop past every bound of these tests, so the drain keeps its own.
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(600)
+}
+
 /// The ID of a request stream that the client opened as its `index`th, from 0.
 fn request_id(index: u64) -> u64 {
     index * 4
@@ -112,7 +117,7 @@ async fn the_goaway_of_a_stop_names_the_first_request_not_taken() {
     let answer = answered_by_hand(&connection, &head("GET", "/count", &[])).await;
     assert_eq!(body_of(&answer), b"counted");
 
-    stop.send(true).unwrap();
+    stop.send(Some(far())).unwrap();
     assert_eq!(
         goaway_of(&mut control).await,
         request_id(2),
@@ -152,7 +157,7 @@ async fn the_goaway_of_a_connection_that_took_nothing_names_stream_0() {
     let (address, root) = door_of(Probe::default().router(), Waits::SERVED, shared);
     let connection = raw(address, root, 3, 1_250_000).await;
     let mut control = control_of(&connection).await;
-    stop.send(true).unwrap();
+    stop.send(Some(far())).unwrap();
     assert_eq!(goaway_of(&mut control).await, 0);
     assert_eq!(closed_with(&connection).await, NO_ERROR);
 }
@@ -172,7 +177,7 @@ async fn a_stop_does_not_wait_for_a_quiet_client() {
     let connection = raw(address, root, 3, 1_250_000).await;
     // The setup of the server has run once its control stream arrives.
     let _control = control_of(&connection).await;
-    stop.send(true).unwrap();
+    stop.send(Some(far())).unwrap();
     assert_eq!(closed_with(&connection).await, NO_ERROR);
 }
 
@@ -194,7 +199,7 @@ async fn a_drain_ends_at_its_bound() {
     send.finish().unwrap();
     assert!(within(|| probe.entered() == 1).await);
     let stopped = std::time::Instant::now();
-    stop.send(true).unwrap();
+    stop.send(Some(far())).unwrap();
     assert_eq!(closed_with(&connection).await, NO_ERROR);
     let took = stopped.elapsed();
     assert!(
@@ -460,5 +465,147 @@ async fn one_peer_holds_no_more_requests_than_its_cap() {
             served_soon(&other).await,
             "the place of the peer never came back"
         );
+    }
+}
+
+/// At the stop of its door, a drain ends by the deadline that the door shares, not by its own
+/// bound after the GOAWAY: with a drain of 10 seconds and a held request, a deadline 200 ms away
+/// closes the connection with `H3_NO_ERROR` within a second. A door that dropped its sender gives
+/// no deadline, and the drain keeps its own bound. Break: a drain that ignores the deadline
+/// (review HD-Y-104, DB-P-012).
+#[tokio::test]
+async fn a_closing_drain_ends_by_the_deadline_of_its_door() {
+    let probe = Probe::default();
+    let (shared, stop) = stoppable();
+    let (address, root) = door_of(probe.router(), Waits::SERVED, shared);
+    let connection = raw(address, root, 3, 1_250_000).await;
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    send.write_all(&head("GET", "/hold", &[])).await.unwrap();
+    send.finish().unwrap();
+    assert!(within(|| probe.entered() == 1).await);
+    let stopped = std::time::Instant::now();
+    stop.send(Some(Instant::now() + Duration::from_millis(200)))
+        .unwrap();
+    assert_eq!(closed_with(&connection).await, NO_ERROR);
+    let took = stopped.elapsed();
+    assert!(
+        took < Duration::from_secs(1),
+        "the drain ran past the deadline of its door: {took:?}"
+    );
+}
+
+/// A door that dropped its sender stopped with no deadline: the drain keeps its own bound of
+/// 300 ms, rather than ending at once or never. Break: a deadline of now for a dropped sender.
+#[tokio::test]
+async fn a_drain_with_no_deadline_keeps_its_own_bound() {
+    let probe = Probe::default();
+    let (shared, stop) = stoppable();
+    let waits = Waits {
+        drain: Duration::from_millis(300),
+        ..Waits::SERVED
+    };
+    let (address, root) = door_of(probe.router(), waits, shared);
+    let connection = raw(address, root, 3, 1_250_000).await;
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    send.write_all(&head("GET", "/hold", &[])).await.unwrap();
+    send.finish().unwrap();
+    assert!(within(|| probe.entered() == 1).await);
+    let stopped = std::time::Instant::now();
+    drop(stop);
+    assert_eq!(closed_with(&connection).await, NO_ERROR);
+    let took = stopped.elapsed();
+    assert!(
+        took >= Duration::from_millis(300),
+        "the drain ended before its bound: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(3),
+        "the drain ran past its bound: {took:?}"
+    );
+}
+
+/// A door that stops while a connection already drains for another reason still ends it by the
+/// deadline of its stop: a peer that left `api_trust` holds a request, so its drain waits up to
+/// 10 seconds, and a stop 200 ms away closes it with `H3_NO_ERROR` within a second. Break: a
+/// drain that stops looking at the door once it began (review DB-X-103).
+#[tokio::test]
+async fn a_stop_during_another_drain_ends_it_by_its_deadline() {
+    let probe = Probe::default();
+    let trusted = Arc::new(AtomicBool::new(true));
+    let exempt: crate::tcp::Exempt = {
+        let trusted = Arc::clone(&trusted);
+        Arc::new(move |_| trusted.load(Ordering::SeqCst))
+    };
+    let (stop, closing) = tokio::sync::watch::channel(None);
+    let shared = Shared {
+        exempt: Some(exempt),
+        closing,
+        ..shared()
+    };
+    let (address, root) = door_of(probe.router(), Waits::SERVED, shared);
+    let connection = raw(address, root, 3, 1_250_000).await;
+    let mut control = control_of(&connection).await;
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    send.write_all(&head("GET", "/hold", &[])).await.unwrap();
+    send.finish().unwrap();
+    assert!(within(|| probe.entered() == 1).await);
+    trusted.store(false, Ordering::SeqCst);
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    send.write_all(&head("GET", "/count", &[])).await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(reset_of(&mut recv).await, REQUEST_REJECTED);
+    assert_eq!(goaway_of(&mut control).await, request_id(1));
+    // The drain waits for the held request now.
+    let stopped = std::time::Instant::now();
+    stop.send(Some(Instant::now() + Duration::from_millis(200)))
+        .unwrap();
+    assert_eq!(closed_with(&connection).await, NO_ERROR);
+    let took = stopped.elapsed();
+    assert!(
+        took < Duration::from_secs(1),
+        "the drain ran past the deadline of its door: {took:?}"
+    );
+}
+
+/// A door that stops while the setup of HTTP/3 waits ends the setup by the deadline of its stop,
+/// with `H3_NO_ERROR`, rather than at the 10 seconds of a setup with `H3_EXCESSIVE_LOAD`: the
+/// client gives the server no unidirectional stream, so the setup cannot end. Break: a setup that
+/// does not look at the door (review DB-X-103).
+#[tokio::test]
+async fn a_stop_during_the_setup_ends_it_by_its_deadline() {
+    let (shared, stop) = stoppable();
+    let (address, root) = door_of(Probe::default().router(), Waits::SERVED, shared);
+    let connection = raw(address, root, 0, 1_250_000).await;
+    let stopped = std::time::Instant::now();
+    stop.send(Some(Instant::now() + Duration::from_millis(200)))
+        .unwrap();
+    assert_eq!(closed_with(&connection).await, NO_ERROR);
+    let took = stopped.elapsed();
+    assert!(
+        took < Duration::from_secs(1),
+        "the setup ran past the deadline of its door: {took:?}"
+    );
+}
+
+/// A setup whose own deadline and the door's both passed before it ran blames the door, with
+/// `H3_NO_ERROR`, because the published deadline is read before the bound is made: with a setup of
+/// zero and a stop published in the past, ten connections in a row each close with `H3_NO_ERROR`.
+/// Break: no read of the published stop, and the timer of the setup can win the race with the
+/// watch, which closes with `H3_EXCESSIVE_LOAD` about half the time (review DB-Y-102).
+#[tokio::test]
+async fn a_setup_past_both_deadlines_blames_the_door() {
+    let (shared, stop) = stoppable();
+    let waits = Waits {
+        setup: Duration::ZERO,
+        ..Waits::SERVED
+    };
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("a second after the start of the clock");
+    stop.send(Some(past)).unwrap();
+    let (address, root) = door_of(Probe::default().router(), waits, shared);
+    for _ in 0..10 {
+        let connection = raw(address, root.clone(), 0, 1_250_000).await;
+        assert_eq!(closed_with(&connection).await, NO_ERROR);
     }
 }

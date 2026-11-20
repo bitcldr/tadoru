@@ -19,7 +19,10 @@
 //! A connection ends with a GOAWAY whose ID is the first request that it did not take, so a
 //! client can send again each request at or past it, and none that ran (RFC 9114 section 5.2,
 //! review HD-P-001). It drains at the stop of its door, when it held no request for
-//! [`Waits::idle`], and when its peer leaves `api_trust`.
+//! [`Waits::idle`], and when its peer leaves `api_trust`. At the stop of its door, its drain ends
+//! by the deadline of the stop, which the door shares with every connection, so the door aborts
+//! no connection that kept its bounds (review HD-Y-104). This holds too for a connection in its
+//! setup, or one that already drains for another reason (review DB-X-103).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -113,8 +116,8 @@ pub(crate) struct Shared {
     /// opened. A request of a peer that is exempt no longer is refused, and the connection drains,
     /// as on a TCP door.
     pub(crate) exempt: Option<crate::tcp::Exempt>,
-    /// True once the door stops.
-    pub(crate) closing: tokio::sync::watch::Receiver<bool>,
+    /// The deadline of the stop of the door, once it stops.
+    pub(crate) closing: tokio::sync::watch::Receiver<Option<Instant>>,
 }
 
 /// The places of the requests of one connection: those of every UDP door, and those of its peer,
@@ -184,25 +187,45 @@ pub(crate) async fn serve(
         http3_quic::Limits::for_streams(max_streams),
     );
     let streams = glue.streams();
-    let built =
-        tokio::time::timeout(waits.setup, http3_quic::builder().build::<_, Bytes>(glue)).await;
-    let mut h3 = match built {
-        Ok(Ok(h3)) => h3,
-        // A setup that failed because the peer closed keeps the close of the peer.
-        Ok(Err(_)) => return,
-        Err(_) => {
-            tracing::debug!(%peer, "the setup of a connection of HTTP/3 passed its deadline");
-            connection.close(quic_code(Code::H3_EXCESSIVE_LOAD), b"");
-            return;
-        }
-    };
     let Shared {
         kept,
         requests: places,
         peer_requests,
         exempt,
-        mut closing,
+        closing,
     } = shared;
+    let mut stop = Stop {
+        closing,
+        by: None,
+        drain: waits.drain,
+    };
+    let setup_by = Instant::now() + waits.setup;
+    let built = stop
+        .within(
+            setup_by,
+            Duration::ZERO,
+            http3_quic::builder().build::<_, Bytes>(glue),
+        )
+        .await;
+    let mut h3 = match built {
+        Some(Ok(h3)) => h3,
+        // A setup that failed because the peer closed keeps the close of the peer.
+        Some(Err(_)) => return,
+        None => {
+            // A stop that the door published counts, even where the timer of the setup won the
+            // race with the watch (review DB-Y-102). The door's deadline first: no load of ours.
+            stop.look();
+            let code = match stop.by.is_some_and(|by| by < setup_by) {
+                true => Code::H3_NO_ERROR,
+                false => {
+                    tracing::debug!(%peer, "the setup of a connection of HTTP/3 passed its deadline");
+                    Code::H3_EXCESSIVE_LOAD
+                }
+            };
+            connection.close(quic_code(code), b"");
+            return;
+        }
+    };
     let places = Places {
         kept,
         all: places,
@@ -215,9 +238,8 @@ pub(crate) async fn serve(
     let drain = loop {
         let accepted = tokio::select! {
             biased;
-            // `wait_for` sees a stop that came before the loop too. A door that dropped its sender
-            // stopped as well.
-            _ = closing.wait_for(|closing| *closing) => break Drain::Closing,
+            // `wait_for` sees a stop that came before the loop too.
+            _ = stop.stopped() => break Drain::Closing,
             // A request that ended is reaped at once, so a panic is logged when it happens
             // (review HD-P-002).
             Some(ended) = requests.join_next(), if !requests.is_empty() => {
@@ -276,20 +298,26 @@ pub(crate) async fn serve(
     // ID of the last request that it gave out plus the count here, or 0 where it gave out none, so
     // the boundary is the first request not taken (review HD-P-001).
     let past = usize::from(drain != Drain::Untrusted);
-    if tokio::time::timeout(GOAWAY_WAIT, h3.shutdown(past))
+    // Each wait of the drain ends by the deadline of the door too, also where the door stops while
+    // the connection already drains for another reason (review DB-X-103).
+    let goaway_by = Instant::now() + GOAWAY_WAIT;
+    if stop
+        .within(goaway_by, Duration::ZERO, h3.shutdown(past))
         .await
-        .is_err()
+        .is_none()
     {
         tracing::debug!(%peer, "the GOAWAY of a connection of HTTP/3 passed its bound");
     }
     // Every request below the boundary may count on its answer, so the drain waits for each, up
     // to its bound. It does not wait for `accept` to end, which a quiet client never makes it do
-    // (review HD-P-002).
+    // (review HD-P-002). At the stop of the door it leaves the last frames time to go out before
+    // the deadline.
     let bound = Instant::now() + waits.drain;
     while !requests.is_empty() {
-        tokio::select! {
-            Some(ended) = requests.join_next() => reaped(ended),
-            () = tokio::time::sleep_until(bound) => {
+        match stop.within(bound, GOAWAY_FLUSH, requests.join_next()).await {
+            Some(Some(ended)) => reaped(ended),
+            Some(None) => break,
+            None => {
                 tracing::debug!(%peer, left = requests.len(), "a drain of HTTP/3 passed its bound");
                 break;
             }
@@ -302,9 +330,84 @@ pub(crate) async fn serve(
         .rtt()
         .saturating_mul(3)
         .clamp(GOAWAY_FLUSH, GOAWAY_WAIT);
-    let _ = tokio::time::timeout(grace, connection.closed()).await;
+    let _ = stop
+        .within(Instant::now() + grace, Duration::ZERO, connection.closed())
+        .await;
     tracing::debug!(%peer, ?drain, "a connection of HTTP/3 drained");
     connection.close(quic_code(Code::H3_NO_ERROR), b"");
+}
+
+/// The stop of the door, as one connection sees it: the deadline of the stop, once the door
+/// stopped.
+struct Stop {
+    closing: tokio::sync::watch::Receiver<Option<Instant>>,
+    by: Option<Instant>,
+    /// The drain of the connection, which a door that dropped its sender leaves it with no
+    /// deadline of its own (review DB-P-012).
+    drain: Duration,
+}
+
+impl Stop {
+    /// The deadline of the stop of the door, once it stopped.
+    async fn stopped(&mut self) -> Instant {
+        self.look();
+        if let Some(by) = self.by {
+            return by;
+        }
+        let stopped = self
+            .closing
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|by| *by);
+        self.seen(stopped)
+    }
+
+    /// Take a stop that the door published already, with no wait, so a deadline is read before a
+    /// bound is made from it (review DB-Y-102).
+    fn look(&mut self) {
+        if self.by.is_some() {
+            return;
+        }
+        let published = *self.closing.borrow();
+        if published.is_some() {
+            self.seen(published);
+        } else if self.closing.has_changed().is_err() {
+            self.seen(None);
+        }
+    }
+
+    /// Keep the deadline of a stop that came, `None` for a door that dropped its sender.
+    fn seen(&mut self, by: Option<Instant>) -> Instant {
+        let by = by.unwrap_or_else(|| Instant::now() + self.drain);
+        self.by = Some(by);
+        by
+    }
+
+    /// `work`, until it ends, or until the earlier of `own` and `less` before the deadline of the
+    /// door: `None` where a deadline came first. A stop of the door while it waits moves the
+    /// deadline in.
+    async fn within<T>(
+        &mut self,
+        own: Instant,
+        less: Duration,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::pin!(work);
+        loop {
+            self.look();
+            let door = self.by.map(|by| by.checked_sub(less).unwrap_or(by));
+            let by = door.map_or(own, |door| own.min(door));
+            let stopped = tokio::select! {
+                done = &mut work => return Some(done),
+                () = tokio::time::sleep_until(by) => return None,
+                stopped = self.closing.wait_for(Option::is_some), if self.by.is_none() => {
+                    stopped.ok().and_then(|by| *by)
+                }
+            };
+            self.seen(stopped);
+        }
+    }
 }
 
 /// The task of one request, and what it holds of its connection. The fields drop in their order:
