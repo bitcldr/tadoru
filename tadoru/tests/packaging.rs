@@ -2995,6 +2995,37 @@ exit 0
             self.vars.push((name.to_owned(), value.to_owned()));
         }
 
+        pub(super) fn log(&self) -> String {
+            std::fs::read_to_string(self.fake("log")).expect("the log")
+        }
+
+        /// A container `id` named `name`, with a label of a test or none, the port that it
+        /// holds, and its anonymous volumes.
+        pub(super) fn container(&self, id: &str, name: &str, label: bool, port: &str) {
+            let dir = self.fake("docker/containers").join(id);
+            write(&dir.join("name"), name, 0o644);
+            if label {
+                write(&dir.join("label"), "1.1.image", 0o644);
+            }
+            if !port.is_empty() {
+                write(&dir.join("port"), port, 0o644);
+            }
+        }
+
+        pub(super) fn volume(&self, name: &str, label: bool) {
+            let dir = self.fake("docker/volumes").join(name);
+            std::fs::create_dir_all(&dir).expect("a volume");
+            if label {
+                write(&dir.join("label"), "1.1.image", 0o644);
+            }
+        }
+
+        pub(super) fn tag(&self, tag: &str) {
+            let images = self.fake("docker/images");
+            let text = std::fs::read_to_string(&images).expect("the images");
+            write(&images, &format!("{text}{tag}\n"), 0o644);
+        }
+
         /// Runs `script` with the shell, as a step of a job runs it.
         pub(super) fn shell(&self, script: &str) -> Output {
             let mut command = Command::new(self.path("bin/sh"));
@@ -3044,6 +3075,75 @@ exit 0
         }
     }
 
+    /// T-R1: a container and a volume with a name of the tests and no label. `foreign` refuses
+    /// them, and `recover` leaves them.
+    #[test]
+    fn an_object_with_a_name_of_the_tests_and_no_label_stays() {
+        let runner = Runner::new();
+        runner.container("c1", "tadoru", false, "");
+        runner.volume("tadoru-data", false);
+        runner.refuses(
+            "foreign",
+            "a container named tadoru is there, and no test made it",
+        );
+        runner.refuses(
+            "foreign",
+            "a volume named tadoru-data is there, and no test made it",
+        );
+        runner.passes("recover");
+        assert!(runner.fake("docker/containers/c1").exists());
+        assert!(runner.fake("docker/volumes/tadoru-data").exists());
+        assert!(!runner.log().contains("docker rm"), "{}", runner.log());
+    }
+
+    /// T-R4: a labelled container of `docker create` goes with its anonymous volume.
+    #[test]
+    fn a_created_container_goes_with_its_anonymous_volume() {
+        let runner = Runner::new();
+        runner.container("c2", "eager_copy", true, "");
+        runner.volume("0123abcd", false);
+        write(
+            &runner.fake("docker/containers/c2/anonymous"),
+            "0123abcd\n",
+            0o644,
+        );
+        runner.passes("recover");
+        assert!(!runner.fake("docker/containers/c2").exists());
+        assert!(!runner.fake("docker/volumes/0123abcd").exists());
+    }
+
+    /// T-R5: a container, a volume or a tag that does not go fails the step by name, and its
+    /// label stays for the next recovery.
+    #[test]
+    fn an_object_that_does_not_go_fails_the_step() {
+        for (fail, message, left) in [
+            (
+                "container",
+                "a container of a test is left: c53",
+                "containers/c53/label",
+            ),
+            (
+                "volume",
+                "a volume of a test is left: tadoru-data",
+                "volumes/tadoru-data/label",
+            ),
+            (
+                "image",
+                "an image of a test is left: tadoru-test:ci",
+                "images",
+            ),
+        ] {
+            let mut runner = Runner::new();
+            runner.container("c53", "tadoru-53", true, "");
+            runner.volume("tadoru-data", true);
+            runner.tag("tadoru-test:ci");
+            runner.set("FAKE_DOCKER_FAIL", fail);
+            runner.refuses("recover", message);
+            let still = std::fs::read_to_string(runner.fake("docker").join(left)).expect("left");
+            assert!(!still.is_empty(), "{fail}");
+        }
+    }
+
     /// T-R6: a listener on the loopback or a wildcard holds the port, over UDP and TCP. The
     /// address of systemd-resolved does not.
     #[test]
@@ -3061,6 +3161,42 @@ exit 0
             write(&runner.fake(&format!("ss-{protocol}")), line, 0o644);
             runner.passes("ports 53");
         }
+    }
+
+    /// T-R7: `emulation` needs the entry of QEMU, enabled, with the flag F, and an arm64
+    /// container that says `aarch64`.
+    #[test]
+    fn emulation_needs_qemu_with_the_flag_f() {
+        let entry = "root/proc/sys/fs/binfmt_misc/qemu-aarch64";
+        let good = "enabled\ninterpreter /usr/bin/qemu-aarch64\nflags: POCF\n";
+        for (text, machine, message) in [
+            (None, "aarch64", "there is no"),
+            (
+                Some("disabled\nflags: POCF\n"),
+                "aarch64",
+                "qemu-aarch64 is not enabled",
+            ),
+            (Some("enabled\nflags: POC\n"), "aarch64", "without F"),
+            (Some(good), "x86_64", "an arm64 container says 'x86_64'"),
+        ] {
+            let mut runner = Runner::new();
+            if let Some(text) = text {
+                write(&runner.path(entry), text, 0o644);
+            }
+            runner.set("FAKE_UNAME", machine);
+            runner.refuses("emulation debian:bullseye", message);
+            runner.refuses(
+                "emulation debian:bullseye",
+                "this runner cannot run arm64 programs",
+            );
+        }
+        let mut runner = Runner::new();
+        write(&runner.path(entry), good, 0o644);
+        runner.set("FAKE_UNAME", "aarch64");
+        runner.passes("emulation debian:bullseye");
+        assert!(runner.log().contains(
+            "docker run --rm --label org.tadoru.test=1.1.test --platform linux/arm64 debian:bullseye uname -m"
+        ));
     }
 
     /// T-R9: the old builders of the release go. The current one, a node and the others stay.

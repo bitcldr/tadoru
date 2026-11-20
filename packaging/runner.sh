@@ -5,12 +5,28 @@
 #
 #   packaging/runner.sh tools NAME...            each NAME is on the PATH
 #   packaging/runner.sh disk MIN_GB DIR...       the file system of each DIR has MIN_GB free
+#   packaging/runner.sh recover                  remove what a test left, then check that nothing is left
+#   packaging/runner.sh foreign                  refuse an object with a name of the tests that no test made
 #   packaging/runner.sh ports PORT...            no listener holds a PORT on the loopback or a wildcard
+#   packaging/runner.sh emulation IMAGE          the runner runs arm64 programs under QEMU
 #   packaging/runner.sh builders PREFIX CURRENT  remove the old BuildKit builders of the release
 #
-# A refusal prints `::error::` lines and exits 1.
+# A test made a Docker object where the object carries the label key `org.tadoru.test`, or where
+# it is a tag of the repository `tadoru-test`. The script removes nothing else, and never removes
+# an object by its name alone. A refusal prints `::error::` lines and exits 1.
+#
+# TEST_LABEL is the label of the job, `org.tadoru.test=<run>.<attempt>.<job>`. TADORU_RUNNER_ROOT
+# goes in front of each path of the file system. It is empty on the runner, and only the tests of
+# tadoru/tests/packaging.rs set it.
 
 set -u
+
+root=${TADORU_RUNNER_ROOT:-}
+key=org.tadoru.test
+repository=tadoru-test
+# The names that the test jobs give their containers and their volumes.
+containers="tadoru tadoru-host tadoru-53 tadoru-arm64 tadoru-source"
+volumes="tadoru-data tadoru-arm64-data tadoru-source-data"
 
 error() {
     printf '::error::%s\n' "$*"
@@ -19,6 +35,31 @@ error() {
 fail() {
     error "$@"
     exit 1
+}
+
+# Whether a label value read from Docker is there. A missing key reads as empty or `<no value>`.
+labelled() {
+    [ -n "$1" ] && [ "$1" != "<no value>" ]
+}
+
+container_label() {
+    docker container inspect --format "{{ index .Config.Labels \"$key\" }}" "$1" 2>/dev/null
+}
+
+volume_label() {
+    docker volume inspect --format "{{ index .Labels \"$key\" }}" "$1" 2>/dev/null
+}
+
+labelled_containers() {
+    docker ps -aq --filter "label=$key"
+}
+
+labelled_volumes() {
+    docker volume ls -q --filter "label=$key"
+}
+
+test_tags() {
+    docker image ls --format '{{.Repository}}:{{.Tag}}' "$repository" | grep -v ':<none>$'
 }
 
 tools() {
@@ -56,6 +97,77 @@ disk() {
     fi
 }
 
+# The Docker objects of the tests. Each removal is tried, and an object that is gone counts as
+# removed. The label is read again right before each removal.
+recover_docker() {
+    for id in $(labelled_containers); do
+        label=$(container_label "$id") || continue
+        labelled "$label" || continue
+        if ! docker rm -f -v "$id" >/dev/null && container_label "$id" >/dev/null; then
+            error "the container $id of a test ($label) cannot be removed"
+        fi
+    done
+    for volume in $(labelled_volumes); do
+        label=$(volume_label "$volume") || continue
+        labelled "$label" || continue
+        if ! docker volume rm -f "$volume" >/dev/null && volume_label "$volume" >/dev/null; then
+            error "the volume $volume of a test ($label) cannot be removed"
+        fi
+    done
+    for tag in $(test_tags); do
+        docker image rm "$tag" >/dev/null || error "the image $tag of a test cannot be removed"
+    done
+}
+
+# What a test left in Docker. Each object is named, and the status is 1 where one is left.
+left_docker() {
+    status=0
+    for id in $(labelled_containers); do
+        error "a container of a test is left: $id"
+        status=1
+    done
+    for volume in $(labelled_volumes); do
+        error "a volume of a test is left: $volume"
+        status=1
+    done
+    for tag in $(test_tags); do
+        error "an image of a test is left: $tag"
+        status=1
+    done
+    return "$status"
+}
+
+recover() {
+    out=$(
+        recover_docker
+        left_docker
+    )
+    status=$?
+    [ -z "$out" ] || printf '%s\n' "$out"
+    case "$out" in
+    *::error::*) status=1 ;;
+    esac
+    [ "$status" = 0 ] || exit 1
+    echo "recover: nothing of a test is left"
+}
+
+foreign() {
+    refused=0
+    for name in $containers; do
+        if label=$(container_label "$name") && ! labelled "$label"; then
+            error "a container named $name is there, and no test made it"
+            refused=1
+        fi
+    done
+    for name in $volumes; do
+        if label=$(volume_label "$name") && ! labelled "$label"; then
+            error "a volume named $name is there, and no test made it"
+            refused=1
+        fi
+    done
+    [ "$refused" = 0 ] || exit 1
+}
+
 # Each listener of the protocol (u or t), as its local address and port.
 listeners() {
     ss -Hln"$1" | awk '{ print $4 }'
@@ -83,6 +195,25 @@ ports() {
     [ "$held" = 0 ] || exit 1
 }
 
+emulation() {
+    [ $# -eq 1 ] || fail "usage: runner.sh emulation IMAGE"
+    setup="this runner cannot run arm64 programs. Set up QEMU user emulation as 'The self-hosted runner' in docs/18-ops-polish/01-packaging-final.md says"
+    entry="$root/proc/sys/fs/binfmt_misc/qemu-aarch64"
+    [ -f "$entry" ] || fail "$setup: there is no $entry"
+    [ "$(sed -n 1p "$entry")" = enabled ] || fail "$setup: qemu-aarch64 is not enabled"
+    flags=$(sed -n 's/^flags: *//p' "$entry")
+    case "$flags" in
+    *F*) ;;
+    *) fail "$setup: qemu-aarch64 has the flags '$flags', without F" ;;
+    esac
+    case "${TEST_LABEL:-}" in
+    "$key="?*) ;;
+    *) fail "TEST_LABEL is not a label $key=..." ;;
+    esac
+    machine=$(docker run --rm --label "$TEST_LABEL" --platform linux/arm64 "$1" uname -m)
+    [ "$machine" = aarch64 ] || fail "$setup: an arm64 container says '$machine'"
+}
+
 builders() {
     [ $# -eq 2 ] || fail "usage: runner.sh builders PREFIX CURRENT"
     status=0
@@ -104,13 +235,16 @@ builders() {
     [ "$status" = 0 ] || exit 1
 }
 
-[ $# -ge 1 ] || fail "usage: runner.sh tools|disk|ports|builders ..."
+[ $# -ge 1 ] || fail "usage: runner.sh tools|disk|recover|foreign|ports|emulation|builders ..."
 command=$1
 shift
 case "$command" in
 tools) tools "$@" ;;
 disk) disk "$@" ;;
+recover) recover ;;
+foreign) foreign ;;
 ports) ports "$@" ;;
+emulation) emulation "$@" ;;
 builders) builders "$@" ;;
 *) fail "runner.sh: no command '$command'" ;;
 esac
