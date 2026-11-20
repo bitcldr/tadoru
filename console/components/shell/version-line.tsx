@@ -10,8 +10,9 @@ import { versionPhrase } from "@/lib/version"
 // than the items of the sidebar (text-sm, 14 px), at the weight 400 of body
 // text. The line keeps its height before the answer, so the user menu does
 // not move when it comes. A failed read, or a server with no route, shows no
-// version. The query reads again at each move to another page (useNodeName)
-// and on the poll of the overview. The folded rail of icons hides the line.
+// version. The query reads again after a save of node.toml (afterChange of
+// lib/api/keys.ts), after a rollback and on the poll of the overview. The
+// folded rail of icons hides the line.
 export function VersionLine() {
   const { t } = useTranslation()
   const info = useQuery(infoQuery())

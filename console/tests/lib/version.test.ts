@@ -57,13 +57,12 @@ test("the version line reads the info query, and shows nothing without an answer
   assert.ok(!classes.some((name) => /^text-(sm|base)$|^font-(medium|semibold|bold)$/.test(name)), classes.join(" "))
 })
 
-// The top bar reads the info query again at each move, so the version is
-// never older than the last move, and the page sends one read, not two.
-test("the node name and the version share the info query, which reads again at each move", () => {
+// The node name of the top bar and the version share one query, so a page
+// sends one read, not two. A save of node.toml reads it again: the test of
+// afterChange in tests/lib/api/keys.test.ts runs that.
+test("the node name and the version share the info query", () => {
   const source = sourceOf("hooks/use-node-name.ts")
   assert.match(source, /useQuery\(infoQuery\(\)\)/)
-  assert.match(source, /client\.invalidateQueries\(\{ queryKey: keys\.info, exact: true \}\)/)
-  assert.match(source, /\[client, pathname, saves\]/)
   assert.match(source, /return info\.data\?\.node \?\? null/)
   assert.doesNotMatch(source, /readInfo/)
 })

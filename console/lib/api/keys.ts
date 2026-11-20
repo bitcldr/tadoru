@@ -133,6 +133,8 @@ export function afterChange(change: Change): Action[] {
       actions.push(invalidate(keys.health))
       if (change.file === "blocking") actions.push(invalidate(keys.blocking, false))
       else actions.push(invalidate(keys.forwarderCatalog))
+      // node.toml holds the name of the node, which the top bar reads from GET /api/info.
+      if (change.file === "node") actions.push(invalidate(keys.info))
       return actions
     }
     case "rollback":

@@ -7,6 +7,7 @@ import { resolutionInput } from "@/features/settings/catalog"
 import { conflictId } from "@/features/settings/conflict"
 import { Setting } from "@/features/settings/field"
 import { sectionId, settingId } from "@/features/settings/find"
+import { type FocusAsk, focusTarget } from "@/features/settings/focus"
 import { Review } from "@/features/settings/review"
 import { SecretRow } from "@/features/settings/secret"
 import { SaveBar } from "@/components/forms/save-bar"
@@ -37,6 +38,9 @@ const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node", blocki
 // the replay of a refused save (already-refused), or a setting of the other
 // file.
 const REFUSAL_ID = "settings-refusal"
+
+// No refusal and no merge has asked for the focus yet.
+const NO_ASK: FocusAsk = { refusal: null, merged: [] }
 
 // A settings form: the header with the name of the file and "Read again",
 // the tabs with their sections, and the save bar. The form keeps one draft
@@ -192,24 +196,20 @@ function FormTabs(props: FormTabsProps) {
   if (refusal?.field) errors.push(refusal.field)
   const marks = tabMarks(file, draft, { errors, conflicts: waiting })
 
-  // The key of the setting that takes the focus once its tab shows.
-  const target = useRef<string | null>(null)
+  // A new refusal or a new merge opens the tab of its setting, and the
+  // setting takes the focus once its tab shows. served is the ask that took
+  // the focus last, so a later move to another tab stays (focusTarget).
+  const served = useRef<FocusAsk>(NO_ASK)
   useEffect(() => {
-    if (refusal?.field) target.current = refusal.field
-  }, [refusal])
-  useEffect(() => {
-    const [first] = merged
-    if (first !== undefined) target.current = first
-  }, [merged])
-  useEffect(() => {
-    const key = target.current
+    const now = { refusal, merged }
+    const key = focusTarget(now, served.current)
     if (key === null) return
     const tab = tabOf(file, key)
     if (tab !== null && tab !== active) {
       openTab(tab)
       return
     }
-    target.current = null
+    served.current = now
     // A field in conflict gives the focus to its first choice.
     const id = settingId({ file, key })
     const choice = document.getElementById(conflictId(id))?.querySelector<HTMLElement>("[role=radio]")

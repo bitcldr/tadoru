@@ -39,6 +39,7 @@ const TABLE: [Change, Action[]][] = [
       restart(["revisions", "list"]),
       invalidate(["health"]),
       invalidate(["forwarders", "catalog"]),
+      invalidate(["info"]),
     ],
   ],
   [
@@ -282,4 +283,23 @@ test("a save of blocking.toml marks the known lists stale, and a save of server.
   await settle(client)
   assert.equal(catalog.reads.count, 2)
   catalog.stop()
+})
+
+// node.toml holds the name of the node, and the top bar reads it from GET /api/info. No other
+// change of a settings file reads it again.
+test("a save of node.toml reads the info query again, and a save of another file does not", async () => {
+  const client = makeQueryClient()
+  const info = watched(client, keys.info)
+  await settle(client)
+
+  for (const file of ["server", "blocking", "clients"] as const) {
+    await startChange(client)({ kind: "settings", file })
+    await settle(client)
+  }
+  assert.equal(info.reads.count, 1)
+
+  await startChange(client)({ kind: "settings", file: "node" })
+  await settle(client)
+  assert.equal(info.reads.count, 2)
+  info.stop()
 })
