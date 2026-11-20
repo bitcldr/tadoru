@@ -20,6 +20,7 @@
 // nothing and make the type that describes the wire format harder to read.
 #![allow(clippy::result_large_err)]
 
+pub mod alt_svc;
 pub mod auth;
 pub mod blocking_refresh;
 pub mod cache;

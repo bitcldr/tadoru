@@ -1948,10 +1948,39 @@ brackets.
       quinn gives no handle before the handshake resolves except a 0-RTT one, which would serve before
       the handshake ends. Every close that sets its own code, such as 0x107 at the setup deadline, comes
       first and keeps it.
-- [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer, after task
+- [x] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer, after task
       20a. Tests:
       - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`
       - no `Alt-Svc` before the commit, and none after `console_http3` goes off [about 150]
+      As built:
+      - A TCP door of an address of `console_listen` puts `Alt-Svc: h3=":<port>"; ma=86400` on its
+        answers over HTTP/1.1 and HTTP/2. The header names the UDP door of the same address, and the port
+        is the one that UDP door is bound to. Every answer of the router carries it: a page, a file, a
+        problem document, the 503 of the timeout. None of these carries it: an answer that the door makes
+        itself, an answer over HTTP/3, an answer of `api_listen`. No answer sends `clear` (decision 847).
+      - A door is named only where all five of these conditions hold:
+        1. Its UDP door serves. The commit names it after `Live::start`. Three things end the name: the
+           commit that stops the door (`forget_door`, before its stop), the stop of the process
+           (`close_doors`), and the end of its accept loop. After `close_doors`, no commit starts a UDP
+           door: its socket drops at once (review AS-Y-101). A door whose loop first runs after
+           `Places::close` closes its own endpoint as it enlists, so its loop ends and its port comes free
+           (review AS-Y-102).
+        2. The UDP door has a certificate. `Live::install` ends the name before it removes the
+           configuration, and names the door again only after the configuration is in place.
+        3. The UDP doors take attempts. While the latch of `untracked` (task 20a) holds, no door is
+           named, and no `clear` is sent.
+        4. No DNS listener (`listen`, `quic_listen`, `http3_listen`) holds the same UDP port, on any
+           address, in either family (decision 848). The table keeps the ports of the revision that runs
+           apart from those of a candidate. `bind_checked` holds the candidate's ports before any bind. A
+           refused bind drops them, and the commit makes them the running ports.
+        5. The peer is direct, as the guard saw it. The door takes the snapshot that runs before the
+           router and again after the answer. The header goes out only where both are the same pointer
+           and `guard::trusts` says the peer is direct, so nothing was published in between. So the
+           answers of the `PATCH` that turns `console_http3` on or off carry none, and the next request
+           reads the new state.
+      - The table is `api::alt_svc::Alternatives`, kept in `quic::Places` for the life of the process and
+        sharing its latch. Each name has two copies: one in `quic::Live`, one in `quic::Accepting`. The
+        first copy to drop ends the name. A copy ends or certifies only the name that it made.
 
 Notes for Zeus:
 

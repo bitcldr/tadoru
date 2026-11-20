@@ -169,8 +169,9 @@ or `acme_names`.
 `console_http3 = true` serves each address of `console_listen` over HTTP/3 too, on the UDP port of
 the same address and port, with the same certificate and the same rules as over TCP. It takes no
 0-RTT, so a request is never sent before the handshake proves the client. With `console_listen`
-empty, it binds nothing. `api_listen` takes no HTTP/3. A client reaches the door over HTTP/3 only
-where it asks for it. Open the UDP port in the firewall as well as the TCP port.
+empty, it binds nothing. `api_listen` takes no HTTP/3. An answer of the door over TCP names the UDP
+door in `Alt-Svc`, for a client that is not a proxy of `api_trust`, where no DNS listener holds the
+same UDP port. Open the UDP port in the firewall as well as the TCP port.
 [Console and remote API](console.md#http3) gives its limits.
 
 Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in

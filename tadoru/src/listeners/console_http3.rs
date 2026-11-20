@@ -35,6 +35,12 @@ impl Listeners {
         bound: api::quic::Bound,
     ) -> Option<(JoinHandle<()>, tokio::sync::oneshot::Sender<()>)> {
         let mut slots = self.slots();
+        // No door starts once the stop of the process began: `close_doors` closes the table under
+        // this lock, and the socket of the door drops here (review AS-Y-101).
+        if self.udp_places.alternatives().closed() {
+            tracing::debug!(%address, "a door of the console over HTTP/3 did not start at the stop");
+            return None;
+        }
         let Some(served) = slots.served.as_mut() else {
             tracing::error!(%address, "no certificate for a door of the console over HTTP/3");
             return None;
@@ -42,7 +48,7 @@ impl Listeners {
         // quinn starts the task that drives the socket, so this runs inside the runtime.
         let entered = self.runtime.enter();
         let crypto = served.quic.as_ref().map(|quic| Arc::clone(&quic.doors));
-        let live = match api::quic::Live::start(bound, crypto) {
+        let mut live = match api::quic::Live::start(bound, crypto) {
             Ok(live) => live,
             Err(error) => {
                 tracing::error!(%address, %error, "a door of the console over HTTP/3 did not start");
@@ -50,6 +56,8 @@ impl Listeners {
             }
         };
         drop(entered);
+        // Named once its endpoint serves, before the copy that its accept loop holds (task 21).
+        live.name(self.udp_places.alternatives(), address);
         let accepting = live.accepting();
         served.doors.insert(address, live);
         drop(slots);
@@ -90,7 +98,8 @@ impl Listeners {
     }
 
     /// Stop installing certificates on the UDP door of `address`, which is about to stop. Its
-    /// `Live` drops here, so the socket closes once the drain of the door ends.
+    /// `Live` drops here, so the TCP door of the address names it no longer, and the socket closes
+    /// once the drain of the door ends.
     pub(super) fn forget_door(&self, address: SocketAddr) {
         let mut slots = self.slots();
         if let Some(served) = slots.served.as_mut() {
@@ -101,13 +110,31 @@ impl Listeners {
     /// Close every UDP door with `H3_NO_ERROR` at the stop of the process, a door that a revision
     /// removed and that still drains among them, and wait up to `bound` for the close to reach
     /// their clients, so a browser learns at once that the door went, rather than at its idle
-    /// timeout (decision 814 Q5, review HD-X-103). It drains nothing: the stop of the process ends
-    /// what runs.
+    /// timeout (decision 814 Q5, review HD-X-103). The TCP doors name none of them from the start
+    /// of this call. It drains nothing: the stop of the process ends what runs.
     pub(crate) async fn close_doors(&self, bound: std::time::Duration) {
-        // No certificate reaches a door from here on.
-        if let Some(served) = self.slots().served.as_mut() {
-            served.doors.clear();
+        // No TCP door names a door from here on, no later commit starts one, and no certificate
+        // reaches one: each `Live` drops. Under the lock of the slots, which the start of a door
+        // takes too (reviews AS-A-102, AS-Y-101).
+        {
+            let mut slots = self.slots();
+            self.udp_places.alternatives().close();
+            if let Some(served) = slots.served.as_mut() {
+                served.doors.clear();
+            }
         }
         let _ = tokio::time::timeout(bound, self.udp_places.close()).await;
     }
+}
+
+/// The UDP ports that the DNS listeners of `node` hold, on any address: `listen`, `quic_listen` and
+/// `http3_listen`. The TCP doors of the console name no UDP door on such a port, because a browser
+/// tries the port at every address of its name, in either family, and a DNS listener there takes
+/// the handshake with the same certificate (decision 848).
+pub(super) fn dns_udp_ports(node: &config::Node) -> impl Iterator<Item = u16> + '_ {
+    node.listen()
+        .iter()
+        .chain(node.quic_listen())
+        .chain(node.http3_listen())
+        .map(|entry| entry.address().port())
 }
