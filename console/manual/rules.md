@@ -1,7 +1,5 @@
 # The Rules
 
-> This page is a first draft. The page and this text can change.
-
 The rules page shows the names that the server blocks or allows, whatever the blocklists say. It
 also shows the patterns that match a name by its shape. These are the `[[block]]`, `[[allow]]` and `[[regex]]`
 entries of `blocking.toml`. Did a list block a name by mistake, or let a tracker through? Then use

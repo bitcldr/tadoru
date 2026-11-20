@@ -1,7 +1,5 @@
 # Search Lists
 
-> This page is a first draft. The page and this text can change after the review of the design.
-
 Search lists says what the blocking test of the server does with one name for one device. When a
 device cannot reach a name, use it to find the list or the rule that blocks it. When you see an ad,
 use it to learn why no rule blocks it. To open the page, click "Search lists" in the Tools group of

@@ -1,7 +1,5 @@
 # The Server Log
 
-> This page is a first draft. The page and this text can change after the review of the design.
-
 The Server log page shows the recent lines of the log of the server, newest first. Use it to
 learn why the server refused a change or why a list did not load. You need no shell on the
 machine. To open it, click "Server log" in the Monitor group of the sidebar.

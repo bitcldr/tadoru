@@ -1,8 +1,5 @@
 # The Cache
 
-> This page is a first draft. The maintainer has not yet approved the design of the cache page, so
-> the page and this text can change.
-
 The cache page shows what the server keeps in its DNS cache for one name, and the names below it.
 Did you change a record at its source? Then use this page to see the old answer that the server
 still gives. To open the page, click "Cache" in the sidebar.

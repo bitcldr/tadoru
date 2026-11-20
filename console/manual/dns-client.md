@@ -1,7 +1,5 @@
 # The DNS Client
 
-> This page is a first draft. The page and this text can change after the review of the design.
-
 The DNS client asks one DNS server one question, and shows what the server answered and how long it
 took. Use it to see what a forwarder answers, or why a name answers what it does at its source. To
 open the page, click "DNS client" in the Tools group of the sidebar.
