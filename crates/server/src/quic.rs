@@ -426,8 +426,10 @@ impl Live {
     }
 }
 
-/// How many handshakes run at once before an attempt from an address that nothing proved gets a
-/// Retry.
+/// How many attempts weigh on the threshold of a Retry before an attempt from an address that
+/// nothing proved gets one: the handshakes in progress, and the attempts from such an address that
+/// took no seat of their client, until quinn drops them. So forged sources whose handshakes fail,
+/// or that are closed after one, hold at most this many places (review DB-P-001).
 const HANDSHAKES: usize = 64;
 
 /// How long a handshake can take, the deadline of the DoT handshake.
@@ -439,7 +441,8 @@ pub(crate) struct Limits {
     /// Connections that hold a place at once, the budget of a TCP listener: open, in their
     /// handshake, and closed until quinn drops them.
     pub(crate) connections: usize,
-    /// Handshakes at once before an unproven address gets a Retry ([`HANDSHAKES`]).
+    /// The attempts that weigh on the threshold of a Retry, past which an unproven address gets
+    /// one ([`HANDSHAKES`]).
     pub(crate) handshakes: usize,
     /// The deadline of one handshake.
     pub(crate) handshake_timeout: Duration,
@@ -559,8 +562,8 @@ pub fn bind_with(
     })
 }
 
-/// The places that the accept loops of QUIC share: the budget of connections, the handshakes that
-/// the threshold of a Retry reads, and the latch that refuses every new attempt once quinn
+/// The places that the accept loops of QUIC share: the budget of connections, the attempts that
+/// weigh on the threshold of a Retry, and the latch that refuses every new attempt once quinn
 /// started a connection whose driver took no places. A place counts from the admission of an
 /// attempt until quinn dropped its connection and every task of the server that holds the
 /// connection ended (`08-encrypted-transports/03-doq.md`).
@@ -569,15 +572,18 @@ pub struct Places {
     /// The connections that hold a place, with the gauge of [`QUIC_CONNECTIONS_HELD`] set under
     /// the same lock.
     held: Arc<Mutex<usize>>,
-    /// The handshakes in progress, which the threshold of a Retry reads.
+    /// The attempts that weigh on the threshold of a Retry: the handshakes in progress, and the
+    /// attempts from an address that nothing proved that took no seat of their client yet.
     pressing: Arc<Mutex<usize>>,
     /// Set once an accept started a connection whose driver took no places.
     untracked: Arc<AtomicBool>,
     /// The tasks that hold a connection now, for a test.
     #[cfg(test)]
     holders: Arc<std::sync::atomic::AtomicUsize>,
-    /// The `ERROR` lines of the latch, for a test on a runtime of several threads, where no
-    /// subscriber of the test sees them.
+    /// The Retries sent and the `ERROR` lines of the latch, for a test on a runtime of several
+    /// threads, where no recorder and no subscriber of the test sees them.
+    #[cfg(test)]
+    retries: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     errors: Arc<std::sync::atomic::AtomicUsize>,
     /// The accepts that started a connection whose driver took no places, for the same test.
@@ -663,6 +669,8 @@ impl Places {
             #[cfg(test)]
             holders: Arc::default(),
             #[cfg(test)]
+            retries: Arc::default(),
+            #[cfg(test)]
             errors: Arc::default(),
             #[cfg(test)]
             untracked_accepts: Arc::default(),
@@ -680,7 +688,7 @@ impl Places {
         *lock(&self.held)
     }
 
-    /// The handshakes that the threshold of a Retry reads now, for a test.
+    /// The attempts that weigh on the threshold of a Retry now, for a test.
     #[cfg(test)]
     pub(crate) fn pressing_now(&self) -> usize {
         *lock(&self.pressing)
@@ -690,6 +698,12 @@ impl Places {
     #[cfg(test)]
     pub(crate) fn holders_now(&self) -> usize {
         self.holders.load(Ordering::SeqCst)
+    }
+
+    /// The Retries sent, for a test.
+    #[cfg(test)]
+    pub(crate) fn retries_now(&self) -> usize {
+        self.retries.load(Ordering::SeqCst)
     }
 
     /// The `ERROR` lines of the latch, for a test of a hook that debug assertions gate.
@@ -796,8 +810,8 @@ fn show(gauge: Option<&'static str>, now: usize) {
 }
 
 /// What a connection holds until quinn dropped it and every task that holds it ended: its place of
-/// the budget and the permit of its client, which it takes after its handshake. Its unit of the
-/// threshold of a Retry comes back with its handshake. quinn's driver of the
+/// the budget, the permit of its client, and, for an attempt from an address that nothing proved,
+/// its unit of the threshold of a Retry until it takes its permit. quinn's driver of the
 /// connection holds one handle, the task of the connection another, and each task of a stream or
 /// a request one more ([`Admission::holding`]). Each part comes back when the last handle drops.
 struct Kept {
@@ -903,13 +917,16 @@ where
 /// 1. Once an accept started a connection whose driver took no places, every new attempt is
 ///    refused.
 /// 2. A full budget refuses the attempt. Otherwise it takes its place here.
-/// 3. An unproven address gets a Retry where its client is at its cap, or where the handshakes at
-///    once reach the threshold. A Retry costs this server no state.
-/// 4. A proven address at the cap of its client is refused, so it costs no handshake.
+/// 3. An unproven address gets a Retry where its client is at its cap, or where the attempts that
+///    weigh on the threshold reach it. A Retry costs this server no state, and the attempt takes no
+///    permit of its client, so a forged source cannot spend the cap of the address it names.
+/// 4. A proven address takes the permit of its client now, or is refused, so it costs no handshake,
+///    and one client cannot fill the budget with handshakes.
 /// 5. quinn accepts the attempt, in the loop, with its places tied to the driver of the connection.
 ///    The handshake runs in the task of the connection, under a deadline.
-/// 6. After its handshake, the connection takes the permit of its client, which a forged source
-///    cannot reach. A refusal closes it with the code of excessive load.
+/// 6. After its handshake, an unproven address takes the permit of its client. A refusal closes it
+///    with the code of excessive load, and it stays among the attempts that weigh on the threshold
+///    until quinn drops it.
 pub(crate) async fn accept_loop<F, Fut>(
     Listening { endpoint, tracking }: Listening,
     protocol: Protocol,
@@ -953,6 +970,7 @@ pub(crate) async fn accept_loop<F, Fut>(
 struct Admitted {
     connecting: quinn::Connecting,
     client: pipeline::PeerAddress,
+    proven: bool,
     kept: Arc<Kept>,
 }
 
@@ -994,33 +1012,40 @@ fn admit(
     if !proven {
         places.met(Point::Threshold);
     }
-    let admits = service.admits_connection(ip);
     let pressing = match proven {
         // A proven address skips the threshold, but weighs on it for its handshake.
         true => Some(Counted::new(&places.pressing, None)),
-        false => match admits {
+        false => match service.admits_connection(ip) {
             true => Counted::take(&places.pressing, places.limits.handshakes, None),
             false => None,
         },
     };
     let Some(pressing) = pressing else {
         counter!(telemetry::QUIC_RETRIES).increment(1);
+        #[cfg(test)]
+        places.retries.fetch_add(1, Ordering::SeqCst);
         // A Retry fails only for an address already proven, which this one is not.
         if let Err(failed) = incoming.retry() {
             failed.into_incoming().refuse();
         }
         return None;
     };
-    // A proven address at its cap is refused, so it costs no handshake.
-    if proven && !admits {
-        counter!(telemetry::QUIC_REFUSED, "reason" => "client").increment(1);
-        debug!(%client, transport, "refused a connection: the client is at its limit");
-        incoming.refuse();
-        return None;
-    }
+    // A proven address takes the permit of its client now, so its handshakes count in its cap.
+    let seat = match proven {
+        true => match service.admit_connection(ip) {
+            Some(permit) => Some(permit),
+            None => {
+                counter!(telemetry::QUIC_REFUSED, "reason" => "client").increment(1);
+                debug!(%client, transport, "refused a connection: the client is at its limit");
+                incoming.refuse();
+                return None;
+            }
+        },
+        false => None,
+    };
     let kept = Arc::new(Kept {
         _place: place,
-        seat: Mutex::new(None),
+        seat: Mutex::new(seat),
         pressing: Mutex::new(Some(pressing)),
         #[cfg(test)]
         holders: Arc::clone(&places.holders),
@@ -1055,11 +1080,12 @@ fn admit(
     Some(Admitted {
         connecting,
         client,
+        proven,
         kept,
     })
 }
 
-/// The handshake of an admitted attempt under `timeout`, the permit of its client, and
+/// The handshake of an admitted attempt under `timeout`, the permit of an unproven client, and
 /// `serve`. The places come back once this ended, or was aborted, every task that `serve` started
 /// with [`Admission::holding`] ended, and quinn dropped the connection.
 async fn connected<F, Fut>(
@@ -1075,12 +1101,16 @@ async fn connected<F, Fut>(
     let Admitted {
         connecting,
         client,
+        proven,
         kept,
     } = admitted;
     let transport = protocol.label();
     let handshake = handshake(connecting, timeout).await;
-    // The attempt leaves the threshold of a Retry with its handshake.
-    lock(&kept.pressing).take();
+    // A proven address leaves the threshold with its handshake. One that nothing proved stays in
+    // it until it takes its permit, or until quinn drops its connection.
+    if proven {
+        lock(&kept.pressing).take();
+    }
     let connection = match handshake {
         Ok(connection) => connection,
         Err(failure) => {
@@ -1101,6 +1131,7 @@ async fn connected<F, Fut>(
         connection.close(protocol.excessive_load(), b"");
         return;
     }
+    lock(&kept.pressing).take();
     let held = Held::of(&kept);
     let admission = Admission {
         kept,
