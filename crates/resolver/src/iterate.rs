@@ -1037,7 +1037,7 @@ impl Iteration {
                 else {
                     return ProbeReply::Silent;
                 };
-                // A restart is an alias with its target elsewhere.
+                // A restart is an alias whose reply does not settle its target.
                 match step {
                     Step::Restart { .. } => ProbeReply::Alias,
                     step => ProbeReply::of(reply_of_step(&request, step, zone.apex())),

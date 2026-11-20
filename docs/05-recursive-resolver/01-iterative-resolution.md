@@ -93,6 +93,30 @@ new name in the same message are taken only where the answering zone's apex is a
 of it. A server authoritative for the alias is not authoritative for its target. So
 anything else needs a new query, and the walk starts it from the closest known delegation.
 
+A server can also stop at an alias inside its own zone, and send the alias alone: no record of the target, no SOA and
+no referral. RFC 2308 section 2.2 allows the reading of that reply as a NODATA of the target. The walk does not read it
+so. It asks for the target from the closest known delegation, as RFC 1034 section 5.3.3 has a resolver do, and as it
+does for a target outside the zone. This is a policy, and it has a cost: one more walk down for each alias that a reply
+leaves open, inside the bounds on aliases and on queries. The reason is that nothing in such a reply proves that the
+target holds nothing. A signed zone sends no proof with it, so the NODATA was Bogus and the client got SERVFAIL. The
+servers of `cloud.microsoft` answer `outlook.cloud.microsoft` this way. Only an SOA after the chain makes a NOERROR
+reply a NODATA of the target, and only an SOA that the denial keeps: the SOA of the zone asked or of a zone below it,
+at or above the target. An SOA of a parent or of another zone does not, and neither does an NSEC or NSEC3 without an
+SOA. An NSEC beside an alias can be the proof of the wildcard that made the alias.
+
+A reply that holds an alias that does not lead from the name asked, with no SOA, says nothing either. A server that
+repeats the alias that sent the walk to the target sends that. The walk asks the next server of the zone. A shortened
+query keeps the older reading of such a reply, a NODATA that stops the shortening, so the walk asks the whole name
+rather than giving up on the zone. What an operator sees of such a reply does not change: the step of the path reads
+NODATA, as before. The probes that decide whether a negative trust anchor goes walk with the older reading too, so they
+read such a reply as a NODATA of the name and judge it, as before.
+
+The restart has a limit that is older than it. A walk with shortened names asks the same shortened names again at each
+restart into one zone, where it has no cache to answer them. A walk that validates does not read that cache, and a
+probe has none. Each address takes three queries of one question in one resolution, so the third restart into a zone
+can find the address spent, and the walk ends before the bound on aliases. A walk with a cache that it reads goes on
+to that bound. The test `without_a_cache_the_allowance_ends_the_third_restart` holds the limit as it stands.
+
 A chain can end in a denial inside the same reply. A server answers `a CNAME b` and then
 NXDOMAIN, and that response code is about `b` rather than about `a`
 (RFC 2308 section 2.1). So the denial test runs against the new effective name, under the
@@ -108,7 +132,9 @@ ends the walk. An answer without it is a server talking about a zone it does not
 **Then a denial.** NXDOMAIN says the name does not exist. NOERROR with no answer records
 and a SOA record in the authority section is NODATA
 ([RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 2.2). The name exists
-and holds nothing of this type. Both are answers, and both need AA set.
+and holds nothing of this type. Both are answers, and both need AA set. A NOERROR reply with no record of the type
+asked, no alias in its answer section, no SOA and no NS set is a NODATA too (RFC 2308 section 2.2, type 3). Records of
+another type at the name do not change that.
 
 The outcome carries the denied name, which kind it is, the zone that said it, and the SOA.
 The SOA is what gives the lifetime, so a denial that arrives without one answers the
@@ -1065,6 +1091,12 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [x] The root delegation comes from the store rather than from a constant here, because
       `02-root-priming.md` owns the hints and the priming query. Tests seed it by hand, and a
       store with no usable root primes, and a priming that fails answers `IterationError::Priming`.
+- [x] An alias that its server leaves open is asked again (the maintainer, 2026-11-19:
+      `www.outlook.com` and `outlook.office365.com` got SERVFAIL). The servers of `cloud.microsoft`
+      answer a CNAME inside their zone alone, with no SOA. The walk read that as a NODATA of the
+      target with no proof, so a signed zone failed validation and an unsigned one gave a CNAME
+      with no address. Now only an SOA after the chain makes a NODATA, and the walk restarts at
+      the target otherwise. A reply with an alias that leads nowhere is `Useless::Unrelated`.
 
 ## Testing
 
@@ -1104,6 +1136,9 @@ test wrote:
   section does not move the effective name.
 - **Records for the new name are taken from the same message only in bailiwick.** A server
   authoritative for the alias and not for its target costs a new query.
+- **An alias that its server leaves open is asked again.** A CNAME inside the zone with nothing after it, no SOA and no
+  referral restarts the walk at the target. An SOA after it makes a NODATA of the target, and an NSEC alone does not.
+- **An alias that leads nowhere says nothing.** The walk asks the next server.
 - **An OPT record does not fail the class test**, because its class field is a payload
   size.
 - **A message with a SOA and NS records reads as a denial**, which is the safer of the two
