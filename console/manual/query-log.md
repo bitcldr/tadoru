@@ -17,8 +17,8 @@ names, so there the same five filters are buttons over the rows.
 At the top are five buttons: "Last hour", "Last 24 hours", "Last 7 days", "Last 30 days" and "Everything". The page starts with "Last hour". Click a button to show the queries of that time
 range. The button of the range that is open is shaded.
 
-The page shows the queries of the range one page at a time, the newest 100 first. See "Pages"
-below.
+The page shows the queries of the range one page at a time, the newest 100 first. See
+[Pages](#pages).
 
 ## Show the queries of one device
 
@@ -101,8 +101,8 @@ Enter picks the first item that matches. A pick shows its queries at once, with 
 
 - "Type": the type of the question, such as A, AAAA or HTTPS. Under each type, a gray line says
   what the type holds, for example "IPv6 address" for AAAA.
-- "Result": one of the result words of the rows: Answered, Cached, Local, Blocked, Failed or
-  Stale, each with what it means. See "The result words" below. "Failed" shows every failed
+- "Result": one of the result words of the rows: Answered, Cached, Local, Blocked, Failed or Stale,
+  each with what it means. See [The result words](#the-result-words). "Failed" shows every failed
   query, whatever its code.
 - "Code": the response code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL. Under each
   code, a gray line says what it means, for example "The name does not exist." for NXDOMAIN.
@@ -136,10 +136,10 @@ Each row is one query, and the newest query is at the top. The columns are:
   address.
 - "Name": the name that the device asked for. Put the pointer on a long name to see all of it.
 - "Type": the type of the question, such as A, AAAA or HTTPS.
-- "Result": what the server did, in one word. See "The result words" below.
-- "Code": the response code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL. "The path of
-  one answer" below says what each code means. A phone has no column "Code". There, "Result"
-  names the code of a failure, and the path of the answer names every code.
+- "Result": what the server did, in one word. See [The result words](#the-result-words).
+- "Code": the response code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL.
+  [The path of one answer](#the-path-of-one-answer) says what each code means. A phone has no column
+  "Code". There, "Result" names the code of a failure, and the path of the answer names every code.
 - "Time taken": how long the server took to answer. An answer that took less than 0.05 ms shows
   "<0.1 ms".
 
@@ -165,8 +165,8 @@ device keeps the sort.
 
 In an order other than newest first:
 
-- The buttons under the rows are "Back to the first page", "Previous" and "Next". They move
-  through the pages of the order, as "Pages" below says.
+- The buttons under the rows are "Back to the first page", "Previous" and "Next". They move through
+  the pages of the order, as [Pages](#pages) says.
 - New queries do not go into the rows, because their place in the order can be anywhere. A line
   above the rows counts them, for example "3 new queries. Sort again". Click it to read the first
   page of the order again.
@@ -297,12 +297,11 @@ An operator or an admin sees one more button under the path. A viewer does not.
 - A name that the server answers by itself has no button. An example is the name that tells
   Firefox that this network filters.
 
-The button opens the form of a name of the [Rules](rules.md) page, with the name filled in. It opens
-in a panel of its own, and the path hides while the form is open. On a phone, the form rises from
-the bottom. You can change the name
-and add a note. "Add to allowed names" or "Add to blocked names" saves the name at once, with no
-review. A toast names the list and the new revision. Click "Show in Rules" in the toast to open that
-list.
+The button opens the form of a name of the Rules page ([The Rules](rules.md)), with the name filled
+in. It opens in a panel of its own, and the path hides while the form is open. On a phone, the form
+rises from the bottom. You can change the name and add a note. "Add to allowed names" or "Add to
+blocked names" saves the name at once, with no review. A toast names the list and the new revision.
+Click "Show in Rules" in the toast to open that list.
 
 The form refuses a name that its list holds already. If the other list holds the name, a line
 says which one wins: an allowed name wins over every block. If somebody changed the rules while

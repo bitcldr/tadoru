@@ -76,6 +76,8 @@ The maintainer decided every question of the triage in decisions 852 to 887. For
 - All four tables of UI-5 move to the shared TanStack table, with no exception in the style guide (decision 884).
 - The style rule allows a subfolder per part of a feature, and `features/zones/` is grouped (decision 885).
 - The two comments that name a React Compiler are corrected, and the compiler stays off (decision 886).
+- The console manual uses the terms of the server manual, and keeps "device" as the word of its page (decision 876,
+  which settles the question D23).
 - A commit is about 600 lines of code and docs, with its tests on top (decision 871).
 
 ## Tasks
@@ -165,13 +167,28 @@ The manual and the README of the console:
     `manual/README.md` for the same reason. The README keeps its link to the index and loses the copied table. The
     link of `manual/README.md:38` of the server to `../console/README.md` is in the server tree, so this task
     leaves it.
-- [ ] 18. `console/manual/`: the server terms "config root" and "state root" in place of "configuration folder" and
+- [x] 18. `console/manual/`: the server terms "config root" and "state root" in place of "configuration folder" and
       "state folder", one sentence that a device is an entry of `clients.toml` (decision 876), the link texts that
       match their titles, and the quoted section names that become links. (DOC-11, DOC-12, DOC-21, `manual.md`)
       [about 250]
+  - As built: "configuration folder", "configuration directory", "state folder" and "runtime folder" become "config
+    root", "state root" and "runtime root". Each root gets a short meaning once on each page that names it. The state
+    root is the directory that holds the revisions, the databases and the secrets of the server, and the runtime root
+    is the directory that holds the socket of the server. `devices.md` says once that a device is an entry of
+    `clients.toml`, which the server manual calls a client, and links its page Clients. Each link text is now the
+    title of the page or section that it opens, 17 links in all. Where the title does not fit the sentence, the
+    sentence names the page and the link follows in parentheses, as in "on the Accounts page
+    ([The Accounts](accounts.md))". Each quoted section name with "below" or "above" is now a link to its section, 27
+    in all, and so are seven sections of the server manual. A quoted name of a button, a field or a tab stays in
+    quotes. The screen still says "configuration folder" in `blocklists.dialog.path`, `dialog.help.path`,
+    `dialog.help.pathUpload`, `dialog.help.upload`, `upload.conflictAdds` and the help of "Fewest rules", and "state
+    folder" in `setup.tokenHelp` and `setup.newToken`. Task 18a changes those words. Until then, `blocklists.md` names
+    the choice by its words on the screen, "A file in the configuration folder", and `setup.md` quotes the message as
+    the screen shows it. No link goes to the glossary of the server yet.
 
 Suggestions:
 
+- [ ] 18a. `i18n/locales/en/common.json`: the words of decision 876 on the screen: "config root" for "configuration folder" in `blocklists.dialog.path`, `dialog.help.path`, `dialog.help.pathUpload`, `dialog.help.upload`, `upload.conflictAdds` and the help of `min_rules`, and "state root" for "state folder" in `setup.tokenHelp` and `setup.newToken`, with the manual lines that quote them and the words tests. (DOC-12, `manual.md`) [about 60]
 - [ ] 19. `features/settings/use-settings-form.ts` and `hooks/use-lists-edit.ts`: `useReducer` over the step
       functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4. Tests: the tests of tasks 3
       and 4 pass unchanged. (UI-11, `console.md`) [about 300]

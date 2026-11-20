@@ -73,7 +73,8 @@ blocks names now:
 - "Blocking" and another word, with a yellow-brown shield with a cross and "Turn on": a newer
   server sent a state that this console does not know.
 - "Blocking off" and "Set in blocking.toml", with a yellow-brown shield with a cross: the setting
-  Blocking turns blocking off. Read "When the setting turns blocking off" below.
+  Blocking turns blocking off. Read
+  [When the setting turns blocking off](#when-the-setting-turns-blocking-off).
 - A gray bar: the console did not read the state yet.
 
 To turn blocking off, you must be an operator or an administrator:

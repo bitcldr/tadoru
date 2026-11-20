@@ -97,25 +97,27 @@ nothing: the next read takes it. "Waits for its first read" comes
 after a change of the password of a PKCS #12 file. The server reads the file again at once, and
 no certificate serves until then.
 
-The certificate that the server makes itself, with "Make a certificate" on the This node page,
-shows as `pki/self-signed/current`. Under "has expired", "expires in" and "could not be renewed",
-its gray line names the causes of that source, not ACME. "Has expired" and "could not be renewed"
-come most often from a clock that the server does not trust yet. Then it cannot make a certificate
-that ends later. Set up a time client on the machine, or wait for the end of "Clock wait after a
-start". Where a new certificate waits, such as after a save while a backup held the store, the
-server tries again every minute. For the other causes, it tries again at its check every hour.
-"Expires in" means that no renewal ran, because the server renews 30 days before the end. Read the
-log of the server and the output of `tadoru health`, make sure that `pki/self-signed/` of the
-state root is in place, or restart the server. The troubleshooting page of the server manual lists
-each cause under "A self-signed certificate that does not serve".
+The certificate that the server makes itself, with "Make a certificate" on the This node page, shows
+as `pki/self-signed/current`. Under "has expired", "expires in" and "could not be renewed", its gray
+line names the causes of that source, not ACME. "Has expired" and "could not be renewed" come most
+often from a clock that the server does not trust yet. Then it cannot make a certificate that ends
+later. Set up a time client on the machine, or wait for the end of "Clock wait after a start". Where
+a new certificate waits, such as after a save while a backup held the store, the server tries again
+every minute. For the other causes, it tries again at its check every hour. "Expires in" means that
+no renewal ran, because the server renews 30 days before the end. Read the log of the server and the
+output of `tadoru health`, make sure that `pki/self-signed/` of the state root is in place, or
+restart the server. The state root is the directory that holds the revisions, the databases and the
+secrets of the server. The server manual lists each cause in
+[A self-signed certificate that does not serve](../../manual/troubleshooting.md#a-self-signed-certificate-that-does-not-serve).
 
-A secret of this node, such as a password, is a file under `secrets/node/` of the state root of
-the server. When the server cannot read one, the panel names the secret and the reason, for
-example "The server cannot read the secret tls_pkcs12_password: the mode of its file is not 0600".
-The problem needs your attention. Its link opens the row of the password on the This node page,
-where an admin can write it again. The gray line under it says what the reason means, and in most cases what to change on the
-machine of the server. The console never shows the value of a secret. The troubleshooting page of
-the server manual lists each reason.
+A secret of this node, such as a password, is a file under `secrets/node/` of the state root of the
+server. When the server cannot read one, the panel names the secret and the reason, for example "The
+server cannot read the secret tls_pkcs12_password: the mode of its file is not 0600". The problem
+needs your attention. Its link opens the row of the password on the This node page, where an admin
+can write it again. The gray line under it says what the reason means, and in most cases what to
+change on the machine of the server. The console never shows the value of a secret.
+[A secret of the node that is unreadable](../../manual/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
+in the server manual lists each reason.
 
 A problem with a link opens the page where you fix it. Click the words of the problem.
 
@@ -247,8 +249,8 @@ under the other.
 
 "Top names" and "Top devices" have three columns:
 
-- "Name" or "Device": the name, or the device. A device shows its IP address, or its name with
-  its address under it in gray, as "Names of the top devices" says.
+- "Name" or "Device": the name, or the device. A device shows its IP address, or its name with its
+  address under it in gray, as [Names of the top devices](#names-of-the-top-devices) says.
 - "Queries": the number of queries.
 - "Blocked": the percent of those queries that a blocklist blocked.
 
@@ -359,14 +361,14 @@ fits. A box taller than the screen covers the ring and scrolls inside. The parts
 - "Authoritative": "Answered from a zone of this server". For example, a laptop asks for
   `nas.home.arpa`, and your zone `home.arpa` holds it.
 - "Written by this server": "An answer that this server wrote itself, such as a refusal". Its box
-  gives three codes, each with an example. REFUSED: a device outside "Who can use the resolver"
-  in [This node](settings.md) asks for a name on the internet. SERVFAIL: no server that this one
-  asks replied in time. FORMERR: the question breaks the rules of DNS, such as one query with two
-  questions. In the hour of an upgrade from an older Tadoru
-  release, some answers from a zone can show here.
-- "Blocked": "Blocked by a blocklist or a rule of the Rules page". The color is the color of "Blocked" in the chart. Its box
-  says what to do when a site that you need stops working: find its names in the query log, and
-  add them to "Allowed names" on the [Rules](rules.md) page.
+  gives three codes, each with an example. REFUSED: a device outside "Who can use the resolver" of
+  [The This node page](settings.md#the-this-node-page) asks for a name on the internet. SERVFAIL: no
+  server that this one asks replied in time. FORMERR: the question breaks the rules of DNS, such as
+  one query with two questions. In the hour of an upgrade from an older Tadoru release, some answers
+  from a zone can show here.
+- "Blocked": "Blocked by a blocklist or a rule of the Rules page". The color is the color of
+  "Blocked" in the chart. Its box says what to do when a site that you need stops working: find its
+  names in the query log, and add them to "Allowed names" on the Rules page ([The Rules](rules.md)).
 - "Forwarded": "Sent to an upstream server", a resolver that this server asks, such as one of the
   "Forwarders" in DNS.
 - "Resolved": "Found by this server, from the root servers down", in the recurse mode.
@@ -473,9 +475,10 @@ The ring "Transports" works as the ring "Record types" does. Its parts show how 
 - "Other": a transport that a later Tadoru release counts and this console does not know yet. Its
   box gives the name and the number of queries of each such transport.
 
-The box of each transport says how it works, and gives an example of a device that uses it, such
-as an Android phone with "Private DNS" for DoT. Then it names the setting of [This node](settings.md)
-where the server answers it, and the port that an address there takes where it names no port:
+The box of each transport says how it works, and gives an example of a device that uses it, such as
+an Android phone with "Private DNS" for DoT. Then it names the setting of the This node page
+([The This node page](settings.md#the-this-node-page)) where the server answers it, and the port
+that an address there takes where it names no port:
 
 - "UDP" and "TCP": "DNS addresses", port 5300. Devices ask on port 53, so give the address that
   they use with port 53.

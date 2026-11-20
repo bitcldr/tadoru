@@ -8,14 +8,15 @@ the console.
 ## What you need
 
 - A Tadoru server that runs on this computer. Its API listens on a Unix socket, `api.sock`, in its
-  runtime folder. `--runtime-dir` names that folder ([The command line](../../manual/cli.md)).
+  runtime root, the directory that holds the socket of the server. `--runtime-dir` names that
+  directory ([The command line](../../manual/cli.md)).
 - `mise`, which installs the versions of Node and pnpm that the console needs.
 - `socat`, which connects a TCP port to the socket of the server. On a Mac, install it with
   Homebrew: `brew install socat`.
 
 ## Steps
 
-1. Start the Tadoru server, and name its runtime folder. For example, at the root of the repository:
+1. Start the Tadoru server, and name its runtime root. For example, at the root of the repository:
 
    ```bash
    cargo run -p tadoru -- --data-dir ./data --runtime-dir ./data/run

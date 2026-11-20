@@ -10,9 +10,10 @@ console against a server while you change it, read
   repository names.
 - A clone of the Tadoru repository. The console is its `console/` directory.
 
-Run every command on this page in `console/`, not at the root of the repository. To build the
-server with this console, read
-[Build and test from source](../../manual/building.md#build-with-the-web-console).
+Run every command on this page in `console/`, not at the root of the repository. To build the server
+with this console, read
+[Build with the web console](../../manual/building.md#build-with-the-web-console) in the server
+manual.
 
 ## Install the tools and the packages
 

@@ -33,8 +33,8 @@ release that adds the part of the console it describes.
 
 ## Contributing
 
-Whoever changes the console reads the [README](../README.md) of the repository first. A change that
-a user sees ships with its manual page in the same commit.
+Whoever changes the console reads [Tadoru Console](../README.md), the README of the console, first.
+A change that a user sees ships with its manual page in the same commit.
 
 ## License
 
