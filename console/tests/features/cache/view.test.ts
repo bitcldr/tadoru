@@ -316,7 +316,7 @@ test("spanText gives the time left in the words of the screen", async () => {
   const messages = JSON.parse(readFileSync(new URL("../../../i18n/locales/en/common.json", import.meta.url), "utf8"))
   const i18n = i18next.createInstance()
   await i18n.init({ lng: "en", resources: { en: { common: messages } }, defaultNS: "common" })
-  const t = (key: string, values?: Record<string, unknown>) => i18n.t(key, values)
+  const t = (key: string, values?: Record<string, unknown>) => i18n.t(key, values ?? {})
   assert.equal(spanText(86_200, t), "23 h 56 min")
   assert.equal(spanText(518_390, t), "5 d 23 h")
   assert.equal(spanText(212, t), "3 min 32 s")

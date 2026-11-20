@@ -8,7 +8,12 @@ import {
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "../api/problem.ts"
 
-export type Translate = (key: string, options?: Record<string, unknown>) => string
+// The i18next function, as this file calls it. Since i18next 27, its type takes the options as a
+// separate form of the call, not as an optional parameter, so this type has one form for each.
+export type Translate = {
+  (key: string): string
+  (key: string, options: Record<string, unknown>): string
+}
 
 export type Message = { title: string; detail?: string }
 
