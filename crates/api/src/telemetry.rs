@@ -54,6 +54,11 @@ pub(crate) fn quic_refused(reason: &'static str) {
     metrics::counter!(QUIC_REFUSED, "reason" => reason).increment(1);
 }
 
+/// Count a Retry of a UDP door.
+pub(crate) fn quic_retried() {
+    metrics::counter!(QUIC_RETRIES).increment(1);
+}
+
 /// Count a connection of `door` that the accept closed for its peer in the mapped form.
 pub(crate) fn forged(door: Door) {
     if let Some(door) = label(door) {
