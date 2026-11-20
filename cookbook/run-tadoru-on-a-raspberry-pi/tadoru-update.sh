@@ -1,0 +1,196 @@
+#!/bin/sh
+#
+# tadoru-update: install the newest release of Tadoru from GitHub on this machine, after a backup.
+#
+#   sudo tadoru-update            # update if a newer release exists
+#   sudo tadoru-update --check    # say what it would install, and change nothing
+#   sudo tadoru-update --force    # install the newest release even if it is the one installed
+#
+# The order of the steps is the safety of the script. Each step runs only if the step before it
+# worked, and the script stops at the first failure:
+#
+#   1. Find the newest release of the channel, and stop if it is the one installed.
+#   2. Download the archive and SHA256SUMS, and check the SHA-256 of the archive.
+#   3. Back up the running server: an archive of the state root, a copy of the config root, and a
+#      copy of the binary that runs now. No backup, no update.
+#   4. Run install.sh of the release. It replaces /usr/bin/tadoru and the unit, and it keeps
+#      /etc/tadoru and /var/lib/tadoru as they are.
+#   5. Restart the service, and wait until `tadoru health` answers.
+#
+# It never deletes or moves /etc/tadoru or /var/lib/tadoru. It does not roll back on its own,
+# because a new build can bring the databases to a newer schema that an older build refuses. The
+# recipe README says how to go back by hand with the backup of step 3.
+
+set -eu
+
+CONF=/etc/tadoru-update/tadoru-update.conf
+[ -r "$CONF" ] || { echo "tadoru-update: $CONF is missing" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$CONF"
+
+: "${REPOSITORY:=bitcldr/tadoru}"
+: "${CHANNEL:=stable}"
+: "${TOKEN_FILE:=/etc/tadoru-update/github-token}"
+: "${PASSPHRASE_FILE:=/etc/tadoru-update/backup-passphrase}"
+: "${BACKUP_DIR:=/var/backups/tadoru}"
+: "${KEEP_BACKUPS:=10}"
+: "${HEALTH_SECONDS:=900}"
+
+STATE_DIR=/var/lib/tadoru-update
+umask 077
+INSTALLED_FILE="$STATE_DIR/installed"
+ARCH=arm64
+
+mode=update
+case "${1:-}" in
+"") ;;
+--check) mode=check ;;
+--force) mode=force ;;
+*) echo "usage: tadoru-update [--check | --force]" >&2; exit 2 ;;
+esac
+
+log() { echo "tadoru-update: $*"; }
+fail() { echo "tadoru-update: $*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || fail "run this as root"
+for tool in curl jq sha256sum tar flock systemctl runuser; do
+	command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing"
+done
+[ "$(dpkg --print-architecture 2>/dev/null || uname -m)" = arm64 ] ||
+	fail "this system is not 64-bit ARM (arm64). Install the 64-bit Raspberry Pi OS"
+
+# One run at a time: the timer and a hand run must not overlap.
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/lock"
+flock -n 9 || fail "another run holds $STATE_DIR/lock"
+
+[ -r "$TOKEN_FILE" ] || fail "$TOKEN_FILE is missing"
+work=$(mktemp -d /var/tmp/tadoru-update.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+# The token goes to curl in a file of the private work directory, so it is never in the process
+# list, as an argument would be.
+printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" >"$work/auth"
+
+api() {
+	curl --fail --silent --show-error --location --proto '=https' \
+		-H @"$work/auth" \
+		-H "Accept: application/vnd.github+json" \
+		-H "X-GitHub-Api-Version: 2022-11-28" "$@"
+}
+
+# Step 1. The newest release of the channel. `stable` is the release that GitHub marks as the
+# latest, which is never a pre-release. `dev` is the newest release of any kind that is not a
+# draft, which is the build of the last push to main.
+case "$CHANNEL" in
+stable) release=$(api "https://api.github.com/repos/$REPOSITORY/releases/latest") ||
+	fail "no stable release found (GitHub has none marked as the latest yet)" ;;
+dev) release=$(api "https://api.github.com/repos/$REPOSITORY/releases?per_page=20" |
+	jq 'map(select(.draft | not)) | sort_by(.published_at) | last') ;;
+*) fail "CHANNEL must be stable or dev, not $CHANNEL" ;;
+esac
+# A failed request in the pipe of `dev` leaves the text empty, because sh has no pipefail.
+if [ -z "$release" ] || [ "$release" = null ]; then
+	fail "no release found"
+fi
+
+tag=$(echo "$release" | jq -r .tag_name)
+version=${tag#v}
+archive="tadoru-$version-linux-$ARCH.tar.gz"
+# What this script installed last, or else what the binary says, as "tadoru 0.1.0-dev.36 (c14bbc4)".
+if [ -s "$INSTALLED_FILE" ]; then
+	installed=$(cat "$INSTALLED_FILE")
+elif [ -x /usr/bin/tadoru ]; then
+	installed=$(/usr/bin/tadoru --version | awk '{print $2}')
+else
+	installed=none
+fi
+
+log "installed: $installed, newest of channel $CHANNEL: $version"
+if [ "$mode" = check ]; then
+	exit 0
+fi
+if [ "$version" = "$installed" ] && [ "$mode" != force ]; then
+	log "nothing to do"
+	exit 0
+fi
+# A version that you went back from, one per line. The next newer release installs as usual.
+if grep -qxF "$version" "$STATE_DIR/skip" 2>/dev/null; then
+	log "$version is listed in $STATE_DIR/skip, so it is not installed"
+	exit 0
+fi
+
+asset_url() {
+	echo "$release" | jq -r --arg name "$1" '.assets[] | select(.name == $name) | .url'
+}
+archive_url=$(asset_url "$archive")
+sums_url=$(asset_url SHA256SUMS)
+if [ -z "$archive_url" ] || [ -z "$sums_url" ]; then
+	fail "release $tag has no $archive or no SHA256SUMS"
+fi
+
+# Step 2. The asset URL of the API, with the octet-stream type, works for a private repository too.
+log "downloading $archive"
+api -H "Accept: application/octet-stream" -o "$work/$archive" "$archive_url"
+api -H "Accept: application/octet-stream" -o "$work/SHA256SUMS" "$sums_url"
+(cd "$work" && grep " $archive\$" SHA256SUMS | sha256sum --check --status) ||
+	fail "the SHA-256 of $archive does not match SHA256SUMS. Nothing was installed"
+mkdir "$work/release"
+tar -xzf "$work/$archive" -C "$work/release"
+if [ ! -x "$work/release/tadoru" ] || [ ! -x "$work/release/install.sh" ]; then
+	fail "the archive has no tadoru or no install.sh"
+fi
+
+# Step 3. The backup. Only on an update of an installed server: a first install has nothing to keep.
+if [ -x /usr/bin/tadoru ] && [ -d /var/lib/tadoru ]; then
+	[ -r "$PASSPHRASE_FILE" ] || fail "$PASSPHRASE_FILE is missing"
+	stamp=$(date -u +%Y%m%dT%H%M%SZ)
+	name="tadoru-$installed-$stamp"
+	install -d -o tadoru -g tadoru -m 0700 "$BACKUP_DIR"
+	log "backing up to $BACKUP_DIR/$name.tar.gz"
+	# As the server account, as the manual says, with the server running. The passphrase seals the
+	# keys and the secrets. TMPDIR is the backup directory, so the plain staging copies of the
+	# databases stay in a directory of mode 0700.
+	runuser -u tadoru -- env TMPDIR="$BACKUP_DIR" /usr/bin/tadoru backup \
+		--output "$BACKUP_DIR/$name.tar.gz" --passphrase-file "$PASSPHRASE_FILE" ||
+		fail "the backup failed. Nothing was installed"
+	# The config root, as the files on disk. The archive above can rebuild it, and this copy also
+	# holds bootstrap.toml, which no archive carries.
+	tar -czf "$BACKUP_DIR/$name.config.tar.gz" -C / etc/tadoru
+	# The binary that runs now. An older build is the only one that restores its own archive, and a
+	# pre-release can be gone from GitHub by the time you need it.
+	install -m 0700 /usr/bin/tadoru "$BACKUP_DIR/$name.bin"
+	chown tadoru:tadoru "$BACKUP_DIR/$name.config.tar.gz" "$BACKUP_DIR/$name.bin"
+	chmod 0600 "$BACKUP_DIR/$name.config.tar.gz"
+fi
+
+# Step 4. install.sh replaces the binary by a rename, so the running server goes on until the restart.
+log "installing $version"
+(cd "$work/release" && ./install.sh)
+echo "$version" >"$INSTALLED_FILE"
+
+# Step 5. A first start of a new build can migrate the databases, and on an SD card that can take
+# minutes. Do not stop the server while it does.
+systemctl enable tadoru >/dev/null 2>&1
+systemctl restart tadoru
+log "waiting up to $HEALTH_SECONDS seconds for the server to answer"
+waited=0
+until /usr/bin/tadoru health >/dev/null 2>&1; do
+	if [ "$waited" -ge "$HEALTH_SECONDS" ]; then
+		fail "version $version does not answer after $HEALTH_SECONDS seconds. Read: journalctl -u tadoru -e"
+	fi
+	sleep 5
+	waited=$((waited + 5))
+done
+log "$(/usr/bin/tadoru health)"
+
+# Keep the newest KEEP_BACKUPS backups. Each backup is three files with one name.
+# The names are the ones this script writes, so `ls` reads them safely, newest first.
+# shellcheck disable=SC2012
+ls -1t "$BACKUP_DIR"/tadoru-*.bin 2>/dev/null | tail -n +"$((KEEP_BACKUPS + 1))" |
+	while read -r old; do
+		base=${old%.bin}
+		rm -f "$base.bin" "$base.tar.gz" "$base.config.tar.gz"
+		log "deleted the old backup $base"
+	done
+
+log "done: $version runs"

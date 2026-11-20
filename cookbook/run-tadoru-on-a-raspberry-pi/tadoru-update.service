@@ -1,0 +1,11 @@
+[Unit]
+Description=Install the newest release of Tadoru, after a backup
+Documentation=file:///usr/local/sbin/tadoru-update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tadoru-update
+# A download, a backup and a slow first start of a new build.
+TimeoutStartSec=30min
