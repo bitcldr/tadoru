@@ -8,11 +8,15 @@
 #   packaging/runner.sh recover                  remove what a test left, then check that nothing is left
 #   packaging/runner.sh foreign                  refuse an object with a name of the tests that no test made
 #   packaging/runner.sh ports PORT...            no listener holds a PORT on the loopback or a wildcard
+#   packaging/runner.sh host                     sudo without a password, and a running systemd
+#   packaging/runner.sh claim                    mark the next install as one that a test made
 #   packaging/runner.sh emulation IMAGE          the runner runs arm64 programs under QEMU
+#   packaging/runner.sh cargo-config TOP         no cargo configuration outside the checkout TOP
 #   packaging/runner.sh builders PREFIX CURRENT  remove the old BuildKit builders of the release
 #
 # A test made a Docker object where the object carries the label key `org.tadoru.test`, or where
-# it is a tag of the repository `tadoru-test`. The script removes nothing else, and never removes
+# it is a tag of the repository `tadoru-test`. A test made the install of the service where the
+# marker /etc/tadoru-packaging-test is there. The script removes nothing else, and never removes
 # an object by its name alone. A refusal prints `::error::` lines and exits 1.
 #
 # TEST_LABEL is the label of the job, `org.tadoru.test=<run>.<attempt>.<job>`. TADORU_RUNNER_ROOT
@@ -24,6 +28,10 @@ set -u
 root=${TADORU_RUNNER_ROOT:-}
 key=org.tadoru.test
 repository=tadoru-test
+marker="$root/etc/tadoru-packaging-test"
+# The paths that the install of the job `unit` writes, and the file that its change through the
+# socket writes.
+paths="/etc/systemd/system/tadoru.service /usr/bin/tadoru /usr/bin/tadoru.new /etc/tadoru /var/lib/tadoru /run/tadoru /tmp/server.toml"
 # The names that the test jobs give their containers and their volumes.
 containers="tadoru tadoru-host tadoru-53 tadoru-arm64 tadoru-source"
 volumes="tadoru-data tadoru-arm64-data tadoru-source-data"
@@ -137,10 +145,67 @@ left_docker() {
     return "$status"
 }
 
+# What is left of an install of the service: the paths, the account, the group and the unit.
+left_install() {
+    status=0
+    for path in $paths; do
+        if [ -e "$root$path" ] || [ -L "$root$path" ]; then
+            error "$path is there"
+            status=1
+        fi
+    done
+    if getent passwd tadoru >/dev/null 2>&1; then
+        error "the account tadoru is there"
+        status=1
+    fi
+    if getent group tadoru >/dev/null 2>&1; then
+        error "the group tadoru is there"
+        status=1
+    fi
+    if systemctl is-active --quiet tadoru; then
+        error "the service tadoru runs"
+        status=1
+    fi
+    return "$status"
+}
+
+# The install that a test made. Each step is tried, whatever the others did. A unit, a file, an
+# account or a group that is gone counts as removed. The marker goes only after an inspection
+# finds nothing.
+recover_install() {
+    [ -e "$marker" ] || return 0
+    sudo -n true 2>/dev/null || fail "a test install is left, and this job has no sudo to remove it"
+    if ! sudo systemctl stop tadoru && systemctl is-active --quiet tadoru; then
+        error "the service tadoru does not stop"
+    fi
+    if ! sudo systemctl disable tadoru && systemctl is-enabled --quiet tadoru; then
+        error "the service tadoru cannot be disabled"
+    fi
+    sudo rm -f "$root/etc/systemd/system/tadoru.service" || error "the unit file cannot be removed"
+    sudo systemctl daemon-reload || error "systemd does not reload its units"
+    if ! sudo systemctl reset-failed tadoru && systemctl is-failed --quiet tadoru; then
+        error "the failed state of tadoru stays"
+    fi
+    sudo rm -f "$root/usr/bin/tadoru" "$root/usr/bin/tadoru.new" || error "the binary cannot be removed"
+    for path in /etc/tadoru /var/lib/tadoru /run/tadoru /tmp/server.toml; do
+        sudo rm -rf "$root$path" || error "$path cannot be removed"
+    done
+    if getent passwd tadoru >/dev/null 2>&1; then
+        sudo userdel tadoru || error "the account tadoru cannot be removed"
+    fi
+    if getent group tadoru >/dev/null 2>&1; then
+        sudo groupdel tadoru || error "the group tadoru cannot be removed"
+    fi
+}
+
 recover() {
     out=$(
         recover_docker
+        recover_install
         left_docker
+        if [ -e "$marker" ]; then
+            left_install
+        fi
     )
     status=$?
     [ -z "$out" ] || printf '%s\n' "$out"
@@ -148,6 +213,9 @@ recover() {
     *::error::*) status=1 ;;
     esac
     [ "$status" = 0 ] || exit 1
+    if [ -e "$marker" ]; then
+        sudo rm -f "$marker" || fail "the marker $marker cannot be removed"
+    fi
     echo "recover: nothing of a test is left"
 }
 
@@ -165,6 +233,10 @@ foreign() {
             refused=1
         fi
     done
+    if [ ! -e "$marker" ] && ! left_install; then
+        error "an install of tadoru is there, and no test made it"
+        refused=1
+    fi
     [ "$refused" = 0 ] || exit 1
 }
 
@@ -195,6 +267,24 @@ ports() {
     [ "$held" = 0 ] || exit 1
 }
 
+host() {
+    sudo -n true 2>/dev/null || fail "the runner user has no sudo without a password"
+    first=$(ps -p 1 -o comm=)
+    [ "$first" = systemd ] || fail "PID 1 is '$first', not systemd"
+    state=$(systemctl is-system-running 2>/dev/null)
+    case "$state" in
+    running | degraded) ;;
+    *) fail "systemd is '$state', not running or degraded" ;;
+    esac
+    # root runs them, through sudo, whose path has the directories of system programs.
+    sudo -n sh -c 'command -v useradd && command -v userdel' >/dev/null \
+        || fail "useradd or userdel is missing for root"
+}
+
+claim() {
+    sudo touch "$marker" || fail "the marker $marker cannot be made"
+}
+
 emulation() {
     [ $# -eq 1 ] || fail "usage: runner.sh emulation IMAGE"
     setup="this runner cannot run arm64 programs. Set up QEMU user emulation as 'The self-hosted runner' in docs/18-ops-polish/01-packaging-final.md says"
@@ -212,6 +302,30 @@ emulation() {
     esac
     machine=$(docker run --rm --label "$TEST_LABEL" --platform linux/arm64 "$1" uname -m)
     [ "$machine" = aarch64 ] || fail "$setup: an arm64 container says '$machine'"
+}
+
+cargo_config() {
+    [ $# -eq 1 ] || fail "usage: runner.sh cargo-config TOP"
+    top=$1
+    found=0
+    home=${CARGO_HOME:-$HOME/.cargo}
+    for file in "$home/config" "$home/config.toml"; do
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            error "$file is a cargo configuration outside the checkout"
+            found=1
+        fi
+    done
+    dir=$top
+    while [ "$dir" != / ] && [ -n "$dir" ]; do
+        dir=$(dirname "$dir")
+        for file in "$dir/.cargo/config" "$dir/.cargo/config.toml"; do
+            if [ -e "$file" ] || [ -L "$file" ]; then
+                error "$file is a cargo configuration outside the checkout"
+                found=1
+            fi
+        done
+    done
+    [ "$found" = 0 ] || exit 1
 }
 
 builders() {
@@ -235,7 +349,7 @@ builders() {
     [ "$status" = 0 ] || exit 1
 }
 
-[ $# -ge 1 ] || fail "usage: runner.sh tools|disk|recover|foreign|ports|emulation|builders ..."
+[ $# -ge 1 ] || fail "usage: runner.sh tools|disk|recover|foreign|ports|host|claim|emulation|cargo-config|builders ..."
 command=$1
 shift
 case "$command" in
@@ -244,7 +358,10 @@ disk) disk "$@" ;;
 recover) recover ;;
 foreign) foreign ;;
 ports) ports "$@" ;;
+host) host ;;
+claim) claim ;;
 emulation) emulation "$@" ;;
+cargo-config) cargo_config "$@" ;;
 builders) builders "$@" ;;
 *) fail "runner.sh: no command '$command'" ;;
 esac

@@ -2867,8 +2867,9 @@ fn the_release_notes_group_by_the_labels_of_the_pull_requests() {
     }
 }
 
-/// `packaging/runner.sh` run for real against fake `docker`, `ss` and `df`, with the paths of the
-/// file system under a temporary root. The fakes keep the objects of Docker in files.
+/// `packaging/runner.sh` run for real against fake `docker`, `sudo`, `systemctl`, `getent`,
+/// `userdel`, `groupdel`, `ss`, `ps` and `df`, with the paths of the file system under a
+/// temporary root. The fakes keep the containers, the volumes, the tags and the install in files.
 #[cfg(unix)]
 mod runner_script {
     use std::path::{Path, PathBuf};
@@ -2921,6 +2922,23 @@ run) echo "$FAKE_UNAME" ;;
 *) exit 9 ;;
 esac
 "#;
+    const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
+echo "systemctl $*" >> "$FAKE/log"
+case " ${FAKE_FAIL:-} " in *" systemctl-$1 "*) exit 1 ;; esac
+unit="$TADORU_RUNNER_ROOT/etc/systemd/system/tadoru.service"
+known() { [ -f "$unit" ] || [ -f "$FAKE/active" ] || [ -f "$FAKE/failed" ]; }
+case "$1" in
+stop) known || exit 5; rm -f "$FAKE/active" ;;
+disable) [ -f "$unit" ] || exit 1; rm -f "$FAKE/enabled" ;;
+daemon-reload) ;;
+reset-failed) known || exit 1; rm -f "$FAKE/failed" ;;
+is-active) [ -f "$FAKE/active" ] ;;
+is-enabled) [ -f "$FAKE/enabled" ] ;;
+is-failed) [ -f "$FAKE/failed" ] ;;
+is-system-running) cat "$FAKE/system"; [ "$(cat "$FAKE/system")" = running ] ;;
+*) exit 1 ;;
+esac
+"#;
     const FAKE_SS: &str = r#"#!/bin/sh
 case "$1" in *u) cat "$FAKE/ss-udp" 2>/dev/null ;; *) cat "$FAKE/ss-tcp" 2>/dev/null ;; esac
 for c in "$FAKE"/docker/containers/*; do
@@ -2929,6 +2947,15 @@ done
 [ -f "$FAKE/active" ] && echo "UNCONN 0 0 127.0.0.1:53 0.0.0.0:*"
 exit 0
 "#;
+    /// `getent DATABASE NAME`, and `userdel` and `groupdel` that drop the name from the files of
+    /// the account and the group. `userdel` drops the group of the account too, as Debian does.
+    const FAKE_GETENT: &str =
+        "#!/bin/sh\ngrep -qxF \"$2\" \"$FAKE/$1\" 2>/dev/null || exit 2\necho \"$2:x:999:\"\n";
+    const FAKE_USERDEL: &str = "#!/bin/sh\necho \"userdel $*\" >> \"$FAKE/log\"\ncase \" ${FAKE_FAIL:-} \" in *\" userdel \"*) exit 1 ;; esac\nfor f in passwd group; do { grep -vxF \"$1\" \"$FAKE/$f\" || true; } > \"$FAKE/$f.new\"; mv \"$FAKE/$f.new\" \"$FAKE/$f\"; done\n";
+    const FAKE_GROUPDEL: &str = "#!/bin/sh\necho \"groupdel $*\" >> \"$FAKE/log\"\n{ grep -vxF \"$1\" \"$FAKE/group\" || true; } > \"$FAKE/group.new\"\nmv \"$FAKE/group.new\" \"$FAKE/group\"\n";
+    const FAKE_SUDO: &str =
+        "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ -f \"$FAKE/nosudo\" ] && exit 1\nexec env \"$@\"\n";
+    const FAKE_PS: &str = "#!/bin/sh\ncat \"$FAKE/pid1\"\n";
     const FAKE_DF: &str = "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"/dev/x 1 1 $FAKE_DF_KB 1% /\"\n";
 
     fn write(path: &Path, text: &str, mode: u32) {
@@ -2954,6 +2981,16 @@ exit 0
         vars: Vec<(String, String)>,
     }
 
+    /// A test install: the paths of the job `unit` and the account, its group, and its unit.
+    pub(super) const INSTALL: [&str; 6] = [
+        "etc/systemd/system/tadoru.service",
+        "usr/bin/tadoru",
+        "etc/tadoru/server.toml",
+        "var/lib/tadoru/setup-token",
+        "run/tadoru/api.sock",
+        "tmp/server.toml",
+    ];
+
     impl Runner {
         pub(super) fn new() -> Self {
             let dir = tempfile::tempdir().expect("a temporary directory");
@@ -2962,7 +2999,18 @@ exit 0
             for tool in TOOLS {
                 std::os::unix::fs::symlink(which(tool), bin.join(tool)).expect("a link");
             }
-            for (name, text) in [("docker", FAKE_DOCKER), ("ss", FAKE_SS), ("df", FAKE_DF)] {
+            for (name, text) in [
+                ("docker", FAKE_DOCKER),
+                ("systemctl", FAKE_SYSTEMCTL),
+                ("ss", FAKE_SS),
+                ("getent", FAKE_GETENT),
+                ("userdel", FAKE_USERDEL),
+                ("useradd", "#!/bin/sh\n"),
+                ("groupdel", FAKE_GROUPDEL),
+                ("sudo", FAKE_SUDO),
+                ("ps", FAKE_PS),
+                ("df", FAKE_DF),
+            ] {
                 write(&bin.join(name), text, 0o755);
             }
             let runner = Self {
@@ -2971,6 +3019,10 @@ exit 0
             };
             for (name, text) in [
                 ("log", ""),
+                ("passwd", ""),
+                ("group", ""),
+                ("pid1", "systemd\n"),
+                ("system", "running\n"),
                 ("docker/images", ""),
                 ("docker/builders", ""),
                 ("docker/nodes", ""),
@@ -3024,6 +3076,27 @@ exit 0
             let images = self.fake("docker/images");
             let text = std::fs::read_to_string(&images).expect("the images");
             write(&images, &format!("{text}{tag}\n"), 0o644);
+        }
+
+        /// A file of the root.
+        pub(super) fn file(&self, path: &str) {
+            write(&self.path("root").join(path), "x", 0o644);
+        }
+
+        /// The whole install of the job `unit`, with its marker, the service running.
+        pub(super) fn install(&self) {
+            self.file("etc/tadoru-packaging-test");
+            for path in INSTALL {
+                self.file(path);
+            }
+            write(&self.fake("passwd"), "tadoru\n", 0o644);
+            write(&self.fake("group"), "tadoru\n", 0o644);
+            write(&self.fake("active"), "", 0o644);
+            write(&self.fake("enabled"), "", 0o644);
+        }
+
+        pub(super) fn exists(&self, path: &str) -> bool {
+            self.path("root").join(path).exists()
         }
 
         /// Runs `script` with the shell, as a step of a job runs it.
@@ -3094,6 +3167,114 @@ exit 0
         assert!(runner.fake("docker/containers/c1").exists());
         assert!(runner.fake("docker/volumes/tadoru-data").exists());
         assert!(!runner.log().contains("docker rm"), "{}", runner.log());
+    }
+
+    /// The leftovers of every test job at once: a labelled container on port 53, a labelled
+    /// volume, a test tag, and a marked install whose service runs.
+    pub(super) fn leftovers(runner: &Runner) {
+        runner.container("c53", "tadoru-53", true, "127.0.0.1:53");
+        runner.volume("tadoru-data", true);
+        runner.tag("tadoru-test:ci");
+        runner.install();
+    }
+
+    /// T-R2: the prelude recovers the leftovers of every other job before it checks the ports.
+    #[test]
+    fn the_prelude_recovers_what_any_test_job_left() {
+        let runner = Runner::new();
+        leftovers(&runner);
+        runner.refuses("ports 53 5300", "127.0.0.1:53 holds port 53");
+        runner.passes("recover");
+        runner.passes("foreign");
+        runner.passes("ports 53 5300");
+        assert!(!runner.exists("etc/tadoru-packaging-test"));
+        for path in INSTALL {
+            assert!(!runner.exists(path), "{path}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(runner.fake("passwd")).ok(),
+            Some(String::new())
+        );
+    }
+
+    /// T-R3: each part of an install alone, with the marker, goes. A removal that fails leaves
+    /// the marker, after every other removal was tried, and the next clean pass removes it.
+    #[test]
+    fn recover_tries_each_part_of_an_install() {
+        type Part = fn(&Runner);
+        let parts: [(&str, Part); 5] = [
+            ("marker only", |_| {}),
+            ("account only", |runner| {
+                write(&runner.fake("passwd"), "tadoru\n", 0o644);
+            }),
+            ("group only", |runner| {
+                write(&runner.fake("group"), "tadoru\n", 0o644);
+            }),
+            ("tadoru.new only", |runner| {
+                runner.file("usr/bin/tadoru.new")
+            }),
+            ("stopped service", |runner| {
+                runner.file("etc/systemd/system/tadoru.service");
+                write(&runner.fake("enabled"), "", 0o644);
+                write(&runner.fake("failed"), "", 0o644);
+            }),
+        ];
+        for (case, part) in parts {
+            let runner = Runner::new();
+            runner.passes("claim");
+            part(&runner);
+            runner.passes("recover");
+            assert!(!runner.exists("etc/tadoru-packaging-test"), "{case}");
+            runner.passes("foreign");
+            for flag in ["passwd", "group"] {
+                let text = std::fs::read_to_string(runner.fake(flag)).expect("a file");
+                assert!(text.is_empty(), "{case}: {flag}");
+            }
+            for flag in ["enabled", "failed", "active"] {
+                assert!(!runner.fake(flag).exists(), "{case}: {flag}");
+            }
+        }
+
+        let mut runner = Runner::new();
+        runner.install();
+        runner.set("FAKE_FAIL", "userdel");
+        runner.refuses("recover", "the account tadoru cannot be removed");
+        assert!(runner.exists("etc/tadoru-packaging-test"));
+        for path in INSTALL {
+            assert!(!runner.exists(path), "{path} was not tried");
+        }
+        assert!(!runner.fake("active").exists());
+        runner.vars.clear();
+        runner.passes("recover");
+        assert!(!runner.exists("etc/tadoru-packaging-test"));
+
+        let runner = Runner::new();
+        write(&runner.fake("group"), "tadoru\n", 0o644);
+        runner.refuses("foreign", "the group tadoru is there");
+        runner.refuses(
+            "foreign",
+            "an install of tadoru is there, and no test made it",
+        );
+        runner.passes("recover");
+        assert!(
+            runner
+                .log()
+                .lines()
+                .all(|line| !line.starts_with("groupdel"))
+        );
+    }
+
+    /// Without sudo, a marked install stops the job rather than stay unseen.
+    #[test]
+    fn a_marked_install_without_sudo_stops_the_job() {
+        let runner = Runner::new();
+        runner.install();
+        write(&runner.fake("nosudo"), "", 0o644);
+        runner.refuses(
+            "recover",
+            "a test install is left, and this job has no sudo to remove it",
+        );
+        assert!(runner.exists("usr/bin/tadoru"));
     }
 
     /// T-R4: a labelled container of `docker create` goes with its anonymous volume.
@@ -3197,6 +3378,24 @@ exit 0
         assert!(runner.log().contains(
             "docker run --rm --label org.tadoru.test=1.1.test --platform linux/arm64 debian:bullseye uname -m"
         ));
+    }
+
+    /// T-R8: `host` needs sudo without a password, systemd as PID 1, and a running system.
+    #[test]
+    fn host_needs_sudo_and_a_running_systemd() {
+        let runner = Runner::new();
+        runner.passes("host");
+        write(&runner.fake("system"), "degraded\n", 0o644);
+        runner.passes("host");
+        for (file, text, message) in [
+            ("nosudo", "", "no sudo without a password"),
+            ("pid1", "init\n", "PID 1 is 'init', not systemd"),
+            ("system", "starting\n", "systemd is 'starting'"),
+        ] {
+            let runner = Runner::new();
+            write(&runner.fake(file), text, 0o644);
+            runner.refuses("host", message);
+        }
     }
 
     /// T-R9: the old builders of the release go. The current one, a node and the others stay.
