@@ -36,7 +36,8 @@ use crate::resolution::{error_outcome, outcome_of};
 use crate::selection::{Family, Led, Server, ServerHealth, servers_of};
 use crate::signature::CryptoBudget;
 use crate::step::{
-    Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
+    Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Stray, Useless, dname_target,
+    own_servers,
 };
 use crate::stub::ProbeReply;
 use crate::telemetry::{
@@ -61,6 +62,10 @@ const PROBED_SERVERS: usize = 8;
 /// Resolves a question by walking from the closest known zone down to the one that holds it.
 #[derive(Debug, Clone)]
 pub struct Iteration {
+    /// What the reader makes of an alias that leads nowhere. `Stray::Refuse` for every walk but
+    /// the walks of a probe, which keep the reading before the reader refused it
+    /// (`Stray::Deny`), so who lifts a negative trust anchor does not move with the reader.
+    stray: Stray,
     pub(crate) client: UpstreamClient,
     pub(crate) delegations: Arc<Delegations>,
     pub(crate) limits: Limits,
@@ -473,6 +478,7 @@ impl Iteration {
 
     pub fn new(client: UpstreamClient, delegations: Arc<Delegations>, limits: Limits) -> Self {
         Self {
+            stray: Stray::Refuse,
             client,
             delegations,
             limits,
@@ -942,6 +948,7 @@ impl Iteration {
         let probing = Self {
             cache: None,
             validator: Some(Arc::new(validator.ignoring_negative_anchors())),
+            stray: Stray::Deny,
             ..self.clone()
         };
         let request = Request {
@@ -1000,6 +1007,7 @@ impl Iteration {
     ) -> Vec<ProbeReply> {
         let probing = Self {
             cache: None,
+            stray: Stray::Deny,
             ..self.clone()
         };
         let request = Request {
@@ -1100,7 +1108,9 @@ impl Iteration {
 
     /// The step that the reply of the server at `address` to `request` makes, read as the walk
     /// reads it, with the walk that read it. `None` where no reply came, where the reply says
-    /// nothing the walk can act on, and where the deadline passed.
+    /// nothing the walk can act on, and where the deadline passed. The probes call it on a walk
+    /// with `Stray::Deny`, so an alias that leads nowhere gives the NODATA it gave before the
+    /// reader refused it.
     async fn probe_step(
         &self,
         zone: &Delegation,
@@ -2378,7 +2388,7 @@ impl Iteration {
                         // A reply that ends the walk, such as one past the bound of aliases, is
                         // a reply the walk could not use.
                         let outcome = match &judged {
-                            Ok(judged) => read_outcome(&reply, judged.as_ref()),
+                            Ok(judged) => read_outcome(&reply, asked, judged.as_ref()),
                             Err(_) => Outcome::Unusable,
                         };
                         step.record(walk, zone.apex(), asking, outcome);
@@ -2520,7 +2530,7 @@ impl Iteration {
                                 walk, &reply, asked, zone, asking, query, address, socket, arrived,
                             );
                             let outcome = match &judged {
-                                Ok(judged) => read_outcome(&reply, judged.as_ref()),
+                                Ok(judged) => read_outcome(&reply, asked, judged.as_ref()),
                                 Err(_) => Outcome::Unusable,
                             };
                             if let Some(step) = step {
@@ -2995,7 +3005,7 @@ impl Iteration {
             (exchange, (sends, cut))
         });
         let mut group = group
-            .read(|exchange: &Exchange| useful(&exchange.reply, sent))
+            .read(|exchange: &Exchange| useful(&exchange.reply, sent, self.stray))
             .await;
         #[cfg(test)]
         match &self.grace_gate {
@@ -3014,7 +3024,7 @@ impl Iteration {
         group.settle().await;
         let read = group.member;
         let arrivals = group.arrivals().to_vec();
-        let read_useful = useful(&group.ended.exchange.reply, sent);
+        let read_useful = useful(&group.ended.exchange.reply, sent, self.stray);
         let mut lost = Vec::with_capacity(planned.len());
         let mut stopped = Vec::new();
         for (place, member_of) in planned.iter().enumerate() {
@@ -3182,7 +3192,7 @@ impl Iteration {
         match exchange.reply {
             Ok(_) => {
                 lost.heard = true;
-                match useful(&exchange.reply, sent) {
+                match useful(&exchange.reply, sent, self.stray) {
                     true => self.sample(address, took),
                     // A useless reply is worth what silence is worth.
                     false => {
@@ -3261,7 +3271,7 @@ impl Iteration {
         socket: SocketAddr,
         arrived: std::time::Instant,
     ) -> Result<Option<Step>, IterationError> {
-        let Reading { step, followed } = Step::read(reply, asked, arrived);
+        let Reading { step, followed } = Step::read_with(reply, asked, arrived, self.stray);
         // A zone that answered can name its own servers beside the answer. That set outranks the
         // parent's referral, so the next name in the zone goes to the servers the zone chose.
         if matches!(
@@ -4124,7 +4134,11 @@ impl Exchanged {
 /// referral is one, and a denial is no data or no name. A reply that the walk passed over is its
 /// code where that is a failure code such as SERVFAIL, and unusable otherwise, such as a lame
 /// referral.
-fn read_outcome(reply: &Message<'_>, judged: Option<&Step>) -> Outcome {
+///
+/// One refused reply keeps the outcome it had before the walk refused it: an alias that leads
+/// nowhere ([`Useless::Unrelated`]) was a NODATA, and the path and its metric label say so still,
+/// so what an operator reads does not move with the reader. Found by review.
+fn read_outcome(reply: &Message<'_>, asked: Asked<'_>, judged: Option<&Step>) -> Outcome {
     match judged {
         Some(Step::Referred(_)) => Outcome::Referral,
         Some(
@@ -4138,6 +4152,7 @@ fn read_outcome(reply: &Message<'_>, judged: Option<&Step>) -> Outcome {
             DenialKind::NoData => Outcome::NoData,
         },
         Some(Step::TooLong { .. }) => Outcome::of_reply(reply.rcode(), true),
+        Some(Step::Useless(_)) | None if leads_nowhere(reply, asked) => Outcome::NoData,
         Some(Step::Useless(_)) | None => {
             match Outcome::of_reply(reply.rcode(), !reply.answers.is_empty()) {
                 Outcome::Code(code) => Outcome::Code(code),
@@ -4145,6 +4160,21 @@ fn read_outcome(reply: &Message<'_>, judged: Option<&Step>) -> Outcome {
             }
         }
     }
+}
+
+/// Whether the reader refuses `reply` as an alias that leads nowhere ([`Useless::Unrelated`]).
+/// Read again, because the walk drops a step it refuses. Only a NOERROR with an alias in it can be
+/// one, so any other reply costs no second read.
+fn leads_nowhere(reply: &Message<'_>, asked: Asked<'_>) -> bool {
+    reply.rcode() == Rcode::NOERROR
+        && reply
+            .answers
+            .iter()
+            .any(|record| matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME))
+        && matches!(
+            Step::read(reply, asked, std::time::Instant::now()).step,
+            Step::Useless(Useless::Unrelated)
+        )
 }
 
 /// The reply of a hedge that the walk reads, and what became of the other half.
@@ -4220,7 +4250,11 @@ struct Outgoing<'r, 'a> {
 /// Whether a reply is useful in the sense of RFC 9520 section 2: the data asked for, a referral
 /// the walk follows, or a denial. Read without the side effects of `judge`, because the loser of
 /// a hedge is never read for its data.
-fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '_>) -> bool {
+fn useful(
+    reply: &Result<Message<'static>, UpstreamError>,
+    sent: &Outgoing<'_, '_>,
+    stray: Stray,
+) -> bool {
     let Ok(reply) = reply else {
         return false;
     };
@@ -4230,7 +4264,7 @@ fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '
     if unwalkable(reply, sent.asked).is_some() {
         return false;
     }
-    match Step::read(reply, sent.asked, std::time::Instant::now()).step {
+    match Step::read_with(reply, sent.asked, std::time::Instant::now(), stray).step {
         Step::Useless(_) => false,
         Step::Referred(child) => follows(&child, &sent.asking.question),
         Step::StopShortening(_) => sent.query == Query::Shortened,
@@ -12094,6 +12128,39 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(replies, vec![ProbeReply::Alias, ProbeReply::Alias]);
+        }
+
+        /// A server that answers the probe with an alias that leads nowhere, an alias of another
+        /// name and no SOA, gives what it gave before the walk refused such a reply: a NODATA of
+        /// the name, from the walk of the probe and from the server alike, which the probe reads
+        /// and judges. Checked against the base commit. Break: probe with `Stray::Refuse` (both
+        /// read as silent).
+        #[tokio::test]
+        async fn the_probe_of_a_stub_reads_an_alias_that_leads_nowhere_as_before() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![cname("old.corp.example", "www.corp.example")],
+                ))
+            }))
+            .await;
+            let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
+            let walk = StubWalk::new(&namespace.iteration, dc1_start(), None)
+                .expect("a walk")
+                .with_dnssec(true);
+            let replies = walk
+                .probe(&name("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            // The base commit gives a NODATA of the name, from the walk and from the server.
+            assert_eq!(replies.len(), 2, "{replies:?}");
+            for reply in &replies {
+                let ProbeReply::Read(reply) = reply else {
+                    panic!("{replies:?}");
+                };
+                assert_eq!(reply.rcode(), Rcode::NOERROR);
+                assert!(reply.answers.is_empty(), "{reply:?}");
+            }
         }
 
         /// A walk of a stub that asks for DNSSEC sends DO and CD on every query, for a route that
