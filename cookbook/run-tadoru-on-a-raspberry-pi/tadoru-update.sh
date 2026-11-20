@@ -71,12 +71,18 @@ trap 'rm -rf "$work"' EXIT
 # list, as an argument would be.
 printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" >"$work/auth"
 
-api() {
+# One Accept header for each call. With two, GitHub answers a download with the JSON that describes
+# the asset, and not with the file.
+github() {
+	accept=$1
+	shift
 	curl --fail --silent --show-error --location --proto '=https' \
 		-H @"$work/auth" \
-		-H "Accept: application/vnd.github+json" \
+		-H "Accept: $accept" \
 		-H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
+api() { github application/vnd.github+json "$@"; }
+download() { github application/octet-stream "$@"; }
 
 # Step 1. The newest release of the channel. `stable` is the release that GitHub marks as the
 # latest, which is never a pre-release. `dev` is the newest release of any kind that is not a
@@ -132,8 +138,8 @@ fi
 
 # Step 2. The asset URL of the API, with the octet-stream type, works for a private repository too.
 log "downloading $archive"
-api -H "Accept: application/octet-stream" -o "$work/$archive" "$archive_url"
-api -H "Accept: application/octet-stream" -o "$work/SHA256SUMS" "$sums_url"
+download -o "$work/$archive" "$archive_url"
+download -o "$work/SHA256SUMS" "$sums_url"
 (cd "$work" && grep " $archive\$" SHA256SUMS | sha256sum --check --status) ||
 	fail "the SHA-256 of $archive does not match SHA256SUMS. Nothing was installed"
 mkdir "$work/release"
