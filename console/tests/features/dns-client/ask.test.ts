@@ -53,7 +53,7 @@ test("an ASCII name goes trimmed and in the case that the user typed, and the se
     ["_dmarc.example.", "_dmarc.example."],
   ]) {
     const check = queryOf(fields({ name: typed }))
-    assert.ok(check.ok, typed)
+    assert.ok(check.ok, String(typed))
     assert.equal(check.query.name, sent)
   }
 })

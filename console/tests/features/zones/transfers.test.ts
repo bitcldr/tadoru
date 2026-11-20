@@ -261,7 +261,7 @@ test("each key that transfersNote gives is a row of the words of the design", ()
   const keys = new Set(wordsTable("docs/06-serve/04-zone-replication.md").map(([key]) => key))
   const notes = [zone({ serving: "off" }), zone({ serving: "stopped" }), zone({ anames: ANAMES })].map(transfersNote)
   for (const note of notes) {
-    assert.ok(note !== null && keys.has(note.key), note?.key)
+    assert.ok(note !== null && keys.has(note.key), String(note?.key))
   }
 })
 

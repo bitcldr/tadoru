@@ -11,7 +11,7 @@
   "description": "The web console of Tadoru, a DNS and DHCP server. A single-page app that the server embeds and serves.",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "vite",
@@ -55,7 +55,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/eslint-plugin-query": "^5.107.1",
     "@tanstack/eslint-plugin-router": "1.162.0",
-    "@types/node": "^24.19.2",
+    "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",

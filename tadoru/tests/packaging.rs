@@ -1271,7 +1271,8 @@ fn the_console_tools_have_one_pnpm() {
 /// The image builds the console from `console/` in a Node stage, and the server with the feature
 /// `console`, from the `console/out/` of that stage (ADR-351). The Node major is that of the root
 /// `mise.toml`, and pnpm comes from `packageManager` through corepack, so the Dockerfile names no
-/// pnpm of its own. The stage runs on the platform of the build, so a build for two platforms builds
+/// pnpm of its own. Node no longer ships corepack, so the stage installs a pinned one with npm, and
+/// that is the one npm line of the file. The stage runs on the platform of the build, so a build for two platforms builds
 /// the console once.
 #[test]
 fn the_image_builds_the_console_and_embeds_it() {
@@ -1315,8 +1316,27 @@ fn the_image_builds_the_console_and_embeds_it() {
     ] {
         assert!(stage.contains(&step), "the Node stage lacks {step}");
     }
+    let corepack = stage
+        .iter()
+        .position(|line| line.starts_with("RUN npm install --global corepack@"))
+        .expect("the Node stage installs corepack");
+    let pin = stage[corepack].trim_start_matches("RUN npm install --global corepack@");
     assert!(
-        !file.contains("pnpm@") && !lines.iter().any(|line| line.contains("RUN npm ")),
+        !pin.is_empty() && pin.split('.').all(|part| part.parse::<u32>().is_ok()),
+        "{}: corepack is not pinned to one version",
+        stage[corepack]
+    );
+    assert!(
+        stage.iter().position(|line| *line == "RUN corepack enable") > Some(corepack),
+        "corepack is enabled before it is installed"
+    );
+    assert!(
+        !file.contains("pnpm@")
+            && lines
+                .iter()
+                .filter(|line| line.contains("RUN npm "))
+                .count()
+                == 1,
         "the Dockerfile names a pnpm of its own"
     );
 
