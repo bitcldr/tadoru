@@ -32,10 +32,10 @@ rustix = { version = "1", features = ["fs", "process"] }
 # Configuration is TOML text and the file set is deserialized into raw types
 # before being validated into domain types (ADR-012).
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1.1"
 # Programmatic edits keep the comments and the layout somebody wrote
 # (`02-config-files.md`), which serializing a struct over the file cannot.
-toml_edit = "0.23"
+toml_edit = "0.25"
 # The command line: `--data-dir` and the `config` subcommands.
 clap = { version = "4", features = ["derive"] }
 # The management API (ADR-001 permits the HTTP stack; the DNS path stays clear of
@@ -49,8 +49,8 @@ axum = { version = "0.8", default-features = false, features = [
   "query",
 ] }
 tower = { version = "0.5", features = ["timeout", "limit"] }
-tower-http = { version = "0.6", features = ["timeout"] }
-utoipa = { version = "5", features = ["axum_extras"] }
+tower-http = { version = "0.7", features = ["timeout"] }
+utoipa = { version = "6", features = ["axum_extras"] }
 serde_json = "1"
 # `http2` and `server-auto` for DNS over HTTPS, whose one listener speaks both versions and reads
 # which one from the first octets (`08-encrypted-transports/02-doh.md`).
@@ -71,13 +71,13 @@ h2 = "0.4.20"
 tempfile = "3"
 # Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
 # is a security dependency rather than a convenience one.
-rand = "0.9"
+rand = "0.10"
 # Hashing a configuration generation's files, so a truncated one is not
 # activated. RustCrypto, which is what ADR-001 allows.
-sha2 = "0.10"
+sha2 = "0.11"
 # The base64 of a digest, in the test that the policy of the console holds each inline script.
 # `metrics-exporter-prometheus` already brings this version into the lock.
-base64 = "0.22"
+base64 = "0.23"
 # Passwords are hashed with argon2id, which is deliberately slow
 # (`docs/03-config-store-and-api/10-auth-tokens.md`). RustCrypto again.
 argon2 = "0.6"
@@ -85,7 +85,7 @@ argon2 = "0.6"
 subtle = "2"
 # State is SQLite (ADR-012). `bundled` compiles SQLite into the binary, so a
 # deployment needs no system library and every install runs one known version.
-rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 # One archive per backup (`docs/03-config-store-and-api/14-backup-restore.md`).
 # `tar` writes the entries and `flate2` compresses the stream.
 tar = "0.4"
@@ -102,19 +102,19 @@ chacha20poly1305 = "0.11"
 # ADR (point 4 of ADR-343). `pkcs5` reads only the IV of a cipher that rule 5 names, and takes no
 # feature: `3des` slices the IV of Triple DES of PBES2 without a check of its length.
 pkcs12 = { version = "0.1.0", default-features = false, features = ["kdf"] }
-pkcs5 = { version = "0.7.1", default-features = false }
-hmac = "0.12.1"
-sha1 = "0.10.7"
-der = { version = "0.7.10", features = ["alloc", "oid"] }
-spki = "0.7.3"
+pkcs5 = { version = "0.8.1", default-features = false }
+hmac = "0.13.0"
+sha1 = "0.11.0"
+der = { version = "0.8.3", features = ["alloc", "oid"] }
+spki = "0.8.1"
 # The decryption of a safe and of a key (task 12 of the reader). PBKDF2 runs here rather than
 # inside `pkcs5`, whose derived key has no wiping drop. The feature `zeroize` wipes each key
 # schedule and the state of CBC when they drop.
-pbkdf2 = "0.12.2"
-aes = { version = "0.8.4", features = ["zeroize"] }
-cbc = { version = "0.1.2", features = ["zeroize"] }
-des = { version = "0.8.1", features = ["zeroize"] }
-rc2 = { version = "0.8.1", features = ["zeroize"] }
+pbkdf2 = "0.13.0"
+aes = { version = "0.9.4", features = ["zeroize"] }
+cbc = { version = "0.2.1", features = ["zeroize"] }
+des = { version = "0.9.0", features = ["zeroize"] }
+rc2 = { version = "0.9.0", features = ["zeroize"] }
 # The types of an encrypted safe, for the encoder of the tests of the reader, which writes the files
 # that no exporter writes.
 cms = "0.2.3"
