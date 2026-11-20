@@ -93,7 +93,9 @@ if [ -z "$release" ] || [ "$release" = null ]; then
 	fail "no release found"
 fi
 
-tag=$(echo "$release" | jq -r .tag_name)
+# printf and not echo: the echo of dash, the sh of Raspberry Pi OS, turns each `\n` in the text of
+# the release notes into a line break, and jq then refuses the JSON.
+tag=$(printf '%s\n' "$release" | jq -r .tag_name)
 version=${tag#v}
 archive="tadoru-$version-linux-$ARCH.tar.gz"
 # What this script installed last, or else what the binary says, as "tadoru 0.1.0-dev.36 (c14bbc4)".
@@ -120,7 +122,7 @@ if grep -qxF "$version" "$STATE_DIR/skip" 2>/dev/null; then
 fi
 
 asset_url() {
-	echo "$release" | jq -r --arg name "$1" '.assets[] | select(.name == $name) | .url'
+	printf '%s\n' "$release" | jq -r --arg name "$1" '.assets[] | select(.name == $name) | .url'
 }
 archive_url=$(asset_url "$archive")
 sums_url=$(asset_url SHA256SUMS)
