@@ -811,8 +811,8 @@ fn each_test_job_checks_its_commit_and_its_machine() {
     }
 }
 
-/// A release tests both machines, and names the machine in each check name. The image is the
-/// image of the payload for the machine of the runner, with the binary of the archive, and its
+/// A release tests amd64 in full, and the arm64 payload under emulation. The image is the image
+/// of the payload, with the binary of the archive, its tools are checked before it loads, and its
 /// version line is exact.
 #[test]
 fn a_release_tests_the_image_of_the_payload_on_both_machines() {
@@ -859,7 +859,7 @@ fn a_release_tests_the_image_of_the_payload_on_both_machines() {
     }
     let exact = "[ \"$said\" = \"$EXPECTED_VERSION\" ] || {";
     assert!(
-        image[at("if [ -n \"$SHA\" ]; then")].contains(exact),
+        image[at("tadoru-test:ci --version)")].contains(exact),
         "the version line of the image is not exact"
     );
     assert!(
@@ -868,6 +868,62 @@ fn a_release_tests_the_image_of_the_payload_on_both_machines() {
             .any(|step| step.contains(exact)),
         "the version line on Debian 11 is not exact"
     );
+}
+
+/// T-R11: each job that tests on the self-hosted runner recovers right after its checkout and
+/// again last, whatever happened. Each container and volume of a test carries the label of its
+/// job. No workflow points the guards at another root.
+#[test]
+fn each_test_job_recovers_first_and_last() {
+    let ci = workflow("ci.yml");
+    let source = jobs(&ci)
+        .into_iter()
+        .find(|(name, _)| name == "image-source")
+        .expect("ci.yml has a job image-source");
+    let mut all = test_jobs();
+    all.push(source);
+    for (name, job) in &all {
+        let steps = steps(job);
+        assert!(steps[0].starts_with("uses: actions/checkout@"), "{name}");
+        let first = steps
+            .iter()
+            .position(|step| step.contains("packaging/runner.sh recover\n"))
+            .unwrap_or_else(|| panic!("{name} does not recover"));
+        assert!(first <= 2, "{name} recovers late");
+        let last = steps.last().expect("a step");
+        assert!(
+            last.lines()
+                .any(|line| line.trim() == "run: packaging/runner.sh recover")
+                && last
+                    .lines()
+                    .any(|line| line.trim().starts_with("if: always()")),
+            "{name} does not recover last"
+        );
+        let label = "TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.";
+        assert!(
+            job.contains(&format!("{label}{name}\n")),
+            "{name} has no label"
+        );
+        for step in &steps {
+            for (at, _) in step.match_indices("docker ") {
+                let rest = &step[at..];
+                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+                let creates = ["docker run ", "docker create ", "docker volume create "]
+                    .iter()
+                    .any(|kind| line.starts_with(kind));
+                assert!(
+                    !creates || line.contains("--label \"$TEST_LABEL\""),
+                    "{name} makes an object with no label: {line}"
+                );
+            }
+        }
+    }
+    let workflows = std::fs::read_dir(root().join(".github/workflows")).expect("the workflows");
+    for entry in workflows {
+        let path = entry.expect("an entry").path();
+        let text = std::fs::read_to_string(&path).expect("a workflow");
+        assert!(!text.contains("TADORU_RUNNER_ROOT"), "{}", path.display());
+    }
 }
 
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
@@ -3080,9 +3136,9 @@ mod runner_script {
     use super::root;
 
     /// The tools that the script and the fakes call besides the fakes.
-    const TOOLS: [&str; 17] = [
-        "sh", "awk", "cat", "cut", "dirname", "env", "grep", "head", "ls", "mkdir", "mv", "rm",
-        "sed", "touch", "tr", "true", "wc",
+    const TOOLS: [&str; 18] = [
+        "sh", "awk", "bash", "cat", "cut", "dirname", "env", "grep", "head", "ls", "mkdir", "mv",
+        "rm", "sed", "touch", "tr", "true", "wc",
     ];
 
     const FAKE_DOCKER: &str = r#"#!/bin/sh
@@ -3303,7 +3359,12 @@ exit 0
 
         /// Runs `script` with the shell, as a step of a job runs it.
         pub(super) fn shell(&self, script: &str) -> Output {
-            let mut command = Command::new(self.path("bin/sh"));
+            self.shell_of("sh", script)
+        }
+
+        /// Runs `script` with the program `shell` of the fakes.
+        pub(super) fn shell_of(&self, shell: &str, script: &str) -> Output {
+            let mut command = Command::new(self.path("bin").join(shell));
             command
                 .args(["-c", script])
                 .current_dir(root())
@@ -3397,6 +3458,57 @@ exit 0
             std::fs::read_to_string(runner.fake("passwd")).ok(),
             Some(String::new())
         );
+    }
+
+    /// T-R2, from the workflow: the first step of each test job of release.yml, as the workflow
+    /// writes it, recovers what every test job left, and then passes its check of the ports.
+    #[test]
+    fn each_prelude_of_the_release_recovers_what_any_test_job_left() {
+        for (name, job) in super::test_jobs() {
+            let step = super::steps(&job)
+                .into_iter()
+                .find(|step| step.starts_with("name: Check the runner"))
+                .unwrap_or_else(|| panic!("{name} has no step Check the runner"));
+            let script = super::publish_job::script(&step);
+            let mut runner = Runner::new();
+            leftovers(&runner);
+            runner.container("carm", "tadoru-arm64", true, "127.0.0.1:5300");
+            runner.volume("tadoru-arm64-data", true);
+            runner.tag("tadoru-test:arm64");
+            let tools = script
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("packaging/runner.sh tools "))
+                .flat_map(str::split_whitespace);
+            for tool in tools {
+                let path = runner.path("bin").join(tool);
+                if !path.exists() {
+                    write(&path, "#!/bin/sh\n", 0o755);
+                }
+            }
+            let entry = runner.path("root/proc/sys/fs/binfmt_misc/qemu-aarch64");
+            write(&entry, "enabled\nflags: POCF\n", 0o644);
+            let temp = runner.path("temp").display().to_string();
+            for (variable, value) in [
+                ("FAKE_UNAME", "aarch64"),
+                ("FAKE_DF_KB", "100000000"),
+                ("RUNNER_TEMP", temp.as_str()),
+                ("BULLSEYE", "debian:bullseye"),
+            ] {
+                runner.set(variable, value);
+            }
+            let out = runner.shell_of("bash", &script);
+            assert!(out.status.success(), "the prelude of {name} failed");
+            assert!(!runner.exists("etc/tadoru-packaging-test"), "{name}");
+            for path in INSTALL {
+                assert!(!runner.exists(path), "{name}: {path}");
+            }
+            let left = std::fs::read_dir(runner.fake("docker/containers"))
+                .expect("containers")
+                .count();
+            assert_eq!(left, 0, "{name} left a container");
+            let images = std::fs::read_to_string(runner.fake("docker/images")).expect("images");
+            assert!(images.is_empty(), "{name} left {images}");
+        }
     }
 
     /// T-R3: each part of an install alone, with the marker, goes. A removal that fails leaves
