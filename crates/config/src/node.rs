@@ -1077,6 +1077,18 @@ impl Node {
             )?,
         };
         let http3_at = addresses(&http3_listen);
+        // A door of the console keeps its UDP port for HTTP/3, whatever `console_http3` says
+        // (ADR-345 point 6). `listen` meets the doors over TCP above, and here again for an
+        // address that it writes with another scope.
+        door_ports_kept(
+            file,
+            &console_listen,
+            &[
+                ("listen", &listen_at),
+                ("quic_listen", &quic_at),
+                ("http3_listen", &http3_at),
+            ],
+        )?;
         let quic_idle_timeout_seconds = match raw.quic_idle_timeout_seconds {
             None => defaults.quic_idle_timeout_seconds,
             Some(seconds) => check::in_range(
@@ -2000,6 +2012,55 @@ fn listener_address(
     Ok(())
 }
 
+/// Refuse an address and port of `doors`, the list `console_listen`, that a UDP list of DNS in
+/// `taken` also holds (ADR-345 point 6). A browser keeps an `Alt-Svc` for a day, so it must not
+/// reach a DNS listener at the UDP port of a door, even in a later revision. Two spellings of one
+/// socket meet ([`same_udp_socket`], reviews HD-P-004 and HD-X-101).
+fn door_ports_kept(
+    file: &Path,
+    doors: &[SocketAddr],
+    taken: &[(&str, &[SocketAddr])],
+) -> Result<(), ConfigError> {
+    for door in doors {
+        for (other, held) in taken {
+            let Some(theirs) = held.iter().find(|held| same_udp_socket(**held, *door)) else {
+                continue;
+            };
+            let named = match theirs == door {
+                true => String::new(),
+                false => format!(" as {theirs}"),
+            };
+            return Err(ConfigError::invalid(
+                file,
+                "console_listen",
+                format!(
+                    "{door} is also in {other}{named}. A door of the console keeps its UDP port \
+                     for HTTP/3, so no DNS listener can take it"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a UDP bind of `one` and of `other` can take one socket. The address in the canonical
+/// form and the port must be the same. The kernel binds an address that is not link-local with no
+/// scope, so its scope does not count. A link-local address binds the link of its scope, and one
+/// with no scope can name its link by a device, which this rule does not know. So a link-local
+/// address with no scope meets every scope of the same address, which fails closed, and two
+/// scopes that are both named and differ are two links.
+fn same_udp_socket(one: SocketAddr, other: SocketAddr) -> bool {
+    if one.ip().to_canonical() != other.ip().to_canonical() || one.port() != other.port() {
+        return false;
+    }
+    match (one, other) {
+        (SocketAddr::V6(one), SocketAddr::V6(other)) if one.ip().is_unicast_link_local() => {
+            one.scope_id() == 0 || other.scope_id() == 0 || one.scope_id() == other.scope_id()
+        }
+        _ => true,
+    }
+}
+
 /// The address of each entry, in order.
 fn addresses(entries: &[ListenEntry]) -> Vec<SocketAddr> {
     entries.iter().map(ListenEntry::address).collect()
@@ -2811,6 +2872,10 @@ impl From<&Node> for raw::Node {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod door_port_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -4635,16 +4700,22 @@ mod tests {
                     "and the management API on the network needs a certificate"
                 },
             );
-            // QUIC and HTTP/3 are UDP, so a door can take the same port.
-            assert!(
-                parse(&format!(
-                    r#"quic_listen = ["192.168.1.2:9000"]
-                    http3_listen = ["192.168.2.2:9000"]
-                    {}"#,
-                    with(r#""192.168.1.2:9000", "192.168.2.2:9000""#)
-                ))
-                .is_ok()
-            );
+            // QUIC and HTTP/3 are UDP, so a door of `api_listen` can take the same port. A door of
+            // `console_listen` keeps its UDP port for HTTP/3 (ADR-345 point 6).
+            let udp = parse(&format!(
+                r#"quic_listen = ["192.168.1.2:9000"]
+                http3_listen = ["192.168.2.2:9000"]
+                {}"#,
+                with(r#""192.168.1.2:9000", "192.168.2.2:9000""#)
+            ));
+            match door {
+                "console_listen" => assert!(
+                    udp.as_ref()
+                        .is_err_and(|refused| refused.problem.contains("keeps its UDP port")),
+                    "{udp:?}"
+                ),
+                _ => assert!(udp.is_ok(), "{udp:?}"),
+            }
         }
         // One TCP address and port serves one door.
         refused(

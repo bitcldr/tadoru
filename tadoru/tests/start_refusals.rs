@@ -348,3 +348,59 @@ fn a_start_with_a_certificate_file_that_does_not_read_refuses() {
         "{stderr}"
     );
 }
+
+/// A `node.toml` that an older release loaded, with a door of `console_listen` on the port of a
+/// listener of `http3_listen`: the start of this release refuses it under `console_listen`, with
+/// the words of its row in `manual/troubleshooting.md` (ADR-345 point 6, review A343-013).
+/// Control: the same files with the door on another port start, and in a build without the
+/// console, the same files without the door.
+#[test]
+fn a_start_refuses_a_door_whose_udp_port_a_dns_listener_holds() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (chain, key) = made(dir.path());
+    let files = format!(
+        "{}tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+        listening(),
+        chain.display().to_string(),
+        key.display().to_string(),
+    );
+    let port = common::port();
+    let held = format!(
+        "{files}http3_listen = [\"127.0.0.1:{port}\"]\nconsole_listen = [\"127.0.0.1:{port}\"]\n"
+    );
+    let words =
+        "A door of the console keeps its UDP port for HTTP/3, so no DNS listener can take it";
+    match start(&held, &dir.path().join("held")) {
+        Start::Refused(stderr) => {
+            assert!(stderr.contains("setting console_listen"), "{stderr}");
+            assert!(
+                stderr.contains(&format!(
+                    "127.0.0.1:{port} is also in http3_listen. {words}"
+                )),
+                "{stderr}"
+            );
+        }
+        Start::Published => panic!("a start with the UDP port of a door held published"),
+    }
+    let manual = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/troubleshooting.md"),
+    )
+    .expect("the manual reads");
+    assert!(
+        manual.contains(words),
+        "the row of the refusal is not in the manual"
+    );
+
+    let control = if cfg!(feature = "console") {
+        format!(
+            "{files}http3_listen = [\"127.0.0.1:{port}\"]\nconsole_listen = [\"127.0.0.1:{}\"]\n",
+            common::port()
+        )
+    } else {
+        format!("{files}http3_listen = [\"127.0.0.1:{port}\"]\n")
+    };
+    match start(&control, &dir.path().join("control")) {
+        Start::Published => {}
+        Start::Refused(stderr) => panic!("the control did not start: {stderr}"),
+    }
+}
