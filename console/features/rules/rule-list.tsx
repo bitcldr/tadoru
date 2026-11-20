@@ -63,8 +63,9 @@ export function RuleRows({
 }) {
   const { t, i18n } = useTranslation()
   const box = useRef<HTMLDivElement>(null)
-  // TanStack Virtual gives new values at each scroll, so the React Compiler
-  // skips this component, as it should.
+  // TanStack Virtual gives new values at each scroll, which the react-hooks
+  // lint warns about. The console builds with no React Compiler
+  // (vite.config.ts), so the warning changes nothing here.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: rows.length,

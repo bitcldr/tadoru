@@ -105,9 +105,9 @@ path of each file that moved.
 | `lib/api/`            | The API client and the code generated from the OpenAPI document                                                         | `lib/api/`, `lib/session/store.ts` and `lib/latest.ts` |
 | `lib/`                | Shared pure helpers: formats, words, feedback, polling, the session store, drafts and saves                             | `lib/` only                                            |
 
-The features are `accounts`, `blocklists`, `cache`, `devices`, `history`, `overview`,
-`query-log`, `rules`, `search-lists`, `session`, `settings` and `zones`. Every folder outside
-`app/` and `features/` is the core. These rules hold the layers:
+The features are `accounts`, `blocklists`, `cache`, `devices`, `dns-client`, `history`,
+`overview`, `query-log`, `rules`, `search-lists`, `server-log`, `session`, `settings` and
+`zones`. Every folder outside `app/` and `features/` is the core. These rules hold the layers:
 
 - A feature never imports another feature. A part that two features need moves to the core first.
   Example: the draft and the save of a configuration file, in `lib/drafts/`, which the settings

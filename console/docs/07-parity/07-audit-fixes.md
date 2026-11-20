@@ -165,9 +165,13 @@ The Minor findings:
       of the query log opens the path panel through a button in its first cell, or as a named button with Space, as
       the design system says. Tests: rendered, Enter and Space open the panel, and the row has a name for a screen
       reader. (UI-12, UI-19, `console.md`) [about 300]
-- [ ] 15. Comments and docs: the two comments that name a React Compiler (`features/query-log/table.tsx:320`,
+- [x] 15. Comments and docs: the two comments that name a React Compiler (`features/query-log/table.tsx:320`,
       `features/rules/rule-list.tsx:66`) say what is true, and the compiler stays off (decision 886). The list of
       features in `01-architecture.md` names `dns-client` and `server-log`. (UI-13, `console.md`) [about 30]
+  - As built: the comments of `features/query-log/table.tsx` and `features/rules/rule-list.tsx` now say that the
+    `react-hooks` lint warns about TanStack Virtual, and that the build runs no React Compiler. The lint
+    suppression stays. The third point of UI-13, the count of source scans in `06-typescript-style.md`, falls to
+    the tasks that change "Tests" there (tasks 2 to 5).
 - [ ] 16. `features/zones/`: the rule of `06-typescript-style.md` allows a subfolder per part of a feature (decision
       885), then the files are grouped into `records/`, `stub/`, `transfers/` and `import/`, with no change inside
       them. Move-only, after tasks 9, 12 and 13. (UI-18, `console.md`) [about 40, plus the move]

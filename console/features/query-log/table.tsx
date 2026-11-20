@@ -317,8 +317,9 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
   const tableRows = table.getRowModel().rows
   const headerHeight = phone ? 0 : ROW_HEIGHT
 
-  // TanStack Virtual gives new values at each scroll, so the React Compiler
-  // skips this component, as it should.
+  // TanStack Virtual gives new values at each scroll, which the react-hooks
+  // lint warns about. The console builds with no React Compiler
+  // (vite.config.ts), so the warning changes nothing here.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: tableRows.length,
