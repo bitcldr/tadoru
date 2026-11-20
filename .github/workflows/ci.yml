@@ -446,10 +446,120 @@ jobs:
           done < <(grep -o '](\([a-z0-9-]*\)/)' cookbook/README.md | sed 's/^](//; s/\/)$//')
           exit "$status"
 
+  # The image of packaging/Dockerfile, built from the source of this commit, as manual/install.md
+  # builds it. It starts, answers its own health check and one query, and names its commit. A
+  # release builds its image from packaging/release/Release.Dockerfile, and release.yml tests that
+  # image, so `ci passed` does not need this job. It builds only where a change touches a file of
+  # the image. On the self-hosted runner, the guards and the recovery of packaging/runner.sh come
+  # first, and the recovery again last.
+  image-source:
+    name: the image builds from source and answers
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.image-source
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The commits of the event: a push from `before` to its commit, a pull request from its
+      # base to its head. A run by hand, or a push with no `before`, builds.
+      - name: Did a file of the image change
+        id: changed
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
+          AFTER: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] || [[ "$BEFORE" =~ ^0+$ ]] \
+            || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "no earlier commit to compare with, so the image builds"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --quiet "$BEFORE...$AFTER" -- packaging .dockerignore console .github/workflows/ci.yml; then
+            echo "no file of the image changed, so the image does not build"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the runner
+        if: steps.changed.outputs.build == 'true' && runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools docker dig ss
+          packaging/runner.sh recover
+          packaging/runner.sh foreign
+          packaging/runner.sh ports 5300
+
+      - name: Make sure that dig is there
+        if: steps.changed.outputs.build == 'true' && runner.environment == 'github-hosted'
+        run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
+
+      # The commit time gives the binary its clock floor, and the hash names the build. The build
+      # context holds no `.git`, so both go in as arguments.
+      - name: Build the image
+        if: steps.changed.outputs.build == 'true'
+        run: |
+          docker build -f packaging/Dockerfile -t tadoru-test:source \
+            --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            --build-arg TADORU_COMMIT="$(git rev-parse --short HEAD)" .
+
+      # Host networking, as manual/install.md says. The default listener is the loopback of the
+      # host at port 5300.
+      - name: Start the image and ask it
+        if: steps.changed.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          docker volume create --label "$TEST_LABEL" tadoru-source-data
+          docker run -d --name tadoru-source --network host --label "$TEST_LABEL" \
+            -v tadoru-source-data:/data tadoru-test:source
+          for _ in $(seq 1 30); do
+            if docker exec tadoru-source /usr/bin/tadoru health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec tadoru-source /usr/bin/tadoru health
+          said=""
+          for _ in $(seq 1 30); do
+            said=$(docker inspect --format '{{.State.Health.Status}}' tadoru-source)
+            [ "$said" = healthy ] && break
+            sleep 2
+          done
+          [ "$said" = healthy ] || {
+            echo "the health check said '$said' rather than healthy" >&2
+            exit 1
+          }
+          answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
+          [ "$answer" = "127.0.0.1" ] || {
+            echo "localhost A answered '$answer', not 127.0.0.1" >&2
+            exit 1
+          }
+          said=$(docker run --rm --label "$TEST_LABEL" tadoru-test:source --version)
+          printf '%s\n' "$said"
+          printf '%s\n' "$said" | grep -qF "($(git rev-parse --short HEAD))" || {
+            echo "the version names no commit, or another one: $said" >&2
+            exit 1
+          }
+
+      - name: Show the log
+        if: always() && steps.changed.outputs.build == 'true'
+        run: docker logs tadoru-source 2>&1 || true
+
+      # After a failure or a cancel too. A lost runner skips it, and the first step of the next
+      # test job recovers instead.
+      - name: Remove what the test made
+        if: always() && runner.environment == 'self-hosted'
+        run: packaging/runner.sh recover
+
   # The one status check that a branch rule needs. It runs when a job it needs
   # fails or is skipped, and it fails then, because a skipped job is not a
   # passed one. A matrix, or a rename of a job above, does not change the
-  # name that the rule waits for.
+  # name that the rule waits for. It needs every job but `image-source`.
   ci-passed:
     name: ci passed
     needs: [check, smoke-fuzz, workflows]
