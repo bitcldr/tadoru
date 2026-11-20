@@ -98,6 +98,45 @@ jobs:
       - name: Check the tools
         run: packaging/runner.sh tools curl git grep rustup sed sha256sum tar tee timeout
 
+      # gh and the helper run with a home of their own in the temporary directory of the job, so
+      # they read no configuration that an earlier job left in the home of the runner. The helper
+      # runs `cargo metadata`, so cargo and rustup keep the directories of the runner, named here
+      # from its home.
+      - name: Name the files
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP:?}/release-home" "${RUNNER_TEMP:?}/release-bin"
+          mkdir -m 0700 "$RUNNER_TEMP/release-home" "$RUNNER_TEMP/release-bin"
+          {
+            echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"
+            echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
+          } >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
+
+      # gh 2.104.0 of the cli/cli release, whatever the runner has, checked by its digest from the
+      # checksums file of that release. The parse of `--include` of the helper holds for that
+      # version. Its link in release-bin, first on the path, is the gh of every later step.
+      - name: Check gh
+        timeout-minutes: 10
+        env:
+          GH_INSTALL: 2.104.0
+          GH_SHA256: 98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
+        run: |
+          set -euo pipefail
+          name="gh_${GH_INSTALL}_linux_amd64"
+          rm -rf "${RUNNER_TEMP:?}/${name:?}" "${RUNNER_TEMP:?}/${name:?}.tar.gz"
+          curl -fsSL --max-time 300 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/cli/cli/releases/download/v${GH_INSTALL}/$name.tar.gz"
+          echo "$GH_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/bin/gh"
+          ln -sfn "$RUNNER_TEMP/$name/bin/gh" "$RUNNER_TEMP/release-bin/gh"
+          line=$(timeout 30 "$RUNNER_TEMP/release-bin/gh" --version 2>/dev/null | sed -n 1p) || line=""
+          if [ "$line" != "gh version $GH_INSTALL" ] && [[ "$line" != "gh version $GH_INSTALL "* ]]; then
+            echo "::error::gh $GH_INSTALL is installed, and gh --version answers '${line:-nothing}'"
+            exit 1
+          fi
+          echo "$line"
+
       # The repository's own .cargo/config.toml is allowed. A cargo configuration of the runner
       # can change the build of the helper, so the job stops on one.
       - name: Check the cargo configuration
@@ -141,6 +180,8 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          HOME: ${{ runner.temp }}/release-home
+          GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/release-plan"
@@ -1126,7 +1167,7 @@ jobs:
     # input `publish`, which the other events do not carry.
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (289), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (291), so each step, and the cleanup last, has its
     # time.
     timeout-minutes: 295
     # The release, its assets and its tag, and the image. No OIDC token until the attestations
@@ -1144,63 +1185,63 @@ jobs:
     steps:
       # REGISTRY_AUTH_FILE is the login of skopeo, for this job alone: in the temporary directory
       # of the runner, never in the workspace, a cache or an artifact, and removed by the last
-      # step. skopeo and the helper read it from the environment.
+      # step. skopeo and the helper read it from the environment. gh, skopeo and the helper run
+      # with a home of their own, the checked programs of release-bin first on the path, and
+      # temporary files of their own, so they read nothing that an earlier job left.
       - name: Name the files
         timeout-minutes: 2
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/release-plan" "$RUNNER_TEMP/release-helper" "$RUNNER_TEMP/release-payload"
+          rm -rf "${RUNNER_TEMP:?}/release-home" "${RUNNER_TEMP:?}/release-bin" "${RUNNER_TEMP:?}/tmp"
           rm -f "$RUNNER_TEMP/registry-auth.json"
+          mkdir -m 0700 "$RUNNER_TEMP/release-home" "$RUNNER_TEMP/release-bin" "$RUNNER_TEMP/tmp"
           {
             echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
             echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
             echo "PAYLOAD=$RUNNER_TEMP/release-payload"
             echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/registry-auth.json"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
           } >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
 
-      # The helper reads GitHub through gh, and its parse of `--include` holds for gh 2.104.0 and
-      # later. An image whose gh is older gets the release of gh, checked by its digest from
-      # the checksums file of that release, first on the path.
+      # Say at once which tool the runner lacks. The check of the helper reads the output of GNU
+      # sha256sum.
+      - name: Check the tools
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          for tool in curl find grep ln sed sha256sum tar timeout; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
+          done
+          for tool in sha256sum; do
+            "$tool" --version | sed -n 1p | grep -q 'GNU coreutils' \
+              || { echo "::error::$tool is not the one of GNU coreutils"; exit 1; }
+          done
+
+      # gh 2.104.0 of the cli/cli release, whatever the runner has, checked by its digest from the
+      # checksums file of that release. The parse of `--include` of the helper holds for that
+      # version. Its link in release-bin, first on the path, is the gh of every later step.
       - name: Check gh
         timeout-minutes: 10
         env:
-          GH_MINIMUM: 2.104.0
           GH_INSTALL: 2.104.0
           GH_SHA256: 98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
         run: |
           set -euo pipefail
-          # The version of the gh on the path, X.Y.Z, or nothing where it does not answer.
-          found() {
-            local out
-            out=$(timeout 30 gh --version 2>/dev/null) || return 0
-            sed -n '1s/^gh version \([0-9]\{1,9\}\.[0-9]\{1,9\}\.[0-9]\{1,9\}\)\( .*\)\{0,1\}$/\1/p' <<<"$out"
-          }
-          # Whether X.Y.Z is GH_MINIMUM or later.
-          recent() {
-            local a b c x y z
-            IFS=. read -r a b c <<<"$1"
-            IFS=. read -r x y z <<<"$GH_MINIMUM"
-            ((a > x || (a == x && (b > y || (b == y && c >= z)))))
-          }
-          version=$(found)
-          if [ -n "$version" ] && recent "$version"; then
-            echo "gh $version"
-            exit 0
-          fi
-          echo "gh of the runner: ${version:-no answer}; installing gh $GH_INSTALL"
           name="gh_${GH_INSTALL}_linux_amd64"
+          rm -rf "${RUNNER_TEMP:?}/${name:?}" "${RUNNER_TEMP:?}/${name:?}.tar.gz"
           curl -fsSL --max-time 300 -o "$RUNNER_TEMP/$name.tar.gz" \
             "https://github.com/cli/cli/releases/download/v${GH_INSTALL}/$name.tar.gz"
           echo "$GH_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/bin/gh"
-          PATH="$RUNNER_TEMP/$name/bin:$PATH"
-          version=$(found)
-          if [ "$version" != "$GH_INSTALL" ]; then
-            echo "::error::gh $GH_INSTALL is installed, and gh --version answers '${version:-nothing}'"
+          ln -sfn "$RUNNER_TEMP/$name/bin/gh" "$RUNNER_TEMP/release-bin/gh"
+          line=$(timeout 30 "$RUNNER_TEMP/release-bin/gh" --version 2>/dev/null | sed -n 1p) || line=""
+          if [ "$line" != "gh version $GH_INSTALL" ] && [[ "$line" != "gh version $GH_INSTALL "* ]]; then
+            echo "::error::gh $GH_INSTALL is installed, and gh --version answers '${line:-nothing}'"
             exit 1
           fi
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-          echo "gh $version"
+          echo "$line"
 
       # C7: skopeo 1.13.3, the version whose message for a missing tag the helper reads. The image
       # of the runner carries the package of Ubuntu 24.04. Where it does not, the package comes
@@ -1293,6 +1334,8 @@ jobs:
       - name: Log in to the registry
         timeout-minutes: 5
         env:
+          HOME: ${{ runner.temp }}/release-home
+          GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ github.token }}
         run: |
@@ -1315,6 +1358,8 @@ jobs:
       - name: Publish the draft
         timeout-minutes: 135
         env:
+          HOME: ${{ runner.temp }}/release-home
+          GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
@@ -1339,6 +1384,8 @@ jobs:
       - name: Publish the release
         timeout-minutes: 85
         env:
+          HOME: ${{ runner.temp }}/release-home
+          GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
@@ -1397,3 +1444,5 @@ jobs:
         run: |
           rm -f -- "$RUNNER_TEMP/registry-auth.json"
           rm -rf -- "$RUNNER_TEMP"/release-publish-*
+          rm -rf -- "${RUNNER_TEMP:?}/release-home" "${RUNNER_TEMP:?}/release-bin" "${RUNNER_TEMP:?}/tmp"
+          rm -rf -- "${RUNNER_TEMP:?}"/gh_*_linux_amd64 "${RUNNER_TEMP:?}"/gh_*_linux_amd64.tar.gz
