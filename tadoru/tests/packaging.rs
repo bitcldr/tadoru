@@ -924,6 +924,129 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
     assert!(any_script, "packaging/release holds no script to check");
 }
 
+/// T-C1: `image-source` of `ci.yml` builds `packaging/Dockerfile` with the commit time and the
+/// short hash, checks that the version names that hash, and recovers on the self-hosted runner.
+/// `ci passed` needs every other job, and not this one.
+#[test]
+fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
+    let ci = workflow("ci.yml");
+    let jobs = jobs(&ci);
+    let (_, job) = jobs
+        .iter()
+        .find(|(name, _)| name == "image-source")
+        .expect("ci.yml has a job image-source");
+    let lines: Vec<&str> = job.lines().map(str::trim).collect();
+    for line in [
+        "name: the image builds from source and answers",
+        "docker build -f packaging/Dockerfile -t tadoru-test:source \\",
+        "--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct)\" \\",
+        "--build-arg TADORU_COMMIT=\"$(git rev-parse --short HEAD)\" .",
+        "printf '%s\\n' \"$said\" | grep -qF \"($(git rev-parse --short HEAD))\" || {",
+        "packaging/runner.sh recover",
+        "run: packaging/runner.sh recover",
+    ] {
+        assert!(lines.contains(&line), "image-source lacks `{line}`");
+    }
+    let last = steps(job).pop().expect("a step");
+    assert!(
+        last.contains("if: always() && runner.environment == 'self-hosted'")
+            && last.contains("run: packaging/runner.sh recover"),
+        "image-source does not recover last: {last}"
+    );
+    let others: Vec<&str> = jobs
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !["image-source", "ci-passed"].contains(name))
+        .collect();
+    let gate = format!(
+        "  ci-passed:\n{}",
+        jobs.iter()
+            .find(|(name, _)| name == "ci-passed")
+            .expect("ci passed")
+            .1
+    );
+    let needs = gate
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("needs: ["))
+        .and_then(|rest| rest.strip_suffix(']'))
+        .expect("ci passed needs a list");
+    assert_eq!(needs.split(", ").collect::<Vec<_>>(), others);
+}
+
+/// T-C2: the gate of `image-source` runs against a repository made here. A change under
+/// `console/` builds, a change under `crates/` alone does not, and a push with no earlier commit
+/// builds.
+#[cfg(unix)]
+#[test]
+fn the_path_gate_of_image_source() {
+    use std::process::Command;
+    let ci = workflow("ci.yml");
+    let (_, job) = jobs(&ci)
+        .into_iter()
+        .find(|(name, _)| name == "image-source")
+        .expect("ci.yml has a job image-source");
+    let gate = steps(&job)
+        .into_iter()
+        .find(|step| step.starts_with("name: Did a file of the image change"))
+        .expect("the gate");
+    let gate = publish_job::script(&gate);
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git starts");
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let commit = |path: &str| {
+        let file = dir.path().join(path);
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
+        std::fs::write(&file, path).expect("a file");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", path]);
+        git(&["rev-parse", "HEAD"])
+    };
+    git(&["init", "-q"]);
+    let base = commit("README.md");
+    let console = commit("console/src/main.ts");
+    let crates = commit("crates/zone/src/lib.rs");
+    let zero = "0".repeat(40);
+    for (before, after, build) in [
+        (base.as_str(), console.as_str(), "true"),
+        (console.as_str(), crates.as_str(), "false"),
+        (zero.as_str(), crates.as_str(), "true"),
+        ("", crates.as_str(), "true"),
+    ] {
+        let output = dir.path().join("output");
+        let _ = std::fs::remove_file(&output);
+        let ran = Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &gate])
+            .current_dir(dir.path())
+            .env("BEFORE", before)
+            .env("AFTER", after)
+            .env("GITHUB_OUTPUT", &output)
+            .env_remove("GIT_DIR")
+            .status()
+            .expect("bash starts");
+        assert!(ran.success());
+        let said = std::fs::read_to_string(&output).expect("an output");
+        assert_eq!(said, format!("build={build}\n"), "{before}..{after}");
+    }
+}
+
 /// glibc 2.31 is the Debian 11 of one index digest, so only a commit moves it.
 #[test]
 fn the_oldest_libc_is_pinned_by_digest() {
@@ -2005,7 +2128,7 @@ mod publish_job {
     }
 
     /// The script of a step, as bash gets it.
-    fn script(step: &str) -> String {
+    pub(super) fn script(step: &str) -> String {
         let lines: Vec<&str> = step.lines().collect();
         let at = lines
             .iter()
