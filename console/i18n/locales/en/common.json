@@ -1246,6 +1246,11 @@
         "short": "Where the server serves this console and the management API over TLS.",
         "help": "Where the server serves this console and the management API over TLS, on each address. You can only read this setting. A build of the server without the console refuses an address here."
       },
+      "console_http3": {
+        "label": "Console over HTTP/3",
+        "short": "The console addresses also answer HTTP/3 on their UDP ports.",
+        "help": "Each address of \"Console address\" also answers HTTP/3 on its UDP port, the same address and port, with the same certificate and the same rules as over TCP. HTTP/3 is HTTP over QUIC, an encrypted transport on UDP. \"API address\" stays on TCP alone. The console takes no 0-RTT, so a request never runs before the handshake ends. Open the UDP port in the firewall as well as the TCP port. A browser learns of HTTP/3 from the header Alt-Svc of an answer over TCP, and keeps it for one day. The server sends no such header to a proxy in \"Trusted API proxies\". It sends none either where \"DNS addresses\", \"DNS over QUIC addresses\" or \"DNS over HTTP/3 addresses\" holds the same UDP port on any address of this node. Off stops the UDP doors, but the server sends no header that clears the old one. So for up to a day, a browser can still try the UDP port first. Where nothing answers there, it falls back to TCP. Off by default. A change applies with no restart."
+      },
       "api_listen": {
         "label": "API address",
         "short": "Where the management API alone listens over TLS, for a script on another computer.",

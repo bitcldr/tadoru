@@ -867,7 +867,7 @@ The sections hold these settings:
 - "Log file": how many days of log files the server keeps on its disk, and how much room they take.
 - "Clock": how the server behaves after a start, while it does not trust the clock of the machine.
 - "Disk and API": how often the server writes its cache to disk, the addresses of the console and
-  of the API, and the proxies in front of them.
+  of the API, whether the console also answers over HTTP/3, and the proxies in front of them.
 - "Query log store": whether the query log and the statistics live on the disk or in memory, and
   how much memory they can take.
 - "Updates": whether the server asks GitHub for a newer release, and whether a pre-release counts.
@@ -1121,6 +1121,49 @@ room that the days need and the days that fit. Lower the days on the DNS page, o
 
 After a change of "Where the query log lives", the copy at the old place stays until you delete
 it, and the health reports it. A backup carries no query log in memory.
+
+### The console over HTTP/3
+
+"Console over HTTP/3" is in "Disk and API", after "Console address". It is off by default, and a
+change needs no restart. HTTP/3 is HTTP over QUIC, an encrypted transport on UDP. While the switch
+is on, each address of "Console address" also answers HTTP/3 on its UDP port, the same address and
+port. It has the same certificate and the same rules as over TCP: the session, the forgery token,
+the failed logins and the limits of a body. "API address" stays on TCP alone. Open the UDP port in
+the firewall as well as the TCP port.
+
+A browser learns of HTTP/3 from the header `Alt-Svc` of an answer over TCP, such as
+`Alt-Svc: h3=":5343"; ma=86400`, and keeps it for one day. The server sends no such header in
+these cases:
+
+- The client is a proxy in "Trusted API proxies". Set the header at the proxy, where the proxy
+  serves HTTP/3 itself.
+- "DNS addresses", "DNS over QUIC addresses" or "DNS over HTTP/3 addresses" holds the same UDP
+  port, on any address of this node.
+- The server published a change while the request ran, such as the save that turns the switch on
+  or off. The next request reads the new state.
+- The UDP door of the address does not serve, or has no certificate.
+- The UDP doors refuse every attempt. The troubleshooting page of the server manual says why under
+  "The UDP doors refuse every attempt".
+
+The server cannot see three setups that send a browser to the wrong place:
+
+- The name of the console resolves to another address that does not serve the console on that
+  port, such as an IPv6 address beside the IPv4 address of "Console address". Make each address of
+  the name serve the console on that port, or nothing on its UDP port.
+- A router forwards another port to the console, such as TCP port 443 to 5343. The header names
+  5343, which the browser then tries on the router. Forward the same port number for TCP and UDP.
+- A reverse proxy that is not in "Trusted API proxies" passes the header on to the browser, unless
+  it removes it.
+
+Off stops the UDP doors. Each connection then gets up to 10 seconds to end its requests. The port
+comes free about 11 and a quarter seconds after the stop. A save that turns the switch on again
+sooner can fail to bind the port. Then save again a moment later.
+
+The server sends no header that clears the old one. So for up to a day, a browser can still try
+the UDP port first. Where nothing answers there, it falls back to TCP. Give that UDP port to no
+other service for a day, because the browser can still send the requests of the console there. The
+troubleshooting page of the server manual says what to do under "The console fails over HTTP/3
+after a change of ports".
 
 ### The update check
 

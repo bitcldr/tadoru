@@ -8567,10 +8567,10 @@
               "schema": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/NewToken"
                   },
                   {
-                    "$ref": "#/components/schemas/NewToken"
+                    "type": "null"
                   }
                 ]
               },
@@ -10979,10 +10979,10 @@
               "schema": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/ThawAsked"
                   },
                   {
-                    "$ref": "#/components/schemas/ThawAsked"
+                    "type": "null"
                   }
                 ]
               },
@@ -12037,11 +12037,11 @@
           "delegation": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CutEntry",
                 "description": "The zone cut at this exact name, from the walk of its route: the walk of its stub zone, or\nthe walk from the root. Absent where neither holds one, as where the server forwards and no\nstub routes the name."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -12052,10 +12052,10 @@
           "does_not_exist": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/NameDenied"
               },
               {
-                "$ref": "#/components/schemas/NameDenied"
+                "type": "null"
               }
             ]
           },
@@ -12213,11 +12213,11 @@
           "fingerprints": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CertificateFingerprints",
                 "description": "The fingerprints of the certificate that the server makes with `tls_self_signed`, once one\nserves. Absent for the other sources. Compare them with what a browser or a client shows."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -12868,11 +12868,11 @@
           "certificate": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DiscoveryCertificate",
                 "description": "What the certificate that serves gives a client that moves. Absent while no certificate\nserves. None of it changes `ok`: a certificate that holds the address and not the name is\ncorrect for a client that found the server by its address."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13131,11 +13131,11 @@
           "edns": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DnsClientEdns",
                 "description": "The OPT record. Absent where the reply has none, and in a reply that is `too-large`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13298,11 +13298,11 @@
           "not_addable": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/NotAddableReason",
                 "description": "Why the record has no `zone_line`. Absent where it has one."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13346,11 +13346,11 @@
           "message": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DnsClientMessage",
                 "description": "The message of the last attempt that answered. For `too-large`, its header part and its\ncounts alone, with no question, no record and no `edns`. Absent where no attempt answered,\nwhere the octets do not read (`malformed`), and where no time was left to convert it\n(`timeout`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13414,11 +13414,11 @@
           "anchors": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/AnchorsHealth",
                 "description": "The root keys that validation starts from, and how their refresh goes."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13859,22 +13859,22 @@
           "blocking": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BlockingHealth",
                 "description": "What the lists are doing, where this build keeps them current."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "blocking_disabled": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BlockingState",
                 "description": "The switch and the setting `enabled` of `blocking.toml`, while blocking is not in force,\nand absent while it is. Blocking is not in force while the switch is off or the setting is\nfalse, and `state` and `enabled` say which.\n\nThe same reason as `last_failure`: a dashboard alerts on this appearing rather than on\nreading its value, so the common case, blocking in force, says nothing about it at all.\nIt does not depend on `blocking`, which is absent where no task keeps the lists current."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13888,33 +13888,33 @@
           "clock": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ClockHealth",
                 "description": "How far the server trusts the wall clock for DNSSEC\n(`07-dnssec-validation/05-clock-sanity-gate.md`). Present on every running server, in\nevery state, whether or not anything validates."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "discovery": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DiscoveryHealth",
                 "description": "The encrypted endpoints this node names to a client that asks plain DNS for\n`_dns.resolver.arpa`, and why it names none where it does not\n(`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where\n`node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no\naddress in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "dnssec": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DnssecHealth",
                 "description": "What DNSSEC validation is doing, where it is on\n(`07-dnssec-validation/01-chain-of-trust.md`). Absent where no route validates, and before\nthe first probe of a start finishes."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13925,11 +13925,11 @@
           "last_failure": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Failure",
                 "description": "The newest change that was refused, when there is one.\n\nA monitoring system asks this: something tried to change the\nconfiguration and the server would not have it. Without it, a refusal\nlives only in a log line nobody is reading."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13939,6 +13939,13 @@
               "type": "string"
             },
             "description": "Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`\nwith the device after them for an entry that names one, such as `\"192.0.2.1:53@eth0\"`."
+          },
+          "listener_devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenerDeviceHealth"
+            },
+            "description": "Each served listener with a device whose sockets do not all hold the index of the device\nof the name of its entry, as the server last read them, every 10 seconds\n(`11-console-parity/06-transport-settings.md`). It lists the faults that a read saw, not\nevery listener. A socket on an index that no device has takes no query. A restart binds the\ndevice of the name, once a device has it.\nIt gives the kernel index of the device of the sockets, the index of the device that has\nthe name now, and the new name of a renamed device. Absent where every socket holds the\ndevice of its name, on a system that is not Linux, and on the answer that needs no\ncredential."
           },
           "live": {
             "type": "boolean",
@@ -14130,11 +14137,11 @@
           "transports": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/HourTransports",
                 "description": "How many came over each transport. Absent for an hour that an older build counted."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -14241,11 +14248,11 @@
           "update": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Update",
                 "description": "What the update check found. Present only while `update_check` of `node.toml` is on."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -14333,33 +14340,33 @@
           "p50": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/LatencyBand",
                 "description": "The band of time that holds the median: at least half of the answers took less than its\n`to_us`, and fewer than half took less than its `from_us`. Absent where `answers` is 0."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "p95": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/LatencyBand",
                 "description": "The band that holds the 95th percentile, the same way."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "p99": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/LatencyBand",
                 "description": "The band that holds the 99th percentile, the same way."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -14710,6 +14717,77 @@
           }
         }
       },
+      "ListenSetting": {
+        "type": "string",
+        "description": "The six DNS listen lists of `node.toml`. The set is closed.",
+        "enum": ["listen", "tls_listen", "https_listen", "http_listen", "quic_listen", "http3_listen"]
+      },
+      "ListenerDeviceHealth": {
+        "type": "object",
+        "description": "A served listener with a device, where the last read saw at least one socket that does not\nhold the index of the device of the name of its entry.",
+        "required": ["listener", "setting", "sockets", "states"],
+        "properties": {
+          "listener": {
+            "type": "string",
+            "description": "The entry of the bind, as `node.toml` writes it: the address with its port, and `@` with\nthe device that the sockets were bound to."
+          },
+          "restart": {
+            "type": "string",
+            "description": "The entry that a restart binds, where the revision in force names another device for the\naddress. It comes with the next read after the revision. Absent where the revision names\nthe device of the bind."
+          },
+          "setting": {
+            "$ref": "#/components/schemas/ListenSetting",
+            "description": "The list of the entry in `node.toml`."
+          },
+          "sockets": {
+            "$ref": "#/components/schemas/SocketCountsHealth",
+            "description": "The live sockets of the listener that the read saw."
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenerDeviceStateHealth"
+            },
+            "description": "Each state of the sockets that do not hold the device, with their count. Never empty."
+          }
+        }
+      },
+      "ListenerDeviceState": {
+        "type": "string",
+        "description": "What the kernel showed of a socket that does not hold the index of the device of the name of\nits entry. The set is closed. A client that meets a word that it does not know, from a later\nbuild, shows it as other.",
+        "enum": ["gone", "made_again", "renamed"]
+      },
+      "ListenerDeviceStateHealth": {
+        "type": "object",
+        "description": "The sockets of a listener in one state.",
+        "required": ["state", "index", "sockets"],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The index of the device that these sockets hold.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The name that the device of `index` has now. Present for `renamed` alone."
+          },
+          "named": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The index of the device that has the name of the entry now. Present for `made_again`, and\nfor `renamed` where a device has the name. Absent for `gone`.",
+            "minimum": 0
+          },
+          "sockets": {
+            "$ref": "#/components/schemas/SocketCountsHealth",
+            "description": "The sockets in this state."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ListenerDeviceState",
+            "description": "What the kernel showed of these sockets."
+          }
+        }
+      },
       "Liveness": {
         "type": "object",
         "description": "The open answer of `/api/health` on a TCP door, to a caller with no credential.",
@@ -15008,11 +15086,11 @@
           "serial": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SerialScheme",
                 "description": "How the server moves the serial of a primary, as `serial` of its `zone.toml`. The first\nserial is the step of this scheme from 0. Left out, `zones.serial` of `server.toml`, and\n`zone.toml` names none. A stub moves no serial, so it takes no `serial`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -15989,11 +16067,11 @@
           "reason": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SecretHealthReason",
                 "description": "Why the secret is unreadable, the word of the health. Absent where it reads."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -16359,11 +16437,11 @@
           "path": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/QueryPath",
                 "description": "The path of the answer: each exchange that forwarding or recursion had with a server for\nthis query, in the order they started, and how many steps were left out. A query that\ncoalesced with another holds the path of the one resolution that answered both. A stale\nanswer that went out because its refresh failed holds the path of that refresh. A stale\nanswer that went out while its refresh still ran, one whose refresh did not start, and one\nheld after a failure have none. Absent where no resolution sent anything, such as an\nanswer from the cache or from a zone of this server, for a row written\nwith `store_names` off, and for a row an older build wrote. It follows `store_names`,\nbecause its steps name the zones that a walk crossed and the servers of a `[[forward]]`,\nand the redaction of `name` clears it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -16390,11 +16468,11 @@
           "transport": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/QueryTransport",
                 "description": "The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),\n`https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC)\nor `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build before 11.05 task 21\nwrote says `https`. Absent for a row\nwritten with `store_clients` off, and for a row an older build wrote. It follows\n`store_clients`, because on a network with one client of DNS over HTTPS it names that\nmachine, and the redaction of `client` clears it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -17031,11 +17109,11 @@
           "transfer": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TransferRow",
                 "description": "Who can transfer the zone: the `[transfer]` table of `zone.toml`. `null` where the file\nholds no `[transfer]` table, so the zone takes `zones.transfer` of `server.toml`."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -17252,11 +17330,11 @@
           "reason": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SecretReloadReason",
                 "description": "Why the reload failed. Present with `reload: failed` alone."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -17760,11 +17838,11 @@
           "zones": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ZoneDefaults",
                 "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each\nchange that the server makes to a zone, `query_from` on each query, `transfer` on each zone\ntransfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each\nrecord change and on `POST /api/zones`, and the rest on `POST /api/zones`."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -18350,6 +18428,23 @@
           }
         }
       },
+      "SocketCountsHealth": {
+        "type": "object",
+        "description": "A count of sockets by protocol, 0 where the listener has none of it. The list of the listener\nnames the transport on top: the UDP socket of `quic_listen` carries DNS over QUIC.",
+        "required": ["udp", "tcp"],
+        "properties": {
+          "tcp": {
+            "type": "integer",
+            "description": "The TCP socket of `listen`, or the socket of a listener of TLS, HTTPS or HTTP.",
+            "minimum": 0
+          },
+          "udp": {
+            "type": "integer",
+            "description": "The UDP sockets: one for each UDP worker of `listen`, or the socket of a listener of QUIC or\nHTTP/3.",
+            "minimum": 0
+          }
+        }
+      },
       "SourceAction": {
         "type": "string",
         "description": "What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a\npattern rule.",
@@ -18446,11 +18541,11 @@
           "last_attempt": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/LastAttempt",
                 "description": "What the last pass over it did, where one has run under the settings it names now.\n\nAbsent for a source somebody just added and for one whose settings just changed: the pass\nthis server remembers was about the list as it used to be read."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -18466,11 +18561,11 @@
           "serving": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Serving",
                 "description": "What is answering queries for this source, where anything is."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -18497,11 +18592,11 @@
           "attempt": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/LastAttempt",
                 "description": "The record that this run's pass over the source wrote, for `ran` alone. A source that could\nnot be read is `ran` too, and this says why."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -18516,11 +18611,11 @@
           "report": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SourceReport",
                 "description": "The row of `GET /api/blocking/sources` when the answer was built, where the running\nconfiguration still names the source. A pass on the timer that ran after the run can already\nshow in it. Absent for `removed`."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -19084,11 +19179,11 @@
           "reason": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/UpdateReason",
                 "description": "Why the last check failed. Present while `failed`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -19262,11 +19357,11 @@
           "transfer": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ZoneTransfer",
                 "description": "Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`\nrules, written after every other key of `[zones]`. No rule by default, so no address can\ntransfer a zone, loopback included. A client also needs to be inside `query_from`. A\ntransfer goes over plain TCP alone."
+              },
+              {
+                "type": "null"
               }
             ]
           }
