@@ -331,24 +331,29 @@ For each `Incoming` that quinn yields, each check in the loop before any state i
    the reason `untracked`.
 2. If the endpoint budget is full, refuse it (`Incoming::refuse`), which sends
    CONNECTION_REFUSED. Otherwise the attempt takes its place here.
-3. If the address is not proven, and either 64 handshakes are in progress or the client is at its
-   connection cap, send a Retry (`Incoming::retry`). The Retry costs this server no state.
-4. If the address is proven and the client is at its connection cap, refuse it. A client over its
-   cap costs no handshake.
+3. If the address is not proven, and either 64 attempts weigh on the threshold of a Retry or the
+   client is at its connection cap, send a Retry (`Incoming::retry`). The Retry costs this server
+   no state. The attempts that weigh on it are the handshakes in progress, and the attempts from an
+   address that nothing proved that took no permit of their client yet, until quinn drops them.
+4. If the address is proven, take the client's connection permit with
+   `DnsService::admit_connection`, or refuse it. A client over its cap costs no handshake, and one
+   client cannot fill the budget with handshakes.
 5. Otherwise quinn accepts the attempt in the loop, and its handshake runs in the task of the
    connection, under a deadline of 10 seconds.
-6. After the handshake, take the client's connection permit with `DnsService::admit_connection`.
-   If it refuses, close with `DOQ_EXCESSIVE_LOAD` or `H3_EXCESSIVE_LOAD`.
+6. After the handshake, an address that nothing proved takes the client's permit. If it refuses,
+   close with `DOQ_EXCESSIVE_LOAD` or `H3_EXCESSIVE_LOAD`. The attempt then still weighs on the
+   threshold of a Retry until quinn drops it.
 
 Step 3 needs a check that reads the cap without taking a permit. `pipeline` gains
 `DnsService::admits_connection(ip) -> bool` beside `admit_connection`.
 
-The permit comes after the handshake, unlike on TCP. A forged source address then cannot spend a
-victim's connection cap. The cap of 64 handshakes bounds the handshakes of forged attempts, and a
-forged attempt past 64 meets a Retry.
+The permit of an unproven address comes after the handshake, unlike on TCP. A forged source
+address then cannot spend a victim's connection cap. The threshold of a Retry bounds what forged
+attempts hold: each holds a place until quinn drops it, and a forged attempt past 64 meets a Retry.
 
-Rejected: the TCP order, with the client cap before the handshake. Over QUIC that counts an
-address that nobody proved, so an attacker spends the cap of any address it names. Rejected also: a Retry on every
+Rejected: the TCP order for every address, with the client cap before the handshake. Over QUIC
+that counts an address that nobody proved, so an attacker spends the cap of any address it names.
+A proven address takes it before, because its address is proven. Rejected also: a Retry on every
 attempt. It proves every address, and it costs every phone one round trip on each new connection.
 A homelab sees few attempts, and the Retry then waits for load.
 
@@ -359,7 +364,8 @@ address it came from. The connection permit stays with the first address.
 
 #### A place lasts until quinn drops the connection
 
-The places of a connection are its place of the budget and its client's permit. Until task 20b of
+The places of a connection are its place of the budget, its client's permit, and, for an address
+that nothing proved, its weight on the threshold of a Retry. Until task 20b of
 `11-console-parity/07-web-service.md`, they came back when the task of the connection ended. quinn
 keeps a closed connection for three probe timeouts after its close, and the peer stretches that:
 the probe timeout adds its `max_ack_delay`, up to 16 seconds, to the round trip that it steers. So

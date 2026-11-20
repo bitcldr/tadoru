@@ -14,10 +14,12 @@ use super::*;
 /// The longest any wait of these tests takes.
 const AT_MOST: Duration = Duration::from_secs(20);
 
-/// A relay of UDP between one client and an endpoint: each datagram goes on after `delay`, and past
-/// `to_client` of them none goes on to the client at all.
+/// A relay of UDP between one client and an endpoint: each datagram goes on after `delay`. The
+/// datagrams to the client wait while the relay holds them, and past `to_client` of them none goes
+/// on at all.
 struct Relay {
     address: SocketAddr,
+    open: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -31,6 +33,7 @@ impl Relay {
     async fn passing(door: SocketAddr, delay: Duration, to_client: usize) -> Self {
         let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let address = socket.local_addr().unwrap();
+        let (open, gate) = tokio::sync::watch::channel(true);
         let task = tokio::spawn(async move {
             let mut client = None;
             let mut passed = 0;
@@ -51,13 +54,32 @@ impl Relay {
                 };
                 let datagram = buffer[..length].to_vec();
                 let socket = Arc::clone(&socket);
+                let mut gate = gate.clone();
+                let held = to != door;
                 tokio::spawn(async move {
                     tokio::time::sleep(delay).await;
+                    if held {
+                        let _ = gate.wait_for(|open| *open).await;
+                    }
                     let _ = socket.send_to(&datagram, to).await;
                 });
             }
         });
-        Self { address, task }
+        Self {
+            address,
+            open,
+            task,
+        }
+    }
+
+    /// Hold the datagrams to the client until [`Relay::release`].
+    fn hold(&self) {
+        self.open.send_replace(false);
+    }
+
+    /// Let the datagrams to the client go on.
+    fn release(&self) {
+        self.open.send_replace(true);
     }
 }
 
@@ -193,6 +215,13 @@ fn bye() -> quinn::VarInt {
     quinn::VarInt::from_u32(0)
 }
 
+/// A client that never finishes a handshake with the endpoints of these tests, because it trusts
+/// another root: it rejects the certificate after quinn accepted its attempt.
+fn distrusting(protocol: Protocol) -> quinn::Endpoint {
+    let (_, other) = testing::another_certified();
+    client(other, protocol)
+}
+
 /// Eight clients that connect and close in a loop through relays of 50 ms, against a budget of
 /// four: the drivers of quinn that hold places never pass four, reach four, and some attempt is
 /// refused, so the bound was pressed. Every place and the gauge come back to 0 after. Break: a
@@ -247,6 +276,318 @@ fn churn_keeps_what_quinn_holds_within_the_budget() {
         assert_eq!(tally.unlabelled_gauge(QUIC_CONNECTIONS_HELD), 0.0);
     });
     assert!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget") > 0);
+}
+
+/// One proven client cannot fill the budget with handshakes: with a cap of two connections, four
+/// attempts that prove their address with a Retry and then stall in their handshakes hold two
+/// places, the other two are refused before their handshakes, and a control on another address
+/// is served. Break: the permit taken after the handshake: four places held, and the control
+/// refused for the budget.
+#[test]
+fn a_proven_peer_cannot_fill_the_budget_with_handshakes() {
+    if !testing::ipv6_loopback() {
+        return;
+    }
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            connections: 4,
+            handshakes: 0,
+            handshake_timeout: AT_MOST,
+        });
+        let drivers = Drivers::default();
+        let service = service_capped(2);
+        let served = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            service.clone(),
+        );
+        let mut stalled = Vec::new();
+        for _ in 0..4 {
+            // The Retry reaches the client, and nothing after it, so a proven handshake stalls.
+            let relay = Relay::passing(served.address, Duration::ZERO, 1).await;
+            let client = client(served.root.clone(), Protocol::Doq);
+            let connecting = client.connect(relay.address, "example.test").unwrap();
+            stalled.push((relay, client, connecting));
+        }
+        let settled = within(|| {
+            let refused = tally.of(telemetry::QUIC_REFUSED, "reason", "client");
+            tally.unlabelled(telemetry::QUIC_RETRIES) == 4
+                && places.held_now() + usize::try_from(refused).unwrap() == 4
+        })
+        .await;
+        assert!(
+            settled,
+            "the four attempts did not all prove themselves and land"
+        );
+        assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "client"), 2);
+        assert_eq!(places.held_now(), 2);
+        assert_eq!(drivers.now(), 2, "the two handshakes are not stalled");
+        let control = served_on("[::1]:0", Protocol::Doq, &places, &drivers, service);
+        let near = client_on("[::1]:0", control.root.clone(), Protocol::Doq);
+        assert!(
+            attempt(&near, control.address).await.is_ok(),
+            "the control was not served"
+        );
+        assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget"), 0);
+        drop(stalled);
+    });
+}
+
+/// A client at a cap of one that connects and closes in a loop through a relay of 100 ms never
+/// has two connections in quinn: its next attempt is refused while the last one drains. Every
+/// attempt proves its address first (a threshold of 0), so each takes its permit before its
+/// handshake; an unproven one would be held by the threshold instead. A control on another address
+/// is served after. Break: a driver that holds no places: two.
+#[test]
+fn a_churning_peer_holds_no_more_than_its_cap() {
+    if !testing::ipv6_loopback() {
+        return;
+    }
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            handshakes: 0,
+            ..Limits::SERVED
+        });
+        let drivers = Drivers::default();
+        let service = service_capped(1);
+        let served = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            service.clone(),
+        );
+        let relay = Relay::to(served.address, Duration::from_millis(100)).await;
+        let churner = client(served.root.clone(), Protocol::Doq);
+        for _ in 0..3 {
+            let connection = connected_after_refusals(&churner, relay.address).await;
+            connection.close(bye(), b"");
+        }
+        assert_eq!(drivers.most(), 1, "the client held more than its cap");
+        assert!(tally.of(telemetry::QUIC_REFUSED, "reason", "client") > 0);
+        let control = served_on("[::1]:0", Protocol::Doq, &places, &drivers, service);
+        let near = client_on("[::1]:0", control.root.clone(), Protocol::Doq);
+        assert!(
+            attempt(&near, control.address).await.is_ok(),
+            "the control was not served"
+        );
+    });
+}
+
+/// A proven handshake that fails after quinn accepted it keeps the permit of its client until
+/// quinn drops the connection: the next attempt of the address is refused while the permit is
+/// taken, and served once it and the place came back. Break: a driver that holds no places.
+#[test]
+fn a_proven_handshake_that_fails_keeps_its_seat_until_quinn_drops_it() {
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            handshakes: 0,
+            ..Limits::SERVED
+        });
+        let drivers = Drivers::default();
+        let service = service_capped(1);
+        let served = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            service.clone(),
+        );
+        let relay = Relay::to(served.address, Duration::from_millis(100)).await;
+        assert!(
+            attempt(&distrusting(Protocol::Doq), relay.address)
+                .await
+                .is_err()
+        );
+        assert!(
+            within(|| tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "protocol") == 1)
+                .await
+        );
+        assert!(drivers.most() >= 1, "the failure came before the accept");
+        let local = "127.0.0.1".parse().unwrap();
+        let second = Relay::to(served.address, Duration::from_millis(100)).await;
+        let client = client(served.root.clone(), Protocol::Doq);
+        let refused_now = attempt(&client, second.address).await.unwrap_err();
+        assert!(refused(&refused_now), "{refused_now:?}");
+        assert!(
+            !service.admits_connection(local),
+            "the permit came back before the check, so the test proves nothing"
+        );
+        assert!(within(|| service.admits_connection(local) && places.held_now() == 0).await);
+        assert!(attempt(&client, second.address).await.is_ok());
+    });
+    assert!(tally.of(telemetry::QUIC_REFUSED, "reason", "client") >= 1);
+}
+
+/// Handshakes from addresses that nothing proved, which fail after quinn accepted them, weigh on
+/// the threshold of a Retry until quinn drops them: with a threshold of two, a third unproven
+/// attempt gets a Retry while both drain. Break: the unit of the threshold that comes back at the
+/// end of the handshake: no Retry.
+#[test]
+fn failed_unproven_handshakes_hold_the_threshold_of_a_retry() {
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            handshakes: 2,
+            ..Limits::SERVED
+        });
+        let drivers = Drivers::default();
+        let served = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let first = Relay::to(served.address, Duration::from_millis(200)).await;
+        let second = Relay::to(served.address, Duration::from_millis(200)).await;
+        let (left, right) = (distrusting(Protocol::Doq), distrusting(Protocol::Doq));
+        let (one, two) = tokio::join!(
+            attempt(&left, first.address),
+            attempt(&right, second.address),
+        );
+        assert!(one.is_err() && two.is_err());
+        assert!(
+            within(|| tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "protocol") == 2)
+                .await
+        );
+        assert!(drivers.most() >= 2, "a failure came before the accept");
+        assert_eq!(
+            places.pressing_now(),
+            2,
+            "the failed attempts left the threshold"
+        );
+        let client = client(served.root.clone(), Protocol::Doq);
+        assert!(attempt(&client, served.address).await.is_ok());
+        assert_eq!(tally.unlabelled(telemetry::QUIC_RETRIES), 1);
+        assert_eq!(
+            places.retries_now(),
+            1,
+            "the count of a test strays from the metric"
+        );
+    });
+}
+
+/// Attempts from addresses that nothing proved, whose handshake succeeds and whose client then has
+/// no permit left, because a TCP connection took the last one meanwhile, close with the code of
+/// excessive load and weigh on the threshold of a Retry until quinn drops them: a third unproven
+/// attempt gets a Retry while both drain (review DQ-P-002). Break: the unit of the threshold that
+/// comes back at the end of the handshake: no Retry.
+#[test]
+fn an_attempt_refused_after_its_handshake_stays_in_the_threshold() {
+    if !testing::ipv6_loopback() {
+        return;
+    }
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            handshakes: 2,
+            ..Limits::SERVED
+        });
+        let drivers = Drivers::default();
+        let service = service_capped(1);
+        let served = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            service.clone(),
+        );
+        let first = Relay::to(served.address, Duration::from_millis(100)).await;
+        let second = Relay::to(served.address, Duration::from_millis(100)).await;
+        first.hold();
+        second.hold();
+        let (one, two) = (
+            client(served.root.clone(), Protocol::Doq),
+            client(served.root.clone(), Protocol::Doq),
+        );
+        let one = tokio::spawn({
+            let address = first.address;
+            async move { attempt(&one, address).await }
+        });
+        let two = tokio::spawn({
+            let address = second.address;
+            async move { attempt(&two, address).await }
+        });
+        assert!(
+            within(|| places.held_now() == 2).await,
+            "the attempts were not admitted"
+        );
+        // The charge of a TCP connection from the same address takes the one permit.
+        let tcp = service.admit_connection("127.0.0.1".parse().unwrap());
+        assert!(
+            tcp.is_some(),
+            "an attempt took the permit before its handshake"
+        );
+        first.release();
+        second.release();
+        for task in [one, two] {
+            // The close can come with the end of the handshake, so the client sees it either way.
+            let closed = match task.await.unwrap() {
+                Ok(connection) => tokio::time::timeout(AT_MOST, connection.closed())
+                    .await
+                    .unwrap(),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(&closed, quinn::ConnectionError::ApplicationClosed(close)
+                    if close.error_code == Protocol::Doq.excessive_load()),
+                "{closed:?}"
+            );
+        }
+        assert_eq!(
+            places.pressing_now(),
+            2,
+            "the refused attempts left the threshold"
+        );
+        let control = served_on("[::1]:0", Protocol::Doq, &places, &drivers, service);
+        let near = client_on("[::1]:0", control.root.clone(), Protocol::Doq);
+        assert!(attempt(&near, control.address).await.is_ok());
+        assert_eq!(tally.unlabelled(telemetry::QUIC_RETRIES), 1);
+        drop(tcp);
+    });
+}
+
+/// A proven attempt takes the permit of its client before its handshake, which a TCP connection of
+/// the same address then cannot take, and an unproven attempt in its handshake takes none, so the
+/// TCP connection gets it. Break 1: an unproven attempt that takes its permit before the
+/// handshake. Break 2: a proven one that takes it after.
+#[test]
+fn seats_are_shared_with_tcp_and_spent_by_proven_attempts_alone() {
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let local = "127.0.0.1".parse().unwrap();
+        for (proven, threshold) in [(true, 0), (false, 64)] {
+            let places = Places::new(Limits {
+                handshakes: threshold,
+                ..Limits::SERVED
+            });
+            let drivers = Drivers::default();
+            let service = service_capped(1);
+            let served = served_on(
+                "127.0.0.1:0",
+                Protocol::Doq,
+                &places,
+                &drivers,
+                service.clone(),
+            );
+            // A proven attempt gets its Retry and nothing after it; an unproven one gets nothing.
+            let relay = Relay::passing(served.address, Duration::ZERO, usize::from(proven)).await;
+            let client = client(served.root.clone(), Protocol::Doq);
+            let _connecting = client.connect(relay.address, "example.test").unwrap();
+            assert!(
+                within(|| drivers.now() == 1).await,
+                "the attempt never reached its handshake"
+            );
+            let tcp = service.admit_connection(local);
+            assert_eq!(tcp.is_none(), proven, "proven: {proven}");
+        }
+    });
 }
 
 /// The task of a connection that started a task with [`Admission::holding`] and ended keeps the
@@ -346,8 +687,9 @@ fn an_untracked_accept_closes_the_doors_of_every_endpoint() {
 }
 
 /// Each end of an attempt gives back each of its counts once, beside a control connection that
-/// stays and holds one of the two seats of its client (review DQ-X-104). Every attempt proves its
-/// address first (a threshold of 0). The ends: an accept that quinn refuses, a handshake past its deadline, a loop
+/// stays, with counted seats: every attempt proves its address (a threshold of 0), so each takes
+/// the permit of its client before its handshake, out of a cap of two that the control holds one of
+/// (review DQ-X-104). The ends: an accept that quinn refuses, a handshake past its deadline, a loop
 /// aborted while a handshake runs, and a task of a connection cancelled before its first poll.
 /// After each one the counts read the control's alone, and its client has its other seat back.
 /// Break: a failed accept that leaks its places (q9 of v1).
@@ -391,7 +733,7 @@ fn each_end_returns_each_count_once() {
         let silent = Relay::passing(control.address, Duration::ZERO, 1).await;
         let stalled = client(control.root.clone(), Protocol::Doq);
         let _stalling = stalled.connect(silent.address, "example.test").unwrap();
-        assert!(within(|| places.held_now() == 2).await);
+        assert!(within(|| places.held_now() == 2 && !service.admits_connection(local)).await);
         assert!(
             within(|| tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "timeout") == 1).await
         );
@@ -411,7 +753,7 @@ fn each_end_returns_each_count_once() {
         let silent = Relay::passing(retired.address, Duration::ZERO, 1).await;
         let stalled = client(retired.root.clone(), Protocol::Doq);
         let _stalling = stalled.connect(silent.address, "example.test").unwrap();
-        assert!(within(|| places.held_now() == 2).await);
+        assert!(within(|| places.held_now() == 2 && !service.admits_connection(local)).await);
         retired.listening.close(Protocol::Doq.no_error(), b"");
         retired.task.abort();
         assert!(within(&only_control).await, "an aborted loop kept a count");
@@ -426,7 +768,7 @@ fn each_end_returns_each_count_once() {
             "no task was cancelled"
         );
         // Its places stay with the driver, which quinn ends once it dropped the connection.
-        assert!(within(|| places.held_now() == 2).await);
+        assert!(within(|| places.held_now() == 2 && !service.admits_connection(local)).await);
         assert!(
             within(&only_control).await,
             "a task cancelled before its first poll kept a count"
