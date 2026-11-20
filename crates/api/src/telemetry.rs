@@ -1,5 +1,7 @@
 //! Metric names for the TCP doors of the API (`10-web-console/01-console-listener.md`, "Metrics
-//! and logs"), and for the reads of the accounts by the API (ADR-336).
+//! and logs"), for the UDP doors of the console (`11-console-parity/07-web-service.md`, task 20),
+//! and for the reads of the accounts by the API (ADR-336). A UDP door counts its connections and
+//! its failed handshakes in the counts of the door `console`, and the counts of QUIC are its own.
 //!
 //! Same rules as the other telemetry modules: a name reads `dns_<subsystem>_<name>_<unit>`, a
 //! counter ends in `_total`, and the `dns_` prefix names the domain rather than this program. The
@@ -33,6 +35,24 @@ pub const AUTH_READS_LATE: &str = "dns_auth_reads_late_total";
 /// (`04-blocking-and-first-deploy/05-client-identity.md`). The listeners of DNS count theirs in
 /// `dns_forged_peers_total`.
 pub const FORGED_PEERS: &str = "dns_api_forged_peers_total";
+
+/// Handshakes of QUIC on the UDP doors of the console that run now. A connection in its handshake
+/// counts in [`CONNECTIONS_OPEN`] too, so the two tell open connections from handshakes.
+pub const QUIC_HANDSHAKES: &str = "dns_api_quic_handshakes";
+
+/// Attempts of QUIC on the UDP doors of the console that got a Retry, because the handshakes at
+/// once reached their threshold or the peer was at its cap, from an address that nothing proved.
+pub const QUIC_RETRIES: &str = "dns_api_quic_retries_total";
+
+/// Attempts and requests of QUIC on the UDP doors of the console that were refused, labelled
+/// `reason`: `budget` for the connections of every door, `client` for the cap of one peer, and
+/// `requests` for a request past the requests of every door.
+pub const QUIC_REFUSED: &str = "dns_api_quic_refused_total";
+
+/// Count a refusal of a UDP door for `reason`, one of the reasons of [`QUIC_REFUSED`].
+pub(crate) fn quic_refused(reason: &'static str) {
+    metrics::counter!(QUIC_REFUSED, "reason" => reason).increment(1);
+}
 
 /// Count a connection of `door` that the accept closed for its peer in the mapped form.
 pub(crate) fn forged(door: Door) {
@@ -161,6 +181,9 @@ mod tests {
         );
         assert_eq!(ATTEMPTS_REFUSED, "dns_api_attempts_refused_total");
         assert_eq!(BODIES_WAITING, "dns_api_bodies_waiting_total");
+        assert_eq!(QUIC_HANDSHAKES, "dns_api_quic_handshakes");
+        assert_eq!(QUIC_RETRIES, "dns_api_quic_retries_total");
+        assert_eq!(QUIC_REFUSED, "dns_api_quic_refused_total");
     }
 
     /// The socket counts in no metric of a door.

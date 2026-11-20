@@ -1,5 +1,5 @@
-//! The adapter of HTTP/3 to the router of the API (`11-console-parity/07-web-service.md`, task 19,
-//! ADR-345 and ADR-367). No listener calls it yet: the UDP door of `console_http3` is task 20.
+//! The adapter of HTTP/3 to the router of the API (`11-console-parity/07-web-service.md`, tasks 19
+//! and 20, ADR-345 and ADR-367). The UDP doors of `console_listen` call it (`crate::quic`).
 //!
 //! `h3` runs on the glue of `http3-quic`, which bounds what it holds. Each request stream becomes an
 //! `http::Request` whose body streams from the stream, with [`DoorPeer`] in it as a TCP door puts
@@ -15,6 +15,11 @@
 //! its request while the router reads the body, or once the body dropped. A router that keeps an
 //! unread body and waits on other work does not see that reset until it reads or drops the body.
 //! A command that a handler already sent to a task of the binary still finishes there.
+//!
+//! A connection ends with a GOAWAY whose ID is the first request that it did not take, so a
+//! client can send again each request at or past it, and none that ran (RFC 9114 section 5.2,
+//! review HD-P-001). It drains at the stop of its door, when it held no request for
+//! [`Waits::idle`], and when its peer leaves `api_trust`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -49,6 +54,13 @@ const CONNECTION_FIELDS: [&str; 5] = [
     "upgrade",
 ];
 
+/// The bound of the write of a GOAWAY: a peer that gives the control stream no credit does not
+/// hold the drain (review HD-P-002).
+const GOAWAY_WAIT: Duration = Duration::from_secs(1);
+
+/// The least time that a drain gives its last frames to go out before the close.
+const GOAWAY_FLUSH: Duration = Duration::from_millis(50);
+
 /// The deadlines of a connection of HTTP/3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Waits {
@@ -59,20 +71,83 @@ pub(crate) struct Waits {
     pub(crate) head: Duration,
     /// Each act of an answer.
     pub(crate) write: Duration,
+    /// How long the connection lives with no request in flight. The idle timer of QUIC counts
+    /// packets, so a peer that sends PINGs alone would keep its place for ever (review HD-P-003).
+    pub(crate) idle: Duration,
+    /// How long a drain waits for the requests that the connection took, before it closes.
+    pub(crate) drain: Duration,
 }
 
 impl Waits {
-    /// The setup has the bound of a handshake of a TCP door, a head the bound of a head there, and
-    /// each act of an answer [`WRITE_WAIT`].
+    /// The setup has the bound of a handshake of a TCP door, a head and the idle the bound of a
+    /// head there, each act of an answer [`WRITE_WAIT`], and a drain the bound of a shutdown of a
+    /// TCP door.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the UDP door of task 20 serves with it")
+        expect(dead_code, reason = "the UDP doors of task 20.2b serve with it")
     )]
     pub(crate) const SERVED: Self = Self {
         setup: crate::tls::HANDSHAKE_TIMEOUT,
         head: crate::tcp::IDLE_TIMEOUT,
         write: WRITE_WAIT,
+        idle: crate::tcp::IDLE_TIMEOUT,
+        drain: crate::tcp::SHUTDOWN_BOUND,
     };
+}
+
+/// What a connection shares with its door: the places of the requests of every UDP door and of
+/// each peer, the test of trust of a peer that opened exempt, and the stop of the door.
+#[derive(Clone)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the UDP doors of task 20.2b make it")
+)]
+pub(crate) struct Shared {
+    /// The requests of HTTP/3 that run at once on every UDP door. A request past them resets with
+    /// `H3_REQUEST_REJECTED` before the router sees it.
+    pub(crate) requests: std::sync::Arc<tokio::sync::Semaphore>,
+    /// The requests of each peer on every UDP door, so one peer cannot take every place of
+    /// [`Shared::requests`] (review HD-A-102). A peer that opened exempt has no cap of its own.
+    pub(crate) peer_requests: crate::tcp::Peers,
+    /// The test of trust, where the peer was exempt from the cap of a peer when the connection
+    /// opened. A request of a peer that is exempt no longer is refused, and the connection drains,
+    /// as on a TCP door.
+    pub(crate) exempt: Option<crate::tcp::Exempt>,
+    /// True once the door stops.
+    pub(crate) closing: tokio::sync::watch::Receiver<bool>,
+}
+
+/// The places of the requests of one connection: those of every UDP door, and those of its peer.
+#[derive(Clone)]
+struct Places {
+    all: std::sync::Arc<tokio::sync::Semaphore>,
+    peer: crate::tcp::Peers,
+    /// The peer opened exempt, so it has no cap of its own.
+    exempt: bool,
+}
+
+impl Places {
+    /// A place among every request and one of `peer`, or `None` where either is full. Both come
+    /// back when the value drops.
+    fn take(
+        &self,
+        peer: tadoru_core::PeerAddress,
+    ) -> Option<(tokio::sync::OwnedSemaphorePermit, crate::tcp::Seat)> {
+        let all = std::sync::Arc::clone(&self.all).try_acquire_owned().ok()?;
+        let seat = self.peer.take(peer.ip(), self.exempt)?;
+        Some((all, seat))
+    }
+}
+
+/// Why a connection drains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drain {
+    /// The door stops.
+    Closing,
+    /// No request ran for [`Waits::idle`].
+    Idle,
+    /// Its peer left `api_trust`, and the last request that `h3` gave out was refused.
+    Untrusted,
 }
 
 /// A code of HTTP/3 as quinn takes it.
@@ -85,7 +160,7 @@ fn quic_code(code: Code) -> quinn::VarInt {
 /// before they resolve close it, because `h3` keeps the ID of each (ADR-367 point 5).
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the UDP door of task 20 calls it")
+    expect(dead_code, reason = "the UDP doors of task 20.2b call it")
 )]
 pub(crate) async fn serve(
     connection: quinn::Connection,
@@ -93,6 +168,7 @@ pub(crate) async fn serve(
     door: Door,
     max_streams: u32,
     waits: Waits,
+    shared: Shared,
 ) {
     // A peer in the mapped form is a forged IPv6 source, closed before any request reads it, as a
     // TCP door closes it (`04-blocking-and-first-deploy/05-client-identity.md`).
@@ -122,41 +198,110 @@ pub(crate) async fn serve(
             return;
         }
     };
+    let Shared {
+        requests: places,
+        peer_requests,
+        exempt,
+        mut closing,
+    } = shared;
+    let places = Places {
+        all: places,
+        peer: peer_requests,
+        exempt: exempt.is_some(),
+    };
     // Dropped with the loop, so a request whose connection ended drops with it.
     let mut requests = tokio::task::JoinSet::new();
-    loop {
-        let resolver = match h3.accept().await {
+    let mut idle_by = Instant::now() + waits.idle;
+    let drain = loop {
+        let accepted = tokio::select! {
+            biased;
+            // `wait_for` sees a stop that came before the loop too. A door that dropped its sender
+            // stopped as well.
+            _ = closing.wait_for(|closing| *closing) => break Drain::Closing,
+            // A request that ended is reaped at once, so a panic is logged when it happens
+            // (review HD-P-002).
+            Some(ended) = requests.join_next(), if !requests.is_empty() => {
+                reaped(ended);
+                if requests.is_empty() {
+                    idle_by = Instant::now() + waits.idle;
+                }
+                continue;
+            }
+            () = tokio::time::sleep_until(idle_by), if requests.is_empty() => break Drain::Idle,
+            // `accept` holds no stream across an await: `h3` gives the stream and its resolver in
+            // the poll that found it, so a turn that another arm wins loses no request.
+            accepted = h3.accept() => accepted,
+        };
+        let resolver = match accepted {
             Ok(Some(resolver)) => resolver,
             // A GOAWAY of the client, and every request that it sent before is done. Each request
             // holds its stream until the client has its whole answer, or `waits.write`, so the
             // close discards no answer that is still on its way (review H3-X-203).
             Ok(None) => {
                 connection.close(quic_code(Code::H3_NO_ERROR), b"");
-                break;
+                return;
             }
-            Err(_) => break,
+            Err(_) => return,
         };
         // The deadline of the head counts from the accept, not from the first poll of its task.
         let head_by = Instant::now() + waits.head;
-        while let Some(ended) = requests.try_join_next() {
-            reaped(ended);
-        }
         // Migration is off, so the address stays the one that the handshake proved. A request
         // that finds another fails closed, before it reads a byte.
         if tadoru_core::PeerAddress::new(connection.remote_address()) != Some(peer) {
             tracing::debug!(%peer, "a connection of HTTP/3 moved, so it closes");
             connection.close(quic_code(Code::H3_NO_ERROR), b"");
-            break;
+            return;
+        }
+        // A peer that opened exempt and is exempt no longer: this request is refused, and its
+        // drop resets it with `H3_REQUEST_REJECTED`, so its client can send it again.
+        if exempt.as_ref().is_some_and(|exempt| !exempt(peer.ip())) {
+            tracing::debug!(%peer, "a peer of a door of HTTP/3 left api_trust, so it closes");
+            drop(resolver);
+            break Drain::Untrusted;
         }
         requests.spawn(request(
             resolver,
             head_by,
             streams.clone(),
+            places.clone(),
             peer,
             app.clone(),
             waits.write,
         ));
+    };
+    // No `accept` from here on, so no request past the GOAWAY reaches the router. `h3` gives the
+    // ID of the last request that it gave out plus the count here, or 0 where it gave out none, so
+    // the boundary is the first request not taken (review HD-P-001).
+    let past = usize::from(drain != Drain::Untrusted);
+    if tokio::time::timeout(GOAWAY_WAIT, h3.shutdown(past))
+        .await
+        .is_err()
+    {
+        tracing::debug!(%peer, "the GOAWAY of a connection of HTTP/3 passed its bound");
     }
+    // Every request below the boundary may count on its answer, so the drain waits for each, up
+    // to its bound. It does not wait for `accept` to end, which a quiet client never makes it do
+    // (review HD-P-002).
+    let bound = Instant::now() + waits.drain;
+    while !requests.is_empty() {
+        tokio::select! {
+            Some(ended) = requests.join_next() => reaped(ended),
+            () = tokio::time::sleep_until(bound) => {
+                tracing::debug!(%peer, left = requests.len(), "a drain of HTTP/3 passed its bound");
+                break;
+            }
+        }
+    }
+    // A close discards what is not sent yet, the GOAWAY and the resets among it. So the peer gets
+    // three round trips to read them and to close first, as a client of HTTP/3 does once it has no
+    // request below the GOAWAY, within [`GOAWAY_FLUSH`] and [`GOAWAY_WAIT`].
+    let grace = connection
+        .rtt()
+        .saturating_mul(3)
+        .clamp(GOAWAY_FLUSH, GOAWAY_WAIT);
+    let _ = tokio::time::timeout(grace, connection.closed()).await;
+    tracing::debug!(%peer, ?drain, "a connection of HTTP/3 drained");
+    connection.close(quic_code(Code::H3_NO_ERROR), b"");
 }
 
 /// Log a task of a request that ended in a panic. An aborted one is no news.
@@ -168,11 +313,13 @@ fn reaped(ended: Result<(), tokio::task::JoinError>) {
     }
 }
 
-/// Serve one request stream: its head by `head_by`, the router, and the answer.
+/// Serve one request stream: its head by `head_by`, a place among `places`, the router, and the
+/// answer.
 async fn request(
     resolver: h3::server::RequestResolver<http3_quic::Connection, Bytes>,
     head_by: Instant,
     streams: http3_quic::Streams,
+    places: Places,
     peer: tadoru_core::PeerAddress,
     app: axum::Router,
     write: Duration,
@@ -187,6 +334,15 @@ async fn request(
         return;
     };
     let (mut send, mut recv) = stream.split();
+    // The place comes after the take, so a refused request counts as no abandoned head
+    // (ADR-367 point 5). It lives as long as this task, so it comes back however the task ends.
+    let Some(_places) = places.take(peer) else {
+        tracing::debug!(%peer, "a request of HTTP/3 found every place taken");
+        crate::telemetry::quic_refused("requests");
+        send.stop_stream(Code::H3_REQUEST_REJECTED);
+        recv.stop_sending(Code::H3_REQUEST_REJECTED);
+        return;
+    };
     let (parts, ()) = head.into_parts();
     let declared = read_head(&parts.headers).filter(|_| !taken.progress.malformed_head());
     let Some(declared) = declared else {

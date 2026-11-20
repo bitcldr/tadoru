@@ -162,6 +162,8 @@ pub(crate) fn register() {
         api::BODIES_WAITING => "HTTP 503 busy responses because request bodies in flight fill their budget, by door: api or console.",
         api::AUTH_READS_LATE => "HTTP 503 accounts-busy responses because a read of auth.sqlite outlasted the budget of its request, by stage: place, thread, or read.",
         api::FORGED_PEERS => "Management connections dropped for an IPv4-mapped IPv6 peer address, by door: api or console.",
+        api::QUIC_RETRIES => "QUIC attempts on the UDP doors of the console that got a Retry first, at the handshake threshold or the cap of a client.",
+        api::QUIC_REFUSED => "QUIC attempts and requests that the UDP doors of the console refused, by reason: budget, client, or requests.",
         config::RECORDS_EXPIRED => "Records that expiry sweeps removed, by zone identifier, since the process started.",
     );
     descriptions!(describe_gauge,
@@ -203,6 +205,7 @@ pub(crate) fn register() {
         config::WITNESS_STOPS => "Zones that the serial witness stops now, by reason: witness-bound, witness-fenced, witness-history-lost, freeze-uncertain, or witness.",
         witness::WITNESS_ROWS => "Rows of the serial witness, including rows past the bound, at its last read or write.",
         api::CONNECTIONS_OPEN => "Management connections open now, including handshakes, by door: api or console.",
+        api::QUIC_HANDSHAKES => "QUIC handshakes in progress on the UDP doors of the console.",
     );
     descriptions!(describe_histogram,
         pipeline::QUERY_DURATION => "Time from a DNS query arriving to its answer being written, in seconds, by transport.",
