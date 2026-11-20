@@ -157,9 +157,14 @@ The Minor findings:
 
 The manual and the README of the console:
 
-- [ ] 17. `console/manual/` and `console/README.md`: the notes about the state of a design review go from the ten
+- [x] 17. `console/manual/` and `console/README.md`: the notes about the state of a design review go from the ten
       pages, or become "This page can change", and the README links `console/manual/README.md` in place of its
       copied table. (DOC-16, DOC-17, `manual.md`) [about 60]
+  - As built: the notes go from the ten pages, with no "This page can change" in their place, because every page
+    can change and a reader cannot act on the line. The marks "(first draft)" go from the index in
+    `manual/README.md` for the same reason. The README keeps its link to the index and loses the copied table. The
+    link of `manual/README.md:38` of the server to `../console/README.md` is in the server tree, so this task
+    leaves it.
 - [ ] 18. `console/manual/`: the server terms "config root" and "state root" in place of "configuration folder" and
       "state folder", one sentence that a device is an entry of `clients.toml` (decision 876), the link texts that
       match their titles, and the quoted section names that become links. (DOC-11, DOC-12, DOC-21, `manual.md`)

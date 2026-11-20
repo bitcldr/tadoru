@@ -1,8 +1,5 @@
 # The Zones
 
-> This page is a first draft. The maintainer has not yet approved the design of the Zones page, so
-> the page and this text are not final.
-
 The Zones page lists the local zones of the server, and adds and removes them. The page of one zone
 turns it off and on, freezes it, thaws it, replaces its records from a file and removes it. A local
 zone is a name that the server answers

@@ -57,24 +57,6 @@ the console against a local server while you change it.
 
 [The Tadoru Console Manual](manual/README.md) covers every page of the console.
 
-| Page                                                                   | Read it for                                                         |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [Setting Up the First Administrator](manual/setup.md)                  | The first account of a new server, with its setup token             |
-| [Logging In and Out](manual/logging-in.md)                             | Log in, log out, and the end of a session                           |
-| [Moving Around the Console](manual/the-console.md)                     | The sidebar, the top bar, the blocking switch, the theme and errors |
-| [The Overview](manual/overview.md)                                     | The health of the server and the counts of the queries              |
-| [The Query Log](manual/query-log.md)                                   | The queries that the server answered, and their filters             |
-| [The Cache](manual/cache.md)                                           | What the server keeps in its cache for one name                     |
-| [The Blocklists](manual/blocklists.md)                                 | Each blocklist, its state, its rules and its last read              |
-| [The Devices](manual/devices.md)                                       | Each device, its group, and what each group blocks                  |
-| [The Zones](manual/zones.md)                                           | The local zones of the server, with their state and records         |
-| [The Settings](manual/settings.md)                                     | The settings forms, a save, and changes made by another person      |
-| [The History](manual/history.md)                                       | Every revision of the settings, and a rollback                      |
-| [The Accounts](manual/accounts.md)                                     | Make, change and remove accounts, and their tokens                  |
-| [Your Account](manual/your-account.md)                                 | Your own password and your own tokens                               |
-| [Running the Console from Its Source](manual/local-development.md)     | Run the console on your computer against a local server             |
-| [Building and Testing the Console from Its Source](manual/building.md) | The tools, the checks and the build                                 |
-
 The manual of the server is [The Tadoru Manual](../manual/README.md). Its
 [API Reference](../manual/api.md) lists every route that the console calls.
 

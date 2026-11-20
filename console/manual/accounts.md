@@ -1,8 +1,5 @@
 # The Accounts
 
-> This page is a first draft. The maintainer has not yet approved the design of the Accounts page,
-> so the page and this text can change.
-
 The Accounts page shows every account of the server. An account is a name and a role that a person
 or a script uses to log in. On this page, an administrator makes new accounts, changes them, sets
 their passwords and removes them. The page also shows the tokens of every account and the history

@@ -1,8 +1,5 @@
 # The Blocklists
 
-> This page is a first draft. The maintainer has not yet approved the design of the blocklists
-> page, so the page and this text can change.
-
 The blocklists page shows each blocklist that the server reads, in the order of `blocking.toml`.
 For each list, it shows the state of the list, its rules, its size, its last read and its next
 read. Did the

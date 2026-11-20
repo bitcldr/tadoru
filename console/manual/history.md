@@ -1,8 +1,5 @@
 # The History
 
-> This page is a first draft. The maintainer has not yet approved the design of the History page,
-> so the page and this text can change.
-
 The History page shows every revision of the settings files, newest first. A revision is one saved
 version of all the settings files of the server. For each revision, the page shows its time, who
 made it, what changed and whether the server applied it. An operator or an administrator can
