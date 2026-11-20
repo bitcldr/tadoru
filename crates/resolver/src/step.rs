@@ -212,11 +212,33 @@ impl Useless {
     }
 }
 
+/// What the reader makes of an alias in the answer section that leads nowhere, with no SOA beside
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stray {
+    /// Nothing: [`Useless::Unrelated`], so the walk asks the next server.
+    Refuse,
+    /// A NODATA of the name asked, the reading before the walk refused it.
+    Deny,
+}
+
 impl Step {
     /// Read a reply against what went out.
     ///
     /// `now` is when the reply arrived, which is where the lifetime of a referral's records starts.
     pub fn read(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Reading {
+        Self::read_with(reply, asked, now, Stray::Refuse)
+    }
+
+    /// [`Step::read`], with the rule for an alias that leads nowhere given. `Stray::Deny` is the
+    /// reading before [`Useless::Unrelated`], which the probes of a negative trust anchor keep so
+    /// that their result does not move with the reader.
+    pub(crate) fn read_with(
+        reply: &Message<'_>,
+        asked: Asked<'_>,
+        now: Instant,
+        stray: Stray,
+    ) -> Reading {
         let useless = |why| Reading {
             step: Self::Useless(why),
             followed: 0,
@@ -238,7 +260,7 @@ impl Step {
         // is read on both sides, because a server that sets AA on one is common enough to meet.
         let mut followed = 0;
         let step = match reply.flags.authoritative() {
-            true => authoritative(reply, asked, now, &mut followed),
+            true => authoritative(reply, asked, now, stray, &mut followed),
             false => referral(reply, asked, now),
         };
         // Every record kept goes on with the signatures over it, so the walk's reply carries them
@@ -297,6 +319,7 @@ fn authoritative(
     reply: &Message<'_>,
     asked: Asked<'_>,
     now: Instant,
+    stray: Stray,
     followed: &mut usize,
 ) -> Step {
     let mut effective: Name<'static> = asked.name.clone().into_owned();
@@ -457,7 +480,7 @@ fn authoritative(
             && matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME)
     });
     if reply.rcode() == Rcode::NOERROR && !has_soa && records.is_empty() {
-        let refuse = asked.query == Query::Whole;
+        let refuse = stray == Stray::Refuse && asked.query == Query::Whole;
         match (has_ns, stray_alias && refuse) {
             (true, _) => return referral(reply, asked, now),
             (false, true) => return Step::Useless(Useless::Unrelated),
@@ -2382,12 +2405,52 @@ mod tests {
             Step::Denied { .. }
         ));
 
+        // A shortened query keeps the NODATA reading, which stops the shortening and asks the
+        // whole name, rather than refusing a server of a zone that holds it. Break: refuse a stray
+        // alias for a shortened query too.
+        let mut shortened = reply("example.com", RecordType::A, Rcode::NOERROR, true);
+        shortened
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        assert!(
+            matches!(
+                read_as(
+                    &shortened,
+                    "example.com",
+                    RecordType::A,
+                    "com",
+                    Query::Shortened
+                ),
+                Step::StopShortening(Intermediate::NoData(_))
+            ),
+            "a shortened query"
+        );
+
         // With an SOA, the alias beside it is a NODATA, as before.
         repeated.authorities.push(soa("example.com"));
         assert!(matches!(
             read(&repeated, "cdn.example.com", RecordType::A, "example.com"),
             Step::Denied { .. }
         ));
+    }
+
+    /// An SOA that bounds no denial of the target, of a parent zone or of another one, does not
+    /// make the alias before it a NODATA of the target. The walk asks for the target, as with no
+    /// SOA. Break: decide the restart on any SOA in the authority section.
+    #[test]
+    fn an_soa_of_another_zone_after_an_alias_restarts() {
+        for owner in ["com", "other.test"] {
+            let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+            message
+                .answers
+                .push(cname("www.example.com", "cdn.example.com"));
+            message.authorities.push(soa(owner));
+            let step = read(&message, "www.example.com", RecordType::A, "example.com");
+            assert!(
+                matches!(&step, Step::Restart { effective, .. } if *effective == name("cdn.example.com")),
+                "{owner}: {step:?}"
+            );
+        }
     }
 
     #[test]
