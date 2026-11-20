@@ -213,14 +213,38 @@ of their own, and `publish` needs each one. On amd64 and on `ubuntu-24.04-arm`, 
 - `unit`: the archive's `install.sh` and every existing systemd step.
 - `oldest-libc`: the archive binary in `debian:bullseye` prints its version.
 
-No job compiles or builds an image. Each job first runs `packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong machine and a checkout of
+No job compiles or builds an image. Each job first runs the recovery of `packaging/runner.sh`, then
+`packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong machine and a checkout of
 another commit. It refuses a plan of another commit, a plan that is not the flat plan of the helper, and a
 sum that does not match. It refuses an archive that holds a link or a name other than its four files. It
 reads the machine of the archive binary from its ELF header. So an arm64 archive with the amd64 binary
 fails, also on a runner with an emulator. Docker loads no OCI archive without a `manifest.json`. So `skopeo`
 copies the image of the runner's machine into the form that `docker load` reads. The version line is exact:
-`tadoru <version> (<commit>)`, with the full commit hash. `debian:bullseye` is pinned by the digest of its
-index.
+`tadoru <version> (<commit>)`, with the full commit hash. `debian:bullseye` and `busybox` are pinned by the
+digest of their index.
+
+### The guards of the test jobs
+
+The test jobs change the machine that runs them. `packaging/runner.sh` holds each guard, recovery and cleanup
+of those jobs.
+
+- A test made a Docker object where the object carries the label key `org.tadoru.test`, or where it is a tag
+  of the repository `tadoru-test`. Each job labels each container and volume that it makes with
+  `org.tadoru.test=<run>.<attempt>.<job>`. A test made the install of the service where the marker
+  `/etc/tadoru-packaging-test` is there. `unit` makes it right before the install.
+- The script never removes an object by its name alone. A container `tadoru`, `tadoru-host`, `tadoru-53`,
+  `tadoru-arm64` or `tadoru-source`, or a volume `tadoru-data`, `tadoru-arm64-data` or `tadoru-source-data`,
+  with no label stops the job. So does an install of tadoru with no marker.
+- The marker `/etc/tadoru-disposable-test-host` of decision 822 allows destructive host tests. A release job
+  never makes or removes it.
+- The order in a test job: the recovery, then the refusal of foreign objects and the check of the ports, and
+  of sudo and systemd for `unit`. Then the steps of the job. Last, with `if: always()`, the recovery again.
+- The recovery tries each removal, and counts an object that is gone as removed. It reads the label again right
+  before each removal, and removes a container with its anonymous volumes. Then it lists what is left. Anything
+  left fails the step and keeps its label for the next recovery. It removes the marker only after an
+  inspection finds no part of the install. With the marker there and no sudo, it stops the job.
+- The last step is best effort. A lost runner, a forced cancel, or a cancel past the five minutes of GitHub
+  skips it. The first step of the next test job then does the work.
 
 ### Publication
 
