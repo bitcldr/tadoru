@@ -2879,6 +2879,25 @@ connection, and resumes once the system gives random octets again. On Linux, `ge
 the pool of the kernel at boot, so a count that keeps rising is a machine whose kernel refuses
 the call.
 
+## The QUIC listeners refuse every attempt
+
+The DoQ and DoH3 listeners count each connection until the QUIC library lets it go. If they ever
+cannot see that, they stop taking new connections, and the log says once, at `ERROR`:
+
+```
+the QUIC listeners cannot see when quinn drops a connection, so they refuse every new attempt
+```
+
+From then on, `dns_quic_connections_refused_total{reason="untracked"}` counts each attempt, on
+every DoQ and DoH3 address, also on one that a later revision adds. A connection that was open
+before stays open. This is a fault of the build, not of the configuration or of a client: the
+server would otherwise lose count of what it holds. Plain DNS, DoT and DoH over TCP are not
+touched, so a client that falls back to them keeps working.
+
+- Report the fault with the output of `tadoru --version`.
+- Point clients at DoT or DoH until a fixed release. A restart does not help: the listeners refuse
+  again from the first connection.
+
 ## A door of the API the server will not take
 
 `api_listen` and `console_listen` are refused for these reasons, and the message names the setting:

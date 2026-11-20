@@ -600,6 +600,13 @@ impl Logged {
         self.lines("sent a zone transfer").len()
     }
 
+    /// How many lines that hold `message` were logged so far, for the test of a hook that debug
+    /// assertions gate.
+    #[cfg(debug_assertions)]
+    pub(crate) fn count(&self, message: &str) -> usize {
+        self.lines(message).len()
+    }
+
     fn lines(&self, message: &str) -> Vec<String> {
         let kept = self
             .kept

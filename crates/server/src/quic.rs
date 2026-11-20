@@ -5,22 +5,28 @@
 //! offers. The two protocols share the rest of the configuration, which [`Tuning`] holds.
 //!
 //! This module builds that configuration and installs a new one on a running endpoint. A change
-//! of certificate rebuilds it, as it rebuilds the configurations of DoT and DoH. See
-//! `docs/08-encrypted-transports/03-doq.md`.
+//! of certificate rebuilds it, as it rebuilds the configurations of DoT and DoH. It also runs the
+//! accept loop, whose places last until quinn drops each connection: an endpoint runs on the
+//! runtime of [`http3_quic::tracking`], which ties the places of a connection to its driver
+//! (`11-console-parity/07-web-service.md`, task 20b). See `docs/08-encrypted-transports/03-doq.md`.
 
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use http3_quic::tracking::{Accepted, Drivers, Tracking};
 use metrics::{counter, gauge};
 use pipeline::{DnsService, telemetry};
 use quinn::crypto::rustls::{NoInitialCipherSuite, QuicServerConfig};
 use rustls::sign::CertifiedKey;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::debug;
+
+use crate::telemetry::QUIC_CONNECTIONS_HELD;
 
 /// The protocol an endpoint serves.
 ///
@@ -279,7 +285,7 @@ fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
 ///
 /// ```compile_fail
 /// fn wrap(endpoint: quinn::Endpoint) -> server::quic::Listening {
-///     server::quic::Listening(endpoint)
+///     server::quic::Listening { endpoint, tracking: todo!() }
 /// }
 /// ```
 ///
@@ -287,7 +293,7 @@ fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
 ///
 /// ```compile_fail
 /// fn take(listening: &server::quic::Listening) -> quinn::Endpoint {
-///     listening.0.clone()
+///     listening.endpoint.clone()
 /// }
 /// ```
 ///
@@ -298,18 +304,24 @@ fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
 ///     live.endpoint()
 /// }
 /// ```
+///
+/// The endpoint runs on its [`Tracking`], which ties the places of each connection to the driver
+/// that quinn spawns for it, so a place returns only when quinn drops the connection.
 #[derive(Debug, Clone)]
-pub struct Listening(quinn::Endpoint);
+pub struct Listening {
+    endpoint: quinn::Endpoint,
+    tracking: Arc<Tracking<Arc<Kept>>>,
+}
 
 impl Listening {
     /// The address the endpoint is on.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.0.local_addr()
+        self.endpoint.local_addr()
     }
 
     /// Close every connection of the endpoint with `code` and `reason`, and accept no more.
     pub fn close(&self, code: quinn::VarInt, reason: &[u8]) {
-        self.0.close(code, reason);
+        self.endpoint.close(code, reason);
     }
 }
 
@@ -386,7 +398,7 @@ impl Live {
     /// configuration was served before.
     pub fn install(&mut self, crypto: Option<Arc<QuicServerConfig>>) {
         let Some(crypto) = crypto else {
-            self.endpoint.0.set_server_config(None);
+            self.endpoint.endpoint.set_server_config(None);
             return;
         };
         let config = match self.config.take() {
@@ -396,7 +408,9 @@ impl Live {
             }
             None => server_config(crypto, self.tuning, self.protocol),
         };
-        self.endpoint.0.set_server_config(Some(config.clone()));
+        self.endpoint
+            .endpoint
+            .set_server_config(Some(config.clone()));
         self.config = Some(config);
     }
 
@@ -406,13 +420,14 @@ impl Live {
     pub fn retune(&mut self, tuning: Tuning, crypto: Option<Arc<QuicServerConfig>>) {
         self.tuning = tuning;
         self.config = crypto.map(|crypto| server_config(crypto, tuning, self.protocol));
-        self.endpoint.0.set_server_config(self.config.clone());
+        self.endpoint
+            .endpoint
+            .set_server_config(self.config.clone());
     }
 }
 
-/// How many handshakes run at once before an attempt from an address nothing proved gets a Retry.
-/// Each forged attempt holds a slot for the handshake deadline at most, so this bounds what forged
-/// attempts cost.
+/// How many handshakes run at once before an attempt from an address that nothing proved gets a
+/// Retry.
 const HANDSHAKES: usize = 64;
 
 /// How long a handshake can take, the deadline of the DoT handshake.
@@ -421,9 +436,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The numbers the accept loop holds an endpoint to. A test makes them small.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
-    /// Connections open at once, the budget of a TCP listener.
+    /// Connections that hold a place at once, the budget of a TCP listener: open, in their
+    /// handshake, and closed until quinn drops them.
     pub(crate) connections: usize,
-    /// Handshakes at once before an unproven address gets a Retry.
+    /// Handshakes at once before an unproven address gets a Retry ([`HANDSHAKES`]).
     pub(crate) handshakes: usize,
     /// The deadline of one handshake.
     pub(crate) handshake_timeout: Duration,
@@ -473,15 +489,26 @@ impl Bound {
     /// Start the endpoint on the socket, serving `config` with connection migration off whatever it
     /// said. It must run inside the runtime.
     pub fn endpoint(self, config: Option<quinn::ServerConfig>) -> io::Result<Listening> {
+        self.endpoint_counted(config, &Drivers::default())
+    }
+
+    /// [`Bound::endpoint`], with the drivers of quinn that hold places counted in `drivers`, which
+    /// a test shares between endpoints, so it reads them all at one instant.
+    pub(crate) fn endpoint_counted(
+        self,
+        config: Option<quinn::ServerConfig>,
+        drivers: &Drivers,
+    ) -> io::Result<Listening> {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the QUIC endpoint"))?;
-        quinn::Endpoint::new(
+        let tracking = Arc::new(Tracking::new(runtime, drivers));
+        let endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
             config.map(fixed),
             self.socket,
-            runtime,
-        )
-        .map(Listening)
+            Arc::clone(&tracking) as Arc<dyn quinn::Runtime>,
+        )?;
+        Ok(Listening { endpoint, tracking })
     }
 }
 
@@ -532,13 +559,311 @@ pub fn bind_with(
     })
 }
 
-/// One connection's place in the budget of its endpoint, in its client's cap, and in the gauge of
-/// open connections. All three come back when it drops, which is when the task of the connection
-/// ends or is cancelled. A decrement written after an await would be skipped by a cancel.
+/// The places that the accept loops of QUIC share: the budget of connections, the handshakes that
+/// the threshold of a Retry reads, and the latch that refuses every new attempt once quinn
+/// started a connection whose driver took no places. A place counts from the admission of an
+/// attempt until quinn dropped its connection and every task of the server that holds the
+/// connection ended (`08-encrypted-transports/03-doq.md`).
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// The connections that hold a place, with the gauge of [`QUIC_CONNECTIONS_HELD`] set under
+    /// the same lock.
+    held: Arc<Mutex<usize>>,
+    /// The handshakes in progress, which the threshold of a Retry reads.
+    pressing: Arc<Mutex<usize>>,
+    /// Set once an accept started a connection whose driver took no places.
+    untracked: Arc<AtomicBool>,
+    /// The tasks that hold a connection now, for a test.
+    #[cfg(test)]
+    holders: Arc<std::sync::atomic::AtomicUsize>,
+    /// The `ERROR` lines of the latch, for a test on a runtime of several threads, where no
+    /// subscriber of the test sees them.
+    #[cfg(test)]
+    errors: Arc<std::sync::atomic::AtomicUsize>,
+    /// The accepts that started a connection whose driver took no places, for the same test.
+    #[cfg(test)]
+    untracked_accepts: Arc<std::sync::atomic::AtomicUsize>,
+    /// Where each loop waits for the others, for a test of loops that reach one check together.
+    #[cfg(test)]
+    meet: Arc<Mutex<Meeting>>,
+    /// Set by a test so that the loop cancels the next task of a connection before its first poll.
+    #[cfg(test)]
+    abort_next: Arc<AtomicBool>,
+    limits: Limits,
+}
+
+/// The meeting that a test set, and the check where loops meet.
+#[cfg(test)]
+type Meeting = Option<(Point, Arc<Meet>)>;
+
+/// A check of [`admit`] where loops can meet, for a test.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    /// After a read of the latch that found it clear, and before the accept.
+    Accept,
+    /// Before the take of the threshold of a Retry, for an address that nothing proved.
+    Threshold,
+}
+
+/// A meeting of `parties` loops, for a test: each waits until all arrived, or for a second at most.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Meet {
+    arrived: Mutex<usize>,
+    all: std::sync::Condvar,
+    parties: usize,
+}
+
+#[cfg(test)]
+impl Meet {
+    // A test of a hook that debug assertions gate meets here, so a release build of the tests may
+    // hold no caller.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn of(parties: usize) -> Arc<Self> {
+        Arc::new(Self {
+            arrived: Mutex::new(0),
+            all: std::sync::Condvar::new(),
+            parties,
+        })
+    }
+
+    fn wait(&self) {
+        let mut arrived = lock(&self.arrived);
+        *arrived += 1;
+        self.all.notify_all();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while *arrived < self.parties {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            arrived = match self.all.wait_timeout(arrived, left) {
+                Ok((arrived, _)) => arrived,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
+}
+
+/// `mutex`, locked, also where a thread panicked while it held it.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Places {
+    /// The places of `limits`, all free.
+    pub(crate) fn new(limits: Limits) -> Self {
+        Self {
+            held: Arc::default(),
+            pressing: Arc::default(),
+            untracked: Arc::default(),
+            #[cfg(test)]
+            holders: Arc::default(),
+            #[cfg(test)]
+            errors: Arc::default(),
+            #[cfg(test)]
+            untracked_accepts: Arc::default(),
+            #[cfg(test)]
+            meet: Arc::default(),
+            #[cfg(test)]
+            abort_next: Arc::default(),
+            limits,
+        }
+    }
+
+    /// The connections that hold a place now, for a test.
+    #[cfg(test)]
+    pub(crate) fn held_now(&self) -> usize {
+        *lock(&self.held)
+    }
+
+    /// The handshakes that the threshold of a Retry reads now, for a test.
+    #[cfg(test)]
+    pub(crate) fn pressing_now(&self) -> usize {
+        *lock(&self.pressing)
+    }
+
+    /// The tasks of streams and requests that hold a connection now, for a test.
+    #[cfg(test)]
+    pub(crate) fn holders_now(&self) -> usize {
+        self.holders.load(Ordering::SeqCst)
+    }
+
+    /// The `ERROR` lines of the latch, for a test of a hook that debug assertions gate.
+    #[cfg(test)]
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn errors_now(&self) -> usize {
+        self.errors.load(Ordering::SeqCst)
+    }
+
+    /// The accepts whose driver took no places, for the same test.
+    #[cfg(test)]
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn untracked_accepts_now(&self) -> usize {
+        self.untracked_accepts.load(Ordering::SeqCst)
+    }
+
+    /// Make the loop cancel the next task of a connection before its first poll, for a test.
+    #[cfg(test)]
+    pub(crate) fn abort_next(&self) {
+        self.abort_next.store(true, Ordering::SeqCst);
+    }
+
+    /// Make each loop wait at `meet` when it reaches `point`, for a test.
+    #[cfg(test)]
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(crate) fn meet_at(&self, point: Point, meet: Arc<Meet>) {
+        *lock(&self.meet) = Some((point, meet));
+    }
+
+    /// Wait at the meeting of `point`, where a test set one. The lock of the meeting is let go
+    /// first, so each loop reaches the meeting (review DQ-X-102).
+    #[cfg(test)]
+    fn met(&self, point: Point) {
+        let meet = lock(&self.meet).clone();
+        if let Some((at, meet)) = meet
+            && at == point
+        {
+            meet.wait();
+        }
+    }
+}
+
+impl Default for Places {
+    /// The places of a running server.
+    fn default() -> Self {
+        Self::new(Limits::SERVED)
+    }
+}
+
+/// One unit of a count of [`Places`], with the gauge of the count where it has one. Both go down
+/// when it drops. Each change sets the gauge under the lock of the count, so two that move at once
+/// cannot leave a stale value.
+struct Counted {
+    count: Arc<Mutex<usize>>,
+    gauge: Option<&'static str>,
+}
+
+impl Counted {
+    /// One more in `count`, where it holds fewer than `most`. The look and the take are one, under
+    /// the lock of the count, so two loops that admit at once cannot both pass `most`.
+    fn take(count: &Arc<Mutex<usize>>, most: usize, gauge: Option<&'static str>) -> Option<Self> {
+        let mut now = lock(count);
+        if *now >= most {
+            return None;
+        }
+        *now += 1;
+        show(gauge, *now);
+        drop(now);
+        Some(Self {
+            count: Arc::clone(count),
+            gauge,
+        })
+    }
+
+    /// One more in `count`, which has no bound.
+    fn new(count: &Arc<Mutex<usize>>, gauge: Option<&'static str>) -> Self {
+        let mut now = lock(count);
+        *now = now.saturating_add(1);
+        show(gauge, *now);
+        drop(now);
+        Self {
+            count: Arc::clone(count),
+            gauge,
+        }
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let mut now = lock(&self.count);
+        // A unit given back twice would hide here, so a test build stops on it.
+        #[cfg(test)]
+        assert!(*now > 0, "a unit of a count of places was given back twice");
+        *now = now.saturating_sub(1);
+        show(self.gauge, *now);
+    }
+}
+
+/// Set `gauge` to `now`, where there is one.
+fn show(gauge: Option<&'static str>, now: usize) {
+    if let Some(gauge) = gauge {
+        gauge!(gauge).set(f64::from(u32::try_from(now).unwrap_or(u32::MAX)));
+    }
+}
+
+/// What a connection holds until quinn dropped it and every task that holds it ended: its place of
+/// the budget and the permit of its client, which it takes after its handshake. Its unit of the
+/// threshold of a Retry comes back with its handshake. quinn's driver of the
+/// connection holds one handle, the task of the connection another, and each task of a stream or
+/// a request one more ([`Admission::holding`]). Each part comes back when the last handle drops.
+struct Kept {
+    _place: Counted,
+    seat: Mutex<Option<pipeline::rate::Permit>>,
+    pressing: Mutex<Option<Counted>>,
+    #[cfg(test)]
+    holders: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// One connection's places, which [`Kept`] holds until quinn drops it, and its place in the gauge
+/// of open connections, which comes back when the task of the connection ends or is cancelled.
 pub struct Admission {
-    _slot: OwnedSemaphorePermit,
-    _client: pipeline::rate::Permit,
+    kept: Arc<Kept>,
     _open: Open,
+}
+
+impl Admission {
+    /// `work`, which holds the places of this connection until it drops. A task of a stream or a
+    /// request holds quinn streams, so the state of the connection, and the cancel of a `JoinSet`
+    /// only runs later, so each such task runs in this (review DB-X-101).
+    pub fn holding<F: Future>(&self, work: F) -> Holding<F> {
+        Holding {
+            work: Box::pin(work),
+            _held: Held::of(&self.kept),
+        }
+    }
+}
+
+/// The serving of a connection, or a task of one of its streams or requests, and the places of the
+/// connection. The fields drop in their order: the work first, with every handle of the connection
+/// that it owns, then the places, so they come back only after it (reviews DB-Y-101, DQ-X-101).
+pub struct Holding<F> {
+    work: Pin<Box<F>>,
+    _held: Held,
+}
+
+impl<F: Future> Future for Holding<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+        self.work.as_mut().poll(context)
+    }
+}
+
+/// The handle of a task on the places of its connection.
+struct Held {
+    _kept: Arc<Kept>,
+}
+
+impl Held {
+    /// A handle on `kept`, counted among its holders in a test.
+    fn of(kept: &Arc<Kept>) -> Self {
+        #[cfg(test)]
+        kept.holders.fetch_add(1, Ordering::SeqCst);
+        Self {
+            _kept: Arc::clone(kept),
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        self._kept.holders.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// One connection in `dns_quic_connections_open`, under the label of its protocol.
@@ -557,22 +882,6 @@ impl Drop for Open {
     }
 }
 
-/// One handshake in progress. The count goes down when it drops, however the handshake ends.
-struct Handshaking(Arc<AtomicUsize>);
-
-impl Handshaking {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(Arc::clone(count))
-    }
-}
-
-impl Drop for Handshaking {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 /// Accept connection attempts until the endpoint closes, and serve each one with `serve`, under the
 /// limits of a running server. `serve` gets the connection after its handshake, with the places it
 /// holds. See [`accept_loop`] for the order of the checks.
@@ -581,113 +890,230 @@ where
     F: Fn(quinn::Connection, Admission) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    accept_loop(endpoint, protocol, service, Limits::SERVED, serve).await;
+    accept_loop(endpoint, protocol, service, Places::default(), serve).await;
 }
 
 /// Accept connection attempts until the endpoint closes, and serve each one with `serve`.
 ///
 /// A QUIC attempt arrives before anything proves its source address, unlike a TCP accept. So the
-/// checks run in this order (`08-encrypted-transports/03-doq.md`):
+/// checks run in this order, in the loop, each before any state is spent
+/// (`08-encrypted-transports/03-doq.md`):
 ///
 /// 0. A peer in the IPv4-mapped form is ignored and counted, before anything else reads it.
-/// 1. A full budget refuses the attempt.
-/// 2. An unproven address gets a Retry where the endpoint is busy with handshakes or the client
-///    is at its cap. A Retry costs this server no state.
-/// 3. A proven address at its cap is refused, so it costs no handshake.
-/// 4. The attempt takes a budget slot, and its handshake runs under a deadline.
-/// 5. After the handshake, the connection takes the client's permit. A refusal closes it with the
-///    code of excessive load.
-///
-/// The permit comes after the handshake, unlike on TCP, so a forged source address cannot spend
-/// the cap of the address it names.
+/// 1. Once an accept started a connection whose driver took no places, every new attempt is
+///    refused.
+/// 2. A full budget refuses the attempt. Otherwise it takes its place here.
+/// 3. An unproven address gets a Retry where its client is at its cap, or where the handshakes at
+///    once reach the threshold. A Retry costs this server no state.
+/// 4. A proven address at the cap of its client is refused, so it costs no handshake.
+/// 5. quinn accepts the attempt, in the loop, with its places tied to the driver of the connection.
+///    The handshake runs in the task of the connection, under a deadline.
+/// 6. After its handshake, the connection takes the permit of its client, which a forged source
+///    cannot reach. A refusal closes it with the code of excessive load.
 pub(crate) async fn accept_loop<F, Fut>(
-    Listening(endpoint): Listening,
+    Listening { endpoint, tracking }: Listening,
     protocol: Protocol,
     service: DnsService,
-    limits: Limits,
+    places: Places,
     serve: F,
 ) where
     F: Fn(quinn::Connection, Admission) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let budget = Arc::new(Semaphore::new(limits.connections));
-    let handshaking = Arc::new(AtomicUsize::new(0));
-    // The connections belong to this endpoint, as on TCP. A listener a reload retires takes its
-    // connections and its handshakes with it.
+    // The tasks of the connections belong to this endpoint, as on TCP. A listener a reload retires
+    // aborts them, and its connections keep their places through quinn's drivers until quinn
+    // drops them.
     let mut serving = tokio::task::JoinSet::new();
     let transport = protocol.label();
     debug!(address = ?endpoint.local_addr().ok(), transport, "listener started");
 
     while let Some(incoming) = endpoint.accept().await {
         while serving.try_join_next().is_some() {}
-        // A peer in the mapped form is a forged IPv6 source on this IPv6 only socket. It is ignored
-        // before anything counts it or answers it, so it costs no state and gets no Retry
-        // (`04-blocking-and-first-deploy/05-client-identity.md`).
-        let Some(client) = crate::peer_of(incoming.remote_address(), protocol.transport().label())
-        else {
-            incoming.ignore();
+        let Some(admitted) = admit(incoming, protocol, &service, &places, &tracking) else {
             continue;
         };
-        let proven = incoming.remote_address_validated();
-
-        // Step 1 looks for a free place and takes none. This loop is the one task that takes a
-        // place, so the place is still free at step 4.
-        if budget.available_permits() == 0 {
-            counter!(telemetry::QUIC_REFUSED, "reason" => "budget").increment(1);
-            debug!(%client, transport, "refused a connection: at the connection limit");
-            incoming.refuse();
-            continue;
-        }
-        let admits = service.admits_connection(client.ip());
-        if !proven && (!admits || handshaking.load(Ordering::SeqCst) >= limits.handshakes) {
-            counter!(telemetry::QUIC_RETRIES).increment(1);
-            // A Retry fails only for an address already proven, which this one is not.
-            if let Err(failed) = incoming.retry() {
-                failed.into_incoming().refuse();
-            }
-            continue;
-        }
-        if !admits {
-            counter!(telemetry::QUIC_REFUSED, "reason" => "client").increment(1);
-            debug!(%client, transport, "refused a connection: the client is at its limit");
-            incoming.refuse();
-            continue;
-        }
-
-        let Ok(slot) = Arc::clone(&budget).try_acquire_owned() else {
-            counter!(telemetry::QUIC_REFUSED, "reason" => "budget").increment(1);
-            incoming.refuse();
-            continue;
-        };
-        let started = Handshaking::new(&handshaking);
         let service = service.clone();
         let serve = serve.clone();
+        let timeout = places.limits.handshake_timeout;
         // The handshake runs in the task of the connection, so a slow one holds up no other
         // attempt.
-        serving.spawn(async move {
-            let connection = match handshake(incoming, limits.handshake_timeout).await {
-                Ok(connection) => connection,
-                Err(failure) => {
-                    debug!(%client, transport, reason = failure.label(), "a QUIC handshake failed");
-                    counter!(telemetry::QUIC_HANDSHAKE_FAILURES, "reason" => failure.label())
-                        .increment(1);
-                    return;
-                }
-            };
-            drop(started);
-            let Some(permit) = service.admit_connection(client.ip()) else {
-                debug!(%client, transport, "closed a connection: the client is at its limit");
-                connection.close(protocol.excessive_load(), b"");
-                return;
-            };
-            let admission = Admission {
-                _slot: slot,
-                _client: permit,
-                _open: Open::new(protocol),
-            };
-            serve(connection, admission).await;
-        });
+        let task = serving.spawn(connected(admitted, protocol, service, timeout, serve));
+        // A test cancels the task here, before the runtime polls it once.
+        #[cfg(test)]
+        if places.abort_next.swap(false, Ordering::SeqCst) {
+            task.abort();
+        }
+        #[cfg(not(test))]
+        drop(task);
     }
+}
+
+/// An attempt that passed the checks before its handshake and that quinn accepted, with the places
+/// that it took.
+struct Admitted {
+    connecting: quinn::Connecting,
+    client: pipeline::PeerAddress,
+    kept: Arc<Kept>,
+}
+
+/// The checks of an attempt before its handshake, in the order of [`accept_loop`], and its accept:
+/// `None` where the attempt was ignored, sent a Retry or refused.
+fn admit(
+    incoming: quinn::Incoming,
+    protocol: Protocol,
+    service: &DnsService,
+    places: &Places,
+    tracking: &Tracking<Arc<Kept>>,
+) -> Option<Admitted> {
+    let transport = protocol.label();
+    // A peer in the mapped form is a forged IPv6 source on this IPv6 only socket. It is ignored
+    // before anything counts it or answers it, so it costs no state and gets no Retry
+    // (`04-blocking-and-first-deploy/05-client-identity.md`).
+    let Some(client) = crate::peer_of(incoming.remote_address(), protocol.transport().label())
+    else {
+        incoming.ignore();
+        return None;
+    };
+    // An attempt that read the latch before another loop set it runs its accept, and is closed
+    // there where its driver takes no places either.
+    if places.untracked.load(Ordering::SeqCst) {
+        counter!(telemetry::QUIC_REFUSED, "reason" => "untracked").increment(1);
+        incoming.refuse();
+        return None;
+    }
+    let held = Some(QUIC_CONNECTIONS_HELD);
+    let Some(place) = Counted::take(&places.held, places.limits.connections, held) else {
+        counter!(telemetry::QUIC_REFUSED, "reason" => "budget").increment(1);
+        debug!(%client, transport, "refused a connection: at the connection limit");
+        incoming.refuse();
+        return None;
+    };
+    let proven = incoming.remote_address_validated();
+    let ip = client.ip();
+    #[cfg(test)]
+    if !proven {
+        places.met(Point::Threshold);
+    }
+    let admits = service.admits_connection(ip);
+    let pressing = match proven {
+        // A proven address skips the threshold, but weighs on it for its handshake.
+        true => Some(Counted::new(&places.pressing, None)),
+        false => match admits {
+            true => Counted::take(&places.pressing, places.limits.handshakes, None),
+            false => None,
+        },
+    };
+    let Some(pressing) = pressing else {
+        counter!(telemetry::QUIC_RETRIES).increment(1);
+        // A Retry fails only for an address already proven, which this one is not.
+        if let Err(failed) = incoming.retry() {
+            failed.into_incoming().refuse();
+        }
+        return None;
+    };
+    // A proven address at its cap is refused, so it costs no handshake.
+    if proven && !admits {
+        counter!(telemetry::QUIC_REFUSED, "reason" => "client").increment(1);
+        debug!(%client, transport, "refused a connection: the client is at its limit");
+        incoming.refuse();
+        return None;
+    }
+    let kept = Arc::new(Kept {
+        _place: place,
+        seat: Mutex::new(None),
+        pressing: Mutex::new(Some(pressing)),
+        #[cfg(test)]
+        holders: Arc::clone(&places.holders),
+    });
+    #[cfg(test)]
+    places.met(Point::Accept);
+    let connecting = match tracking.accept(incoming, Arc::clone(&kept)) {
+        Accepted::Tracked(connecting) => connecting,
+        Accepted::Untracked(connecting) => {
+            #[cfg(test)]
+            places.untracked_accepts.fetch_add(1, Ordering::SeqCst);
+            // Nothing would hold its places through its drain, so it closes now, and every new
+            // attempt is refused before its accept. The swap logs once, whatever loops race.
+            if !places.untracked.swap(true, Ordering::SeqCst) {
+                #[cfg(test)]
+                places.errors.fetch_add(1, Ordering::SeqCst);
+                tracing::error!(
+                    "the QUIC listeners cannot see when quinn drops a connection, so they refuse every new attempt"
+                );
+            }
+            counter!(telemetry::QUIC_REFUSED, "reason" => "untracked").increment(1);
+            drop(connecting);
+            return None;
+        }
+        Accepted::Failed(error) => {
+            debug!(%client, transport, %error, "quinn refused to accept a QUIC attempt");
+            counter!(telemetry::QUIC_HANDSHAKE_FAILURES, "reason" => Failure::Protocol.label())
+                .increment(1);
+            return None;
+        }
+    };
+    Some(Admitted {
+        connecting,
+        client,
+        kept,
+    })
+}
+
+/// The handshake of an admitted attempt under `timeout`, the permit of its client, and
+/// `serve`. The places come back once this ended, or was aborted, every task that `serve` started
+/// with [`Admission::holding`] ended, and quinn dropped the connection.
+async fn connected<F, Fut>(
+    admitted: Admitted,
+    protocol: Protocol,
+    service: DnsService,
+    timeout: Duration,
+    serve: F,
+) where
+    F: Fn(quinn::Connection, Admission) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let Admitted {
+        connecting,
+        client,
+        kept,
+    } = admitted;
+    let transport = protocol.label();
+    let handshake = handshake(connecting, timeout).await;
+    // The attempt leaves the threshold of a Retry with its handshake.
+    lock(&kept.pressing).take();
+    let connection = match handshake {
+        Ok(connection) => connection,
+        Err(failure) => {
+            debug!(%client, transport, reason = failure.label(), "a QUIC handshake failed");
+            counter!(telemetry::QUIC_HANDSHAKE_FAILURES, "reason" => failure.label()).increment(1);
+            return;
+        }
+    };
+    let seated = {
+        let mut seat = lock(&kept.seat);
+        if seat.is_none() {
+            *seat = service.admit_connection(client.ip());
+        }
+        seat.is_some()
+    };
+    if !seated {
+        debug!(%client, transport, "closed a connection: the client is at its limit");
+        connection.close(protocol.excessive_load(), b"");
+        return;
+    }
+    let held = Held::of(&kept);
+    let admission = Admission {
+        kept,
+        _open: Open::new(protocol),
+    };
+    // The future of `serve` owns the connection, its streams and all that the handler keeps, and
+    // a handler can give its admission back before them. So the places come back only after the
+    // whole future, at its end or at its cancel (review DQ-X-101).
+    Holding {
+        work: Box::pin(serve(connection, admission)),
+        _held: held,
+    }
+    .await;
 }
 
 /// Why a handshake did not finish.
@@ -709,13 +1135,12 @@ impl Failure {
     }
 }
 
-/// Run the handshake of `incoming` under `deadline`. A handshake past it is dropped, which closes
+/// Run the handshake of `connecting` under `deadline`. A handshake past it is dropped, which closes
 /// the connection.
 async fn handshake(
-    incoming: quinn::Incoming,
+    connecting: quinn::Connecting,
     deadline: Duration,
 ) -> Result<quinn::Connection, Failure> {
-    let connecting = incoming.accept().map_err(|_| Failure::Protocol)?;
     match tokio::time::timeout(deadline, connecting).await {
         Err(_) => Err(Failure::Timeout),
         Ok(Err(_)) => Err(Failure::Protocol),
@@ -728,6 +1153,8 @@ async fn handshake(
 mod tests {
     use super::*;
     use crate::testing;
+
+    mod churn;
 
     const TUNING: Tuning = Tuning {
         idle_timeout: Duration::from_secs(30),
@@ -825,7 +1252,7 @@ mod tests {
             listening.clone(),
             Protocol::Doq,
             DnsService::new(),
-            Limits::SERVED,
+            Places::default(),
             |connection: quinn::Connection, admission| async move {
                 connection.closed().await;
                 drop(admission);
@@ -930,7 +1357,7 @@ mod tests {
             endpoint,
             Protocol::Doq,
             service,
-            limits,
+            Places::new(limits),
             |connection: quinn::Connection, admission| async move {
                 connection.closed().await;
                 drop(admission);
@@ -969,7 +1396,8 @@ mod tests {
         metrics::with_local_recorder(tally, || runtime.block_on(test));
     }
 
-    /// A full budget refuses the next attempt, and a closed connection gives its place back.
+    /// A full budget refuses the next attempt, and a closed connection gives its place back once
+    /// quinn dropped it, so an attempt in between is refused too.
     #[test]
     fn a_full_budget_refuses() {
         let tally = testing::Tally::default();
@@ -983,7 +1411,8 @@ mod tests {
             let second = connect(&root, address).await.unwrap_err();
             assert!(refused(&second), "{second:?}");
             first.close(quinn::VarInt::from_u32(0), b"");
-            // The place comes back once the task of the first connection ends.
+            // The place comes back once quinn drops the first connection, a few milliseconds on
+            // loopback.
             let mut third = connect(&root, address).await;
             for _ in 0..50 {
                 if third.is_ok() {
@@ -994,7 +1423,7 @@ mod tests {
             }
             assert!(third.is_ok(), "{third:?}");
         });
-        assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget"), 1);
+        assert!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget") >= 1);
     }
 
     /// An endpoint at its count of handshakes sends a Retry to an address nothing proved. The

@@ -19,6 +19,12 @@ pub const TLS_SESSIONS_STORED: &str = "dns_tls_sessions_stored";
 /// octets from the system, so a count here is a machine that cannot give them.
 pub const QUIC_TICKET_KEY_FAILURES: &str = "dns_quic_ticket_key_failures_total";
 
+/// QUIC connections of DoQ and DoH3 that hold a place of their budget now: open, in their
+/// handshake, closed but not yet dropped by quinn, three probe timeouts after their close, or held
+/// by a task of the server that has not ended. It can read more than `dns_quic_connections_open`
+/// (`08-encrypted-transports/03-doq.md`).
+pub const QUIC_CONNECTIONS_HELD: &str = "dns_quic_connections_held";
+
 /// The size of a buffer of the UDP sockets of a DNS listener, in bytes, by `address` and by
 /// `direction`, `receive` or `send`: what the kernel gave, read back at the commit that serves an
 /// address, at each that changes its buffers and when the recorder starts, in the terms of the

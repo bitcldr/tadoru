@@ -53,6 +53,9 @@ http3-quic.workspace = true
 [dev-dependencies]
 # The h3 client of the tests, which knows no bound of a server.
 h3-quinn.workspace = true
+# The hook that makes the runtime of an endpoint spawn a driver with no places, for the test of the
+# latch of the QUIC listeners.
+http3-quic = { workspace = true, features = ["test-support"] }
 # The query log, for the test that a proxy's client reaches its row.
 state.workspace = true
 tempfile.workspace = true

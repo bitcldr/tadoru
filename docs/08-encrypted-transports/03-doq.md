@@ -322,43 +322,74 @@ endpoint (`tcp::MAX_CONNECTIONS`). The order of checks differs, because a QUIC a
 before anything proves its address. A TCP accept comes after the TCP handshake, so the address is
 proven there.
 
-For each `Incoming` that quinn yields:
+For each `Incoming` that quinn yields, each check in the loop before any state is spent:
 
 0. If its address is an IPv4 address in the mapped form, ignore it (`Incoming::ignore`), which
    sends nothing and keeps no state. The socket is IPv6 only, so such a source is forged
    (`04-blocking-and-first-deploy/05-client-identity.md`).
-1. If the endpoint budget is full, refuse it (`Incoming::refuse`), which sends
-   CONNECTION_REFUSED.
-2. If the address is not proven, and either 64 handshakes are in progress or the client is at its
+1. If an accept once started a connection that the places cannot follow (below), refuse it, with
+   the reason `untracked`.
+2. If the endpoint budget is full, refuse it (`Incoming::refuse`), which sends
+   CONNECTION_REFUSED. Otherwise the attempt takes its place here.
+3. If the address is not proven, and either 64 handshakes are in progress or the client is at its
    connection cap, send a Retry (`Incoming::retry`). The Retry costs this server no state.
-3. If the address is proven and the client is at its connection cap, refuse it. A client over its
+4. If the address is proven and the client is at its connection cap, refuse it. A client over its
    cap costs no handshake.
-4. Otherwise take a budget slot and run the handshake in the task of the connection, under a
-   deadline of 10 seconds.
-5. After the handshake, take the client's connection permit with `DnsService::admit_connection`.
+5. Otherwise quinn accepts the attempt in the loop, and its handshake runs in the task of the
+   connection, under a deadline of 10 seconds.
+6. After the handshake, take the client's connection permit with `DnsService::admit_connection`.
    If it refuses, close with `DOQ_EXCESSIVE_LOAD` or `H3_EXCESSIVE_LOAD`.
 
-Step 2 needs a check that reads the cap without taking a permit. `pipeline` gains
+Step 3 needs a check that reads the cap without taking a permit. `pipeline` gains
 `DnsService::admits_connection(ip) -> bool` beside `admit_connection`.
 
 The permit comes after the handshake, unlike on TCP. A forged source address then cannot spend a
-victim's connection cap. The cap of 64 handshakes bounds what forged attempts hold. Each attempt
-holds a slot for the handshake deadline at most, and a forged attempt past 64 meets a Retry.
+victim's connection cap. The cap of 64 handshakes bounds the handshakes of forged attempts, and a
+forged attempt past 64 meets a Retry.
 
 Rejected: the TCP order, with the client cap before the handshake. Over QUIC that counts an
-address that nobody proved, so an attacker spends the cap of any address it names. Rejected also:
-a Retry on every attempt. It proves every address, and it costs every phone one round trip on each
-new connection. A homelab sees few attempts, and the Retry then waits for load.
+address that nobody proved, so an attacker spends the cap of any address it names. Rejected also: a Retry on every
+attempt. It proves every address, and it costs every phone one round trip on each new connection.
+A homelab sees few attempts, and the Retry then waits for load.
 
 The connection takes `client` from `Connection::remote_address`, read again for each stream. A
 QUIC connection can move to a new client address, and QUIC proves the new path before it uses it
 (RFC 9000 section 8.2). So each query meets the access list and the query rate limit with the
 address it came from. The connection permit stays with the first address.
 
-The connections live in a `JoinSet`, as on TCP, so a listener that a reload retires takes its
-connections with it. Before it drops them, it closes the endpoint with `DOQ_NO_ERROR` or
-`H3_NO_ERROR`. A client then learns at once that the connection ended. Without the close it waits
-for its idle timeout.
+#### A place lasts until quinn drops the connection
+
+The places of a connection are its place of the budget and its client's permit. Until task 20b of
+`11-console-parity/07-web-service.md`, they came back when the task of the connection ended. quinn
+keeps a closed connection for three probe timeouts after its close, and the peer stretches that:
+the probe timeout adds its `max_ack_delay`, up to 16 seconds, to the round trip that it steers. So
+a client that connected and closed in a loop made quinn hold more connections than the budget, and
+a failed handshake counted nowhere.
+
+quinn says nowhere when one connection drained, but it spawns the driver of each connection with
+the runtime of its endpoint, inside `Incoming::accept`, and the driver ends only once the
+connection drained. Each endpoint runs on the runtime of `http3_quic::tracking`, which the UDP doors
+of `api` run on too (task 20a). The loop lends the places of the attempt for the length of its
+accept, and the runtime ties them to the driver. The task of the connection holds them too, and so
+does each task of a stream or a request (`Admission::holding`), because such a task holds quinn
+streams and the cancel of a `JoinSet` runs only later. So the places come back at the latest of
+three ends: quinn dropped the connection, its task ended, and every task that holds it ended.
+
+Where an accept starts a connection whose driver took no places, as a later quinn that spawns the
+driver elsewhere would, the loop closes it, logs one `ERROR` line, and refuses every new attempt
+with the reason `untracked`, on every endpoint that shares its places. An attempt that read the
+latch before another loop set it still runs its accept. The tests of the accept loop fail first on
+such a quinn, because every one of them needs its places to follow the driver.
+
+What the budget covers: the connections that quinn accepted, until their drivers ended, and what
+the tasks of this server hold for them. It does not cover an attempt before its accept, which
+`quic_backlog` and the buffers of quinn bound, nor the entry of a connection in the endpoint for the
+one turn between its drain and its removal, nor the endpoint itself.
+
+The connections live in a `JoinSet`, as on TCP, so a listener that a reload retires aborts their
+tasks. Before it aborts them, it closes the endpoint with `DOQ_NO_ERROR` or `H3_NO_ERROR`. A client
+then learns at once that the connection ended. Without the close it waits for its idle timeout.
+Their places come back once quinn dropped each one.
 
 ### One DoQ connection
 
@@ -450,15 +481,18 @@ endpoints. It uses DDR (Discovery of Designated Resolvers,
 ### Health and metrics
 
 The certificate entry of feature 01 covers the QUIC listeners, because they read the same
-certificate. Four metrics:
+certificate. Five metrics:
 
 - `dns_quic_connections_open`, a gauge, with a `protocol` label: `doq` or `h3`. A connection
-  counts from its admission, after the handshake and the client's permit, to its end. One that
-  step 5 refuses closes at once and never counts.
-- `dns_quic_connections_refused_total`, a counter, with a `reason` label: `budget` or `client`. A
-  Retry is not a refusal, and `dns_quic_retries_total` counts it. The plan had a `backlog` reason
-  too. quinn drops an attempt past the backlog before this server sees it, and counts nothing, so
-  no metric can hold it.
+  counts from its admission, after the handshake and the client's permit, to the end of its task.
+  One that step 6 refuses closes at once and never counts.
+- `dns_quic_connections_held`, a gauge with no label: the places of the budget taken now, by
+  connections open, in their handshake, closed and not yet dropped by quinn, or held by a task of
+  the server. It can read more than `dns_quic_connections_open` (task 20b).
+- `dns_quic_connections_refused_total`, a counter, with a `reason` label: `budget`, `client` or
+  `untracked`. A Retry is not a refusal, and `dns_quic_retries_total` counts it. The plan had a
+  `backlog` reason too. quinn drops an attempt past the backlog before this server sees it, and
+  counts nothing, so no metric can hold it.
 - `dns_quic_handshake_failures_total`, a counter, with a `reason` label: `timeout` or `protocol`.
 - `dns_quic_protocol_errors_total`, a counter, with a `reason` label: `message_id`, `length` and
   `fin`.

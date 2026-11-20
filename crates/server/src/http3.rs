@@ -152,7 +152,8 @@ pub async fn serve(
                 let http = http.load_full();
                 let closing = Arc::clone(&closing);
                 let streams = streams.clone();
-                requests.spawn(async move {
+                // The task holds the places of the connection until it drops, with its stream.
+                requests.spawn(admission.holding(async move {
                     // A head past its deadline drops its stream, which the glue resets.
                     let resolved = tokio::time::timeout_at(head_by, resolver.resolve_request()).await;
                     let Ok(Ok((request, mut stream))) = resolved else {
@@ -188,7 +189,7 @@ pub async fn serve(
                     // and after a GOAWAY of the client the connection closes then.
                     let _ = tokio::time::timeout(QUIC_WRITE_TIMEOUT, stopped).await;
                     close
-                });
+                }));
             }
         }
     }
@@ -1122,5 +1123,84 @@ mod tests {
             1,
             "the pipeline saw a malformed head"
         );
+    }
+
+    /// Each task of a request holds the places of its connection, so they come back only once the
+    /// task has dropped its stream (review DQ-P-001): three requests whose heads wait are three
+    /// holders, beside the one of the serving of the connection, and the place comes back after
+    /// they end. Break: a request task of `serve` spawned without `holding`: one holder.
+    #[test]
+    fn a_task_of_an_http3_request_holds_the_place() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (certified, root) = testing::another_certified();
+            let tuning = quic::Tuning {
+                idle_timeout: Duration::from_secs(30),
+                max_streams: 100,
+                backlog: 256,
+            };
+            let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
+            let config = quic::server_config(crypto, tuning, Protocol::Http3);
+            let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = bound.address();
+            let endpoint = bound.endpoint(Some(config)).unwrap();
+            let places = quic::Places::default();
+            let service = DnsService::new().with_zones(testing::zones());
+            let trust = service.settings().http_trust.clone();
+            let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(
+                crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust)
+                    .unwrap(),
+            ));
+            let serving = service.clone();
+            tokio::spawn(quic::accept_loop(
+                endpoint,
+                Protocol::Http3,
+                service,
+                places.clone(),
+                move |connection, admission| {
+                    serve(
+                        connection,
+                        admission,
+                        address,
+                        serving.clone(),
+                        Arc::clone(&http),
+                        1232,
+                        100,
+                        Waits::SERVED,
+                    )
+                },
+            ));
+            let connection = raw(address, root, 8, 64 * 1024).await;
+            let head = doh_head();
+            let mut waiting = Vec::new();
+            for _ in 0..3 {
+                let (mut send, recv) = connection.open_bi().await.unwrap();
+                // A part of the head, so the task waits for the rest.
+                send.write_all(&head[..3]).await.unwrap();
+                waiting.push((send, recv));
+            }
+            let start = std::time::Instant::now();
+            while places.holders_now() != 4 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "the tasks of the requests hold no places: {}",
+                    places.holders_now()
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(places.held_now(), 1);
+            connection.close(quinn::VarInt::from_u32(0), b"");
+            let start = std::time::Instant::now();
+            while places.holders_now() != 0 || places.held_now() != 0 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "a place never came back"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
     }
 }
