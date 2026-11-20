@@ -886,21 +886,25 @@ curl -sS --http3-only -H 'Accept: application/dns-message' \
 DNS over HTTPS on HTTP/3 has the transport `h3` in the query log and on `dns_queries_total`, apart
 from `https`. Older versions named it `https`, and their rows keep that word.
 `dns_quic_retries_total` counts the attempts the server asked to prove their address. It asks a
-client that has not proven its address yet, when 64 attempts weigh on its listener or the client
+client that has not proven its address yet, when 64 attempts weigh on the listeners or the client
 is at its connection cap. Those attempts are the handshakes in progress, and the attempts from
 addresses not yet proven that hold no place of their client, until they are gone.
-`dns_quic_connections_refused_total` counts refusals by `reason`: `budget` where a listener holds
+`dns_quic_connections_refused_total` counts refusals by `reason`: `budget` where the listeners hold
 1000 connections, `client` where one client is at its cap, and `untracked` where the server cannot
 see when a connection is gone, which [Troubleshooting](troubleshooting.md#the-quic-listeners-refuse-every-attempt)
 explains. `dns_quic_connections_held` shows the places that are taken now.
 `dns_quic_handshake_failures_total` and `dns_quic_protocol_errors_total` count the attempts and the
 clients that broke the rules.
 
-A connection counts against the 1000 of its listener from the start of its handshake, and against
-the cap of its client once its address is proven, until it is gone. A closed connection is gone
-three probe timeouts after its close: a few round trips, about 3 seconds where the client sends no
-reply, and longer for a slow client. So a client that connects and closes in a loop meets its cap
-and the budget as if each connection stayed open that long.
+Every DoQ and DoH3 address shares one budget of 1000 connections, also across a revision: a
+listener that a revision removes keeps the places of its connections until they are gone, and a
+new listener takes only the free ones. So load on DoH3, or on one address, can refuse DoQ or
+another address with `budget`. Before this version, each address had 1000 of its own. A connection
+counts against the 1000 from the start of its handshake, and against the cap of its client once
+its address is proven, until it is gone. A closed connection is gone three probe timeouts after
+its close: a few round trips, about 3 seconds where the client sends no reply, and longer for a
+slow client. So a client that connects and closes in a loop meets its cap and the budget as if
+each connection stayed open that long.
 
 ## Encrypted forwarders
 

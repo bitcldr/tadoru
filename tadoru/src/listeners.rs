@@ -732,6 +732,10 @@ pub struct Listeners {
     /// The places that every UDP door of the console shares, for the life of the process, so a
     /// door that drains still holds its places while a new one serves.
     udp_places: api::quic::Places,
+    /// The places that every DoQ and DoH3 listener shares, for the life of the process, so a
+    /// listener that a revision retires still holds the places of its connections until quinn
+    /// drops them, while a new one serves (decision 844).
+    quic_places: server::quic::Places,
     /// The DNS listeners that serve now, for the rule of the target of the DNS client
     /// (`11-console-parity/03-dns-client.md`). Each task that serves DNS holds its lease.
     dns: Arc<DnsLeases>,
@@ -816,6 +820,7 @@ impl Listeners {
                 serves: Arc::default(),
                 api: tokio::sync::watch::Sender::new(None),
                 udp_places: api::quic::Places::default(),
+                quic_places: server::quic::Places::default(),
                 dns: DnsLeases::new(),
                 secrets,
                 pkcs12: gate::Gate::new(gate::PRIORITY),
@@ -2510,6 +2515,7 @@ impl Listeners {
         let max_udp_payload = self.max_udp_payload;
         let http = Arc::clone(&self.http);
         let serving = service.clone();
+        let places = self.quic_places.clone();
         // The future is built before the spawn, with the hold that the caller made before the start
         // of the endpoint, so the lease goes before the strong handle of the socket closes, an
         // abort before the first poll included. quinn's endpoint holds the socket too, until the
@@ -2521,6 +2527,7 @@ impl Listeners {
                         accepting,
                         protocol,
                         service,
+                        places,
                         move |connection, admission| {
                             server::doq::serve(
                                 connection,
@@ -2538,6 +2545,7 @@ impl Listeners {
                         accepting,
                         protocol,
                         service,
+                        places,
                         move |connection, admission| {
                             server::http3::serve(
                                 connection,
@@ -3934,6 +3942,7 @@ pub(crate) mod tests {
             endpoint.clone(),
             protocol,
             service.clone(),
+            server::quic::Places::default(),
             |connection, admission| async move {
                 connection.closed().await;
                 drop(admission);
@@ -5548,6 +5557,131 @@ pub(crate) mod tests {
         .await
         .unwrap()
         .unwrap()
+    }
+
+    /// The DoQ and DoH3 listeners of every revision share one budget, which outlives a revision
+    /// that serves no QUIC (decision 844, review DQ-P-004). Two attempts whose handshakes stall,
+    /// one on each protocol, fill a budget of two. A revision with no QUIC listener retires both,
+    /// and the next one serves DoQ and DoH3 on new addresses: a client of the new DoH3 listener is
+    /// refused while the two stalled attempts drain, and served once their places came back.
+    /// Break: places that `spawn_quic` or `commit` makes anew: the new listener admits at once.
+    // The small budget is a hook that a build with debug assertions alone holds.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn the_listeners_keep_one_budget_across_revisions() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
+        );
+        let places = server::quic::Places::with_budget(2);
+        let listeners = with_quic_places(listeners, places.clone());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let (doq, doh3) = (free_address(), free_address());
+        let first = serving_quic(1, plain, &[doq], &[doh3], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        // A client whose first packets reach the listener and to which nothing comes back, so
+        // its handshake stalls with its place taken.
+        let mut stalled = Vec::new();
+        for (address, alpn) in [(doq, &b"doq"[..]), (doh3, &b"h3"[..])] {
+            let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let client = quic_client(alpn);
+            let connecting = client.connect(relay.local_addr().unwrap(), "dns.example.test");
+            let relaying = tokio::spawn(async move {
+                let mut buffer = vec![0_u8; 65_536];
+                while let Ok((length, _)) = relay.recv_from(&mut buffer).await {
+                    let _ = relay.send_to(&buffer[..length], address).await;
+                }
+            });
+            stalled.push((client, connecting.unwrap(), relaying));
+        }
+        let held = |count| {
+            let places = places.clone();
+            async move {
+                let start = std::time::Instant::now();
+                while places.held_now() != count {
+                    if start.elapsed() > std::time::Duration::from_secs(20) {
+                        return false;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                true
+            }
+        };
+        assert!(
+            held(2).await,
+            "the stalled attempts hold no places of the listeners"
+        );
+        let none = serving_quic(2, plain, &[], &[], &chain, &key);
+        listeners.bind_for(&none, loaded(&none)).unwrap();
+        listeners.commit(&none, &service);
+        let (doq, doh3) = (free_address(), free_address());
+        let third = serving_quic(3, plain, &[doq], &[doh3], &chain, &key);
+        listeners.bind_for(&third, loaded(&third)).unwrap();
+        listeners.commit(&third, &service);
+        let client = quic_client(b"h3");
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.connect(doh3, "dns.example.test").unwrap(),
+        )
+        .await
+        .expect("the refusal comes within its deadline");
+        assert!(
+            matches!(&refused, Err(quinn::ConnectionError::ConnectionClosed(close))
+                if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED),
+            "{refused:?}"
+        );
+        assert_eq!(places.held_now(), 2, "a place came back before the refusal");
+        assert!(
+            held(0).await,
+            "the places of the retired listeners never came back"
+        );
+        let served = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.connect(doh3, "dns.example.test").unwrap(),
+        )
+        .await
+        .expect("the attempt ends within its deadline");
+        assert!(served.is_ok(), "{served:?}");
+        drop(stalled);
+    }
+
+    /// `listeners` with the places of its QUIC listeners replaced by `places`, for a test that
+    /// makes their budget small. It runs before anything else holds `listeners`.
+    #[cfg(debug_assertions)]
+    fn with_quic_places(
+        mut listeners: Arc<Listeners>,
+        places: server::quic::Places,
+    ) -> Arc<Listeners> {
+        let only = Arc::get_mut(&mut listeners).expect("no other handle on the listeners yet");
+        only.quic_places = places;
+        listeners
+    }
+
+    /// A QUIC client that offers `alpn` and trusts both certificates of [`made`].
+    #[cfg(debug_assertions)]
+    fn quic_client(alpn: &[u8]) -> quinn::Endpoint {
+        let mut roots = rustls::RootCertStore::empty();
+        for which in 0..2 {
+            roots.add(made(which).leaf.clone()).unwrap();
+        }
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        tls.alpn_protocols = vec![alpn.to_vec()];
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        client
     }
 
     /// Both QUIC lists are bound in the preflight and served after the commit: a DoQ query gets
