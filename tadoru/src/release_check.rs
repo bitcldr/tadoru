@@ -7,17 +7,9 @@
 //! redirect and sends no token.
 //!
 //! [`ReleaseCheck`] owns the task that runs the check on its schedule, and the slot of `api` that
-//! holds the report with the epoch of the task. Nothing calls it yet: task 7 of the feature calls
-//! [`ReleaseCheck::apply`] from the commit of each revision, with the settings that turn it on.
-
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "task 7 of 09-update-check.md calls ReleaseCheck::apply"
-    )
-)]
+//! holds the report with the epoch of the task. The commit of each revision calls
+//! [`ReleaseCheck::apply`] with `update_check` and `update_prereleases` of its `node.toml`, and the
+//! stop of the server calls [`ReleaseCheck::close`].
 
 mod answer;
 mod body;
@@ -26,10 +18,14 @@ mod task;
 mod way;
 
 pub(crate) use answer::{Failure, Reason};
-pub(crate) use feed::{Feed, Gate, OWNER, REPOSITORY, link};
-pub(crate) use task::{Draws, Parts, ReleaseCheck, Source, Wall};
+pub(crate) use feed::{Feed, Gate, link};
+#[cfg(test)]
+pub(crate) use feed::{OWNER, REPOSITORY};
+pub(crate) use task::ReleaseCheck;
+#[cfg(test)]
+pub(crate) use task::{Draws, Parts, Source, Wall};
 pub(crate) use way::Way;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests;
+pub(crate) mod tests;

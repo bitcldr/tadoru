@@ -3,6 +3,7 @@
 //! The binary hands the API what only the binary knows, as one [`Process`] at the start. The
 //! version is read there, because `CARGO_PKG_VERSION` here is the version of this library.
 
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -54,13 +55,21 @@ pub struct Process {
     /// The host name of the machine, read once at the start, where it fits the rule of `name` in
     /// `node.toml` ([`config::node::is_node_name`]).
     pub host_name: Option<String>,
+    /// The slot that the update check of the binary writes, and `None` where nothing runs one
+    /// (`11-console-parity/09-update-check.md`).
+    pub update: Option<Arc<UpdateSlot>>,
 }
 
 impl Process {
-    /// The answer of `GET /api/info` at `now`, a reading of the monotonic clock, for a running
-    /// snapshot whose `node.toml` names the node `name`, and whose settings of
-    /// `waits_for_restart` wait for a restart.
-    pub fn info(&self, now: Instant, name: Option<&str>, waits_for_restart: Vec<String>) -> Info {
+    /// The answer of `GET /api/info` at `now`, a reading of the monotonic clock, for the running
+    /// `node.toml` of the snapshot that the reader loaded, whose settings of `waits_for_restart`
+    /// wait for a restart.
+    ///
+    /// `update` follows `update_check` of that `node`, and then what the slot holds now. The reader
+    /// loads the snapshot first and the slot second. A commit that turns the check off clears the
+    /// slot before the pointer of the snapshot moves, so a reader between the two shows `waiting`
+    /// for that moment, and never a report of a check that is off (review RC-P-003).
+    pub fn info(&self, now: Instant, node: &config::Node, waits_for_restart: Vec<String>) -> Info {
         Info {
             version: self.version.to_string(),
             build: self.build.map(str::to_string),
@@ -75,8 +84,15 @@ impl Process {
             uptime_seconds: now
                 .saturating_duration_since(self.started.monotonic)
                 .as_secs(),
-            node: name.or(self.host_name.as_deref()).map(str::to_string),
+            node: node
+                .name()
+                .or(self.host_name.as_deref())
+                .map(str::to_string),
             waits_for_restart,
+            update: self
+                .update
+                .as_ref()
+                .and_then(|slot| slot.update(node.update_check())),
         }
     }
 }
@@ -105,18 +121,30 @@ pub struct Info {
     /// rules of `node.toml`. Absent while none waits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waits_for_restart: Vec<String>,
+    /// What the update check found. Present only while `update_check` of `node.toml` is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<Update>,
 }
 
 /// What runs, and since when.
 ///
 /// Role: any role. Not open, because the version and the build tell an attacker which known
-/// defects apply. The socket proves nobody here, as for `GET /api/session`.
+/// defects apply. The socket proves nobody here, as for `GET /api/session`. Any role also reads
+/// `update`, by choice, so a viewer of the console learns of a release too.
 #[utoipa::path(
     get,
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]})),
+        (status = 200, body = Info, description = "What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970", examples(
+            ("off" = (summary = "The update check is off, so `update` is absent", value = json!({"version": "0.1.0", "build": "c1847881", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]}))),
+            ("waiting" = (summary = "The update check is on, and no check has ended yet", value = json!({"version": "0.1.0", "contract": "3", "started_at": 1789137416, "uptime_seconds": 60, "update": {"state": "waiting"}}))),
+            ("ok_none" = (summary = "A good check that found no release", value = json!({"version": "0.1.0", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "update": {"state": "ok", "checked_at": 1789137716, "newer": false}}))),
+            ("ok_newer" = (summary = "A good check that found a newer release", value = json!({"version": "0.1.0", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "update": {"state": "ok", "checked_at": 1789137716, "latest": "1.2.0", "url": "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0", "newer": true}}))),
+            ("failed_first" = (summary = "A failure, with no good check yet", value = json!({"version": "0.1.0", "contract": "3", "started_at": 1789137416, "uptime_seconds": 3600, "update": {"state": "failed", "checked_at": 1789137716, "reason": "connect"}}))),
+            ("failed_none" = (summary = "A failure after a good check that found no release", value = json!({"version": "0.1.0", "contract": "3", "started_at": 1789137416, "uptime_seconds": 90000, "update": {"state": "failed", "checked_at": 1789224116, "good_at": 1789137716, "newer": false, "reason": "limit"}}))),
+            ("failed_newer" = (summary = "A failure after a good check that found a newer release, which it keeps", value = json!({"version": "0.1.0", "contract": "3", "started_at": 1789137416, "uptime_seconds": 90000, "update": {"state": "failed", "checked_at": 1789224116, "good_at": 1789137716, "latest": "1.3.0-rc.1", "url": "https://github.com/bitcldr/tadoru/releases/tag/v1.3.0-rc.1", "newer": true, "reason": "timeout"}}))),
+        )),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
@@ -134,15 +162,21 @@ pub(crate) async fn read(
     let Some(process) = state.info.as_deref() else {
         return Problem::unavailable("nothing handed the API what runs").into_response();
     };
-    // The running snapshot at each read, so a new `name` applies with no restart.
+    #[cfg(test)]
+    tests::at(tests::Point::BeforeSnapshot);
+    // The running snapshot at each read, so a new `name` applies with no restart. The snapshot
+    // first, and the slot of the update check after it, in `Process::info` (review RC-P-003).
     let snapshot = state.live.snapshot();
+    #[cfg(test)]
+    tests::at(tests::Point::AfterSnapshot);
     let waiting = crate::routes::waits_for_restart(&state, &snapshot.node);
-    Json(process.info(Instant::now(), snapshot.node.name(), waiting)).into_response()
+    Json(process.info(Instant::now(), &snapshot.node, waiting)).into_response()
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -151,6 +185,42 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    mod field;
+
+    /// Where the read handler calls [`at`]: around its load of the snapshot, before
+    /// [`Process::info`] reads the slot of the update check.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Point {
+        BeforeSnapshot,
+        AfterSnapshot,
+    }
+
+    /// What a test runs at each [`Point`] of a read.
+    type Hook = Box<dyn FnMut(Point)>;
+
+    thread_local! {
+        /// What a test runs at each [`Point`] of a read on this thread.
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// The hook of the read handler at `point`.
+    pub(super) fn at(point: Point) {
+        let hook = HOOK.take();
+        if let Some(mut hook) = hook {
+            hook(point);
+            HOOK.set(Some(hook));
+        }
+    }
+
+    /// Run `hook` at each [`Point`] of the reads of this thread, until [`unhook`].
+    fn hook(hook: impl FnMut(Point) + 'static) {
+        HOOK.set(Some(Box::new(hook)));
+    }
+
+    fn unhook() {
+        HOOK.set(None);
+    }
 
     /// A start at 1789137416 by the wall clock, an hour ago by the monotonic one.
     fn an_hour_ago() -> Process {
@@ -164,6 +234,7 @@ mod tests {
                     .expect("this clock reads an hour back"),
             ),
             host_name: None,
+            update: None,
         }
     }
 
@@ -260,7 +331,9 @@ mod tests {
             ..an_hour_ago()
         };
         let later = process.started.monotonic + Duration::from_secs(90);
-        let answer = serde_json::to_value(process.info(later, None, Vec::new())).unwrap();
+        let answer =
+            serde_json::to_value(process.info(later, &config::Node::default(), Vec::new()))
+                .unwrap();
         assert!(answer.get("build").is_none(), "{answer}");
         assert_eq!(answer["uptime_seconds"], 90, "{answer}");
     }

@@ -180,6 +180,8 @@ pub struct Node {
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
     outbound_addresses: Vec<IpAddr>,
     routes: tadoru_core::Routes,
+    update_check: bool,
+    update_prereleases: bool,
     cache_snapshot_minutes: u32,
     clock_grace_names: Vec<dns_proto::Name<'static>>,
     clock_grace_minutes: u32,
@@ -321,6 +323,18 @@ impl Node {
     /// `server.toml` their routes by these (`cross_file::routed`).
     pub fn routes(&self) -> &tadoru_core::Routes {
         &self.routes
+    }
+
+    /// Whether the server asks GitHub about once a day for a newer release
+    /// (`11-console-parity/09-update-check.md`, ADR-347). `false` by default.
+    pub fn update_check(&self) -> bool {
+        self.update_check
+    }
+
+    /// Whether a pre-release counts as a newer release for the update check. `false` by default.
+    /// A server that runs a pre-release counts pre-releases whatever this says.
+    pub fn update_prereleases(&self) -> bool {
+        self.update_prereleases
     }
 
     /// Where to answer DNS. Both UDP and TCP are served on every one of them,
@@ -869,6 +883,8 @@ impl Node {
                 Limit::Bytes(255),
             ],
         ),
+        Rule::of("update_check", &[]),
+        Rule::of("update_prereleases", &[]),
         Rule::of("cache_snapshot_minutes", &[between(Self::SNAPSHOT_MINUTES)]),
         Rule::of(
             "clock_grace_names",
@@ -1562,6 +1578,10 @@ impl Node {
             exclude_ports,
             outbound_addresses,
             routes,
+            update_check: raw.update_check.unwrap_or(defaults.update_check),
+            update_prereleases: raw
+                .update_prereleases
+                .unwrap_or(defaults.update_prereleases),
             cache_snapshot_minutes,
             clock_grace_names,
             clock_grace_minutes,
@@ -1689,6 +1709,9 @@ impl Default for Node {
             outbound_addresses: Vec::new(),
             // No proxy, and the kinds that one would carry, the forwarders left out (decision 337).
             routes: proxy::default_routes(),
+            // Off: GitHub learns nothing of a node whose operator never asked (ADR-347 point 1).
+            update_check: false,
+            update_prereleases: false,
             // A crash loses at most this much of the cache, and a homelab cache of a few
             // mebibytes costs some hundreds of mebibytes a day written at this interval.
             cache_snapshot_minutes: 15,
@@ -2855,6 +2878,8 @@ impl From<&Node> for raw::Node {
             ),
             // No default, so the default file names it in prose and writes no key.
             outbound_proxy_user: node.routes.user().map(str::to_owned),
+            update_check: Some(node.update_check),
+            update_prereleases: Some(node.update_prereleases),
             cache_snapshot_minutes: Some(node.cache_snapshot_minutes),
             clock_grace_names: Some(
                 node.clock_grace_names
@@ -3061,6 +3086,28 @@ mod tests {
         assert!(text.contains("log_file_days = 7"), "{text}");
         assert!(text.contains("log_file_mib = 1024"), "{text}");
         assert_eq!(parse(&text).unwrap(), node);
+    }
+
+    /// The update check and its choice of pre-releases are off by default, read both ways, and
+    /// survive the round trip through the raw form. Break: a default of `true`.
+    #[test]
+    fn the_update_check_reads_and_is_off_by_default() {
+        let off = parse("").unwrap();
+        assert!(!off.update_check());
+        assert!(!off.update_prereleases());
+        let node = parse("update_check = true\nupdate_prereleases = true\n").unwrap();
+        assert!(node.update_check());
+        assert!(node.update_prereleases());
+        // The choice of pre-releases is kept while the check is off, so a later turn on keeps it.
+        let kept = parse("update_check = false\nupdate_prereleases = true\n").unwrap();
+        assert!(!kept.update_check());
+        assert!(kept.update_prereleases());
+        let text = toml::to_string(&raw::Node::from(&kept)).unwrap();
+        assert!(text.contains("update_prereleases = true"), "{text}");
+        assert!(text.contains("update_check = false"), "{text}");
+        assert_eq!(parse(&text).unwrap(), kept);
+        assert!(toml::from_str::<raw::Node>("update_check = \"yes\"\n").is_err());
+        assert!(toml::from_str::<raw::Node>("update_prereleases = 1\n").is_err());
     }
 
     /// The time of a line is in UTC by default, the setting reads both ways, and it survives the
@@ -5504,6 +5551,8 @@ mod tests {
         "outbound_proxy_for = [\"acme\"]",
         "outbound_proxy_bypass = [\"lan\"]",
         "outbound_proxy_user = \"dns\"",
+        "update_check = true",
+        "update_prereleases = true",
         "cache_snapshot_minutes = 7",
         "clock_grace_names = [\"time.example\"]",
         "clock_grace_minutes = 20",

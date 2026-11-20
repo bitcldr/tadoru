@@ -193,13 +193,14 @@ curl -s --unix-socket $S \
 What runs, and since when.
 
 Role: any role. Not open, because the version and the build tell an attacker which known
-defects apply. The socket proves nobody here, as for `GET /api/session`.
+defects apply. The socket proves nobody here, as for `GET /api/session`. Any role also reads
+`update`, by choice, so a viewer of the console learns of a release too.
 
 This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Info`](#schema-info) as `application/json` | What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits |
+| 200 | [`Info`](#schema-info) as `application/json` | What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970 |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -210,6 +211,62 @@ This takes no parameters and no body.
 curl -s --unix-socket $S -H "$A" \
   http://localhost/api/info
 ```
+
+A failure, with no good check yet:
+
+```json
+{
+  "contract": "3",
+  "started_at": 1789137416,
+  "update": {
+    "checked_at": 1789137716,
+    "reason": "connect",
+    "state": "failed"
+  },
+  "uptime_seconds": 3600,
+  "version": "0.1.0"
+}
+```
+
+A failure after a good check that found a newer release, which it keeps:
+
+```json
+{
+  "contract": "3",
+  "started_at": 1789137416,
+  "update": {
+    "checked_at": 1789224116,
+    "good_at": 1789137716,
+    "latest": "1.3.0-rc.1",
+    "newer": true,
+    "reason": "timeout",
+    "state": "failed",
+    "url": "https://github.com/bitcldr/tadoru/releases/tag/v1.3.0-rc.1"
+  },
+  "uptime_seconds": 90000,
+  "version": "0.1.0"
+}
+```
+
+A failure after a good check that found no release:
+
+```json
+{
+  "contract": "3",
+  "started_at": 1789137416,
+  "update": {
+    "checked_at": 1789224116,
+    "good_at": 1789137716,
+    "newer": false,
+    "reason": "limit",
+    "state": "failed"
+  },
+  "uptime_seconds": 90000,
+  "version": "0.1.0"
+}
+```
+
+The update check is off, so `update` is absent:
 
 ```json
 {
@@ -222,6 +279,54 @@ curl -s --unix-socket $S -H "$A" \
   "waits_for_restart": [
     "udp_workers"
   ]
+}
+```
+
+A good check that found a newer release:
+
+```json
+{
+  "contract": "3",
+  "started_at": 1789137416,
+  "update": {
+    "checked_at": 1789137716,
+    "latest": "1.2.0",
+    "newer": true,
+    "state": "ok",
+    "url": "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0"
+  },
+  "uptime_seconds": 3600,
+  "version": "0.1.0"
+}
+```
+
+A good check that found no release:
+
+```json
+{
+  "contract": "3",
+  "started_at": 1789137416,
+  "update": {
+    "checked_at": 1789137716,
+    "newer": false,
+    "state": "ok"
+  },
+  "uptime_seconds": 3600,
+  "version": "0.1.0"
+}
+```
+
+The update check is on, and no check has ended yet:
+
+```json
+{
+  "contract": "3",
+  "started_at": 1789137416,
+  "update": {
+    "state": "waiting"
+  },
+  "uptime_seconds": 60,
+  "version": "0.1.0"
 }
 ```
 
@@ -997,6 +1102,8 @@ Role: `operator` or `admin`.
 | body | `udp_receive_buffer_kib` | integer | no | The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`, and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | body | `udp_send_buffer_kib` | integer | no | The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`. The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | body | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
+| body | `update_check` | boolean | no | Whether the server asks the list of releases of the project on GitHub, about once a day, for a newer release than the one that runs. `false` by default, and then it asks nothing. The request takes the route of `updates`. The server names a release in `GET /api/info`, and never downloads or installs one. A new value takes effect at once. |
+| body | `update_prereleases` | boolean | no | Whether a pre-release counts as a newer release for the update check. `false` by default. A server that runs a pre-release counts pre-releases whatever this says. A new value takes effect at once, with no new request. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -1143,6 +1250,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | body | `udp_receive_buffer_kib` | integer | no | The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`, and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | body | `udp_send_buffer_kib` | integer | no | The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`. The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | body | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
+| body | `update_check` | boolean | no | Whether the server asks the list of releases of the project on GitHub, about once a day, for a newer release than the one that runs. `false` by default, and then it asks nothing. The request takes the route of `updates`. The server names a release in `GET /api/info`, and never downloads or installs one. A new value takes effect at once. |
+| body | `update_prereleases` | boolean | no | Whether a pre-release counts as a newer release for the update check. `false` by default. A server that runs a pre-release counts pre-releases whatever this says. A new value takes effect at once, with no new request. |
 | body | `text/plain` | string | yes | The change, as its save takes it: the settings to change as JSON, as `PATCH /api/node` takes them, or the whole file as text, as `PUT /api/node` takes it. The content type picks one |
 
 | Answer | Body | Means |
@@ -5582,6 +5691,7 @@ What runs: the version of the binary and of the API, the build, and since when.
 | `contract` | string | yes | The version of the API, the same as `info.version` of the OpenAPI document. |
 | `node` | string | no | The name of the node: `name` of `node.toml`, or else the host name of the machine. Absent with neither. |
 | `started_at` | integer | yes | The wall clock at the start of the process, in seconds since the Unix epoch. |
+| `update` | [`Update`](#schema-update) | no | What the update check found. Present only while `update_check` of `node.toml` is on. |
 | `uptime_seconds` | integer | yes | The seconds since the start, by the monotonic clock. A move of the wall clock leaves it alone. |
 | `version` | string | yes | The version of the binary. A release names its version, such as `0.1.0`, and a build of main names the version and the number of its run, such as `0.1.0-dev.42`. |
 | `waits_for_restart` | array of string | no | The settings of the running revision whose change waits for a restart, in the order of the rules of `node.toml`. Absent while none waits. |
@@ -6008,6 +6118,8 @@ One of `primary`, `stub`.
 | `udp_receive_buffer_kib` | integer | no | The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`, and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | `udp_send_buffer_kib` | integer | no | The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`. The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
+| `update_check` | boolean | no | Whether the server asks the list of releases of the project on GitHub, about once a day, for a newer release than the one that runs. `false` by default, and then it asks nothing. The request takes the route of `updates`. The server names a release in `GET /api/info`, and never downloads or installs one. A new value takes effect at once. |
+| `update_prereleases` | boolean | no | Whether a pre-release counts as a newer release for the update check. `false` by default. A server that runs a pre-release counts pre-releases whatever this says. A new value takes effect at once, with no new request. |
 
 <a id="schema-nodepatch"></a>
 
@@ -6081,6 +6193,8 @@ The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that
 | `udp_receive_buffer_kib` | integer | no | The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`, and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | `udp_send_buffer_kib` | integer | no | The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`. The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
+| `update_check` | boolean | no | Whether the server asks the list of releases of the project on GitHub, about once a day, for a newer release than the one that runs. `false` by default, and then it asks nothing. The request takes the route of `updates`. The server names a release in `GET /api/info`, and never downloads or installs one. A new value takes effect at once. |
+| `update_prereleases` | boolean | no | Whether a pre-release counts as a newer release for the update check. `false` by default. A server that runs a pre-release counts pre-releases whatever this says. A new value takes effect at once, with no new request. |
 
 <a id="schema-nodesecretentry"></a>
 
@@ -7443,6 +7557,39 @@ One of `too_large`, `not_a_list`, `too_few`, `too_big`, `drifted`.
 The step of a write of `aging.clock` that failed.
 
 One of `before-rename`, `directory-sync`, `aside-rename`, `aside-sync`.
+
+<a id="schema-update"></a>
+
+### Update
+
+The field `update` of `GET /api/info`: what the update check found. Each state has its own
+fields, and the others are absent.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `checked_at` | integer | no | The end of the last check, good or failed, in seconds since 1970. Absent while `waiting`. |
+| `good_at` | integer | no | The end of the last good check, in seconds since 1970, after a failure. Absent otherwise. |
+| `latest` | string | no | The newest counted release of the last good check, without its `v`, such as `1.3.0-rc.1`. Absent where it found none, or where no check was good yet. |
+| `newer` | boolean | no | Whether `latest` is newer than the running version. `false` where a good check found no release. Absent where no check was good yet. |
+| `reason` | [`UpdateReason`](#schema-updatereason) | no | Why the last check failed. Present while `failed`. |
+| `state` | [`UpdateState`](#schema-updatestate) | yes | `waiting` before the first check, `ok` after a good check, `failed` after a failure. |
+| `url` | string | no | The page of that release on GitHub, built from its tag. Present with `latest`. |
+
+<a id="schema-updatereason"></a>
+
+### UpdateReason
+
+Why the last check failed, as `reason` names it.
+
+One of `connect`, `proxy`, `tls`, `timeout`, `unavailable`, `limit`, `status`, `body`, `version`.
+
+<a id="schema-updatestate"></a>
+
+### UpdateState
+
+The state of the field `update` of `GET /api/info`.
+
+One of `waiting`, `ok`, `failed`.
 
 <a id="schema-uploadaction"></a>
 

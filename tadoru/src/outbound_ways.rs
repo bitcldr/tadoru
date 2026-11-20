@@ -96,14 +96,7 @@ impl Ways {
         &self.acme
     }
 
-    /// The way of the update check, which task 7 of `09-update-check.md` hands to its task.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "task 7 of 09-update-check.md hands it to ReleaseCheck::new"
-        )
-    )]
+    /// The way of the update check, which the start hands to its task.
     pub(crate) fn updates(&self) -> &crate::release_check::Way {
         &self.updates
     }

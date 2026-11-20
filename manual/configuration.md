@@ -50,6 +50,8 @@ because every setting in it is about this machine's own network.
 | `outbound_proxy_for` | `["blocklists", "acme", "updates"]` | Any of `blocklists`, `acme`, `updates`, `forwarders`, each once | Which requests use the proxy |
 | `outbound_proxy_bypass` | `[]`              | Up to 64 entries   | Host suffixes, addresses and subnets that go direct            |
 | `outbound_proxy_user` | none               | 1 to 255 bytes     | The user of the proxy. Its password is the node secret `outbound_proxy_password` |
+| `update_check`      | `false`              | `true`, `false`    | Ask GitHub about once a day for a newer release, and name it in `GET /api/info`. Never downloads or installs one ([The update check](#the-update-check)) |
+| `update_prereleases` | `false`             | `true`, `false`    | Count a pre-release as a newer release. A server that runs a pre-release counts them anyway |
 | `cache_snapshot_minutes` | `15`             | 0 to 1440 minutes | How often the cache is written to disk. `0` is off and deletes the file |
 | `clock_grace_names` | `["pool.ntp.org.", "ntp.ubuntu.com.", "time.cloudflare.com.", "time.google.com.", "time1.google.com.", "time2.google.com.", "time3.google.com.", "time4.google.com.", "time.apple.com.", "time.windows.com.", "time.nist.gov."]` | Up to 64 names | Names that answer while no time client has set the clock |
 | `clock_grace_minutes` | `10`             | 0 to 60 minutes | How long after a start the clock counts as unconfirmed |
@@ -690,10 +692,9 @@ outbound_proxy_user = "dns"
   never sits in the file. A path, a query and a fragment are refused too. A refusal never repeats
   the value.
 - `outbound_proxy_for` names the requests that use the proxy: `blocklists` for the downloads of the
-  lists, `acme` for the requests of ACME, `updates` for the update check, which a later version
-  turns on, and `forwarders` for the
-  forwarders. Each word goes once, in lower case. An empty list beside a proxy is refused, because
-  the proxy would carry nothing.
+  lists, `acme` for the requests of ACME, `updates` for the [update check](#the-update-check), and
+  `forwarders` for the forwarders. Each word goes once, in lower case. An empty list beside a
+  proxy is refused, because the proxy would carry nothing.
 
   The forwarders are left out by default. Many HTTP proxies tunnel to port 443 alone, so a
   forwarder of DNS over TLS on port 853, or a plain one on port 53, fails through them, and every
@@ -723,6 +724,49 @@ A change of the route of a forwarder, such as another proxy, or a user set or ta
 the cache of answers, because an answer or a failure that came through one proxy is not one of
 another. The routes of the lists, of ACME and of the update check leave the cache as it is, and so
 do a new password and another user.
+
+### The update check
+
+With `update_check = true`, the server asks the list of releases of the project on GitHub, about
+once a day, whether a newer release than the one that runs is out. `GET /api/info` then gives the
+field `update` to every role, which the console can show. The server never downloads or
+installs a release: it names one, and you decide. A new value of either setting takes effect at
+once, with no restart.
+
+```toml
+update_check = true
+update_prereleases = false
+```
+
+- The first check comes 1 to 10 minutes after the check turns on, at a random moment, and each
+  next one about a day later, at most 25 hours. After a failure, the next try waits 1 hour, then
+  2, 4, 8, 16 and 24 hours, plus up to a quarter more. Where GitHub names a wait, the check waits
+  for the larger of the two, at most 30 hours.
+- A failure keeps what the last good check found, marked `failed` with its `reason`.
+  [Troubleshooting](troubleshooting.md#the-update-check-fails) gives each reason.
+- A pre-release counts only with `update_prereleases = true`, or where the server runs a
+  pre-release itself, such as a build of `main`, `0.1.0-dev.42`.
+- An empty list of releases is a good check that found nothing. Today the check ends with
+  `unavailable`: the list of releases of the project is not open to a request with no login yet.
+- The check reads the 150 newest releases. An older one is not seen.
+- Turning the check off stops it at once, and the field goes. A lookup of `api.github.com` that has
+  already started on this machine can still finish then, and nothing reads its answer. The same
+  holds at a stop of the server.
+
+What the request tells others:
+
+- GitHub learns the address of this node, or of its proxy, and the version of the server, in the
+  `User-Agent`. Nothing else goes: no name of the node, no setting, no token.
+- With `updates` in `outbound_proxy_for`, as by default, and a proxy set, the check goes through
+  the proxy and never falls back to direct ([Requests through a proxy](#requests-through-a-proxy)).
+  The one exception is `outbound_proxy_bypass`: an entry that holds `api.github.com`, such as
+  `github.com`, sends the check direct, and then GitHub, the resolver and the network path learn
+  what the next point says. The proxy learns that this node reaches `api.github.com`, and the
+  request to it crosses the network in the clear.
+- Direct, the resolver of this machine learns the name `api.github.com`, and the network path sees
+  the address of GitHub and that name in the TLS handshake.
+- GitHub limits a client with no login to 60 requests an hour for each address. Many nodes behind
+  one address can reach it, and then a check fails with `limit` and waits.
 
 ### Who gets recursion
 

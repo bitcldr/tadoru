@@ -477,8 +477,8 @@ async fn a_version_that_does_not_read_runs_no_check() {
     assert_eq!(rig.report(), json!({"state": "waiting"}));
 }
 
-/// The version that this build names reads, so the start of task 7, which passes it, never meets
-/// the report of `version` (ADR-358).
+/// The version that this build names reads, so the start, which passes it, never meets the report
+/// of `version` (ADR-358).
 #[test]
 fn the_version_of_this_build_reads() {
     assert!(Version::parse(crate::RELEASE_VERSION).is_ok());
@@ -736,4 +736,106 @@ async fn the_check_of_the_project_starts_off() {
     assert_eq!(*check.way().routes(), Routes::direct());
     check.apply(Some(Prereleases::Skip));
     drop(check);
+}
+
+/// The stop closes the check for good (review UC-P-003). A good check first, so the close has a
+/// report to drop. After the close, a revision that a writer commits while the stop waits for it
+/// starts no task, arms no wait and asks nothing, past a day. Break: take the latch out of `close`,
+/// and the commit starts the check again; or take the stop of the slot out of it, and `9.9.9`
+/// stays.
+#[tokio::test(start_paused = true)]
+async fn a_closed_check_never_starts_again() {
+    let (rig, script) = Rig::scripted(vec![found(&["v9.9.9"]), found(&["v9.9.9"])]);
+    rig.check.apply(Some(Prereleases::Skip));
+    rig.probe.wait(1).await;
+    rig.run_to(0).await;
+    assert_eq!(rig.report()["latest"], "9.9.9");
+    rig.check.close();
+    assert!(!rig.check.on());
+    assert_eq!(rig.report(), json!({"state": "waiting"}));
+    rig.check.apply(Some(Prereleases::Count));
+    assert!(!rig.check.on());
+    tokio::time::advance(25 * HOUR).await;
+    settle().await;
+    assert_eq!(script.checks(), 1);
+    assert_eq!(rig.probe.deadlines().len(), 2);
+    assert_eq!(rig.report(), json!({"state": "waiting"}));
+    assert_eq!(rig.holders(), 2);
+}
+
+/// A close while the task waits before its publish, past its last yield, where the abort cannot
+/// cut it: the close moves the epoch, so the publish is refused and nothing of it shows. Break:
+/// take the stop of the slot out of `close`, and `9.9.9` shows.
+#[tokio::test(start_paused = true)]
+async fn a_close_refuses_the_publish_of_its_task() {
+    let pause = Pause::at(Point::Publish);
+    let (rig, script) =
+        Rig::scripted_as(vec![found(&["v9.9.9"])], Some(Arc::clone(&pause)), RUNNING);
+    rig.check.apply(Some(Prereleases::Skip));
+    rig.probe.wait(1).await;
+    let other = {
+        let (check, pause) = (Arc::clone(&rig.check), Arc::clone(&pause));
+        thread::spawn(move || {
+            pause.reached();
+            check.close();
+            pause.release();
+        })
+    };
+    tokio::time::advance(MINUTE).await;
+    joined(other).await;
+    yielding(|| rig.holders() == 2, "the end of the task").await;
+    assert_eq!(script.checks(), 1);
+    assert_eq!(rig.report(), json!({"state": "waiting"}));
+    assert!(!rig.check.on());
+}
+
+/// A close during the body of a page cuts it: the feed sees the connection close, and nothing of
+/// the check shows. Break: latch the state with no abort, and the connection stays open.
+#[tokio::test]
+async fn a_close_during_a_page_cuts_it() {
+    let authority = Authority::new();
+    let part = answer("200 OK", &[("content-type", "application/json")], b"");
+    let part = String::from_utf8(part)
+        .unwrap()
+        .replace("content-length: 0", "content-length: 1000");
+    let part = [part.into_bytes(), b"[{\"tag_name\":".to_vec()].concat();
+    let fake = FakeFeed::start(&authority, NAME, move |_: &Asked| {
+        Reply::StallAfter(part.clone())
+    })
+    .await;
+    let lookups = Lookups::new(&[(NAME, loopback())]);
+    let rig = started(
+        feed_of(&authority, &fake, &lookups),
+        Way::new(Routes::direct(), None),
+    )
+    .await;
+    fake.arrived().await;
+    rig.check.close();
+    fake.closed().await;
+    assert_stopped(&rig).await;
+    assert_eq!(rig.report(), json!({"state": "waiting"}));
+}
+
+/// A close during the lookup: the lookup runs on to its end on the blocking pool, after the close,
+/// and nothing reads its answer: no socket opens and the feed is never reached. Break: latch the
+/// state with no abort, and the answer is read and a socket opens.
+#[tokio::test]
+async fn a_lookup_that_ends_after_the_close_is_not_read() {
+    let authority = Authority::new();
+    let fake = FakeFeed::start(&authority, NAME, |_: &Asked| Reply::Bytes(ok("[]"))).await;
+    let lookups = Lookups::held(&[(NAME, loopback())]);
+    let rig = started(
+        feed_of(&authority, &fake, &lookups),
+        Way::new(Routes::direct(), None),
+    )
+    .await;
+    lookups.started().await;
+    rig.check.close();
+    assert_stopped(&rig).await;
+    lookups.open_gate();
+    real_wait(|| lookups.ends().0, "the end of the lookup").await;
+    settle().await;
+    assert_eq!(lookups.ends(), (true, false));
+    assert!(lookups.opened().is_empty());
+    assert_eq!(fake.accepted(), 0);
 }

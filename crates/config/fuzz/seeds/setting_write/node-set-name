@@ -451,6 +451,20 @@
 
 # outbound_proxy_bypass = []
 
+#: Whether the server asks the list of releases of the project on GitHub, about
+#: once a day, for a newer release than the one that runs. It names one in
+#: GET /api/info, and never downloads or installs it. Off by
+#: default, and then it asks nothing. The request takes the route of "updates"
+#: above. GitHub learns the address of this node or of its proxy, and the version
+#: of the server.
+
+# update_check = false
+
+#: Whether a pre-release counts as a newer release. A server that runs a
+#: pre-release counts pre-releases whatever this says.
+
+# update_prereleases = false
+
 #: How often the answer cache is written to disk, in minutes, so a restart
 #: starts with the names the house already asked for. 0 turns this off and
 #: deletes the file. A longer interval writes less, which matters on an SD card.
