@@ -9,12 +9,14 @@
 # console/out/ of a checkout: .dockerignore keeps it out of the context, so the image embeds the
 # build of this stage alone. The major of Node is the one of mise.toml at the root, and the tag
 # moves within that major, as rust:1-bookworm moves within Rust 1. pnpm is the version that
-# `packageManager` of console/package.json names, through the corepack that this image ships.
+# `packageManager` of console/package.json names, through corepack. Node stopped shipping corepack in
+# Node 25, so the stage installs a pinned corepack with npm, and the pin moves by hand.
 # tadoru/tests/packaging.rs holds both to mise.toml. The stage runs on the platform of the build,
 # so a build for amd64 and arm64 builds the console once: its files are the same for both.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS console
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS console
 WORKDIR /src/console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN npm install --global corepack@0.36.0
 RUN corepack enable
 # The manifests first, so a change of the source keeps the layer of the install.
 COPY console/package.json console/pnpm-lock.yaml console/pnpm-workspace.yaml ./

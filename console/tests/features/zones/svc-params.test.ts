@@ -302,7 +302,7 @@ test("the address hints, ech and dohpath have the format of their key", () => {
     ["/q{?dnsx}", "dohpathDns"],
     ["/q{??dns}", "dohpathDns"],
   ]) {
-    assert.equal(one("dohpath", path ?? ""), `zones.fields.${error}`, path)
+    assert.equal(one("dohpath", path ?? ""), `zones.fields.${error}`, String(path))
   }
 })
 
