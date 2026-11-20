@@ -47,8 +47,8 @@ emulation takes too long to run on each push.
 
 ## Design
 
-[ADR-358](../00-project/02-decisions.md), [ADR-359](../00-project/02-decisions.md) and
-[ADR-372](../00-project/02-decisions.md) hold the decisions.
+[ADR-358](../00-project/02-decisions.md), [ADR-359](../00-project/02-decisions.md),
+[ADR-372](../00-project/02-decisions.md) and [ADR-373](../00-project/02-decisions.md) hold the decisions.
 
 ### CI
 
@@ -93,7 +93,7 @@ of main replaces a waiting older one, and that one is skipped.
 | --- | --- | --- | --- |
 | `plan` | hosted | read | The gate, the version, the helper build |
 | `build` | self-hosted | read | Console once, both binaries, archives, image archive |
-| `image`, `unit`, `oldest-libc` | hosted amd64 and `ubuntu-24.04-arm` | read | The tests of the payload |
+| `image`, `unit`, `oldest-libc`, `arm64-emulated` | self-hosted | read | The tests of the payload |
 | `publish` | hosted | write; OIDC once public | Release, image, check, prune |
 
 - **W1.** The jobs pass `release-plan` (`plan.json`), `release-helper` and `release-payload` by artifact ID,
@@ -203,25 +203,34 @@ On the self-hosted runner, with `MISE_ENV=release` for pinned `zig` and `cargo-z
 
 ### The tests of the payload
 
-`image`, `unit` and `oldest-libc` are jobs of `release.yml`. Each needs `plan` and `build`. It checks out the
-commit of `plan`, and takes the payload of `build` by its artifact ID. Each holds `contents: read` alone. An
-artifact of the same run downloads without a token, so the jobs need no `actions: read`. The jobs have no group
-of their own, and `publish` needs each one. On amd64 and on `ubuntu-24.04-arm`, each with its own bytes:
+`image`, `unit`, `oldest-libc` and `arm64-emulated` are jobs of `release.yml`, on the self-hosted runner
+([ADR-373](../00-project/02-decisions.md)). Each needs `plan` and `build`. It checks out the commit of `plan`,
+and takes the payload of `build` by its artifact ID. Each holds `contents: read` alone. An artifact of the same
+run downloads without a token, so the jobs need no `actions: read`. The jobs have no group of their own, and
+`publish` needs each one. The one runner takes them one at a time, in an order that GitHub picks.
 
-- `image`: every existing step on the loaded image, the binary equals the archive binary, the version line is
-  exact, and port 53 works through the capability.
-- `unit`: the archive's `install.sh` and every existing systemd step.
-- `oldest-libc`: the archive binary in `debian:bullseye` prints its version.
+- `image`: every existing step on the loaded amd64 image, the binary equals the archive binary, the version
+  line is exact, and port 53 works through the capability.
+- `unit`: the archive's `install.sh` and every existing systemd step, on the runner itself.
+- `oldest-libc`: the amd64 archive binary in `debian:bullseye` prints its version.
+- `arm64-emulated`: the arm64 payload under QEMU user emulation. The binary prints the exact version in
+  `debian:bullseye`, the image holds the archive binary, and the image starts and answers one query.
 
-No job compiles or builds an image. Each job first runs the recovery of `packaging/runner.sh`, then
-`packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong machine and a checkout of
-another commit. It refuses a plan of another commit, a plan that is not the flat plan of the helper, and a
-sum that does not match. It refuses an archive that holds a link or a name other than its four files. It
-reads the machine of the archive binary from its ELF header. So an arm64 archive with the amd64 binary
-fails, also on a runner with an emulator. Docker loads no OCI archive without a `manifest.json`. So `skopeo`
-copies the image of the runner's machine into the form that `docker load` reads. The version line is exact:
-`tadoru <version> (<commit>)`, with the full commit hash. `debian:bullseye` and `busybox` are pinned by the
-digest of their index.
+Emulation runs the arm64 binary on the x86-64 kernel. It does not test native arm64 behaviour, the unit or the
+installer. It does not test port 53 through the file capability, the refusal of `--cap-drop ALL`, the health
+check of the image or the restart. The image digest stays checked by `check-payload` and publication. The Raspberry Pi of the
+maintainer is a separate manual test, not a gate.
+
+No job compiles or builds an image. Each job first runs the guards and the recovery of
+`packaging/runner.sh`, then `packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong
+machine and a checkout of another commit. It refuses a plan of another commit, a plan that is not the flat
+plan of the helper, and a sum that does not match. It refuses an archive that holds a link or a name other
+than its four files. It reads the machine of the archive binary from its ELF header. So an arm64 archive with
+the amd64 binary fails, also on a runner with an emulator. `arm64-emulated` passes `--emulated`. The script
+then requires a runner of the other machine, and keeps every other check. Docker loads no OCI archive without a
+`manifest.json`. So `skopeo` copies the image of one machine into the form that `docker load` reads. The
+version line is exact: `tadoru <version> (<commit>)`, with the full commit hash. `debian:bullseye` and
+`busybox` are pinned by the digest of their index.
 
 ### The guards of the test jobs
 
@@ -237,14 +246,69 @@ of those jobs.
   with no label stops the job. So does an install of tadoru with no marker.
 - The marker `/etc/tadoru-disposable-test-host` of decision 822 allows destructive host tests. A release job
   never makes or removes it.
-- The order in a test job: the recovery, then the refusal of foreign objects and the check of the ports, and
-  of sudo and systemd for `unit`. Then the steps of the job. Last, with `if: always()`, the recovery again.
+- The order in a test job: the tools and 20 GB of free disk, then the recovery, then the refusal of foreign
+  objects and the check of the ports, and of sudo and systemd for `unit` or of the emulation for
+  `arm64-emulated`. Then the steps of the job. Last, with `if: always()`, the recovery again.
 - The recovery tries each removal, and counts an object that is gone as removed. It reads the label again right
   before each removal, and removes a container with its anonymous volumes. Then it lists what is left. Anything
   left fails the step and keeps its label for the next recovery. It removes the marker only after an
   inspection finds no part of the install. With the marker there and no sudo, it stops the job.
 - The last step is best effort. A lost runner, a forced cancel, or a cancel past the five minutes of GitHub
   skips it. The first step of the next test job then does the work.
+
+### The self-hosted runner
+
+runner01 runs every test job. It needs a one-time setup, on Debian 13, as root. No job installs a package on
+the runner.
+
+1. The packages:
+
+   ```sh
+   apt-get update
+   apt-get install -y bind9-dnsutils iproute2 diffutils
+   ```
+
+2. sudo without a password for the user of the runner:
+
+   ```sh
+   printf '%s ALL=(ALL) NOPASSWD: ALL\n' "<runner-user>" > /etc/sudoers.d/tadoru-runner
+   chmod 0440 /etc/sudoers.d/tadoru-runner
+   visudo -cf /etc/sudoers.d/tadoru-runner
+   sudo -u "<runner-user>" sudo -n true
+   ```
+
+3. arm64 emulation with the flag F, kept over a reboot. Record the digest of the image of binfmt here.
+
+   ```sh
+   docker pull tonistiigi/binfmt:<tag>
+   docker image inspect --format '{{index .RepoDigests 0}}' tonistiigi/binfmt:<tag>
+   cat > /etc/systemd/system/tadoru-binfmt-arm64.service <<'EOF'
+   [Unit]
+   Description=Register QEMU user emulation for arm64
+   After=docker.service
+   Requires=docker.service
+
+   [Service]
+   Type=oneshot
+   RemainAfterExit=yes
+   ExecStart=/usr/bin/docker run --privileged --rm tonistiigi/binfmt@sha256:<digest> --install arm64
+
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+   systemctl daemon-reload
+   systemctl enable --now tadoru-binfmt-arm64.service
+   cat /proc/sys/fs/binfmt_misc/qemu-aarch64
+   docker run --rm --platform linux/arm64 debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 uname -m
+   ```
+
+   The entry says `enabled`, and its `flags:` line holds `F`. The last command prints `aarch64`.
+
+4. The names of the tests are reserved on this Docker: the repository `tadoru-test`, the label key
+   `org.tadoru.test`, and the names of containers and volumes above. Nothing else on the runner uses them.
+5. The jobs never prune globally. Below the floor of `runner.sh disk`, 20 GB for a test job, the job stops and
+   names the caches. Clear them by hand: `docker image prune`, `docker builder prune`,
+   `rm -rf ~/.cargo/registry/cache`.
 
 ### Publication
 

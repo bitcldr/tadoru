@@ -687,7 +687,7 @@ fn steps(job: &str) -> Vec<String> {
 }
 
 /// The jobs that test the payload of a release, by name.
-const TEST_JOBS: [&str; 3] = ["image", "unit", "oldest-libc"];
+const TEST_JOBS: [&str; 4] = ["image", "unit", "oldest-libc", "arm64-emulated"];
 
 /// The jobs of release.yml that test the payload, each with its text.
 fn test_jobs() -> Vec<(String, String)> {
@@ -788,16 +788,16 @@ fn each_test_job_checks_its_commit_and_its_machine() {
                 downloads += 1;
             }
         }
-        let runner =
-            "runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}";
         assert!(
-            job.lines().any(|line| line.trim() == runner),
-            "{name} runs arm64 off the arm64 runner"
+            job.lines()
+                .any(|line| line.trim() == "runs-on: [self-hosted, Linux, X64]"),
+            "{name} runs off the self-hosted runner"
         );
     }
-    assert_eq!(
-        downloads, 3,
-        "image, unit and oldest-libc download the payload"
+    assert_eq!(downloads, 4, "each test job downloads the payload");
+    assert!(
+        !release_workflow().contains("ubuntu-24.04-arm"),
+        "a job of the release runs on a hosted arm64 runner"
     );
     let script = packaged("release/unpack-payload.sh");
     for line in [
@@ -813,9 +813,9 @@ fn each_test_job_checks_its_commit_and_its_machine() {
 
 /// A release tests amd64 in full, and the arm64 payload under emulation. The image is the image
 /// of the payload, with the binary of the archive, its tools are checked before it loads, and its
-/// version line is exact.
+/// version line is exact. The arm64 job checks the emulation before any step of the payload.
 #[test]
-fn a_release_tests_the_image_of_the_payload_on_both_machines() {
+fn a_release_tests_amd64_in_full_and_arm64_under_emulation() {
     let jobs = test_jobs();
     let job = |name: &str| {
         jobs.iter()
@@ -823,51 +823,78 @@ fn a_release_tests_the_image_of_the_payload_on_both_machines() {
             .map(|(_, job)| job.as_str())
             .unwrap_or_else(|| panic!("release.yml has a job {name}"))
     };
-    for (name, title) in [
-        ("image", "the image of the payload answers"),
+    for (name, title, arch) in [
+        ("image", "the image of the payload answers (amd64)", "amd64"),
         (
             "unit",
-            "the unit of the payload starts, serves and restarts",
+            "the unit of the payload starts, serves and restarts (amd64)",
+            "amd64",
         ),
-        ("oldest-libc", "the archive binary runs on glibc 2.31"),
+        (
+            "oldest-libc",
+            "the archive binary runs on glibc 2.31 (amd64)",
+            "amd64",
+        ),
+        (
+            "arm64-emulated",
+            "the arm64 payload runs under emulation",
+            "arm64",
+        ),
     ] {
         let lines: Vec<&str> = job(name).lines().map(str::trim).collect();
-        assert!(
-            lines.contains(&"arch: [amd64, arm64]"),
-            "{name} does not test both machines"
-        );
-        let named = format!("name: {title} (${{{{ matrix.arch }}}})");
-        assert!(lines.contains(&named.as_str()), "the check name of {name}");
+        assert!(lines.contains(&format!("name: {title}").as_str()), "{name}");
+        assert!(lines.contains(&format!("ARCH: {arch}").as_str()), "{name}");
+        assert!(!job(name).contains("matrix"), "{name} has a matrix");
     }
-    let image = steps(job("image"));
-    let at = |text: &str| {
-        image
-            .iter()
+    let at = |job: &[String], text: &str| {
+        job.iter()
             .position(|step| step.contains(text))
-            .unwrap_or_else(|| panic!("the job image lacks `{text}`"))
+            .unwrap_or_else(|| panic!("a job lacks `{text}`"))
     };
-    let load = at("skopeo copy --override-os linux --override-arch \"$ARCH\"");
+    let exact = "[ \"$said\" = \"$EXPECTED_VERSION\" ] || {";
+    let image = steps(job("image"));
+    let load = at(
+        &image,
+        "skopeo copy --override-os linux --override-arch \"$ARCH\"",
+    );
+    let tools = "packaging/runner.sh tools docker dig ss awk cmp od git sha256sum skopeo tar";
     assert!(
-        at("command -v skopeo") < load,
-        "image loads before it has skopeo"
+        at(&image, tools) < load,
+        "image loads before it checks skopeo"
     );
     for line in [
         "[ \"$platform\" = \"linux/$ARCH\" ] || {",
         "cmp \"$RUNNER_TEMP/image-tadoru\" \"$ARCHIVE_DIR/tadoru\" || {",
     ] {
-        assert_eq!(at(line), load, "the load step lacks `{line}`");
+        assert_eq!(at(&image, line), load, "the load step lacks `{line}`");
     }
-    let exact = "[ \"$said\" = \"$EXPECTED_VERSION\" ] || {";
-    assert!(
-        image[at("tadoru-test:ci --version)")].contains(exact),
-        "the version line of the image is not exact"
-    );
+    assert!(image[at(&image, "tadoru-test:ci --version)")].contains(exact));
     assert!(
         steps(job("oldest-libc"))
             .iter()
-            .any(|step| step.contains(exact)),
-        "the version line on Debian 11 is not exact"
+            .any(|step| step.contains(exact))
     );
+    let arm = steps(job("arm64-emulated"));
+    let order = [
+        "packaging/runner.sh emulation \"$BULLSEYE\"",
+        "uses: actions/download-artifact@",
+        "\"$RUNNER_TEMP/release-archive\" --emulated >> \"$GITHUB_ENV\"",
+        "said=$(docker run --rm --label \"$TEST_LABEL\" --platform linux/arm64 \\",
+        "skopeo copy --override-os linux --override-arch arm64 \\",
+        "for _ in $(seq 1 120); do",
+        "run: packaging/runner.sh recover",
+    ];
+    let found: Vec<usize> = order.iter().map(|text| at(&arm, text)).collect();
+    assert!(
+        found.windows(2).all(|pair| pair[0] < pair[1]),
+        "the steps of arm64-emulated are out of order: {found:?}"
+    );
+    let version = &arm[found[3]];
+    assert!(version.contains(exact) && version.contains("/archive/tadoru --version"));
+    let load = &arm[found[4]];
+    assert!(load.contains("[ \"$platform\" = \"linux/arm64\" ] || {"));
+    assert!(load.contains("cmp \"$RUNNER_TEMP/image-tadoru\" \"$ARCHIVE_DIR/tadoru\" || {"));
+    assert!(arm[found[5]].contains("[ \"$answer\" = \"127.0.0.1\" ] || {"));
 }
 
 /// T-R11: each job that tests on the self-hosted runner recovers right after its checkout and
@@ -1093,7 +1120,8 @@ fn the_oldest_libc_is_pinned_by_digest() {
         .match_indices("debian:bullseye")
         .map(|(at, _)| &workflow[at + "debian:bullseye".len()..])
         .collect();
-    assert_eq!(named.len(), 1, "release.yml names Debian 11 once");
+    assert_eq!(named.len(), 2, "release.yml names Debian 11 twice");
+    assert_eq!(named[0][..72], named[1][..72], "two digests of Debian 11");
     let digest = named[0]
         .strip_prefix("@sha256:")
         .expect("Debian 11 is named by its digest");
@@ -2229,7 +2257,7 @@ mod publish_job {
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
         for line in [
-            "needs: [plan, build, image, unit, oldest-libc]",
+            "needs: [plan, build, image, unit, oldest-libc, arm64-emulated]",
             "if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true",
             "runs-on: ubuntu-24.04",
             "LC_ALL: C",

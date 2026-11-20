@@ -407,7 +407,8 @@ publishes anything (ADR-372). Its job `image` loads the image of the payload and
 the image on it. Its job `unit` installs the unit of the archive on the runner's own systemd. Then
 it starts the service, changes a setting through the socket under `ProtectSystem=strict`, kills the
 process, and asserts it comes back. `systemd-analyze verify` runs first, because an unknown
-directive name is a typo systemd only warns about. The tests run on amd64 and on arm64.
+directive name is a typo systemd only warns about. The tests run on amd64, and the arm64 payload runs
+under emulation (ADR-373).
 
 ## Tasks
 
