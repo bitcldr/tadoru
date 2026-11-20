@@ -3071,6 +3071,24 @@ esac
         }
     }
 
+    /// `build` checks its floor of free disk and removes the builders of earlier runs, before it
+    /// makes its own builder.
+    #[test]
+    fn build_checks_its_disk_and_removes_old_builders() {
+        let (_, build) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "build")
+            .expect("release.yml has a job build");
+        let check = script(&step(&build, "Check the runner"));
+        assert!(check.contains("packaging/runner.sh disk 30 /var/lib/docker \"$RUNNER_TEMP\""));
+        assert!(check.contains(
+            "packaging/runner.sh builders tadoru-release- \"tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\""
+        ));
+        let names = names(&build);
+        let at = |name: &str| names.iter().position(|found| found == name).expect(name);
+        assert!(at("Check the runner") < at("Build the image"));
+    }
+
     /// A refused login, even one that leaves a file, a login that leaves no file, and a file
     /// that others can read each stop the job before the helper.
     #[test]
@@ -3738,6 +3756,102 @@ exit 0
             write(&runner.fake(file), text, 0o644);
             runner.refuses("host", message);
         }
+    }
+
+    /// T-L1: the build of the helper takes no target, compiler, flag, wrapper or target
+    /// directory from the runner, and builds for the host that rustc names. `cargo-config`
+    /// refuses a cargo configuration of the runner and passes the one of the checkout.
+    #[test]
+    fn the_helper_build_takes_no_inherited_target_or_compiler() {
+        let (_, plan) = super::jobs(&super::release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "plan")
+            .expect("release.yml has a job plan");
+        let step = super::steps(&plan)
+            .into_iter()
+            .find(|step| step.starts_with("name: Build the helper"))
+            .expect("the build of the helper");
+        let script = super::publish_job::script(&step);
+        let mut runner = Runner::new();
+        // The build runs with an empty environment, so the fakes log to a path of their own.
+        let file = runner.fake("log").display().to_string();
+        let log = format!("echo \"$0 $*\" >> '{file}'\nenv | sed 's/^/env /' >> '{file}'\n");
+        write(
+            &runner.path("bin/cargo"),
+            &format!("#!/bin/sh\n{log}"),
+            0o755,
+        );
+        let host = "printf 'rustc 1.100.0\\nhost: x86_64-unknown-linux-gnu\\n'\n";
+        write(
+            &runner.path("bin/rustc"),
+            &format!("#!/bin/sh\n{log}{host}"),
+            0o755,
+        );
+        let env = runner.path("github-env").display().to_string();
+        let output = runner.path("github-output").display().to_string();
+        for (name, value) in [
+            ("CHANNEL", "1.100.0"),
+            ("GITHUB_ENV", env.as_str()),
+            ("GITHUB_OUTPUT", output.as_str()),
+            ("CARGO_BUILD_TARGET", "wasm32-unknown-unknown"),
+            ("RUSTC", "/elsewhere/rustc"),
+            ("RUSTFLAGS", "-Cpanic=abort"),
+            ("RUSTC_WRAPPER", "/elsewhere/wrapper"),
+            ("CARGO_TARGET_DIR", "/elsewhere/target"),
+        ] {
+            runner.set(name, value);
+        }
+        assert!(runner.shell_of("bash", &script).status.success());
+        let said = runner.log();
+        let calls: Vec<&str> = said
+            .lines()
+            .filter(|line| !line.starts_with("env "))
+            .collect();
+        assert_eq!(calls.len(), 2, "{said}");
+        assert!(calls[0].ends_with("rustc -vV"), "{said}");
+        assert!(
+            calls[1].ends_with(
+                "cargo build --release --locked -p xtask --target x86_64-unknown-linux-gnu"
+            ),
+            "{said}"
+        );
+        for name in [
+            "CARGO_BUILD_TARGET",
+            "RUSTC=",
+            "RUSTFLAGS",
+            "RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+        ] {
+            assert!(
+                !said.contains(&format!("env {name}")),
+                "{name} reaches cargo"
+            );
+        }
+        assert!(said.contains("env RUSTUP_TOOLCHAIN=1.100.0\n"));
+        let written = std::fs::read_to_string(runner.path("github-env")).expect("GITHUB_ENV");
+        assert_eq!(
+            written,
+            "HELPER_BUILT=target/x86_64-unknown-linux-gnu/release/xtask\n"
+        );
+
+        let mut runner = Runner::new();
+        let top = runner.path("a/b/checkout");
+        write(&top.join(".cargo/config.toml"), "[alias]\n", 0o644);
+        let home = runner.path("cargo-home");
+        std::fs::create_dir_all(&home).expect("a cargo home");
+        runner.set("CARGO_HOME", &home.display().to_string());
+        let check = format!("cargo-config {}", top.display());
+        runner.passes(&check);
+        for file in [
+            "cargo-home/config",
+            "cargo-home/config.toml",
+            "a/.cargo/config.toml",
+        ] {
+            write(&runner.path(file), "[build]\n", 0o644);
+            runner.refuses(&check, "is a cargo configuration outside the checkout");
+            std::fs::remove_file(runner.path(file)).expect("gone");
+        }
+        runner.passes(&check);
     }
 
     /// T-R9: the old builders of the release go. The current one, a node and the others stay.

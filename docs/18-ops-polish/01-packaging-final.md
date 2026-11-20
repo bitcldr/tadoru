@@ -114,6 +114,10 @@ of main replaces a waiting older one, and that one is skipped.
   needs "Re-run failed jobs".
 - **W4.** The input `stop_after_upload` of a run by hand is off by default. Where it is on and
   `github.run_attempt` is 1, `publish` fails on purpose after the uploads.
+- **W5.** `plan` refuses a cargo configuration outside its checkout. It builds the helper from an empty
+  environment with a short list of variables, for the host target that rustc names. So no target, compiler or
+  flag of the runner reaches cargo. `build` stops below 30 GB of free disk, and removes the BuildKit builders
+  that earlier runs left.
 
 ### The xtask
 
@@ -306,9 +310,9 @@ the runner.
 
 4. The names of the tests are reserved on this Docker: the repository `tadoru-test`, the label key
    `org.tadoru.test`, and the names of containers and volumes above. Nothing else on the runner uses them.
-5. The jobs never prune globally. Below the floor of `runner.sh disk`, 20 GB for a test job, the job stops and
-   names the caches. Clear them by hand: `docker image prune`, `docker builder prune`,
-   `rm -rf ~/.cargo/registry/cache`.
+5. The jobs never prune globally. Below the floor of `runner.sh disk`, 30 GB for `build` and 20 GB for a test
+   job, the job stops and names the caches. Clear them by hand: `docker image prune`, `docker builder prune`,
+   `rm -rf ~/.cargo/registry/cache`. The builders whose name starts with `tadoru-release-` belong to `build`.
 
 ### Publication
 
