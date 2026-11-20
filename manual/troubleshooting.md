@@ -2802,7 +2802,17 @@ What the warning says holds at the moment of the read:
   they were bound. The warning names the sockets of each state.
 - A reload, or a revision that keeps the entry, does not bind a served listener again, so it does
   not repair this. Restart the server.
-- The health answer and `tadoru health` stay ok during this fault. Only the log says so.
+- The health answer has a `listener_devices` list, with an entry for each listener in this state.
+  It gives the entry and its list, the live sockets by protocol, each state with its sockets
+  (`gone`, `made_again` or `renamed`), and `restart` where a restart binds another entry.
+  `tadoru health` counts these listeners, and its exit code stays zero
+  ([CLI](cli.md#tadoru-health)). The list carries facts that `listen` does not: the index that
+  the sockets hold, the index of the device that has the name now (`named`), and the new name of
+  a renamed device (`name`). It is in the full answer alone, as `listen` is, and not in the answer
+  that needs no credential.
+- The health and the log come from the same read, and the log writes its line just after. So the
+  health can show a state a moment before its warning is in the log. A revision that changes the
+  advice of a restart shows in both at the next read.
 
 ## A QUIC listener the server will not take
 

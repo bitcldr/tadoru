@@ -37,6 +37,7 @@ mod http3;
 pub mod info;
 pub mod list_import;
 pub mod list_upload;
+pub mod listener_device_health;
 pub mod logs;
 pub mod node_secrets;
 pub mod problem;

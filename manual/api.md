@@ -5593,6 +5593,7 @@ Whether the server is answering, and what it is answering with.
 | `expiry` | [`ExpiryHealth`](#schema-expiryhealth) | no | What blocks the removal of records at their expiry times: the zone clock and the clock gate once, and each zone whose last sweep a check refused or that failed. Absent where nothing blocks, and on the answer that needs no credential. |
 | `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
 | `listen` | array of string | yes | Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@` with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`. |
+| `listener_devices` | array of [`ListenerDeviceHealth`](#schema-listenerdevicehealth) | no | Each served listener with a device whose sockets do not all hold the index of the device of the name of its entry, as the server last read them, every 10 seconds. It lists the faults that a read saw, not every listener. A socket on an index that no device has takes no query. A restart binds the device of the name, once a device has it. It gives the kernel index of the device of the sockets, the index of the device that has the name now, and the new name of a renamed device. Absent where every socket holds the device of its name, on a system that is not Linux, and on the answer that needs no credential. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
 | `revision` | integer | yes | The generation the query path is using. |
@@ -5864,6 +5865,53 @@ ends after the answer, and `GET /api/blocking/sources` says whether it published
 | `revision` | integer | yes | The revision that the upload made, or the one that runs where nothing changed. |
 | `source` | string | yes | The id of the source. |
 | `unchanged` | boolean | no | True where the request had no key and the revision that runs holds this text for this source. Absent otherwise. |
+
+<a id="schema-listensetting"></a>
+
+### ListenSetting
+
+The six DNS listen lists of `node.toml`. The set is closed.
+
+One of `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen`, `http3_listen`.
+
+<a id="schema-listenerdevicehealth"></a>
+
+### ListenerDeviceHealth
+
+A served listener with a device, where the last read saw at least one socket that does not
+hold the index of the device of the name of its entry.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `listener` | string | yes | The entry of the bind, as `node.toml` writes it: the address with its port, and `@` with the device that the sockets were bound to. |
+| `restart` | string | no | The entry that a restart binds, where the revision in force names another device for the address. It comes with the next read after the revision. Absent where the revision names the device of the bind. |
+| `setting` | [`ListenSetting`](#schema-listensetting) | yes | The list of the entry in `node.toml`. |
+| `sockets` | [`SocketCountsHealth`](#schema-socketcountshealth) | yes | The live sockets of the listener that the read saw. |
+| `states` | array of [`ListenerDeviceStateHealth`](#schema-listenerdevicestatehealth) | yes | Each state of the sockets that do not hold the device, with their count. Never empty. |
+
+<a id="schema-listenerdevicestate"></a>
+
+### ListenerDeviceState
+
+What the kernel showed of a socket that does not hold the index of the device of the name of
+its entry. The set is closed. A client that meets a word that it does not know, from a later
+build, shows it as other.
+
+One of `gone`, `made_again`, `renamed`.
+
+<a id="schema-listenerdevicestatehealth"></a>
+
+### ListenerDeviceStateHealth
+
+The sockets of a listener in one state.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer | yes | The index of the device that these sockets hold. |
+| `name` | string | no | The name that the device of `index` has now. Present for `renamed` alone. |
+| `named` | integer | no | The index of the device that has the name of the entry now. Present for `made_again`, and for `renamed` where a device has the name. Absent for `gone`. |
+| `sockets` | [`SocketCountsHealth`](#schema-socketcountshealth) | yes | The sockets in this state. |
+| `state` | [`ListenerDeviceState`](#schema-listenerdevicestate) | yes | What the kernel showed of these sockets. |
 
 <a id="schema-liveness"></a>
 
@@ -7148,6 +7196,18 @@ route.
 | --- | --- | --- | --- |
 | `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. |
 | `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
+
+<a id="schema-socketcountshealth"></a>
+
+### SocketCountsHealth
+
+A count of sockets by protocol, 0 where the listener has none of it. The list of the listener
+names the transport on top: the UDP socket of `quic_listen` carries DNS over QUIC.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tcp` | integer | yes | The TCP socket of `listen`, or the socket of a listener of TLS, HTTPS or HTTP. |
+| `udp` | integer | yes | The UDP sockets: one for each UDP worker of `listen`, or the socket of a listener of QUIC or HTTP/3. |
 
 <a id="schema-sourceaction"></a>
 

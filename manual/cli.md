@@ -1600,6 +1600,28 @@ freeze. The exit code stays zero, because the rest of the server answers.
 [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
 says what each state means.
 
+The line also counts each listener with a device whose sockets do not hold the device of its name,
+as the server last read them, every 10 seconds:
+
+```
+ok, revision 12, 1 listener with sockets on a device index that no device has now
+ok, revision 12, 1 listener whose device has another name now
+```
+
+The first is a device that is gone, or that was deleted and made again under its name, such as by
+`wg-quick down` and `wg-quick up`. Those sockets take no query. Where the device is gone, restart
+the server once it is back. Where it was made again, a restart binds the sockets to the device that
+has the name now. The second is a device that was renamed, whose sockets take its queries under its
+new name. A restart binds the device that `node.toml` names, so it fails until a device has that
+name. A listener with sockets in both states counts in both parts, and a state from a later server
+counts as `in another device state`. The `listener_devices` list of `--json` names each listener,
+its list, each state with its sockets, and the entry that a restart binds. The exit code stays
+zero, because the command says whether the server answers on its socket, and it does. Whether to
+restart is a separate choice: a start while the device is still missing fails, and every other
+listener stops with it.
+[A listener on a device that answers nothing](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)
+says what to do for each state.
+
 The line also says what holds a record past its expiry time in a zone with `record_expiry`: the
 zone clock, the clock gate, and the count of the zones whose last removal a check refused or that
 failed. A failed write of `aging.clock` comes with what to change before the resume:
