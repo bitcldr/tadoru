@@ -1701,6 +1701,11 @@ mod unpack_payload {
 
         /// The step for `arch` and `sha`, with `bin` first on the path.
         fn unpack(&self, sha: &str, arch: &str, bin: Option<&Path>) -> Output {
+            self.unpack_with(sha, arch, bin, &[])
+        }
+
+        /// The step with `more` arguments after the four of every job.
+        fn unpack_with(&self, sha: &str, arch: &str, bin: Option<&Path>, more: &[&str]) -> Output {
             let mut path = std::env::var_os("PATH").unwrap_or_default();
             if let Some(bin) = bin {
                 let mut first = bin.as_os_str().to_owned();
@@ -1717,6 +1722,7 @@ mod unpack_payload {
                     arch.as_ref(),
                     out.as_os_str(),
                 ])
+                .args(more)
                 .current_dir(self.path("checkout"))
                 .env("PATH", path)
                 .env_remove("GIT_DIR")
@@ -1726,7 +1732,18 @@ mod unpack_payload {
         }
 
         fn refused(&self, sha: &str, arch: &str, bin: Option<&Path>, message: &str) {
-            let output = self.unpack(sha, arch, bin);
+            self.refused_with(sha, arch, bin, &[], message);
+        }
+
+        fn refused_with(
+            &self,
+            sha: &str,
+            arch: &str,
+            bin: Option<&Path>,
+            more: &[&str],
+            message: &str,
+        ) {
+            let output = self.unpack_with(sha, arch, bin, more);
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(
                 !output.status.success() && said.contains(message),
@@ -1857,6 +1874,86 @@ mod unpack_payload {
         payload.archive(host, &elf(host), &["more"]);
         payload.sums();
         payload.refused(&payload.sha, host, None, "not the four files");
+    }
+
+    /// T-U1: `--emulated` passes the payload of the other machine, with the lines of the job.
+    #[test]
+    fn an_emulated_payload_of_the_other_machine_passes() {
+        let payload = Payload::new();
+        let (_, other) = machines();
+        let output = payload.unpack_with(&payload.sha, other, None, &["--emulated"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let out = payload.path("out");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!(
+                "VERSION={VERSION}\nARCHIVE_DIR={}\nEXPECTED_VERSION=tadoru {VERSION} ({})\n",
+                out.display(),
+                payload.sha
+            )
+        );
+        assert_eq!(
+            std::fs::read(out.join("tadoru")).expect("the binary"),
+            elf(other)
+        );
+    }
+
+    /// T-U2: an emulated job on a runner of its own machine is no emulation.
+    #[test]
+    fn an_emulated_payload_of_the_host_machine_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        let message = "an emulated job tests";
+        payload.refused_with(&payload.sha, host, None, &["--emulated"], message);
+    }
+
+    /// T-U3: `--emulated` keeps the check of the sums, of the plan and of the ELF machine.
+    #[test]
+    fn an_emulated_payload_keeps_every_other_check() {
+        let (host, other) = machines();
+        let emulated = ["--emulated"];
+        let payload = Payload::new();
+        payload.archive(other, &elf(other), &["more"]);
+        payload.refused_with(
+            &payload.sha,
+            other,
+            None,
+            &emulated,
+            "SHA256SUMS does not list",
+        );
+
+        let payload = Payload::new();
+        payload.archive(other, &elf(host), &[]);
+        payload.sums();
+        payload.refused_with(
+            &payload.sha,
+            other,
+            None,
+            &emulated,
+            "has the ELF machine bytes",
+        );
+
+        let payload = Payload::new();
+        let inner = plan(&payload.sha).replace(
+            "  \"notes_from\": null,",
+            "  \"notes_from\": {\n    \"sha\": \"x\"\n  },",
+        );
+        payload.write("plan.json", &inner);
+        payload.refused_with(&payload.sha, other, None, &emulated, "is not the flat plan");
+    }
+
+    /// T-U4: a fifth argument other than `--emulated` is a usage error.
+    #[test]
+    fn a_fifth_argument_other_than_emulated_is_refused() {
+        let payload = Payload::new();
+        let (host, _) = machines();
+        for more in [["--emulate"], [""]] {
+            payload.refused_with(&payload.sha, host, None, &more, "usage: unpack-payload.sh");
+        }
     }
 
     #[test]
