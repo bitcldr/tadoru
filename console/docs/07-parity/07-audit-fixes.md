@@ -1,0 +1,184 @@
+# Audit Fixes of the Console
+
+## What
+
+This feature fixes the findings of the audit of 2026-11-20 that fall to the console, its manual and its README. The
+reports are in `docs/99-reference/audit-2026-11-20/` of the server tree. Each task line names its finding IDs and
+its report (`console.md`, or `manual.md` for the console manual).
+
+- Components and hooks run under test, and the tests that match source text go (UI-1).
+- The three list pages share their parts from the core (UI-2, UI-9).
+- The Minor findings of state, focus, tables, lint and docs, and the console side of the manual findings.
+
+## Why
+
+The maintainer made the audit the top priority (decision 851), and phase 11 of the server closes only when the Major
+findings are done. Two of them are the console's: UI-1 and UI-2.
+
+Today no test renders a component or runs a hook. About 60 test files read the source of a component and match it
+with a regular expression. Such a test fails on a rename and passes on wrong behavior. The hooks with the most state,
+`hooks/use-lists-edit.ts` and `features/settings/use-settings-form.ts`, have no test that runs them.
+
+The pages of devices, rules and blocklists each hold their own copy of focus return, the close of a dialog whose
+entry goes, the drawer that keeps its form while it closes, and the conflict line. A fix of one of them lands three
+times. ADR-048 says that a part that two features need moves to the core first.
+
+## Design
+
+### The test runner (UI-1)
+
+`06-typescript-style.md` says "There is no test framework", so the runner needs a console ADR first, and decision DU1
+is still open. The recommended shape: Vitest with `happy-dom` and Testing Library for `.tsx` files and hooks, and `node:test`
+stays for the pure files that it runs today. `pnpm test:run` runs both, with `TZ=UTC`, and both count in the five
+checks. A hook test uses `renderHook` with the `QueryClient` of the console and `stubFetch`, so the API client stays
+the only `fetch`.
+
+A source scan stays where it holds a hard rule: `fetch` outside `lib/api/`, web storage, inline style, and the
+imports of pure files. A source test that pins a variable name goes when a test that runs the code covers the same
+behavior. Each task that retires source tests names the behavior test that replaces each one.
+
+### The shared parts of the list pages (UI-2, UI-9, UI-8)
+
+- `ConflictLine` moves to `components/forms/list-parts.tsx`, next to `ListsReview` and `RefusalLines`, with one set
+  of words under `lists.*`.
+- `useEntryDialog` in `hooks/` owns the dialog, the entry in edit, the shown state, the asked state and the focus
+  return.
+- `useFocusTarget` in `hooks/` keeps a map from a row key to its element through a ref callback, and moves the focus
+  in a layout effect once the row mounts. It replaces `document.querySelector` and the retries of up to 30 frames.
+  Where a selector stays, the key goes through `CSS.escape`.
+- `useKept` in `hooks/` keeps the last value while a drawer closes, in place of the 24 updates during render. It
+  builds on `nextShown` of `lib/form-close.ts`.
+
+### State and tables (UI-3 to UI-7, UI-10, UI-11, UI-14, UI-17)
+
+- The pager math moves to `lib/pages.ts`, and the devices and zones pagers use `components/tables/pager.tsx`.
+- A `DataTable` in `components/tables/` takes the table, the label, the phone layout and a class per column. Each
+  feature keeps its columns.
+- The name of the node is marked stale through `afterChange`, not a window event.
+- `ZoneBody` reads the records query itself, so the tag of `If-Match` comes from render.
+- The settings form computes its focus target in render.
+- `useReducer` over the step functions of `lib/drafts/` comes only after the two hooks have tests that run them.
+
+### Words and docs (UI-13, UI-18, DOC-11, DOC-12, DOC-16, DOC-17, DOC-21)
+
+The console manual uses the terms that decision D23 of the server triage picks, which is still open. The triage
+recommends that the console keeps "device" as the word of the page, and says once that a device is an entry of
+`clients.toml`.
+
+### Open decisions
+
+The maintainer decided the server questions of the triage in decisions 852 to 868. The console questions DU1 to DU6
+and D23 are still open, so the lines that need them say "(waits for decision ...)". The runner of UI-1 waits for DU1,
+and so does every task that renders a component in its tests.
+
+## Tasks
+
+Each task is one commit of about 600 changed lines of code and docs, with its tests on top, as decision 863 sets for
+the server. Until `console/AGENTS.md` says the same, Zeus confirms that the console takes that number too. A
+move-only commit is exempt, needs a quiet window on its files, and is reviewed with `git diff --color-moved`
+(decision 862). A change that a user sees carries screenshots before and after, in both themes and at 360 px, and
+loads the `frontend-design` skill first.
+
+- [ ] 1. Docs: this feature file, its entry in `00-phase.md` with an exit criterion "Each Major finding of the audit
+      of 2026-11-20 is fixed", and the row of phase 07 in `docs/README.md`. The reports move to
+      `docs/99-reference/audit-2026-11-20/` of the server tree in task 1 of the server file, and this file links
+      them there. [docs]
+
+The Major findings:
+
+- [ ] 2. Docs: the console ADR of the test runner, and the part "Tests" of `06-typescript-style.md`: which files each
+      runner takes, how a hook test reaches the API client, which source scans stay, and a true count of them.
+      (waits for decision DU1) (UI-1, UI-13, `console.md`) [about 120]
+- [ ] 3. The runner: the dev dependencies, its configuration, `pnpm test:run` for both runners, and the first tests:
+      `hooks/use-polling.ts` under fake timers, one small component of `components/forms/`, and
+      `hooks/use-lists-edit.ts` (add, edit, delete, a kept delete, a conflict and the save sequence). The source tests
+      that pin the variable names of `use-lists-edit` go. Tests: each first test fails against a deliberate break of
+      its unit. (waits for decision DU1) (UI-1, `console.md`) [about 600]
+- [ ] 4. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
+      read again with edits, a save), and the focus return of the devices, rules and blocklists pages is rendered:
+      after an add, an edit, a delete and an undo, the focus lands where the design says. The source tests of those
+      lines go. Two commits if it passes 600 lines. (waits for decision DU1) (UI-1, `console.md`) [about 600]
+- [ ] 5. Tests: the other source-text tests go, each replaced by a test that runs the code. The scans of hard rules
+      stay. (waits for decision DU1) (UI-1, `console.md`)
+  - [ ] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]
+  - [ ] 5b. The rest. [about 600]
+- [ ] 6. Core: `ConflictLine` in `components/forms/list-parts.tsx` with the words `lists.keepMine` and
+      `lists.takeTheirs`, used by the three pages. The pairs `keepMine` and `takeTheirs` of `devices`, `rules` and
+      `blocklists` go, with the words test. Each `pickFirst` stays, because its words differ. Then `useFocusTarget`
+      and `useEntryDialog` in `hooks/`, and the devices page uses them. Tests: rendered, both buttons of the line and
+      their actions; the hook tests; the rendered focus test of task 4 passes unchanged. (waits for decision DU1, for
+      its rendered tests) (UI-2, UI-9, `console.md`) [about 600]
+- [ ] 7. The rules and blocklists pages use `useEntryDialog` and `useFocusTarget`, and `features/rules/rule-list.tsx`
+      and `features/zones/use-thaw-focus.ts` use `useFocusTarget`. No `document.querySelector` with a raw key is
+      left. Tests: the rendered focus tests of task 4 pass unchanged. (waits for decision DU1, for its rendered
+      tests) (UI-2, UI-9, `console.md`) [about 350]
+
+The Minor findings:
+
+- [ ] 8. `hooks/use-node-name.ts`, `lib/api/keys.ts` and `features/settings/form.tsx`: a save of `node.toml` marks
+      `keys.info` in `afterChange`, and the window event, its counter and the effect on the path go, with the row of
+      the table "Changes" of `07-server-state.md`. The target of the focus of the settings form is computed in render,
+      and one effect moves the tab and the focus. Tests: `afterChange` of a `node` save marks `info`; a refusal moves
+      to its field, and a merge to its first field. (UI-6, UI-10, `console.md`) [about 150]
+- [ ] 9. `features/zones/zone-page.tsx`: `ZoneBody` reads the records query, and passes the data down. No effect
+      pushes the tag up. Tests: a save right after a new page of records sends the new tag in `If-Match`. (UI-7,
+      `console.md`) [about 150]
+- [ ] 10. `hooks/`: `useKept`, used in each place that updates state during render to keep a value while a drawer
+      closes. Tests: the hook; a drawer that closes keeps its form until its animation ends. (UI-8, `console.md`)
+      [about 400]
+- [ ] 11. `lib/pages.ts`: `pagePlace`, `pageMoves` and `pageOfStart` from the devices and zones features, with their
+      tests, and both pagers use `components/tables/pager.tsx`. (UI-3, `console.md`) [about 250]
+- [ ] 12. `components/tables/`: `DataTable`, used by the ten tables of the report. Tests: rendered, header, rows, the
+      phone layout. Two commits if it passes 600 lines. (UI-4, `console.md`) [about 600]
+- [ ] 13. The four tables of UI-5: the exception in `06-typescript-style.md` for a short table and a table whose
+      rows wrap, and the zone records and ANAME tables on `DataTable`. (waits for decision DU4) (UI-5, `console.md`)
+      [about 250]
+- [ ] 14. `eslint.config.mjs`, `package.json` and `features/query-log/table.tsx`: `jsx-a11y` recommended at `error`,
+      unused names at `error`, and `eslint --max-warnings 0`, with the faults it finds fixed in the same commit. A row
+      of the query log opens the path panel through a button in its first cell, or as a named button with Space, as
+      the design system says. Tests: rendered, Enter and Space open the panel, and the row has a name for a screen
+      reader. (UI-12, UI-19, `console.md`) [about 300]
+- [ ] 15. Comments and docs: the two comments that name a React Compiler, and the list of features in
+      `01-architecture.md` with `dns-client` and `server-log`. (waits for decision DU6, for the comments) (UI-13,
+      `console.md`) [about 30]
+- [ ] 16. `features/zones/`: the rule of subfolders in `06-typescript-style.md`, then the files grouped into
+      `records/`, `stub/`, `transfers/` and `import/`, with no change inside them. Move-only, after tasks 9, 12 and 13. (waits for decision DU5) (UI-18, `console.md`) [about 40, plus the move]
+
+The manual and the README of the console:
+
+- [ ] 17. `console/manual/` and `console/README.md`: the notes about the state of a design review go from the ten
+      pages, or become "This page can change", and the README links `console/manual/README.md` in place of its
+      copied table. (DOC-16, DOC-17, `manual.md`) [about 60]
+- [ ] 18. `console/manual/`: the terms of D23, the link texts that match their titles, and the quoted section names
+      that become links. (waits for decision D23) (DOC-11, DOC-12, DOC-21, `manual.md`) [about 250]
+
+Suggestions:
+
+- [ ] 19. `features/settings/use-settings-form.ts` and `hooks/use-lists-edit.ts`: `useReducer` over the step
+      functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4. Tests: the tests of tasks 3
+      and 4 pass unchanged. (UI-11, `console.md`) [about 300]
+- [ ] 20. The capability probes: the waiting lines and the `offers*` gates go where no build feature can turn the
+      route off. Tests: the pages render with the fixture document. (waits for decision DU3) (UI-14, `console.md`)
+      [about 250]
+- [ ] 21. `lib/api/`: a helper `queryOf(key, run)` that holds the one lint suppression for the test parameter
+      `send`, used by the `reads.ts` files. `docs/05-cluster/` gets a task line that adds the node to each per-node
+      key when the node selector lands. (UI-17, UI-16, `console.md`) [about 260]
+
+UI-15 (`gcTime: 0`) gets a task only if decision DU2 changes ADR-046 point 8. The triage recommends that it stays.
+
+Notes for Zeus:
+
+- 21 lines. No task needs a server change, so none adds a row to `server-requests.md`.
+- Risk, by the server rubric: no console task crosses a high-risk boundary. Task 2 is a console ADR, so it waits for
+  the maintainer (DU1). Tasks 3 to 16 and 18 to 21 are medium: one Athena review each, and the four sides of the
+  console workflow. Tasks 1 and 17 are low. Task 16 is a move, reviewed with `git diff --color-moved`.
+- The Majors and their tasks: UI-1 2 to 5; UI-2 6 and 7. Task 3 brings new dev dependencies and a change of
+  `pnpm-lock.yaml`.
+- Waiting: DU1 (tasks 2 to 5, and the rendered tests of 6 and 7), DU3 (20), DU4 (13), DU5 (16), DU6 (15, its
+  comments), D23 (18), DU2 (UI-15). Tasks 8, 9, 11, 17 and 21 can start now. Tasks 10, 12, 14 and 19 have rendered
+  tests, so they start after task 3.
+- Order: the runner before the shared parts, so tasks 6 and 7 land with tests that render them, and task 4 holds the
+  focus return across the move of tasks 6 and 7.
+- Files that several tasks touch: the three list pages (tasks 4, 6, 7, 10), `features/zones/` (9, 12, 13, 16), and
+  `common.json` (6, 14). Task 16 moves the zones files, so it lands after 9, 12 and 13.
+- `console/AGENTS.md` still says "about 400 changed lines". Decision 863 names only `tadoru/AGENTS.md`.

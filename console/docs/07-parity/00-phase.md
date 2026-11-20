@@ -71,6 +71,9 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
    administrator see it, because a line can name an account.
 6. `06-update-notice.md` - the update check of server feature 11.09. While the check is on and
    a newer release exists, the popup of the status icon names it, with a link to its release notes.
+7. `07-audit-fixes.md` - the console fixes of the audit of 2026-11-20 (decision 851), beside
+   `docs/11-console-parity/10-audit-fixes.md` of the server. The reports are in
+   `docs/99-reference/audit-2026-11-20/` of the server tree.
 
 ## Where each function goes
 

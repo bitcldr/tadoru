@@ -35,6 +35,7 @@ engine of a later phase stays with that phase, and the list at the end of this f
       (`10-web-console/03-settings-forms.md`).
 - [ ] Each route and field of this phase is in the OpenAPI document.
 - [ ] The console uses each route of this phase.
+- [ ] Each Major finding of the audit of 2026-11-20 is fixed (`10-audit-fixes.md`, decision 851).
 
 ## Features
 
@@ -114,6 +115,9 @@ engine of a later phase stays with that phase, and the list at the end of this f
    and `GET /api/info` gives the result to any role. It never downloads or installs a release. Its
    ADR is ADR-347, which waits for the name of the public repository. This was feature 08 of ops
    polish.
+10. `10-audit-fixes.md` - the fixes of the audit of 2026-11-20 that fall to the server and its manual
+    (decision 851). The reports are in `docs/99-reference/audit-2026-11-20/`. The tasks run first, beside
+    the last open tasks of the phase, and the phase closes only when each Major finding is fixed.
 
 ## Functions that stay with a later phase
 
