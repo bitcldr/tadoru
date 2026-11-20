@@ -2355,6 +2355,7 @@ mod publish_job {
             names(&job),
             [
                 "Name the files",
+                "Check the tools",
                 "Check gh",
                 "Install skopeo",
                 "Download the plan",
@@ -2386,6 +2387,18 @@ mod publish_job {
                 token, wants,
                 "{name}: the token where it is not needed, or not where it is"
             );
+            if wants {
+                let env = step_env(&step);
+                for (variable, value) in [
+                    ("HOME", "${{ runner.temp }}/release-home"),
+                    ("GH_CONFIG_DIR", "${{ runner.temp }}/release-home/gh"),
+                ] {
+                    assert!(
+                        env.contains(&(variable.to_owned(), value.to_owned())),
+                        "{name} runs with the home of the runner"
+                    );
+                }
+            }
             if name == "name: Publish the draft" || name == "name: Publish the release" {
                 let env = step_env(&step);
                 for (variable, value) in [
@@ -2526,9 +2539,9 @@ mod publish_job {
 
     /// The tools that the scripts call besides the fakes. A GNU `sha256sum` alone has
     /// `--strict`, and a Mac may carry it as `gsha256sum`.
-    const TOOLS: [&str; 13] = [
-        "bash", "cat", "chmod", "cp", "env", "find", "grep", "gzip", "mkdir", "rm", "sed", "tar",
-        "tee",
+    const TOOLS: [&str; 16] = [
+        "bash", "cat", "chmod", "cp", "env", "find", "grep", "gzip", "ln", "mkdir", "rm", "sed",
+        "tar", "tee", "tr", "wc",
     ];
 
     fn which(tool: &str) -> Option<PathBuf> {
@@ -2549,8 +2562,12 @@ mod publish_job {
     /// The fakes log each call to `$FAKE/log`, one line each.
     const FAKE_GH: &str = "#!/bin/sh\necho \"gh $*\" >> \"$FAKE/log\"\ncase \"$FAKE_GH\" in\nfail) exit 1 ;;\n*) printf '%s\\n' \"$FAKE_GH\" ;;\nesac\n";
     const FAKE_TIMEOUT: &str = "#!/bin/sh\nshift\n[ -n \"$FAKE_HANG\" ] && [ \"$(command -v \"$1\")\" = \"$FAKE_HANG\" ] && exit 124\nexec \"$@\"\n";
+    /// What a program of the job sees: its home, its configuration of gh, its login, the files
+    /// in its home, and the gh and the skopeo of its path.
+    const SEES: &str = "home=$HOME gh=$GH_CONFIG_DIR auth=$REGISTRY_AUTH_FILE files=$(find \"$HOME\" -type f 2>/dev/null | wc -l | tr -d ' ') path-gh=$(command -v gh) path-skopeo=$(command -v skopeo)";
     const FAKE_SKOPEO: &str = r#"#!/bin/sh
 echo "skopeo $*" >> "$FAKE/log"
+[ "$1" = login ] && echo "sees-skopeo SEES" >> "$FAKE/log"
 case "$1" in
 --version) [ -f "$FAKE/skopeo" ] || exit 1; cat "$FAKE/skopeo" ;;
 login)
@@ -2569,7 +2586,7 @@ esac
     const FAKE_SUDO: &str = "#!/bin/sh\nexec env \"$@\"\n";
     const FAKE_APT_GET: &str = "#!/bin/sh\necho \"apt-get $*\" >> \"$FAKE/log\"\nfor arg; do case \"$arg\" in skopeo=*) printf '%s\\n' \"$FAKE_INSTALLED\" > \"$FAKE/skopeo\" ;; esac; done\n";
     const FAKE_APT_CACHE: &str = "#!/bin/sh\necho \"apt-cache $*\" >> \"$FAKE/log\"\nprintf 'skopeo:\\n  Installed: (none)\\n  Candidate: %s\\n' \"$FAKE_CANDIDATE\"\n";
-    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
+    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\necho \"sees-helper SEES tmp=$TMPDIR\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
 
     impl Runner {
         /// A runner where every gate passes, or None where a host other than Linux lacks a GNU
@@ -2596,10 +2613,11 @@ esac
                 let path = which(tool).unwrap_or_else(|| panic!("this host has no {tool}"));
                 std::os::unix::fs::symlink(path, bin.join(tool)).expect("a link");
             }
+            let skopeo = FAKE_SKOPEO.replace("SEES", SEES);
             for (name, text) in [
                 ("gh", FAKE_GH),
                 ("timeout", FAKE_TIMEOUT),
-                ("skopeo", FAKE_SKOPEO),
+                ("skopeo", skopeo.as_str()),
                 ("curl", FAKE_CURL),
                 ("sudo", FAKE_SUDO),
                 ("apt-get", FAKE_APT_GET),
@@ -2610,7 +2628,11 @@ esac
             let fake = dir.path().join("fake");
             write(&fake.join("skopeo"), "skopeo version 1.13.3\n", 0o644);
             write(&fake.join("log"), "", 0o644);
-            write(&fake.join("helper"), FAKE_HELPER, 0o644);
+            write(
+                &fake.join("helper"),
+                &FAKE_HELPER.replace("SEES", SEES),
+                0o644,
+            );
             write(
                 &fake.join("os-release"),
                 "ID=ubuntu\nVERSION_CODENAME=noble\n",
@@ -2643,6 +2665,7 @@ esac
             };
             let digest = runner.sha256(&tarball);
             let fake_dir = fake.display().to_string();
+            let temp = runner.temp().display().to_string();
             for (name, value) in [
                 ("FAKE", fake_dir.clone()),
                 ("FAKE_GH", GH_NEW.to_owned()),
@@ -2658,6 +2681,8 @@ esac
                 ("GH_SHA256", digest),
                 ("OS_RELEASE", format!("{fake_dir}/os-release")),
                 ("KEYRING", format!("{fake_dir}/keyring.gpg")),
+                ("HOME", format!("{temp}/release-home")),
+                ("GH_CONFIG_DIR", format!("{temp}/release-home/gh")),
                 ("REGISTRY_USER", "owner".to_owned()),
                 ("REGISTRY_PASSWORD", "the-token".to_owned()),
                 ("GH_TOKEN", "the-token".to_owned()),
@@ -2717,7 +2742,8 @@ esac
                     write(&temp.join("release-plan/plan.json"), &plan, 0o644);
                 }
                 "Download the helper" => {
-                    write(&temp.join("release-helper/xtask"), FAKE_HELPER, 0o644);
+                    let helper = std::fs::read_to_string(self.path("fake/helper")).expect("helper");
+                    write(&temp.join("release-helper/xtask"), &helper, 0o644);
                 }
                 "Download the payload" => {
                     std::fs::create_dir_all(temp.join("release-payload")).expect("the payload");
@@ -2799,10 +2825,9 @@ esac
                 self.run(&cleanup.expect("a cleanup step")),
                 "the cleanup failed"
             );
-            assert!(
-                !self.temp().join("registry-auth.json").exists(),
-                "the login outlives the job"
-            );
+            for name in ["registry-auth.json", "release-home", "release-bin", "tmp"] {
+                assert!(!self.temp().join(name).exists(), "{name} outlives the job");
+            }
             failed
         }
 
@@ -2833,7 +2858,12 @@ esac
             [stage("draft", &temp), stage("final", &temp)]
         );
         let log = runner.log();
-        assert!(!log.contains("curl") && !log.contains("apt-get"), "{log}");
+        assert_eq!(log.matches("curl ").count(), 1, "{log}");
+        assert!(!log.contains("apt-get"), "{log}");
+        let tmp = format!("TMPDIR={}/tmp", temp.display());
+        assert!(runner.lines("env").contains(&tmp));
+        let bin = temp.join("release-bin").display().to_string();
+        assert_eq!(runner.lines("path"), [bin]);
         let login = log
             .lines()
             .find(|line| line.starts_with("skopeo login"))
@@ -2924,34 +2954,17 @@ esac
         assert_eq!(runner.job().as_deref(), Some("Publish the release"));
     }
 
+    /// T-P2: whatever gh the runner has, a recent one, an old one, none or one that hangs, the
+    /// job downloads the checked release, and its link in release-bin is the gh of the later
+    /// steps.
     #[test]
-    fn a_recent_gh_stays() {
-        for answer in [
-            GH_NEW,
-            "gh version 2.105.0 (2026-12-01)",
-            "gh version 3.0.0",
-        ] {
-            let Some(mut runner) = Runner::new() else {
-                return;
-            };
-            runner.set("FAKE_GH", answer);
-            assert_eq!(runner.job(), None, "{answer}");
-            assert!(!runner.log().contains("curl"), "{answer}");
-        }
-    }
-
-    /// An old gh, one that does not answer, one whose answer is not a version, one that fails,
-    /// and one that hangs: each gets the checked release, first on the path.
-    #[test]
-    fn a_gh_that_is_old_or_does_not_answer_is_replaced() {
+    fn the_pinned_gh_is_used_whatever_the_runner_has() {
         for (answer, hang, missing) in [
+            (GH_NEW, false, false),
+            ("gh version 2.105.0 (2026-12-01)", false, false),
             ("gh version 2.103.3 (2026-10-01)", false, false),
-            ("gh version 2.99.99999", false, false),
-            ("gh version 2.104.0-rc.1 (2026-11-01)", false, false),
-            ("gh version two", false, false),
-            ("fail", false, false),
-            (GH_NEW, true, false),
             (GH_NEW, false, true),
+            (GH_NEW, true, false),
         ] {
             let Some(mut runner) = Runner::new() else {
                 return;
@@ -2965,10 +2978,18 @@ esac
                 std::fs::remove_file(runner.path("bin/gh")).expect("no gh");
             }
             assert_eq!(runner.job(), None, "{answer}");
-            assert!(runner.log().contains("curl"), "{answer}");
-            let installed = runner.temp().join("gh_2.104.0_linux_amd64/bin");
-            assert_eq!(runner.lines("path"), [installed.display().to_string()]);
-            assert_eq!(runner.helper().len(), 2);
+            assert_eq!(runner.log().matches("curl ").count(), 1, "{answer}");
+            let bin = runner.temp().join("release-bin");
+            assert_eq!(runner.lines("path"), [bin.display().to_string()]);
+            let gh = format!("path-gh={}/gh ", bin.display());
+            let seen: Vec<String> = runner
+                .log()
+                .lines()
+                .filter(|line| line.starts_with("sees-helper "))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(seen.len(), 2, "{answer}");
+            assert!(seen.iter().all(|line| line.contains(&gh)), "{seen:?}");
         }
     }
 
@@ -2989,7 +3010,7 @@ esac
         };
         runner.set("FAKE_GH", "fail");
         // The installed gh does not answer either.
-        let installed = runner.temp().join("gh_2.104.0_linux_amd64/bin/gh");
+        let installed = runner.temp().join("release-bin/gh");
         runner.set("FAKE_HANG", &installed.display().to_string());
         assert_eq!(runner.job().as_deref(), Some("Check gh"));
         assert!(runner.helper().is_empty());
@@ -3087,6 +3108,116 @@ esac
         let names = names(&build);
         let at = |name: &str| names.iter().position(|found| found == name).expect(name);
         assert!(at("Check the runner") < at("Build the image"));
+    }
+
+    /// T-P3: a login file that an earlier job left never counts. A login that writes nothing
+    /// stops the job at the login.
+    #[test]
+    fn a_login_that_an_earlier_job_left_never_counts() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        write(
+            &runner.temp().join("registry-auth.json"),
+            "{\"auths\":{}}",
+            0o600,
+        );
+        runner.set("FAKE_LOGIN", "none");
+        assert_eq!(runner.job().as_deref(), Some("Log in to the registry"));
+        assert!(runner.helper().is_empty());
+    }
+
+    /// T-P4: `plan` and `publish` take gh in one way.
+    #[test]
+    fn plan_and_publish_check_gh_the_same_way() {
+        let (_, plan) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "plan")
+            .expect("release.yml has a job plan");
+        let (plan, publish) = (step(&plan, "Check gh"), step(&job(), "Check gh"));
+        assert_eq!(script(&plan), script(&publish));
+        assert_eq!(step_env(&plan), step_env(&publish));
+    }
+
+    /// `plan` runs the helper with a home of its own, and the helper runs `cargo metadata`. So
+    /// the first step that names the files keeps the cargo and rustup of the runner, from the
+    /// home of the runner, or from the variables that the runner sets.
+    #[test]
+    fn plan_keeps_the_cargo_and_rustup_of_the_runner() {
+        let (_, plan) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "plan")
+            .expect("release.yml has a job plan");
+        let names = names(&plan);
+        let at = |name: &str| names.iter().position(|found| found == name).expect(name);
+        assert!(at("Name the files") < at("Plan the release"));
+        let env = step_env(&step(&plan, "Plan the release"));
+        assert!(env.contains(&(
+            "HOME".to_owned(),
+            "${{ runner.temp }}/release-home".to_owned()
+        )));
+        let script = script(&step(&plan, "Name the files"));
+        for (set, cargo, rustup) in [
+            (false, "/runner/.cargo", "/runner/.rustup"),
+            (true, "/opt/cargo", "/opt/rustup"),
+        ] {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let mut command = Command::new("bash");
+            command
+                .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
+                .env("HOME", "/runner")
+                .env("RUNNER_TEMP", dir.path())
+                .env("GITHUB_ENV", dir.path().join("env"))
+                .env("GITHUB_PATH", dir.path().join("path"))
+                .env_remove("CARGO_HOME")
+                .env_remove("RUSTUP_HOME");
+            if set {
+                command.env("CARGO_HOME", cargo).env("RUSTUP_HOME", rustup);
+            }
+            assert!(command.status().expect("bash starts").success());
+            let env = std::fs::read_to_string(dir.path().join("env")).expect("the env");
+            assert_eq!(env, format!("CARGO_HOME={cargo}\nRUSTUP_HOME={rustup}\n"));
+        }
+    }
+
+    /// T-P5: the login and the helper run with the new home of the job, the explicit login file,
+    /// and the checked gh. The configuration in the home of the runner reaches none
+    /// of them.
+    #[test]
+    fn publish_reads_no_configuration_of_the_runner_home() {
+        let Some(runner) = Runner::new() else { return };
+        for (name, text) in [
+            (
+                ".config/containers/policy.json",
+                "{\"default\":[{\"type\":\"reject\"}]}",
+            ),
+            (".config/containers/registries.conf", "[[registry]]\n"),
+            (
+                ".config/containers/registries.conf.d/x.conf",
+                "[[registry]]\n",
+            ),
+            (".config/containers/auth.json", "{}"),
+            (".config/gh/config.yml", "git_protocol: ssh\n"),
+        ] {
+            write(&runner.path(name), text, 0o644);
+        }
+        assert_eq!(runner.job(), None);
+        let temp = runner.temp().display().to_string();
+        let want = format!(
+            "home={temp}/release-home gh={temp}/release-home/gh auth={temp}/registry-auth.json \
+             files=0 path-gh={temp}/release-bin/gh "
+        );
+        let seen: Vec<String> = runner
+            .log()
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(who, _)| *who == "sees-skopeo" || *who == "sees-helper")
+            .map(|(_, rest)| rest.to_owned())
+            .collect();
+        assert_eq!(seen.len(), 3, "the login and two stages");
+        for line in seen {
+            assert!(line.starts_with(&want), "{line}");
+        }
     }
 
     /// A refused login, even one that leaves a file, a login that leaves no file, and a file
