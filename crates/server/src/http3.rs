@@ -70,14 +70,21 @@ pub async fn serve(
     max_streams: u32,
     waits: Waits,
 ) {
+    // Before anything that can wait, so a cancel at any later point, the abort of a reload
+    // included, closes with `H3_NO_ERROR` and never with 0 (task 20c of
+    // `11-console-parity/07-web-service.md`).
+    let _closer = Closer(connection.clone());
     let quic = connection.clone();
     let glue =
         http3_quic::Connection::new(connection, http3_quic::Limits::for_streams(max_streams));
     let streams = glue.streams();
     let mut builder = http3_quic::builder();
     builder.max_field_section_size(u64::from(HEADER_LIST));
+    let setup = tokio::time::timeout(waits.setup, builder.build::<_, Bytes>(glue));
+    #[cfg(test)]
+    let setup = probe::Setup::new(setup, quic.remote_address());
     // A setup that fails because the peer closed keeps the peer's close.
-    let mut h3 = match tokio::time::timeout(waits.setup, builder.build::<_, Bytes>(glue)).await {
+    let mut h3 = match setup.await {
         Ok(Ok(h3)) => h3,
         Ok(Err(_)) => return,
         Err(_) => {
@@ -194,6 +201,82 @@ pub async fn serve(
         }
     }
     drop(admission);
+}
+
+/// A connection of DoH3 that closes with `H3_NO_ERROR` when this drops, where nothing closed it
+/// before. It holds a handle of its own, so the last handle of the connection cannot drop before
+/// its close, whatever order the others drop in, and quinn's close with code 0 never runs. h3 closes
+/// the same way when it drops, but no h3 exists during the setup, which a peer that grants no
+/// stream holds for its whole deadline. A close with a code of its own, such as
+/// `H3_EXCESSIVE_LOAD`, comes first and keeps its code, because a second close does nothing. A
+/// connection still in its handshake has no `Closer`, so it has no guaranteed code of HTTP/3.
+struct Closer(quinn::Connection);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        self.0.close(Protocol::Http3.no_error(), b"");
+    }
+}
+
+/// A probe of the tests on the setup of HTTP/3: it tells a test, by the address of the peer, that
+/// the setup of its connection waits, which is after the [`Closer`] exists.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::net::SocketAddr;
+    use std::pin::Pin;
+    use std::sync::{Arc, LazyLock, Mutex};
+    use std::task::{Context, Poll};
+
+    /// The setups that a test waits for, by the address of the peer.
+    static WAITING: LazyLock<Mutex<HashMap<SocketAddr, Arc<tokio::sync::Notify>>>> =
+        LazyLock::new(Mutex::default);
+
+    fn waiting() -> std::sync::MutexGuard<'static, HashMap<SocketAddr, Arc<tokio::sync::Notify>>> {
+        WAITING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What a test awaits: told once the setup of the connection of `peer` returned `Pending`.
+    pub(crate) fn watch(peer: SocketAddr) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        waiting().insert(peer, Arc::clone(&notify));
+        notify
+    }
+
+    /// The setup future, which tells the watch of its peer at its first `Pending`.
+    pub(crate) struct Setup<F> {
+        work: Pin<Box<F>>,
+        peer: SocketAddr,
+    }
+
+    impl<F> Setup<F> {
+        pub(crate) fn new(work: F, peer: SocketAddr) -> Self {
+            Self {
+                work: Box::pin(work),
+                peer,
+            }
+        }
+    }
+
+    impl<F: Future> Future for Setup<F> {
+        type Output = F::Output;
+
+        fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+            let polled = self.work.as_mut().poll(context);
+            if polled.is_pending()
+                && let Some(notify) = waiting().remove(&self.peer)
+            {
+                notify.notify_one();
+            }
+            polled
+        }
+    }
+
+    // `Setup` holds its work boxed, so it can move while pinned whatever `F` is.
+    impl<F> Unpin for Setup<F> {}
 }
 
 /// Answer one request, and say whether the connection closes after it.
@@ -1203,5 +1286,149 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         });
+    }
+
+    /// An endpoint of DoH3 on its own places, served by the accept loop, with the handle that
+    /// retires it as `tadoru` does and the task of its loop.
+    struct Retirable {
+        address: SocketAddr,
+        root: rustls::pki_types::CertificateDer<'static>,
+        listening: quic::Listening,
+        task: tokio::task::JoinHandle<()>,
+        places: quic::Places,
+    }
+
+    /// [`Retirable`], serving `service`, with the deadlines of a running server.
+    fn retirable(service: DnsService) -> Retirable {
+        let (certified, root) = testing::another_certified();
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
+        let config = quic::server_config(crypto, tuning, Protocol::Http3);
+        let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let listening = bound.endpoint(Some(config)).unwrap();
+        let trust = service.settings().http_trust.clone();
+        let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(
+            crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
+        ));
+        let places = quic::Places::default();
+        let serving = service.clone();
+        let task = tokio::spawn(quic::accept_loop(
+            listening.clone(),
+            Protocol::Http3,
+            service,
+            places.clone(),
+            move |connection, admission| {
+                serve(
+                    connection,
+                    admission,
+                    address,
+                    serving.clone(),
+                    Arc::clone(&http),
+                    1232,
+                    100,
+                    Waits::SERVED,
+                )
+            },
+        ));
+        Retirable {
+            address,
+            root,
+            listening,
+            task,
+            places,
+        }
+    }
+
+    /// A raw peer of quinn, as [`raw`] makes it, that grants no unidirectional stream, so the
+    /// setup of HTTP/3 of the server waits for its deadline, and the probe that tells once the
+    /// setup of its connection waits, which is after the `Closer` exists (review DC-P-002).
+    async fn stalling_setup(
+        address: SocketAddr,
+        root: rustls::pki_types::CertificateDer<'static>,
+    ) -> quinn::Connection {
+        let tls = testing::client_trusting(root, &[b"h3"]);
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut transport = quinn::TransportConfig::default();
+        transport.max_concurrent_uni_streams(quinn::VarInt::from_u32(0));
+        let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+        config.transport_config(Arc::new(transport));
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(config);
+        let waiting = probe::watch(endpoint.local_addr().unwrap());
+        let connecting = endpoint.connect(address, "example.test").unwrap();
+        let connection = tokio::time::timeout(Duration::from_secs(10), connecting)
+            .await
+            .expect("the handshake ends within its deadline")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), waiting.notified())
+            .await
+            .expect("the setup of the server waits within its deadline");
+        tokio::spawn({
+            let connection = connection.clone();
+            async move {
+                connection.closed().await;
+                drop(endpoint);
+            }
+        });
+        connection
+    }
+
+    /// A connection whose setup of HTTP/3 waits, because its peer grants no stream, closes with
+    /// `H3_NO_ERROR` when the task of its connection is aborted, as a reload aborts the loop of a
+    /// listener that it retires (task 20c). The loop is aborted alone, with no close of the
+    /// endpoint, so nothing else gives the code. Break: no `Closer`, so quinn closes with 0.
+    #[tokio::test]
+    async fn an_aborted_setup_closes_with_no_error() {
+        let served = retirable(DnsService::new());
+        let connection = stalling_setup(served.address, served.root.clone()).await;
+        served.task.abort();
+        assert_eq!(closed_with(&connection).await, 0x100);
+    }
+
+    /// A listener retired as `tadoru` retires it, a close of its endpoint with `H3_NO_ERROR` and
+    /// then the abort of its loop, closes a connection in its setup with `H3_NO_ERROR`. Without the
+    /// `Closer` the code depends on whether quinn's driver takes the close of the endpoint before
+    /// the abort drops the last handle, so the break evidence is the test above.
+    #[tokio::test]
+    async fn a_retired_doh3_listener_closes_its_setup_with_no_error() {
+        let served = retirable(DnsService::new());
+        let connection = stalling_setup(served.address, served.root.clone()).await;
+        served.listening.close(Protocol::Http3.no_error(), b"");
+        served.task.abort();
+        assert_eq!(closed_with(&connection).await, 0x100);
+    }
+
+    /// A retired listener with a request in flight closes the connection with `H3_NO_ERROR`. This
+    /// held before task 20c too, because h3 closes with that code when it drops, and the test
+    /// keeps it so.
+    #[tokio::test]
+    async fn a_retired_doh3_listener_with_a_request_in_flight_closes_with_no_error() {
+        let served = retirable(DnsService::new().with_zones(testing::zones()));
+        let (connection, _send, _recv) = tokio::time::timeout(Duration::from_secs(10), async {
+            let connection = raw(served.address, served.root.clone(), 8, 64 * 1024).await;
+            let (mut send, recv) = connection.open_bi().await.unwrap();
+            // A part of the head, so the request waits for the rest.
+            send.write_all(&doh_head()[..3]).await.unwrap();
+            (connection, send, recv)
+        })
+        .await
+        .expect("the connection and its request are ready within their deadline");
+        // The serving of the connection holds the places once, and the task of the request once.
+        let start = std::time::Instant::now();
+        while served.places.holders_now() != 2 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the request never reached its task"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        served.listening.close(Protocol::Http3.no_error(), b"");
+        served.task.abort();
+        assert_eq!(closed_with(&connection).await, 0x100);
     }
 }

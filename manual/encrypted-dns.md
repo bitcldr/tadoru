@@ -824,7 +824,10 @@ http3_listen = ["192.168.1.2:443"]
 ```
 
 Save the file. The server applies the change at once. A revision that removes an address closes
-its open connections at once, so a client moves on rather than waits for its timeout.
+its open connections at once, so a client moves on rather than waits for its timeout. A DoH3
+client reads the code of no error, `H3_NO_ERROR`, unless the server closed with another code
+first. A connection that was still in its QUIC handshake, or had just finished it, has no
+guaranteed code of HTTP/3.
 
 A response of `https_listen` names the `http3_listen` port of the same address in an Alt-Svc header.
 A browser that reaches the server over HTTPS then tries HTTP/3 by itself.

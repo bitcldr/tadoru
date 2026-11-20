@@ -1036,3 +1036,35 @@ fn two_loops_cannot_pass_the_threshold_together() {
         drop(stalled);
     });
 }
+
+/// The control of task 20c: a DoQ connection whose task is aborted, as at a reload, still closes
+/// with 0, which is `DOQ_NO_ERROR`, from the drop of its last handle. The guard of DoH3 changes
+/// nothing for DoQ.
+#[test]
+fn an_aborted_doq_connection_closes_with_doq_no_error() {
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits::SERVED);
+        let drivers = Drivers::default();
+        let served = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let client = client(served.root.clone(), Protocol::Doq);
+        let connection = attempt(&client, served.address).await.unwrap();
+        // The server holds the connection in its task once its own side of the handshake ended.
+        assert!(within(|| places.held_now() == 1 && places.pressing_now() == 0).await);
+        served.task.abort();
+        let closed = tokio::time::timeout(AT_MOST, connection.closed())
+            .await
+            .expect("the close reaches the client within its deadline");
+        assert!(
+            matches!(&closed, quinn::ConnectionError::ApplicationClosed(close)
+                if close.error_code == Protocol::Doq.no_error()),
+            "{closed:?}"
+        );
+    });
+}
