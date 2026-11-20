@@ -119,7 +119,7 @@ fn transport(kind: Kind, udp: bool) -> &'static str {
         (Kind::Http, _) => "HTTP",
         (Kind::Quic, _) => "QUIC",
         (Kind::Http3, _) => "HTTP/3",
-        (Kind::Socket | Kind::Api | Kind::Console, _) => "socket",
+        (Kind::Socket | Kind::Api | Kind::Console | Kind::ConsoleHttp3, _) => "socket",
     }
 }
 
@@ -323,7 +323,7 @@ impl Kind {
             Self::Http => Some(ListenList::HttpListen),
             Self::Quic => Some(ListenList::QuicListen),
             Self::Http3 => Some(ListenList::Http3Listen),
-            Self::Socket | Self::Api | Self::Console => None,
+            Self::Socket | Self::Api | Self::Console | Self::ConsoleHttp3 => None,
         }
     }
 }

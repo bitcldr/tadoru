@@ -240,6 +240,10 @@ pub struct Node {
     /// `tls_pkcs12_file`, or `acme_names`.
     /// A binary built without the console refuses a non-empty list.
     pub console_listen: Option<Vec<String>>,
+    /// Whether each address of `console_listen` also answers HTTP/3 on its UDP port, the same
+    /// address and port. `false` by default. No 0-RTT, and the same rules as over TCP. The UDP
+    /// port of a door is its own whatever this says, so no DNS listener can take it.
+    pub console_http3: Option<bool>,
     /// Where to serve the management API alone, over TLS, for a script on another host. An address
     /// with a port after it, or without one to default to 8453. The rules of `console_listen`
     /// apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each

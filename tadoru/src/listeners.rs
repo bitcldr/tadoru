@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 
 use crate::certificates;
 
+mod console_http3;
 mod device;
 mod dns_leases;
 mod gate;
@@ -38,6 +39,7 @@ mod watch;
 
 use dns_leases::{DnsLeases, Hold, Lease, Leased};
 
+pub(crate) use console_http3::CLOSE_FLUSH;
 pub(crate) use device::watch_devices;
 pub(crate) use self_signed::watch as watch_self_signed;
 pub(crate) use watch::watch_certificates;
@@ -66,6 +68,9 @@ enum Kind {
     /// A door of `console_listen`, which serves the console files beside the API in a build with
     /// the feature `console` (`10-web-console/01-console-listener.md`).
     Console,
+    /// The UDP door of an address of `console_listen`, over HTTP/3, where `console_http3` is on
+    /// (`11-console-parity/07-web-service.md`, task 20).
+    ConsoleHttp3,
 }
 
 /// The key of `doh.sock` among the running listeners. A socket has no address, and there is one
@@ -89,6 +94,8 @@ enum Sockets {
     Http3(server::quic::Bound),
     /// A door of the API.
     Door(TcpDoor, api::tcp::Bound),
+    /// The UDP door of an address of `console_listen`.
+    ConsoleHttp3(api::quic::Bound),
 }
 
 /// A door of the API that the listener set binds: one of `api_listen` or of `console_listen`. Its
@@ -145,6 +152,7 @@ impl Prepared {
             Sockets::Quic(_) => Kind::Quic,
             Sockets::Http3(_) => Kind::Http3,
             Sockets::Door(door, _) => door.kind(),
+            Sockets::ConsoleHttp3(_) => Kind::ConsoleHttp3,
         }
     }
 }
@@ -227,11 +235,14 @@ struct Configurations {
     quic: Quic,
 }
 
-/// The two QUIC configurations of one certificate, in the form quinn takes.
+/// The three QUIC configurations of one certificate, in the form quinn takes: DoQ and DoH3, which
+/// share their ticket keys, and the UDP doors of the console, with a ticketer of their own
+/// (decision 348).
 #[derive(Clone)]
 struct Quic {
     doq: Arc<quinn::crypto::rustls::QuicServerConfig>,
     http3: Arc<quinn::crypto::rustls::QuicServerConfig>,
+    doors: Arc<quinn::crypto::rustls::QuicServerConfig>,
 }
 
 impl Quic {
@@ -261,6 +272,9 @@ impl Configurations {
             quic: Quic {
                 doq: quic(server::quic::Protocol::Doq)?,
                 http3: quic(server::quic::Protocol::Http3)?,
+                doors: api::tls::quic_config(key.clone()).map_err(|error| {
+                    format!("cannot build the QUIC TLS configuration of the doors: {error}")
+                })?,
             },
         })
     }
@@ -361,6 +375,9 @@ struct Served {
     /// no pointer, so a change of certificate installs on each of them
     /// (`08-encrypted-transports/03-doq.md`).
     endpoints: Vec<server::quic::Live>,
+    /// The UDP doors of the console that run, by address, which a change of certificate installs
+    /// on too.
+    doors: std::collections::BTreeMap<SocketAddr, api::quic::Live>,
     /// A test holds the publish here, before the first QUIC endpoint takes the certificate.
     #[cfg(test)]
     gate: Option<std::sync::mpsc::Receiver<()>>,
@@ -405,6 +422,7 @@ impl Served {
             },
             quic: None,
             endpoints: Vec::new(),
+            doors: std::collections::BTreeMap::new(),
             #[cfg(test)]
             gate: None,
             self_signed: None,
@@ -447,6 +465,9 @@ impl Served {
         let quic = self.quic.clone();
         for endpoint in &mut self.endpoints {
             endpoint.install(quic.as_ref().map(|quic| quic.of(endpoint.protocol())));
+        }
+        for door in self.doors.values_mut() {
+            door.install(quic.as_ref().map(|quic| Arc::clone(&quic.doors)));
         }
     }
 }
@@ -515,7 +536,7 @@ impl Handles {
                 udp: vec![udp.handle().downgrade()],
                 tcp: None,
             },
-            Sockets::Socket(_) | Sockets::Door(..) => Self::default(),
+            Sockets::Socket(_) | Sockets::Door(..) | Sockets::ConsoleHttp3(_) => Self::default(),
         }
     }
 }
@@ -704,6 +725,9 @@ pub struct Listeners {
     /// here, and the kernel holds its first clients meanwhile. Behind an `Arc`, so a door holds
     /// the read lock of the channel for the copy of a pointer alone.
     api: tokio::sync::watch::Sender<Option<Arc<api::ApiState>>>,
+    /// The places that every UDP door of the console shares, for the life of the process, so a
+    /// door that drains still holds its places while a new one serves.
+    udp_places: api::quic::Places,
     /// The DNS listeners that serve now, for the rule of the target of the DNS client
     /// (`11-console-parity/03-dns-client.md`). Each task that serves DNS holds its lease.
     dns: Arc<DnsLeases>,
@@ -782,6 +806,7 @@ impl Listeners {
                 stopped,
                 serves: Arc::default(),
                 api: tokio::sync::watch::Sender::new(None),
+                udp_places: api::quic::Places::default(),
                 dns: DnsLeases::new(),
                 secrets,
                 pkcs12: gate::Gate::new(gate::PRIORITY),
@@ -958,6 +983,23 @@ impl Listeners {
                 prepared.push(Prepared {
                     address: *address,
                     sockets: Sockets::Door(door, tcp),
+                    device: None,
+                });
+            }
+        }
+        // The UDP doors of the console, on the same addresses and ports. The configuration keeps
+        // each from every UDP list of DNS (ADR-345 point 6).
+        if snapshot.node.console_http3() {
+            for address in snapshot.node.console_listen() {
+                if served.contains(&(Kind::ConsoleHttp3, *address)) {
+                    continue;
+                }
+                let udp = api::quic::bind(*address).map_err(|error| {
+                    format!("cannot listen on {address} over HTTP/3 for the console: {error}")
+                })?;
+                prepared.push(Prepared {
+                    address: *address,
+                    sockets: Sockets::ConsoleHttp3(udp),
                     device: None,
                 });
             }
@@ -1321,6 +1363,25 @@ impl Listeners {
                     );
                     continue;
                 }
+                Sockets::ConsoleHttp3(udp) => {
+                    let Some((task, stop)) = self.spawn_console_http3(address, udp) else {
+                        continue;
+                    };
+                    running.insert(
+                        (kind, address),
+                        Running {
+                            tasks: vec![task],
+                            quic: None,
+                            stop: Some(stop),
+                            udp_workers: None,
+                            device,
+                            seen: device::Seen::default(),
+                            handles,
+                            leases: Vec::new(),
+                        },
+                    );
+                    continue;
+                }
             };
             running.insert(
                 (kind, address),
@@ -1356,6 +1417,9 @@ impl Listeners {
                 Kind::Http3 => !holds(node.http3_listen(), *address),
                 Kind::Api => !node.api_listen().contains(address),
                 Kind::Console => !node.console_listen().contains(address),
+                Kind::ConsoleHttp3 => {
+                    !(node.console_http3() && node.console_listen().contains(address))
+                }
             })
             .collect();
         for key in gone {
@@ -1374,6 +1438,10 @@ impl Listeners {
                 if let Some((endpoint, protocol)) = quic {
                     self.forget_endpoint(&endpoint);
                     endpoint.close(protocol.no_error(), b"");
+                }
+                // A UDP door takes no certificate once it stops, and its drain closes it.
+                if key.0 == Kind::ConsoleHttp3 {
+                    self.forget_door(key.1);
                 }
                 match stop {
                     // The door bounds its own drain, so its task is left to end.
@@ -2631,6 +2699,8 @@ fn http01_listen(node: &config::Node) -> &[SocketAddr] {
 pub(crate) mod tests {
     use super::*;
     use config::{Node, Server, Snapshot};
+
+    mod console_http3;
 
     #[cfg(target_os = "linux")]
     pub(crate) use super::device::tests::devices_bind;

@@ -683,6 +683,24 @@ mod tests {
         assert_eq!(at("NodePatch", "default"), None);
     }
 
+    /// `console_http3` is a boolean of `GET` and `PATCH /api/node`, `false` by default in the read
+    /// and with no default in a body, and it waits for no restart (11.07 task 20). Break: a default
+    /// of `true` in the rules of `config`, or no field in the raw type.
+    #[test]
+    fn the_schema_of_the_setting_of_http3_for_the_console() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "console_http3")
+                .get(keyword)
+                .cloned()
+        };
+        assert_eq!(at("Node", "type"), Some(json!(["boolean", "null"])));
+        assert_eq!(at("Node", "default"), Some(json!(false)));
+        assert_eq!(at("Node", "x-restart"), None);
+        assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
+        assert_eq!(at("NodePatch", "default"), None);
+    }
+
     /// `log_resolution_errors` is on by default in the schema that the console reads, and it does
     /// not wait for a restart (11.04 task 13). Break: a default of `false`, or an `x-restart`.
     #[test]

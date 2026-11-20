@@ -195,3 +195,43 @@ location / {
 
 The proxy must pass every header of the answer as it is. A proxy that removes or changes `Content-Security-Policy`
 lets a page run scripts that the console did not ship.
+
+### HTTP/3
+
+`console_http3 = true` serves each address of `console_listen` over HTTP/3 too, on the UDP port of the same address and
+port. `api_listen` takes no HTTP/3.
+
+```toml
+console_listen = ["192.168.1.2:5343"]
+console_http3 = true
+```
+
+Open UDP port 5343 in the firewall as well as TCP port 5343. A client reaches the door over HTTP/3 only where it asks
+for it. A request over HTTP/3 meets the same rules as over TCP: the certificate, the session, the forgery token, the
+failed attempts, the body limits, the policy of the pages, and the rule of a proxy of `api_trust`. The address of a
+client is the address that its QUIC handshake proved.
+
+- No 0-RTT. A client that resumes a session sends no request before the handshake ends, so a write never runs twice.
+- A connection keeps the address of its handshake. A client whose address changes opens a new connection.
+- The tickets of a resumed session open on the UDP doors alone, and a new certificate ends them.
+- The UDP port of a door is its own, whether `console_http3` is on or off. No DNS listener can take it.
+
+| Limit                                    | What happens past it                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------- |
+| 256 connections on all the UDP doors     | A new attempt is refused                                                     |
+| 16 connections of one client, on all     | A new attempt is refused. A proxy of `api_trust` has no such cap            |
+| 64 handshakes at once                    | A client whose address nothing proved yet must prove it first, with a Retry |
+| 10 seconds for the handshake             | The attempt ends                                                             |
+| 100 requests at once on one connection   | The client waits for one to end                                              |
+| 1024 requests at once on all the doors   | The request is refused, and the client can send it again                     |
+| 64 requests at once of one client, on all | The request is refused, and the client can send it again. A proxy of `api_trust` has no such cap |
+| 30 seconds with no request               | The connection closes                                                        |
+| 16 KiB for the head of a request         | The request never reaches a route                                            |
+
+A revision that turns `console_http3` off, or that takes an address out of `console_listen`, stops the UDP door. Each
+connection learns which requests ran, and those still running get up to 10 seconds to finish. Then the door closes, and
+its port is free about a second later. A revision that names the same address again within those 11 seconds can fail to
+bind it. Save it again a moment later.
+
+Three metrics count the handshakes in progress, the Retries and the refusals of the UDP doors.
+[Logs and metrics](observability.md#the-doors-of-the-api) lists them.

@@ -357,6 +357,13 @@
 
 # console_listen = []
 
+#: Whether each address of console_listen also answers HTTP/3, on the UDP port
+#: of the same address and port. The rules and the certificate are those of the
+#: door over TCP, with no 0-RTT. Open the UDP port in the firewall too. The UDP
+#: port of a door is its own either way: no DNS listener can take it.
+
+# console_http3 = false
+
 #: Where to serve the management API alone, over TLS, for a script on another
 #: host. An address with a port after it, or without one to use 8453. The rules
 #: of console_listen apply. Empty by default.

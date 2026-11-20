@@ -1681,6 +1681,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // a hook of the applier. Forgetting it breaks that loop, so the applier and its database close
     // when the stop drops them. Found by the test of `zone export` after a stop.
     listeners.forget_doors();
+    // The UDP doors of the console close with `H3_NO_ERROR`, and the close gets a moment to reach
+    // their clients, which would else wait for their idle timeout (decision 814, Q5).
+    runtime.block_on(listeners.close_doors(listeners::CLOSE_FLUSH));
 
     // The order here is what makes a stop clean, and it is the reverse of the order
     // things were started in.

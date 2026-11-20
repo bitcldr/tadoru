@@ -16,12 +16,21 @@ fn parse(text: &str) -> Result<Node, ConfigError> {
 }
 
 /// `console_listen = [door]` beside `list = [dns]`, and what the reader says of it: `None` where
-/// it loads, and the setting and the words of its refusal otherwise.
+/// it loads, and the setting and the words of its refusal otherwise. It says the same with
+/// `console_http3` on and off, which this asserts (ADR-345 point 6).
 fn read(door: &str, list: &str, dns: &str) -> Option<(Option<String>, String)> {
-    let text = format!("console_listen = [\"{door}\"]\n{list} = [\"{dns}\"]\n{CERTIFICATE}");
-    parse(&text)
-        .err()
-        .map(|refused| (refused.setting, refused.problem))
+    let [off, on] = ["", "console_http3 = true\n"].map(|http3| {
+        let text =
+            format!("{http3}console_listen = [\"{door}\"]\n{list} = [\"{dns}\"]\n{CERTIFICATE}");
+        parse(&text)
+            .err()
+            .map(|refused| (refused.setting, refused.problem))
+    });
+    assert_eq!(
+        off, on,
+        "console_http3 changed the rule for {door} and {list} {dns}"
+    );
+    off
 }
 
 /// The words of the refusal of `door` for `list`, where the DNS entry reads as `theirs`.
@@ -140,4 +149,22 @@ fn a_dns_entry_with_a_device_meets_a_door() {
             "{list}"
         );
     }
+}
+
+/// `console_http3` is off by default, reads `true`, and the writer of a generation keeps it.
+/// With no address in `console_listen`, it loads and binds nothing (decision 814, Q8).
+#[test]
+fn console_http3_reads_and_writes_back() {
+    let default = parse("").unwrap();
+    assert!(!default.console_http3());
+    assert!(!Node::default().console_http3());
+    let on = parse(&format!(
+        "console_http3 = true\nconsole_listen = [\"192.0.2.1:5343\"]\n{CERTIFICATE}"
+    ))
+    .unwrap();
+    assert!(on.console_http3());
+    let written = toml::to_string(&raw::Node::from(&on)).unwrap();
+    assert!(written.contains("console_http3 = true"), "{written}");
+    assert!(parse(&written).unwrap().console_http3());
+    assert!(parse("console_http3 = true").unwrap().console_http3());
 }
