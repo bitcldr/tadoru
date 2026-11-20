@@ -115,8 +115,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   (`text-xs`, 12 px, weight 400) is smaller than the items of the sidebar (`text-sm`, 14 px). The
   maintainer chose this on 2026-11-04 (decision 147, ADR-061). The build is the first 8
   characters of the commit, and a server that did not know its commit gives no build
-  (`versionPhrase` in `lib/version.ts`). The line reads `infoQuery`, which reads again at each
-  move to another page (`useNodeName`) and on the poll of the overview. Before the answer, the
+  (`versionPhrase` in `lib/version.ts`). The line reads `infoQuery`, which reads again after a
+  save of `node.toml`, after a rollback and on the poll of the overview. Before the answer, the
   line keeps its height and shows nothing, so the user menu does not move. A failed read, or an
   older server with no route, shows no version. The folded rail hides the line
   (`group-data-[collapsible=icon]:hidden`). On a phone, the line is the last line of the sheet.
@@ -140,9 +140,9 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   no name shows nothing there. The name takes only the room that the page name and the switch
   leave, at most 16rem, so in a full bar it gives up its width first and ends in an ellipsis. The
   page name ends in an ellipsis too, if the switch alone fills the bar. The keyboard and a tap
-  reach the name, and its tooltip holds the whole text. `useNodeName` reads `infoQuery` again
-  at each move to another page, and after each save of `node.toml` (`nodeSaved`), so a new name
-  shows at once. A failed read keeps the last name. The node selector arrives in phase 05, in the
+  reach the name, and its tooltip holds the whole text. `useNodeName` reads `infoQuery`. A save
+  of `node.toml` marks it stale (`afterChange` of `lib/api/keys.ts`), so a new name shows at
+  once. A failed read keeps the last name. The node selector arrives in phase 05, in the
   place of the name (ADR-005).
 - The contract line is at the top of every page, the login and setup pages too. It shows on a
   mismatch, and it names both contract numbers. If the console cannot read the schema, the line

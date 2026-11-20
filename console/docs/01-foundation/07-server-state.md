@@ -416,6 +416,7 @@ whether the key matches exactly or as a prefix:
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, restart `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
 | Save of `server.toml` or `node.toml`, also          | invalidate `["forwarders", "catalog"]` exact: `in_use` follows `server.toml`, and the mark of decision 360 follows the proxy of `node.toml`           |
+| Save of `node.toml`, also                           | invalidate `["info"]` exact: `node.toml` holds the name of the node, which the top bar reads from `GET /api/info`                                     |
 | Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, restart `["revisions", "list"]`, invalidate `["blocking", "search"]` prefix                               |
 | Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                              |
 | Rollback                                            | reset each family of pages, restart each family that restarts, invalidate every other key except `["openapi"]` and `["session"]`                      |

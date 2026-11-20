@@ -250,9 +250,9 @@ older server with no route, `info` stays `null`, and the popup shows no more tha
 - `restartProblem(info)` gives one degraded problem when `waits_for_restart` is not empty: "1
   saved setting waits for a restart of the server", with a link to `/settings/node/`.
   `lineProblems` puts it last.
-- The top bar reads `GET /api/info` at each move to another page and after each save of
-  `node.toml`, and shows "Node dns1" before the blocking switch. With no node name, it shows no
-  name.
+- The top bar reads `infoQuery` of `GET /api/info`, and shows "Node dns1" before the blocking
+  switch. A save of `node.toml` marks the query stale (`afterChange`), and so does a rollback. The
+  overview reads it when it opens and on its poll. With no node name, the top bar shows no name.
 
 ### The cards
 

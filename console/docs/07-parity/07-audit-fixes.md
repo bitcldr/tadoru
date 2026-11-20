@@ -104,6 +104,10 @@ The Major findings:
       `hooks/use-lists-edit.ts` (add, edit, delete, a kept delete, a conflict and the save sequence). The source tests
       that pin the variable names of `use-lists-edit` go. Tests: each first test fails against a deliberate break of
       its unit. (UI-1, `console.md`) [about 600]
+- [ ] 3a. Tests: the focus effect of `features/settings/form.tsx` (task 8) runs under the runner. A refusal of a
+      field on another tab opens that tab and focuses the field. A merge focuses the first choice of its first
+      conflict. After the focus, a click on another tab stays there. A break check moves `served.current = now`
+      above the branch of `openTab`, and the test fails. After task 3. (UI-1, UI-10, `console.md`) [about 150]
 - [ ] 4. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
       read again with edits, a save), and the focus return of the devices, rules and blocklists pages is rendered:
       after an add, an edit, a delete and an undo, the focus lands where the design says. The source tests of those
@@ -125,11 +129,22 @@ The Major findings:
 
 The Minor findings:
 
-- [ ] 8. `hooks/use-node-name.ts`, `lib/api/keys.ts` and `features/settings/form.tsx`: a save of `node.toml` marks
+- [x] 8. `hooks/use-node-name.ts`, `lib/api/keys.ts` and `features/settings/form.tsx`: a save of `node.toml` marks
       `keys.info` in `afterChange`, and the window event, its counter and the effect on the path go, with the row of
       the table "Changes" of `07-server-state.md`. The target of the focus of the settings form is computed in render,
       and one effect moves the tab and the focus. Tests: `afterChange` of a `node` save marks `info`; a refusal moves
       to its field, and a merge to its first field. (UI-6, UI-10, `console.md`) [about 150]
+  - As built: `afterChange` of a `node` save adds `invalidate(["info"])` exact, and `07-server-state.md` has its
+    row. `nodeSaved`, the window event and the effect on the path are gone, so `useNodeName` takes no parameter.
+    The info query now reads again after a save of `node.toml`, after a rollback, when the overview opens and on
+    its poll, but not at each move. `01-shell.md` says so for the name and for the version line.
+  - As built: the target of the focus does not come from render alone. A target of
+    `refusal?.field ?? merged[0]` stays the same after the focus moves. Then a later click on another tab
+    would open the tab of the field again. So `focusTarget` of the new pure file `features/settings/focus.ts`
+    takes the refusal and the merge of now, and the ask that took the focus last. Only a new refusal or a new
+    merge gives a key, and a new merge comes first. One effect of `form.tsx` runs it, opens the tab, moves the
+    focus, and keeps the ask in a ref that only that effect reads and writes. No effect copies a prop into a
+    ref any more. The rendered test of the effect is task 3a, after the runner of task 3.
 - [ ] 9. `features/zones/zone-page.tsx`: `ZoneBody` reads the records query, and passes the data down. No effect
       pushes the tag up. Tests: a save right after a new page of records sends the new tag in `If-Match`. (UI-7,
       `console.md`) [about 150]

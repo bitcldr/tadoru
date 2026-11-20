@@ -1,4 +1,3 @@
-import { useLocation } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -14,8 +13,7 @@ const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-vis
 // whole name.
 export function NodeName() {
   const { t } = useTranslation()
-  const pathname = useLocation({ select: (location) => location.pathname })
-  const node = useNodeName(pathname)
+  const node = useNodeName()
   if (node === null) return null
   const text = t("shell.node", { node })
   return (
