@@ -637,9 +637,12 @@ The RFC index carries the status alone. This part says what each `partial` holds
       two lists in the preflight of the binary is gone. The explicit close sends the code, and the
       drop of a connection sends the same one: quinn closes a DoQ connection with 0, and h3 closes
       its own with `H3_NO_ERROR`. So the test holds what the client sees, and a mutation that
-      removes the explicit close passes it. A close before the server confirms the handshake goes
-      out as a transport `APPLICATION_ERROR`, by RFC 9000 section 10.2.3, so the test waits for
-      the confirmation.
+      removes the explicit close passes it. Until task 20c of `11-console-parity/07-web-service.md`,
+      a DoH3 connection still in the setup of HTTP/3 had no h3 yet, and its abort let quinn close it
+      with 0. A guard of `http3.rs` now closes every connection that reached `serve` with
+      `H3_NO_ERROR` at its drop, and a close with a code of its own comes first and keeps it. A
+      connection still in its handshake, or whose handshake ended before its task saw it, has no
+      guaranteed code of HTTP/3, so the test gives the handshake 200 ms before the reload.
 - [x] The pipeline reads `encrypted_allow_recursion` for `Transport::Quic`. A test sends one query
       from an address outside `allow_recursion` and inside the encrypted list, over TCP and over
       DoQ. TCP answers REFUSED and DoQ answers (needs the encrypted list from file 01). The

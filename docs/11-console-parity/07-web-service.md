@@ -1938,11 +1938,16 @@ brackets.
       attempt with the reason `untracked`, and log one `ERROR` line.
       `docs/08-encrypted-transports/03-doq.md` and the manual say what changed (review DQ-P, DQ-X,
       DQ-A, DQ-Y).
-- [ ] 20c. `server`: at a reload, each DoH3 connection of a retired listener closes with `H3_NO_ERROR`
-      before its abort, as task 20a does for the console doors, so a client does not read a normal
-      reload as an error (decision 845, the plan of task 20b, Q7). After task 20b. It does not block
-      task 21. Tests: a retired DoH3 listener with a request in flight, and the close code the client
-      reads. [about 80]
+- [x] 20c. `server`: at a reload, each DoH3 connection of a retired listener that entered `serve` closes
+      with `H3_NO_ERROR` when its task is aborted, unless it closed with another code first, so a client
+      does not read a normal reload as an error (decision 845, the plan of task 20b, Q7). A connection
+      in its QUIC handshake, or one whose handshake quinn finished before its task polled it again, has
+      no guaranteed HTTP/3 close code (decision 850). Tests: an aborted setup closes with 0x100, a
+      retired DoH3 listener in its setup and with a request in flight, and DoQ as the control. As built:
+      `serve` closes with `H3_NO_ERROR` from its start, through a guard that holds a connection handle.
+      quinn gives no handle before the handshake resolves except a 0-RTT one, which would serve before
+      the handshake ends. Every close that sets its own code, such as 0x107 at the setup deadline, comes
+      first and keeps it.
 - [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer, after task
       20a. Tests:
       - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`
