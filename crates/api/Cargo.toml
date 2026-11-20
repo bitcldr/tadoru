@@ -89,6 +89,9 @@ metrics-exporter-prometheus.workspace = true
 state = { workspace = true, features = ["test-support"] }
 # A pass that panics or waits, for the tests of the refresh of every source.
 blocklist-sources = { workspace = true, features = ["test-support"] }
+# The hook that makes the runtime of the doors spawn a driver with no places, for the test of the
+# latch of the UDP doors.
+http3-quic = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
