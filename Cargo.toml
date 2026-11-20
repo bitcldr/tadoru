@@ -102,7 +102,7 @@ chacha20poly1305 = "0.11"
 # ADR (point 4 of ADR-343). `pkcs5` reads only the IV of a cipher that rule 5 names, and takes no
 # feature: `3des` slices the IV of Triple DES of PBES2 without a check of its length.
 pkcs12 = { version = "0.1.0", default-features = false, features = ["kdf"] }
-pkcs5 = { version = "0.7.1", default-features = false }
+pkcs5 = { version = "0.8.1", default-features = false }
 hmac = "0.12.1"
 sha1 = "0.10.7"
 der = { version = "0.7.10", features = ["alloc", "oid"] }
