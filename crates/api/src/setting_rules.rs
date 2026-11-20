@@ -144,7 +144,7 @@ fn patch_zone_rules() -> Vec<Rule> {
 }
 
 /// `property` with no `null`: out of a list of types, and out of the branches of a `oneOf`, the
-/// two forms of an `Option` that utoipa 5 writes.
+/// two forms of an `Option` that utoipa writes.
 fn without_null(property: &mut Value) {
     let types = property.get("type").and_then(Value::as_array).map(|types| {
         types

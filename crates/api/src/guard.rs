@@ -1332,7 +1332,7 @@ fn add(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
     if !answer.content.contains_key("application/problem+json") {
         answer.content = [(
             String::from("application/problem+json"),
-            Content::new(Some(Ref::from_schema_name("Problem"))),
+            RefOr::T(Content::new(Some(Ref::from_schema_name("Problem")))),
         )]
         .into_iter()
         .collect();
@@ -1370,7 +1370,7 @@ fn declare(responses: &mut utoipa::openapi::Responses, status: &str, reason: &st
         };
     }
     if !answer.content.contains_key("application/problem+json") {
-        answer.content = [(String::from("application/problem+json"), problem)]
+        answer.content = [(String::from("application/problem+json"), RefOr::T(problem))]
             .into_iter()
             .collect();
     }

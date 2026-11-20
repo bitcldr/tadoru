@@ -8375,7 +8375,7 @@ impl utoipa::Modify for HealthIsEither {
         else {
             return;
         };
-        if let Some(content) = answer.content.get_mut("application/json") {
+        if let Some(RefOr::T(content)) = answer.content.get_mut("application/json") {
             content.schema = Some(RefOr::T(Schema::AnyOf(
                 AnyOfBuilder::new()
                     .item(Ref::from_schema_name("Health"))

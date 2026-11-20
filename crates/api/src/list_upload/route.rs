@@ -434,7 +434,7 @@ impl utoipa::Modify for RefusalsAreEither {
             let Some(RefOr::T(answer)) = operation.responses.responses.get_mut(status) else {
                 continue;
             };
-            if let Some(content) = answer.content.get_mut("application/problem+json") {
+            if let Some(RefOr::T(content)) = answer.content.get_mut("application/problem+json") {
                 content.schema = Some(RefOr::T(Schema::AnyOf(
                     AnyOfBuilder::new()
                         .item(Ref::from_schema_name(list))
