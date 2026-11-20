@@ -26,8 +26,7 @@ The work has six parts:
 The maintainer made the audit the top priority (decision 851). Phase 11 closes only when every Major finding is
 done. There are 25 Major findings: 1 of security, 7 of performance, 8 of architecture, 2 of the console and 7 of the
 manual. The triage of 2026-11-20 checked each finding at `e3242c95a`. All 87 still hold, three of them in part. The
-maintainer decided the questions of the triage in decisions 852 to 868. The lines that still wait for a decision say
-so.
+maintainer decided every question of the triage in decisions 852 to 887.
 
 Without SEC-1, a server whose port 53 is open to the internet sends answers of up to 1232 bytes, or 4096 where an
 operator raised `edns_answer_payload`, for queries of about 50 bytes. That makes it a reflector with about 20x to
@@ -49,7 +48,7 @@ the port.
 
 ## Design
 
-### A. Answers from a zone to outside clients (SEC-1, decisions 852 to 854)
+### A. Answers from a zone to outside clients (SEC-1, decisions 852 to 854 and 877 to 880)
 
 Today `DnsService::limited` returns before `charge_query` for a client outside `recursion_for(transport)`. Such a
 client gets REFUSED for each name this server does not hold, and that answer is small. But it gets a full answer
@@ -62,17 +61,25 @@ for each name of a zone, and nothing counts it.
   handshake, so they keep the limits they have today.
 - QTYPE ANY over UDP gets one RRset of the name. TCP and the encrypted transports answer in full. The resolver path
   does not change, because the cache already refuses to keep an answer to ANY.
-- The default of `query_from` becomes the private and local ranges: `10.0.0.0/8`, `172.16.0.0/12`,
-  `192.168.0.0/16`, `127.0.0.0/8`, the IPv6 unique local and link-local ranges, and `::1`. While the default is in
-  force, the start logs one line that says so. `manual/install.md` gets an upgrade note.
+- The default of `query_from` becomes the eight ranges of the default of `allow_recursion`: `127.0.0.0/8`, `::1`,
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7` (decision 879).
+  While the default is in force, the start logs one line that says so. `manual/install.md` gets an upgrade note.
+- A zone that needs the world on the new default, such as a zone of DNS-01 challenges or one whose ANAME needs a
+  world-wide `query_from`, refuses the start after the upgrade. That refusal is accepted. Its repair path is tested,
+  and the note about it comes first in the upgrade text (decision 877).
+- UPDATE, zone transfers and NOTIFY keep sharing `query_from`. The upgrade note says what the new default refuses and
+  how NOTIFY behaves under it (decision 878).
 
 States and failure points: the charge happens in `handle` before the zone answer is written, so a crash between the
-charge and the answer costs one count. The rate table is the one that recursion clients use. Its bound of 65,536 keys
-and its shared bucket stay as they are, so outside clients cannot grow it.
+charge and the answer costs one count. Clients outside the list get counts of their own: a separate table, or a
+reserved share of the rate table, as the plan picks with a test. So a flood of strangers cannot take the count of a
+client of the house, and cannot grow the table past its bound (decision 880). The plan pass findings S1-P-001 to
+S1-P-008 fold into the plan.
 
 What an operator sees: `dns_rate_limited_total` counts zone answers too. `manual/configuration.md` says which answers
 count and what the new default of `query_from` holds. `manual/troubleshooting.md` gets a row for a client that gets
-TC=1 past the limit, and one for a client outside the new default. The ADR supersedes the sentence "A client outside
+TC=1 past the limit, and one for a client outside the new default. The manual says that the change bounds the
+amplification and does not remove it (decision 880). The ADR supersedes the sentence "A client outside
 the access list is not counted" of `07-rate-limiting.md`.
 
 ### B. The hot path (PERF-6, PERF-1, PERF-4, PERF-2, PERF-3, PERF-5)
@@ -83,7 +90,7 @@ lists PERF-6 after PERF-1 to PERF-4. This file puts it first for that reason.
 - The bench is a Criterion bench of `DnsService::handle` on a warm cache, and one of `Cache::get` with `assemble`,
   in one process. Criterion is already a workspace dependency.
 - The allocation budget is a test with a counting allocator. A counting allocator of our own needs `unsafe`, which
-  the workspace denies, so it needs a dev dependency, and decision D17 is still open. The bench does not wait for it.
+  the workspace denies, so the test uses `dhat` as a dev dependency, in its heap testing mode (decision 869).
 - PERF-1: an `AtomicUsize` count beside the mutex of the ECS store, read with no lock, and a return before the store
   when ECS is off. A query that races an insert can miss the new entry once and get the general answer. That fails
   safe.
@@ -109,7 +116,9 @@ The move itself is move-only and needs a quiet window on the telemetry files (de
 
 After the move, the row gets typed private fields and one constructor that takes a `Privacy` value, so redaction is
 a property of the type (ARCH-6, ARCH-12). The names `Origin` and `Policy` of telemetry get names that no other crate
-uses (ARCH-18). Then PERF-7 measures the writer and makes the store changes that decision D18 picks.
+uses (ARCH-18). Then PERF-7 measures the writer, and makes both a faster store (compact addresses, fewer indexes, longer batches)
+and a sampling setting that keeps one row in N with the statistics in memory. The manual states the measured rate
+(decision 870).
 
 ### D. The split of `config` (ARCH-2, ARCH-5, decision 861)
 
@@ -140,7 +149,8 @@ A plan lists the files and their order. The first set: the inline tests of `pipe
 modules, the production part of that file splits into `policy`, `route`, `forward`, `chase`, `row` and `restore`,
 `main.rs::start` becomes named phases, and the inline tests of `config/src/command/updates.rs` go to their own file. A
 move-only commit does not count against the size limit. It needs a quiet window on the moved file, and its review
-reads `git diff --color-moved`. How much of ARCH-3 must land before phase 11 closes waits for decision D20.
+reads `git diff --color-moved`. A large Major counts as done when its failure scenario no longer holds and the rest has open task lines in a later
+phase (decision 873).
 
 ### G. Types and rules (ARCH-7 to ARCH-17, decisions 865 to 868)
 
@@ -184,18 +194,23 @@ updates `manual/` in the same commit. Every task line cites its report in `docs/
 
 Group A, the reflector:
 
-- [ ] 3. Docs: the plan of tasks 4 to 6, with its Codex pass, and the ADR of decisions 852 to 854. The sentence "A
+- [ ] 3. Docs: the plan of tasks 4 to 6, with its Codex pass, and the ADR of decisions 852 to 854 and 877 to 880,
+      with the plan pass findings S1-P-001 to S1-P-008 folded in. The sentence "A
       client outside the access list is not counted" of `05-recursive-resolver/07-rate-limiting.md` changes. A row
       for RFC 8482 in `docs/00-project/03-rfc-index.md`, as `planned`. (SEC-1, `rust-security.md`) [about 150]
 - [ ] 4. `pipeline`: each UDP answer from a zone to a client outside `allow_recursion` counts against the query rate
       of its address and its subnet, and past the limit the answer is empty with TC=1. REFUSED stays uncounted.
-      `manual/configuration.md` (which answers count) and `manual/troubleshooting.md` (a row). Tests:
+      Clients outside the list get counts of their own, as the plan picks (decision 880). `manual/configuration.md`
+      (which answers count, and that the change bounds the amplification and does not remove it) and
+      `manual/troubleshooting.md` (a row). Tests:
       - a client outside the list sends ten times the limit of ANY over UDP for a zone name: each answer past the
         limit is empty with TC=1, and the control inside the limit is answered in full
       - the same flood over TCP: answered, and no UDP count moves
       - a name this server does not hold: REFUSED each time, and nothing is counted
       - a client inside the list is charged once, not twice
-      - two addresses of one /24 and of one /56 share the subnet count [about 400]
+      - two addresses of one /24 and of one /56 share the subnet count
+      - a flood from many outside addresses does not take the count of a client inside the list: the client of the
+        house is answered in full, and the control without the separation is not [about 450]
 - [ ] 5. `zone` and `pipeline`: ANY over UDP gets one RRset of the name, and TCP and the encrypted transports answer
       in full. The RFC 8482 row becomes `partial`, with its deviations. `manual/zones.md` (one paragraph). Tests:
       - hand-written wire bytes of the UDP answer at a name that holds A, AAAA, TXT and MX
@@ -203,12 +218,18 @@ Group A, the reflector:
       - DO=1: the answer carries the signatures of its one set only
       - ANY at an empty non-terminal and at a missing name: the same answer as today
       - a 60-second run of `message_parse` and `zone_read` [about 300]
-- [ ] 6. `config`: the default of `query_from` becomes the private and local ranges of decision 854, with a start log
-      line while the default is in force. The row and the paragraph of `manual/configuration.md`, an upgrade note in
-      `manual/install.md`, and a row in `manual/troubleshooting.md`. Tests: the default holds exactly the ranges of
-      the decision; an explicit world list still answers an outside client; a zone with its own `query_from` does
-      not change; the log line shows with the default and not with an explicit list; the ANAME refusals that read
-      `query_from` still hold. (SEC-1, `rust-security.md`) [about 250]
+- [ ] 6. `config`: the default of `query_from` becomes the eight ranges of the default of `allow_recursion`
+      (decision 879), with a start log line while the default is in force. The row and the paragraph of
+      `manual/configuration.md`, an upgrade note in `manual/install.md` whose first point is the start refusal of a
+      zone of DNS-01 challenges or of a world-wide ANAME and its repair (decision 877), and what the new default
+      refuses for UPDATE, transfers and NOTIFY (decision 878), and a row in `manual/troubleshooting.md`. Tests:
+      - the default holds exactly those eight ranges
+      - an explicit world list still answers an outside client, and a zone with its own `query_from` does not change
+      - the log line shows with the default and not with an explicit list
+      - a zone of DNS-01 challenges and a zone with a world-wide ANAME refuse the start on the new default, and start
+        after the repair that the upgrade note gives
+      - an UPDATE, a transfer and a NOTIFY from outside the new default are refused, and from inside are taken
+        (SEC-1, `rust-security.md`) [about 350]
 
 Group B, the hot path:
 
@@ -267,16 +288,17 @@ Group C, the telemetry crate:
       for every column; the writer writes the same columns as before for a hand-written row; a `compile_fail` doc
       test that a field cannot be set from outside. (ARCH-6, ARCH-12, ARCH-18, PERF-7, `rust-architecture.md`,
       `rust-performance.md`) [about 600]
-- [ ] 18. The telemetry crate: the store changes that the plan of task 14 measures, such as addresses as 16-byte
-      values and the name as wire bytes that the writer formats, with a new form version of `telemetry.sqlite` and its
+- [ ] 18. The telemetry crate: a faster store, by the measurement of the plan of task 14 (decision 870): compact
+      addresses, fewer indexes, longer batches, and the name as wire bytes that the writer formats, with a new form
+      version of `telemetry.sqlite` and its
       migration. The measured rate goes in `benchmarks.md` beside the target of 100,000, and in
       `manual/query-log.md`. Tests: a store of the old form opens, migrates and reads the same rows; a crash at each
-      step of the migration leaves a store that opens. (waits for decision D18) (PERF-7, `rust-performance.md`)
-      [about 500]
-- [ ] 19. `config`, the telemetry crate and `pipeline`: a sampling setting that keeps one row in N, with its rows in
-      `manual/configuration.md` and `manual/query-log.md`, if D18 asks for it. Tests: one row in N is kept, by a hand
-      count over a fixed sequence; the statistics count every query. (waits for decision D18) (PERF-7,
-      `rust-performance.md`) [about 300]
+      step of the migration leaves a store that opens; the measured rate after the change is higher than before.
+      (PERF-7, `rust-performance.md`) [about 500]
+- [ ] 19. `config`, the telemetry crate and `pipeline`: a sampling setting that keeps one row in N, and the
+      statistics counted in memory (decision 870), with its rows in `manual/configuration.md` and
+      `manual/query-log.md`. Tests: one row in N is kept, by a hand count over a fixed sequence; the statistics count
+      every query, sampled or not; N = 1 keeps every row. (PERF-7, `rust-performance.md`) [about 350]
 
 Group D, the split of `config`:
 
@@ -305,18 +327,23 @@ Group E, the manual Majors that the audit puts first:
       the lines of the first start, what a downgrade does); and "Ask it something" gives the directory and the port of
       each way, with a variable in the commands. (DOC-1, DOC-19, DOC-4, DOC-22, DOC-5, DOC-7, `manual.md`) [about
       450]
-- [ ] 24. `tadoru` and `manual/`: the help text and the `description` of `tadoru/Cargo.toml` say what decision D21
-      picks, and `manual/README.md` and the top of `manual/install.md` say that this build serves DNS only. The
-      sentence of `manual/configuration.md` on what waits for a restart names `telemetry_storage` and
-      `telemetry_memory_mib`, and says that a removal of a device from an entry applies at once. (waits for decision
-      D21 for its first part) (DOC-2, DOC-3, `manual.md`) [about 60]
+- [ ] 24. `tadoru`, `state` and `manual/`: the product is "a DNS server" only, and no text names or promises DHCP
+      (decision 874): the help text (`tadoru/src/main.rs:189`), the `description` of `tadoru/Cargo.toml` and of
+      `crates/state/Cargo.toml` (its "The DHCP leases join it in phase 15"), `manual/README.md`, `manual/install.md`,
+      the repository `README.md` (its lines 21 and 51), and the pages that promise it (`manual/databases.md:3,30,194`
+      and `manual/configuration.md:1659`). A sentence about a DHCP server of another product that sends updates stays.
+      `crates/state/tests/databases_page.rs` follows the table of `databases.md`. The sentence of
+      `manual/configuration.md` on what waits for a restart names `telemetry_storage` and `telemetry_memory_mib`, and
+      says that a removal of a device from an entry applies at once. Tests: the help test, and the page test of
+      `databases.md`. (DOC-2, DOC-3, `manual.md`) [about 100]
 - [ ] 25. `tadoru/tests/manual.rs`: a check of every relative link and anchor in `manual/` and `console/manual/`.
       Tests: the check fails on a broken anchor and on a missing file, each in a temporary page. (DOC-25, `manual.md`)
       [about 150]
 - [ ] 26. `manual/troubleshooting.md`: an index by symptom at the top (nothing resolves, one name fails, a change is
-      refused, a start stops, a backup or a restore fails), and the title and the link texts that D22 picks. The link
-      texts of other pages follow the title. Needs a quiet window on the page. (waits for decision D22) (DOC-6,
-      DOC-11, `manual.md`) [about 300]
+      refused, a start stops, a backup or a restore fails), with the common cases first, and the title "Troubleshooting"
+      (decision 875). The link texts of other pages follow the title, among them the three of `manual/zones.md` that
+      read "When something is refused". Needs a quiet window on the page. After task 25, which guards the move.
+      (DOC-6, DOC-11, `manual.md`) [about 300]
 
 Group F, the tasks crate and the large files:
 
@@ -327,8 +354,9 @@ Group F, the tasks crate and the large files:
 - [ ] 28. The moves that the plan of task 27 lists, each a move-only commit with a follow-up for its `use` lines,
       as sub-tasks 28a, 28b and so on. Tests: the tests of the binary pass as they are; the hook gate test reads the
       new crate. (ARCH-4, `rust-architecture.md`) [moves, plus about 300 each]
-- [ ] 29. Docs: the plan of the split of large files: the files, their order and their quiet windows. Which part
-      must land before phase 11 closes waits for decision D20. (ARCH-3, `rust-architecture.md`) [about 100]
+- [ ] 29. Docs: the plan of the split of large files: the files, their order and their quiet windows. The plan names
+      the part that removes the harm of ARCH-3 before phase 11 closes, and turns the rest into open lines of a later
+      phase (decision 873). (ARCH-3, `rust-architecture.md`) [about 100]
 - [ ] 30. `pipeline`: the inline tests of `lib.rs` move to test files beside their modules. Move-only. (ARCH-3,
       `rust-architecture.md`) [move only]
 - [ ] 31. `pipeline`: the production part of `lib.rs` splits into `policy`, `route`, `forward`, `chase`, `row` and
@@ -447,7 +475,8 @@ The Minor findings:
 - [ ] 56. `manual/console.md` and `manual/README.md`: the page starts with "Turn on the web console" and the example
       with a self-signed certificate, and the index row names the console. (DOC-18, `manual.md`) [about 120]
 - [ ] 57. `manual/`: a glossary page, linked from `manual/README.md`, and a short definition at the first use of each
-      house word on each page, with the terms that D23 picks. (waits for decision D23) (DOC-12, DOC-13, `manual.md`)
+      house word on each page, with the terms of decision 876: "config root" and "state root", and one sentence that a device of the console is
+      an entry of `clients.toml`. (DOC-12, DOC-13, `manual.md`)
       [about 350]
 - [ ] 58. `manual/`: a prose pass, one page group per commit: the long sentences, the paragraphs that explain the
       code, the quoted section names that become links, the links to the top of `configuration.md`, and the link
@@ -466,22 +495,48 @@ Suggestions:
       `rust-architecture.md`) [about 300]
 - [ ] 61. `manual/`: a page for a home network, one path from start to end, each step linked to its reference.
       (DOC-24, `manual.md`) [about 150]
-- [ ] 62. `tadoru`: a measure of another allocator with `bench/run.sh`, after tasks 7 to 13. (waits for decision D19)
-      (PERF-14, `rust-performance.md`) [about 30, plus a measurement]
+- [ ] 62. `tadoru`: a measure of `mimalloc` against the system allocator on the bench of task 7, after tasks 9 to 12
+      (PERF-1 to PERF-4). The choice is made then, by the measurement (decision 872). (PERF-14,
+      `rust-performance.md`) [about 30, plus a measurement]
 - [ ] 63. Open line for a later phase: the forwarder race and the chase budget move into `resolver` (ARCH-22), and the
       names that several crates share outside telemetry get names of their own (ARCH-18). Each needs its own plan.
       (`rust-architecture.md`)
+
+The suspicions of `rust-security.md` (decision 887). S-4 is closed with no task:
+
+- [ ] 63a. `server` and fuzz: a fuzz target `tcp_frames` of the length prefix and the pipelining of
+      `crates/server/src/tcp.rs`, fed through the reader of the connection with no socket. Its seeds, a 60-second
+      run, its row in `01-wire-format-and-transports/08-fuzzing.md`, the CI matrices, and its directory of
+      regressions under `cargo test`. (S-3, `rust-security.md`) [about 200]
+- [ ] 63b. `api` and fuzz: a fuzz target `client_header` of `named_client` (`crates/api/src/guard.rs:214`), the reader of
+      the client header behind `api_trust`, in the fuzz workspace of `api`, with the same parts as task 63a. (S-3,
+      `rust-security.md`) [about 150]
+- [ ] 63c. `tadoru-core` and fuzz: a fuzz target `presented_parse` of `Presented::parse`
+      (`crates/core/src/verifier.rs:151`), for the cookie and the bearer token, in a new fuzz workspace of `core`,
+      with the same parts as task 63a and `crates/dns-proto/tests/fuzz_schedule.rs`. (S-3, `rust-security.md`)
+      [about 200]
+- [ ] 63d. `blocklist-sources` and fuzz: a fuzz target `redirect_beside` of `Address::beside`
+      (`crates/blocklist-sources/src/fetch.rs:913`), which resolves the `Location` of a redirect, in a new fuzz
+      workspace of `blocklist-sources`, behind a `cfg(fuzzing)` entry, with the same parts as task 63c. (S-3,
+      `rust-security.md`) [about 200]
+- [ ] 63e. A read-only check of S-1: whether a TCP peer that stops reading is dropped by a write timeout, and the most
+      memory that 1,000 connections with 100 answers each in flight can hold (`crates/server/src/tcp.rs:79,86,859`).
+      It writes its finding to a file outside the repository. It becomes a task line here only if it finds a defect.
+      (S-1, `rust-security.md`) [read only]
+- [ ] 63f. A read-only check of S-2: the proofs of DS absence and of an insecure delegation in `resolver`. It becomes a
+      task line here only if it finds a defect. (S-2, `rust-security.md`) [read only]
 
 ARCH-20 needs no task: `01-architecture.md:62-70` gives the reason for each part of `dns-proto` that the report
 names.
 
 Notes for Zeus:
 
-- 63 lines, three of them with sub-tasks that a plan or a group fills (22, 28, 53). Of high risk: 3 (an ADR), 4, 5,
+- 69 lines, three of them with sub-tasks that a plan or a group fills (22, 28, 53). Of high risk: 3 (an ADR), 4, 5,
   6, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22, 27, 28, 38, 39, 42, 44, 45, 46, 47, 49 and 59. One Codex plan pass
   covers a group: task 3 for 4 to 6, task 14 for 15 to 19, task 20 for 21 and 22, task 27 for 28, and the ADR of task
-  44 for its code. Of medium risk: 2, 7, 8, 13, 23 to 26, 29 to 37, 40, 41, 43, 48, 50 to 52, 54 to 58, 60, 61 and 62.
-  Of low risk: 1 and 53 (comments only; one Athena review per commit is enough, and a pure comment commit can skip
+  44 for its code. Of medium risk: 2, 7, 8, 13, 23 to 26, 29 to 37, 40, 41, 43, 48, 50 to 52, 54 to 58, 60, 61, 62 and 63a to
+  63d (fuzz targets, as tasks 10 and 10a of `09-update-check.md`). Tasks 63e and 63f are read only and need no review
+  unless they find a defect. Of low risk: 1 and 53 (comments only; one Athena review per commit is enough, and a pure comment commit can skip
   review as a mechanical text change).
 - The move-only commits (15, 22, 28, 30, 31, 33) are medium: their review reads `git diff --color-moved` and checks
   that nothing moved changed. The follow-up commit of each move carries the risk of its group.
@@ -496,10 +551,10 @@ Notes for Zeus:
   it is small and stands alone.
 - The Majors and their tasks: SEC-1 3-6; PERF-1 9; PERF-2 10; PERF-3 11-12; PERF-4 9; PERF-5 13; PERF-6 7-8; PERF-7
   14, 17-19; ARCH-1 14-16; ARCH-2 20, 22; ARCH-3 29-33; ARCH-4 27-28; ARCH-5 21; ARCH-6 17; ARCH-7 35-37; ARCH-8 38;
-  DOC-1, DOC-4, DOC-5 and DOC-7 23; DOC-2 and DOC-3 24; DOC-6 26. Phase 11 closes when these are done, as decision
-  D20 defines done for ARCH-2, ARCH-3 and PERF-7. D20 is still open.
-- Open decisions that lines wait for: D17 (task 8), D18 (18, 19), D19 (62), D20 (29 and the phase close), D21 (24, its
-  first part), D22 (26), D23 (57). Q-S (the four security suspicions) has no line yet.
+  DOC-1, DOC-4, DOC-5 and DOC-7 23; DOC-2 and DOC-3 24; DOC-6 26. Phase 11 closes when these are done. A large Major,
+  such as ARCH-2, ARCH-3 or PERF-7, counts as done when its failure scenario no longer holds and the rest has open
+  task lines in a later phase (decision 873).
+- No line waits for a decision: the maintainer took them all in decisions 852 to 887.
 - Quiet windows: the moves of tasks 15, 22, 28, 30, 31 and 33, task 26 on `manual/troubleshooting.md`, and the clean-up
   of task 53 each need a window with no other lane on their files. The open lanes of `roster.md` that hold telemetry
   (F170, F174, F176), `tadoru/src/listeners.rs` and its siblings (F166, F169, F175, F178 to F181) and
@@ -507,10 +562,12 @@ Notes for Zeus:
 - `pipeline/src/lib.rs` is edited by tasks 4, 9, 11, 12, 13, 17, 38, 39, 40 and 42. Land them before the split of task
   31, or after it, but not across it. Task 42 is written for after it.
 - `AGENTS.md` and `console/AGENTS.md` are untracked steering (`.gitignore`), so the line of task 1 and the ADR-006
-  line of task 46 are local edits of Zeus, not parts of the commit. `console/AGENTS.md` also says "about 400 changed
-  lines". Decision 863 names only `tadoru/AGENTS.md`, so ask whether the console rule moves too.
+  line of task 46 are local edits of Zeus, not parts of the commit. `console/AGENTS.md` moves to about 600 lines too
+  (decision 871).
 - Fuzz: task 5 runs `message_parse` and `zone_read`, task 11 runs `name_parse`, the moves of task 22 keep the journal
   targets and their seeds where the plan puts them, and the fuzz target `bands_decode` of `state` reads
   `state::telemetry::bands`, so it moves with task 15 into a `fuzz/` workspace of the new crate. Task 16 then updates
   its row in `08-fuzzing.md`, the list of targets in `AGENTS.md`, the CI matrices and
-  `crates/dns-proto/tests/fuzz_schedule.rs`. Seeds that a format change moves are written in the same commit.
+  `crates/dns-proto/tests/fuzz_schedule.rs`. Tasks 63c and 63d make two new fuzz workspaces, so the same four places
+  name them, and the list of targets in `AGENTS.md` gains the four targets of tasks 63a to 63d. Seeds that a format
+  change moves are written in the same commit.

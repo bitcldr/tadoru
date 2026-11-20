@@ -14,15 +14,15 @@ One row per phase. The status values are `not started`, `docs written`, `in prog
 When a phase changes state, update this table. "Docs written" means that the feature files exist.
 "Done" means that the exit criteria in the `00-phase.md` of the phase are met.
 
-| Phase         | Status      | Notes                                                                                                       |
-| ------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
-| 01 foundation | in progress | One open task: the sources of Tailwind (06-single-page-app.md). The release workflow went with ADR-071      |
-| 02 monitor    | done        | Exit criteria met. The cache design waits                                                                   |
-| 03 filter     | done        | Exit criteria met. The edits of `blocking.toml` and `clients.toml` are done, ADR-040 and ADR-062            |
-| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                                 |
-| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                                                           |
-| 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait                               |
-| 07 parity     | in progress | Search lists and the Server log done. Features 01 to 03 designed. The rest waits for phase 11 of the server |
+| Phase         | Status      | Notes                                                                                                                     |
+| ------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 01 foundation | in progress | One open task: the sources of Tailwind (06-single-page-app.md). The release workflow went with ADR-071                    |
+| 02 monitor    | done        | Exit criteria met. The cache design waits                                                                                 |
+| 03 filter     | done        | Exit criteria met. The edits of `blocking.toml` and `clients.toml` are done, ADR-040 and ADR-062                          |
+| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                                               |
+| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                                                                         |
+| 06 serve      | in progress | Zones and records done. Transfers and NOTIFY designed. DHCP and the rest wait                                             |
+| 07 parity     | in progress | Search lists, the Server log and the new settings of server phase 11 done. Feature 07 holds the audit fixes of 2026-11-20 |
 
 ## Map
 

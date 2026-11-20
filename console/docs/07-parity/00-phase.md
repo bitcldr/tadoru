@@ -32,6 +32,8 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 - [ ] After a login, the console names a newer release of Tadoru while the update check is on.
 - [ ] Each function of server phase 11 has a page or a field in this phase, or a row in "Where
       each function goes" that names the console phase that takes it.
+- [ ] Each Major finding of the audit of 2026-11-20 that falls to the console is fixed
+      (`07-audit-fixes.md`, decision 851).
 
 ## Features
 
