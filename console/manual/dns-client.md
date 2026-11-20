@@ -89,29 +89,36 @@ The list is the same for every user. It never holds a server that you typed.
 
 ### Options
 
-Click "Options" to open the other fields under the two rows. Where the form is about 900 pixels wide
-or more, they stand in two columns, and you read them across, row by row. The Tab key goes through
-them in that order too. The second column starts on the line of the second column of the fields
-above. The width of the form counts, not the width of the screen, and the sidebar takes part of the
-screen. With less width, and on a phone, they stand in one column. A tablet held sideways can show
-two columns, most often with the sidebar folded. Each option starts at the value that the server
-takes when you leave it alone. The button says how many options differ from their start value, such
-as "Options (2 changed)".
+Click "Options" to open the other fields under the two rows. They stand in three groups, each with
+its heading: "The question", "Extensions (EDNS)" and "Attempts". In each group, the switches come
+first and a field that you type in comes last. Where the form is about 900 pixels wide or more, the
+groups stand in two columns: "The question" and "Extensions (EDNS)" side by side, and "Attempts"
+under "The question". The columns of Options are the columns of the fields above, so their edges
+line up. The Tab key goes through the groups in that order. The width of the form counts, not the
+width of the screen, and the sidebar takes part of the screen. With less width, and on a phone, the
+groups stand in one column. A tablet held sideways can show two columns, most often with the sidebar
+folded. Each option starts at the value that the server takes when you leave it alone. The button
+says how many options differ from their start value, such as "Options (2 changed)".
 
-| Field                                            | What it does                                                 | Start |
-| ------------------------------------------------ | ------------------------------------------------------------ | ----- |
-| Class                                            | IN for every usual question. CH asks a server about itself   | IN    |
-| Ask the server to resolve the name (RD)          | Off asks an authoritative server for its own records only    | On    |
-| Ask the server not to check signatures (CD)      | A server that checks signatures answers even where they fail | Off   |
-| Send EDNS (an OPT record)                        | Off asks as an old client does                               | On    |
-| Ask for DNSSEC records (DO)                      | The server sends the signatures of the answer. It needs EDNS | Off   |
-| Payload size                                     | The largest UDP reply, from 512 to 4096 bytes. It needs EDNS | 1232  |
-| Ask again over TCP when a UDP reply is cut short | A reply that is too large for UDP is asked again over TCP    | On    |
-| Time of one attempt                              | How long one attempt waits, from 100 to 5000 milliseconds    | 3000  |
+| Group             | Field                                            | What it does                                                 | Start |
+| ----------------- | ------------------------------------------------ | ------------------------------------------------------------ | ----- |
+| The question      | Ask the server to resolve the name (RD)          | Off asks an authoritative server for its own records only    | On    |
+| The question      | Ask the server not to check signatures (CD)      | A server that checks signatures answers even where they fail | Off   |
+| The question      | Class                                            | IN for every usual question. CH asks a server about itself   | IN    |
+| Extensions (EDNS) | Send EDNS (an OPT record)                        | Off asks as an old client does                               | On    |
+| Extensions (EDNS) | Ask for DNSSEC records (DO)                      | The server sends the signatures of the answer. It needs EDNS | Off   |
+| Extensions (EDNS) | Payload size                                     | The largest UDP reply, from 512 to 4096 bytes. It needs EDNS | 1232  |
+| Attempts          | Ask again over TCP when a UDP reply is cut short | A reply that is too large for UDP is asked again over TCP    | On    |
+| Attempts          | Time of one attempt                              | How long one attempt waits, from 100 to 5000 milliseconds    | 3000  |
 
-While "Send EDNS" is off, "Ask for DNSSEC records" and "Payload size" hide. They then do not count in
-the button. A payload size or a time counts only where it is a whole number other than its start
-value. An empty field, the start value and text that is not a whole number do not count.
+"Ask for DNSSEC records" and "Payload size" stand under "Send EDNS", a step to the right, because
+they need it. While "Send EDNS" is off, the two stay in place but you cannot change them, and the
+query does not send them. The Tab key then skips them, and still stops at their info buttons, as
+it does for a locked "Transport". They then do not count in the button, and an error under them
+from an earlier ask does not show until you turn "Send EDNS" on again. If you turn "Send EDNS" off
+while a query runs, and the server then refuses one of the two, its words show under the form. A payload size or a time counts only
+where it is a whole number other than its start value. An empty field, the start value and text that
+is not a whole number do not count.
 
 ## The answer
 

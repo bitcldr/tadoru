@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, ProblemLines } from "@/components/feedback/states"
@@ -6,6 +6,7 @@ import { EmptyPage } from "@/components/shell/empty-page"
 import { useSession } from "@/contexts/session"
 import type { DnsClientQuery } from "@/lib/api/dns-client"
 import { canOpen, DNS_CLIENT_PATH } from "@/lib/navigation"
+import { type AskField, lockedFields, NEW_FIELDS } from "@/features/dns-client/ask"
 import { AskForm, fieldId } from "@/features/dns-client/form"
 import { AskedMessage } from "@/features/dns-client/message"
 import { AskedPath } from "@/features/dns-client/path"
@@ -35,9 +36,16 @@ function DnsClient() {
   // The query of the last ask, which "Try again" sends again.
   const last = useRef<DnsClientQuery | null>(null)
   const problem = ask.error
-  const place = placeOf(problem)
+  // The fields that the form locks now, and those that it locked as the last problem landed. A
+  // refusal of a field that the user locked while the query ran, such as the payload size after a
+  // switch of EDNS to off, shows under the form, because the disabled field shows no error. The
+  // place stays where the problem landed, so a later change of the lock does not move the focus.
+  const [locked, setLocked] = useState<ReadonlySet<AskField>>(() => lockedFields(NEW_FIELDS))
+  const [landed, setLanded] = useState({ problem, locked })
+  if (landed.problem !== problem) setLanded({ problem, locked })
+  const place = placeOf(problem, landed.locked)
   // A new object for each refusal, so the form drops its own errors as the refusal lands.
-  const refusal = useMemo(() => refusalOf(problem), [problem])
+  const refusal = useMemo(() => refusalOf(problem, landed.locked), [problem, landed.locked])
 
   // When an ask ends, the focus goes to the place of its end, so a keyboard and a screen reader go
   // on from it: the field of a refusal, the words of a refusal under the form, or the result. The
@@ -79,7 +87,7 @@ function DnsClient() {
         <h1 className="text-2xl font-semibold">{t("dnsClient.title")}</h1>
         <p className="text-muted-foreground max-w-prose">{t("dnsClient.intro")}</p>
       </header>
-      <AskForm id={id} refusal={refusal} busy={ask.isPending} onAsk={send} />
+      <AskForm id={id} refusal={refusal} busy={ask.isPending} onAsk={send} onLockChange={setLocked} />
       {ask.isIdle ? <p className="text-muted-foreground">{t("dnsClient.before")}</p> : null}
       {underForm ? <ProblemLines id={`${id}-refusal`} problem={problem} /> : null}
       {shown ? (

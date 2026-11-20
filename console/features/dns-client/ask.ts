@@ -90,15 +90,17 @@ export const OPTION_FIELDS: ReadonlySet<AskField> = new Set([
 ])
 
 // The fields in the order of the form on the screen: Name and Server, Transport and Type, then
-// Options.
+// the three groups of Options (ADR-086): the switches of the question and "Class", "Send EDNS"
+// with the DO bit and the payload size under it, and the switch of TCP with the time of one
+// attempt.
 export const FORM_ORDER: readonly AskField[] = [
   "name",
   "server",
   "transport",
   "type",
-  "class",
   "recursion",
   "checkingDisabled",
+  "class",
   "edns",
   "dnssec",
   "payloadSize",
@@ -111,9 +113,32 @@ export function firstError(errors: AskErrors): AskField | null {
   return FORM_ORDER.find((field) => errors[field] !== undefined) ?? null
 }
 
-// The options that hide while EDNS is off, because they live in the OPT record. The query does
-// not send them then.
+// The options that live in the OPT record, so they are disabled while EDNS is off, and the query
+// does not send them then.
 const EDNS_FIELDS: ReadonlySet<AskField> = new Set(["dnssec", "payloadSize"])
+
+// The fields that the form shows but that the user cannot change now, because another field sets
+// them: "Transport" while "Server" starts with a scheme that the server reads (ADR-084), and the
+// DO bit and the payload size while EDNS is off (ADR-086). The body sends none of them. Each lock
+// gives one set, the same at each call, so an effect on it runs only when the lock changes.
+export function lockedFields(fields: Pick<AskFields, "server" | "edns">): ReadonlySet<AskField> {
+  const scheme = schemeTransport(fields.server) !== null
+  if (fields.edns) return scheme ? SCHEME_LOCK : NO_LOCK
+  return scheme ? SCHEME_AND_EDNS_LOCK : EDNS_LOCK
+}
+
+const NO_LOCK: ReadonlySet<AskField> = new Set()
+const SCHEME_LOCK: ReadonlySet<AskField> = new Set(["transport"])
+const EDNS_LOCK: ReadonlySet<AskField> = new Set(EDNS_FIELDS)
+const SCHEME_AND_EDNS_LOCK: ReadonlySet<AskField> = new Set(["transport", ...EDNS_FIELDS])
+
+// The errors that show under the fields: each one but the error of a locked field. Such an error
+// comes from an ask before the lock, and the user cannot fix it in a field that is disabled. It
+// shows again when the lock goes, until the next ask.
+export function shownErrors(errors: AskErrors, fields: Pick<AskFields, "server" | "edns">): AskErrors {
+  const locked = lockedFields(fields)
+  return Object.fromEntries(Object.entries(errors).filter(([field]) => !locked.has(field as AskField)))
+}
 
 // The defaults of the server for the two options of free text, which an empty field takes. The
 // placeholders of the two fields show them.
@@ -171,7 +196,7 @@ export function queryOf(fields: AskFields): AskCheck {
   if (server === "") errors.server = phrase("dnsClient.serverMissing")
   const name = nameOf(fields.name)
   if (!name.ok) errors.name = phrase(name.error)
-  // The payload size hides while EDNS is off, so its text then goes unread.
+  // The payload size is disabled while EDNS is off, so its text then goes unread.
   const payloadSize = fields.edns ? wholeNumber(fields.payloadSize) : undefined
   if (payloadSize === null) errors.payloadSize = phrase("dnsClient.wholeNumber")
   const timeout = wholeNumber(fields.timeout)

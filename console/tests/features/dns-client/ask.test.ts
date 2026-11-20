@@ -7,12 +7,14 @@ import {
   fieldOf,
   FORM_ORDER,
   firstError,
+  lockedFields,
   NEW_FIELDS,
   opensOptions,
   PAYLOAD_SIZE_DEFAULT,
   queryOf,
   schemeTransport,
   SETTING_FIELDS,
+  shownErrors,
   shownTransport,
   TIMEOUT_DEFAULT_MS,
   TRANSPORT_CHOICES,
@@ -255,6 +257,22 @@ test("the first error is the first field of the form on the screen", () => {
   assert.equal(check.ok ? null : firstError(check.errors), "name")
 })
 
+// Task 8h: the options stand in three groups, each in the order of the screen (ADR-086): the
+// switches of the question, then "Class"; "Send EDNS", then the DO bit and the payload size under
+// it; the switch of TCP, then the time of one attempt.
+test("the order of the form follows the groups of Options", () => {
+  assert.deepEqual(FORM_ORDER.slice(FORM_ORDER.indexOf("type") + 1), [
+    "recursion",
+    "checkingDisabled",
+    "class",
+    "edns",
+    "dnssec",
+    "payloadSize",
+    "tcpAfterTruncation",
+    "timeout",
+  ])
+})
+
 test("the order of the form holds each field once", () => {
   assert.deepEqual([...FORM_ORDER].sort(), Object.keys(NEW_FIELDS).sort())
 })
@@ -388,4 +406,70 @@ test("the choice survives a pick of an entry with a scheme, and shows again afte
   assert.equal(sent.query.transport, "tcp")
   // A pick of the UDP entry, an address alone, sets From the server.
   assert.equal(shownTransport(pick(edited, "1.1.1.1")), "auto")
+})
+
+// Task 8h: while EDNS is off, the DO bit and the payload size stay on the screen, disabled, in
+// place of a hide, so no field moves when EDNS changes (ADR-086). "Transport" is locked by a
+// scheme of "Server" (ADR-084). The form sends no locked field.
+test("lockedFields gives the DO bit and the payload size while EDNS is off, and Transport under a scheme", () => {
+  assert.deepEqual([...lockedFields(fields())], [])
+  assert.deepEqual([...lockedFields(fields({ edns: false }))].sort(), ["dnssec", "payloadSize"])
+  assert.deepEqual([...lockedFields(fields({ server: "tcp://1.1.1.1" }))], ["transport"])
+  assert.deepEqual([...lockedFields(fields({ server: " tls://dns.quad9.net", edns: false }))].sort(), [
+    "dnssec",
+    "payloadSize",
+    "transport",
+  ])
+  // A plain address and a scheme that the server does not read lock nothing.
+  assert.deepEqual([...lockedFields(fields({ server: "udp://1.1.1.1" }))], [])
+})
+
+// The key of the body of each field that the form can lock.
+const BODY_KEYS: Partial<Record<keyof AskFields, string>> = {
+  transport: "transport",
+  dnssec: "dnssec",
+  payloadSize: "payload_size",
+}
+
+test("each locked field is a field that queryOf does not send", () => {
+  const all = fields({ server: "tcp://1.1.1.1", transport: "udp", edns: false, dnssec: true, payloadSize: "4096" })
+  const locked = lockedFields(all)
+  assert.equal(locked.size, 3)
+  const check = queryOf(all)
+  assert.ok(check.ok)
+  for (const field of locked) {
+    const key = BODY_KEYS[field]
+    assert.ok(key !== undefined, `no key of the body for ${field}`)
+    assert.equal(Object.hasOwn(check.query, key), false, `${field} goes in the body`)
+  }
+  // Unlocked, the same values go.
+  const open = queryOf(fields({ transport: "udp", dnssec: true, payloadSize: "4096" }))
+  assert.ok(open.ok)
+  assert.deepEqual([open.query.transport, open.query.dnssec, open.query.payload_size], ["udp", true, 4096])
+})
+
+test("lockedFields gives the same set for the same lock, so an effect on it runs only on a change", () => {
+  assert.equal(lockedFields(fields({ server: "192.0.2.1" })), lockedFields(fields({ server: "192.0.2.2" })))
+  assert.equal(lockedFields(fields({ edns: false })), lockedFields(fields({ edns: false, server: "x" })))
+  assert.notEqual(lockedFields(fields({ edns: false })), lockedFields(fields()))
+})
+
+test("shownErrors drops the error of a locked field and keeps every other", () => {
+  const errors = { payloadSize: "too large", dnssec: "refused", timeout: "too long", transport: "no" }
+  assert.deepEqual(shownErrors(errors, fields()), errors)
+  assert.deepEqual(shownErrors(errors, fields({ edns: false })), { timeout: "too long", transport: "no" })
+  assert.deepEqual(shownErrors(errors, fields({ server: "h3://dns.example" })), {
+    payloadSize: "too large",
+    dnssec: "refused",
+    timeout: "too long",
+  })
+  // The error shows again when EDNS comes back on, until the next ask: shownErrors keeps no state,
+  // and the errors keep the error of the locked field.
+  const off = shownErrors(errors, fields({ edns: false }))
+  assert.equal(off.payloadSize, undefined)
+  assert.equal(errors.payloadSize, "too large")
+  assert.equal(shownErrors(errors, fields({ edns: true })).payloadSize, "too large")
+  // Text that is no whole number in a locked field gives no error, because queryOf skips it.
+  const check = queryOf(fields({ edns: false, payloadSize: "abc" }))
+  assert.ok(check.ok)
 })

@@ -1,12 +1,20 @@
 import { RiArrowRightSLine } from "@remixicon/react"
-import { type FormEvent, useState } from "react"
+import { type FormEvent, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { ColumnLayout } from "@/components/forms/column-layout"
 import { HelpTip } from "@/components/forms/help-tip"
 import { Button } from "@/components/ui/button"
-import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import type { DnsClientQuery } from "@/lib/api/dns-client"
@@ -17,12 +25,14 @@ import {
   type AskFields,
   changedOptions,
   firstError,
+  lockedFields,
   NEW_FIELDS,
   opensOptions,
   PAYLOAD_SIZE_DEFAULT,
   type QueryClass,
   queryOf,
   schemeTransport,
+  shownErrors,
   shownTransport,
   TRANSPORT_CHOICES,
   TIMEOUT_DEFAULT_MS,
@@ -40,6 +50,9 @@ type AskFormProps = {
   // A query runs, so "Ask" waits for it.
   busy: boolean
   onAsk: (query: DnsClientQuery) => void
+  // The fields that are locked now (lockedFields), each time they change. The page reads them as a
+  // reply lands, so a refusal of a locked field shows under the form (placeOf).
+  onLockChange: (locked: ReadonlySet<AskField>) => void
 }
 
 // The id of the input of a field, for its label and for the focus of a refusal.
@@ -51,8 +64,9 @@ export function fieldId(id: string, field: AskField): string {
 // its values in its own state, and nothing else does, so a move away loses them. "Ask" is never
 // disabled while a query runs, so it keeps the focus: it only waits. A refusal of a field of
 // Options opens Options. Each field shows a short help, and its whole help opens from the info
-// button beside its label.
-export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
+// button beside its label. A field that another field sets is disabled, and its error does not
+// show (lockedFields).
+export function AskForm({ id, refusal, busy, onAsk, onLockChange }: AskFormProps) {
   const { t } = useTranslation()
   const [fields, setFields] = useState<AskFields>(NEW_FIELDS)
   const [checked, setChecked] = useState<AskErrors | null>(null)
@@ -67,10 +81,13 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
   // A scheme at the start of Server names the transport, so Transport shows it and cannot change
   // (ADR-084). The choice of the user stays in the fields, and comes back when the scheme goes.
   const scheme = schemeTransport(fields.server)
-  // With a scheme, the body sends no transport, so a refusal of Transport is one of an ask before
-  // the scheme, and it does not show under a field that the user cannot change.
-  const shown = checked ?? refusal
-  const errors = scheme === null ? shown : { ...shown, transport: undefined }
+  // With a scheme, the body sends no transport, and without EDNS no DO bit and no payload size. So
+  // a refusal of such a field is one of an ask before, and it does not show under a field that the
+  // user cannot change.
+  const locked = lockedFields(fields)
+  const errors = shownErrors(checked ?? refusal, fields)
+  // lockedFields gives one set for each lock, so this runs only when the lock changes.
+  useEffect(() => onLockChange(locked), [locked, onLockChange])
   const set = <K extends AskField>(key: K, value: AskFields[K]) => setFields((now) => ({ ...now, [key]: value }))
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -101,6 +118,9 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
     [help ? `${fieldId(id, field)}-help` : null, errors[field] === undefined ? null : `${fieldId(id, field)}-error`]
       .filter((part) => part !== null)
       .join(" ") || undefined
+  // The id of the short help of a field. A field that EDNS locks names it too, so a screen reader
+  // says why the field is disabled.
+  const helpId = (field: AskField) => `${fieldId(id, field)}-help`
   const invalid = (field: AskField) => (errors[field] === undefined ? undefined : true)
   const error = (field: AskField) =>
     errors[field] === undefined ? null : (
@@ -114,10 +134,10 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           the first row, and Transport and Type the second, with Ask at its end. The source keeps
           the order Name, Server, Transport, Type, Ask, which is the order of the keyboard and of a
           screen reader, and no class moves a field out of it. The two columns share the full width
-          of the form, as the answer under them does (ADR-085). They are as wide as those of
-          Options, and the second column starts where the second column of Options starts: the gap
-          of 3rem is the gap of Options and its indent. Narrower, the fields and Ask stand in one
-          column, at most 42rem wide, and Options opens under them, so Ask never moves (ADR-083). */}
+          of the form, as the answer under them does (ADR-085). Options has the same gap of 3rem
+          and no indent, so both of its columns start and end on the lines of these (ADR-086).
+          Narrower, the fields and Ask stand in one column, at most 42rem wide, and Options opens
+          under them, so Ask never moves (ADR-083). */}
       <ColumnLayout columns={2} className="max-w-2xl @4xl:gap-x-12">
         <Field data-invalid={invalid("name")}>
           <FieldHead id={fieldId(id, "name")} label={t("dnsClient.name")} help={t("dnsClient.nameHelp")} />
@@ -160,7 +180,7 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
             value={shownTransport(fields)}
             choices={transports}
             onValueChange={(value) => set("transport", value as TransportChoice)}
-            disabled={scheme !== null}
+            disabled={locked.has("transport")}
             className="w-full"
             aria-invalid={invalid("transport")}
             aria-describedby={describedBy("transport", true)}
@@ -205,11 +225,15 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           </div>
         </div>
       </ColumnLayout>
-      {/* The options read across: from 56rem of the form, they fill two columns row by row, in the
-          order of the source, which is the order of the keyboard and of a screen reader. The two
-          columns share the full width of the form, as the main fields do (ADR-085). "Ask for DNSSEC
-          records" and "Payload size" share one row, so a switch of EDNS adds or takes a whole row,
-          and no field moves to the other column. Narrower, they stand in one column (ADR-082). */}
+      {/* The options stand in three groups, each a fieldset with its heading, in a fixed order
+          (ADR-086): the question, EDNS and the attempts. From 56rem of the form, the groups fill two
+          columns row by row, in the order of the source, which is the order of the keyboard and of
+          a screen reader: the question and EDNS side by side, then the attempts. Each cell holds a
+          whole group, so the fields that belong together stay together. In each group the switches
+          come first and the field with an input last, and the DO bit and the payload size stand
+          under "Send EDNS", at the start of its label. While EDNS is off, those two are disabled,
+          so no field moves. Options has no border and no indent, and the gap of the main fields,
+          so its columns are theirs. Narrower, the groups stand in one column (ADR-082, ADR-085). */}
       <div className="flex flex-col gap-4">
         <Button
           type="button"
@@ -225,48 +249,56 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
           />
           {changed === 0 ? t("dnsClient.options.title") : t("dnsClient.options.changed", { count: changed })}
         </Button>
-        <ColumnLayout columns={2} id={optionsId} hidden={!opened} className="max-w-2xl border-l pl-4 @4xl:gap-x-8">
-          <Field data-invalid={invalid("class")}>
-            <FieldHead id={fieldId(id, "class")} label={t("dnsClient.options.class")} help={t("dnsClient.classHelp")} />
-            <ChoiceBox
-              id={fieldId(id, "class")}
-              value={fields.class}
-              choices={classes}
-              onValueChange={(value) => set("class", value as QueryClass)}
-              className="w-full sm:w-80 @4xl:w-full"
-              aria-invalid={invalid("class")}
-              aria-describedby={describedBy("class", true)}
+        <ColumnLayout columns={2} id={optionsId} hidden={!opened} className="max-w-2xl gap-y-8 @4xl:gap-x-12">
+          <OptionGroup legend={t("dnsClient.options.groups.question")}>
+            <Toggle
+              id={fieldId(id, "recursion")}
+              label={t("dnsClient.options.recursion")}
+              short={t("dnsClient.recursionShort")}
+              help={t("dnsClient.recursionHelp")}
+              checked={fields.recursion}
+              onChange={(on) => set("recursion", on)}
             />
-            <FieldDescription id={`${fieldId(id, "class")}-help`}>{t("dnsClient.classShort")}</FieldDescription>
-            {error("class")}
-          </Field>
-          <Toggle
-            id={fieldId(id, "recursion")}
-            label={t("dnsClient.options.recursion")}
-            short={t("dnsClient.recursionShort")}
-            help={t("dnsClient.recursionHelp")}
-            checked={fields.recursion}
-            onChange={(on) => set("recursion", on)}
-          />
-          <Toggle
-            id={fieldId(id, "checkingDisabled")}
-            label={t("dnsClient.options.checkingDisabled")}
-            short={t("dnsClient.checkingDisabledShort")}
-            help={t("dnsClient.checkingDisabledHelp")}
-            checked={fields.checkingDisabled}
-            onChange={(on) => set("checkingDisabled", on)}
-          />
-          <Toggle
-            id={fieldId(id, "edns")}
-            label={t("dnsClient.options.edns")}
-            short={t("dnsClient.ednsShort")}
-            help={t("dnsClient.ednsHelp")}
-            checked={fields.edns}
-            onChange={(on) => set("edns", on)}
-          />
-          {/* The DO bit and the payload size live in the OPT record, so they hide without EDNS. */}
-          {fields.edns ? (
-            <>
+            <Toggle
+              id={fieldId(id, "checkingDisabled")}
+              label={t("dnsClient.options.checkingDisabled")}
+              short={t("dnsClient.checkingDisabledShort")}
+              help={t("dnsClient.checkingDisabledHelp")}
+              checked={fields.checkingDisabled}
+              onChange={(on) => set("checkingDisabled", on)}
+            />
+            <Field data-invalid={invalid("class")}>
+              <FieldHead
+                id={fieldId(id, "class")}
+                label={t("dnsClient.options.class")}
+                help={t("dnsClient.classHelp")}
+              />
+              <ChoiceBox
+                id={fieldId(id, "class")}
+                value={fields.class}
+                choices={classes}
+                onValueChange={(value) => set("class", value as QueryClass)}
+                className="w-full sm:w-80 @4xl:w-full"
+                aria-invalid={invalid("class")}
+                aria-describedby={describedBy("class", true)}
+              />
+              <FieldDescription id={`${fieldId(id, "class")}-help`}>{t("dnsClient.classShort")}</FieldDescription>
+              {error("class")}
+            </Field>
+          </OptionGroup>
+          <OptionGroup legend={t("dnsClient.options.groups.edns")}>
+            <Toggle
+              id={fieldId(id, "edns")}
+              label={t("dnsClient.options.edns")}
+              short={t("dnsClient.ednsShort")}
+              help={t("dnsClient.ednsHelp")}
+              checked={fields.edns}
+              onChange={(on) => set("edns", on)}
+            />
+            {/* The DO bit and the payload size live in the OPT record, so they stand under "Send
+                EDNS", at the start of its label: the indent is the width of a switch and its gap.
+                Without EDNS they stay in place, disabled, and the query does not send them. */}
+            <div className="flex flex-col gap-5 pl-10">
               <Toggle
                 id={fieldId(id, "dnssec")}
                 label={t("dnsClient.options.dnssec")}
@@ -274,6 +306,8 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
                 help={t("dnsClient.dnssecHelp")}
                 checked={fields.dnssec}
                 onChange={(on) => set("dnssec", on)}
+                disabled={locked.has("dnssec")}
+                lockedBy={helpId("edns")}
                 error={error("dnssec")}
               />
               <NumberField
@@ -284,28 +318,32 @@ export function AskForm({ id, refusal, busy, onAsk }: AskFormProps) {
                 value={fields.payloadSize}
                 placeholder={String(PAYLOAD_SIZE_DEFAULT)}
                 onChange={(text) => set("payloadSize", text)}
+                disabled={locked.has("payloadSize")}
+                lockedBy={helpId("edns")}
                 error={error("payloadSize")}
               />
-            </>
-          ) : null}
-          <Toggle
-            id={fieldId(id, "tcpAfterTruncation")}
-            label={t("dnsClient.options.tcpAfterTruncation")}
-            short={t("dnsClient.tcpAfterTruncationShort")}
-            help={t("dnsClient.tcpAfterTruncationHelp")}
-            checked={fields.tcpAfterTruncation}
-            onChange={(on) => set("tcpAfterTruncation", on)}
-          />
-          <NumberField
-            id={fieldId(id, "timeout")}
-            label={t("dnsClient.options.timeout")}
-            short={t("dnsClient.timeoutShort")}
-            help={t("dnsClient.timeoutHelp")}
-            value={fields.timeout}
-            placeholder={String(TIMEOUT_DEFAULT_MS)}
-            onChange={(text) => set("timeout", text)}
-            error={error("timeout")}
-          />
+            </div>
+          </OptionGroup>
+          <OptionGroup legend={t("dnsClient.options.groups.attempts")}>
+            <Toggle
+              id={fieldId(id, "tcpAfterTruncation")}
+              label={t("dnsClient.options.tcpAfterTruncation")}
+              short={t("dnsClient.tcpAfterTruncationShort")}
+              help={t("dnsClient.tcpAfterTruncationHelp")}
+              checked={fields.tcpAfterTruncation}
+              onChange={(on) => set("tcpAfterTruncation", on)}
+            />
+            <NumberField
+              id={fieldId(id, "timeout")}
+              label={t("dnsClient.options.timeout")}
+              short={t("dnsClient.timeoutShort")}
+              help={t("dnsClient.timeoutHelp")}
+              value={fields.timeout}
+              placeholder={String(TIMEOUT_DEFAULT_MS)}
+              onChange={(text) => set("timeout", text)}
+              error={error("timeout")}
+            />
+          </OptionGroup>
         </ColumnLayout>
       </div>
     </form>
@@ -340,6 +378,24 @@ function FieldHead({ id, label, help }: FieldHeadProps) {
   )
 }
 
+type OptionGroupProps = {
+  // The heading of the group.
+  legend: string
+  children: React.ReactNode
+}
+
+// A group of Options: a fieldset, so a screen reader names the group of each field, with its
+// heading over its fields. The heading is the legend of shadcn, larger than a label. `min-w-0`
+// lets the group shrink to its column, as a fieldset takes the width of its content by default.
+function OptionGroup({ legend, children }: OptionGroupProps) {
+  return (
+    <FieldSet className="min-w-0 gap-5">
+      <FieldLegend className="mb-3">{legend}</FieldLegend>
+      {children}
+    </FieldSet>
+  )
+}
+
 type ToggleProps = {
   id: string
   label: string
@@ -348,19 +404,33 @@ type ToggleProps = {
   help: string
   checked: boolean
   onChange: (on: boolean) => void
+  // Another field sets this one, so it shows but does not change (lockedFields).
+  disabled?: boolean
+  // The id of the short help of the field that locks this one, which describes it while it is
+  // disabled.
+  lockedBy?: string
   error?: React.ReactNode
 }
 
-// A switch with its label, its info button and its short help beside it.
-function Toggle({ id, label, short, help, checked, onChange, error = null }: ToggleProps) {
+// A switch with its label, its info button and its short help beside it. The switch sits in the
+// middle of a box as high as the line of the label (`h-6`, the `min-h-6` of FieldHead), so the
+// switch, the label and the info button share one line, and the short help starts under the label.
+function Toggle({ id, label, short, help, checked, onChange, disabled = false, lockedBy, error = null }: ToggleProps) {
   return (
-    <Field orientation="horizontal" data-invalid={error === null ? undefined : true}>
-      <Switch
-        id={id}
-        checked={checked}
-        onCheckedChange={onChange}
-        aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
-      />
+    <Field
+      orientation="horizontal"
+      data-disabled={disabled || undefined}
+      data-invalid={error === null ? undefined : true}
+    >
+      <span className="flex h-6 shrink-0 items-center">
+        <Switch
+          id={id}
+          checked={checked}
+          onCheckedChange={onChange}
+          disabled={disabled}
+          aria-describedby={describedIds(id, disabled ? lockedBy : undefined, error !== null)}
+        />
+      </span>
       <FieldContent>
         <FieldHead id={id} label={label} help={help} />
         <FieldDescription id={`${id}-help`}>{short}</FieldDescription>
@@ -378,14 +448,29 @@ type NumberFieldProps = {
   value: string
   placeholder: string
   onChange: (text: string) => void
+  // Another field sets this one, so it shows but does not change (lockedFields).
+  disabled?: boolean
+  // The id of the short help of the field that locks this one, as for Toggle.
+  lockedBy?: string
   error: React.ReactNode
 }
 
 // A field of a whole number. Its placeholder is the default of the server, which an empty field
 // takes.
-function NumberField({ id, label, short, help, value, placeholder, onChange, error }: NumberFieldProps) {
+function NumberField({
+  id,
+  label,
+  short,
+  help,
+  value,
+  placeholder,
+  onChange,
+  disabled = false,
+  lockedBy,
+  error,
+}: NumberFieldProps) {
   return (
-    <Field data-invalid={error === null ? undefined : true}>
+    <Field data-disabled={disabled || undefined} data-invalid={error === null ? undefined : true}>
       <FieldHead id={id} label={label} help={help} />
       <Input
         id={id}
@@ -393,13 +478,20 @@ function NumberField({ id, label, short, help, value, placeholder, onChange, err
         onChange={(event) => onChange(event.target.value)}
         inputMode="numeric"
         placeholder={placeholder}
+        disabled={disabled}
         autoComplete="off"
         className="w-full tabular-nums sm:w-40 @4xl:w-full"
         aria-invalid={error === null ? undefined : true}
-        aria-describedby={error === null ? `${id}-help` : `${id}-help ${id}-error`}
+        aria-describedby={describedIds(id, disabled ? lockedBy : undefined, error !== null)}
       />
       <FieldDescription id={`${id}-help`}>{short}</FieldDescription>
       {error}
     </Field>
   )
+}
+
+// The ids that describe the control of an option: its short help, the short help of the field that
+// locks it while it is disabled, and its error while it shows.
+function describedIds(id: string, lockedBy: string | undefined, error: boolean): string {
+  return [`${id}-help`, lockedBy, error ? `${id}-error` : undefined].filter((part) => part !== undefined).join(" ")
 }

@@ -3739,7 +3739,12 @@
       "tcpAfterTruncation": "Ask again over TCP when a UDP reply is cut short",
       "timeout": "Time of one attempt",
       "changed_one": "Options (1 changed)",
-      "changed": "Options ({{count}} changed)"
+      "changed": "Options ({{count}} changed)",
+      "groups": {
+        "question": "The question",
+        "edns": "Extensions (EDNS)",
+        "attempts": "Attempts"
+      }
     },
     "classes": {
       "IN": "IN, the usual class",
