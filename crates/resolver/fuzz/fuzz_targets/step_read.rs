@@ -18,6 +18,11 @@
 //!   DNAME above the name is a link of the chain whatever the type (RFC 6672 section 3.2), so a
 //!   question for a DNAME is never answered by one owned above the name.
 //!
+//! - A restart goes to the target of the last alias it kept, where it kept a CNAME. A NOERROR
+//!   denial whose reply holds an alias in class IN has an SOA in class IN beside it: an alias with
+//!   nothing after it and no SOA is a restart, and one that leads nowhere says nothing. After an
+//!   alias it followed, such a denial keeps its SOA: an SOA of another zone makes a restart.
+//!
 //! - A denial that the reader marks bare has no SOA, and its reply has an empty answer section and
 //!   no SOA record of any kind.
 //!
@@ -160,9 +165,45 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         Step::TooLong { records } => inside(records),
-        Step::Restart { records, .. } => inside(records),
+        // A restart goes to the end of the chain it kept: the target of its last alias.
+        Step::Restart {
+            records, effective, ..
+        } => {
+            inside(records);
+            let end = records.iter().rev().find_map(|record| match &record.rdata {
+                RData::Cname(target) => Some(target),
+                _ => None,
+            });
+            assert!(
+                end.is_none_or(|end| end == effective),
+                "{effective} after {records:?}"
+            );
+        }
         Step::Denied { records, denial } => {
             inside(records);
+            // A NOERROR denial beside an alias, followed or not, needs an SOA in the reply. Without
+            // one, the reply does not settle the end of the chain.
+            if reply.rcode() == Rcode::NOERROR
+                && reply.answers.iter().any(|record| {
+                    record.class == Class::IN
+                        && matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME)
+                })
+            {
+                assert!(
+                    reply.authorities.iter().any(|record| {
+                        record.class == Class::IN && record.record_type() == RecordType::SOA
+                    }),
+                    "a NODATA beside an alias with no SOA"
+                );
+            }
+            // After an alias it followed, the SOA is one the denial keeps: one of another zone
+            // bounds no denial of the target.
+            if reply.rcode() == Rcode::NOERROR && !records.is_empty() {
+                assert!(
+                    denial.soa.is_some(),
+                    "a NODATA after an alias with no SOA of its own"
+                );
+            }
             if denial.is_bare() {
                 assert!(denial.soa.is_none());
                 assert!(reply.answers.is_empty());
