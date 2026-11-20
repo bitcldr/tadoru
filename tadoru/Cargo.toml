@@ -108,6 +108,8 @@ workspace = true
 # The hooks of the ring of the log, which the tests of the thread `log` hold and watch. A debug
 # build only (`11-console-parity/04-logs-and-stats.md`, task 7c).
 api = { workspace = true, features = ["test-support"] }
+# The small budget of the QUIC listeners, for the test of one budget across revisions.
+server = { workspace = true, features = ["test-support"] }
 # A paused clock, for the tests of the plan of the NOTIFY rounds and of its task
 # (`12-zone-replication/04-notify.md`).
 tokio = { workspace = true, features = ["test-util"] }

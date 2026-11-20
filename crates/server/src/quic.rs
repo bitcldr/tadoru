@@ -562,11 +562,13 @@ pub fn bind_with(
     })
 }
 
-/// The places that the accept loops of QUIC share: the budget of connections, the attempts that
-/// weigh on the threshold of a Retry, and the latch that refuses every new attempt once quinn
-/// started a connection whose driver took no places. A place counts from the admission of an
-/// attempt until quinn dropped its connection and every task of the server that holds the
-/// connection ended (`08-encrypted-transports/03-doq.md`).
+/// The places that every DoQ and DoH3 listener of the process shares: the budget of connections,
+/// the attempts that weigh on the threshold of a Retry, and the latch that refuses every new
+/// attempt once quinn started a connection whose driver took no places. One value for the life of
+/// the process, so a listener that a reload retires still holds the places of its connections
+/// while a new one serves (decision 844). A place counts from the admission of an attempt until
+/// quinn dropped its connection and every task of the server that holds the connection ended
+/// (`08-encrypted-transports/03-doq.md`).
 #[derive(Debug, Clone)]
 pub struct Places {
     /// The connections that hold a place, with the gauge of [`QUIC_CONNECTIONS_HELD`] set under
@@ -682,11 +684,37 @@ impl Places {
         }
     }
 
-    /// The connections that hold a place now, for a test.
-    #[cfg(test)]
-    pub(crate) fn held_now(&self) -> usize {
+    /// The places of a running server with a budget of `connections`, which a test of a caller
+    /// makes small. A build without debug assertions holds no such hook, whatever its features.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[must_use]
+    pub fn with_budget(connections: usize) -> Self {
+        Self::new(Limits {
+            connections,
+            ..Limits::SERVED
+        })
+    }
+
+    /// The connections that hold a place now, for a test: open, in their handshake, closed until
+    /// quinn drops them, or held by a task of the server.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[must_use]
+    pub fn held_now(&self) -> usize {
         *lock(&self.held)
     }
+
+    /// A build without debug assertions holds neither hook above. Twins of their names make such a
+    /// build fail to compile where the gate is lost
+    /// (`03-config-store-and-api/04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn with_budget() {}
+
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn held_now(&self) {}
 
     /// The attempts that weigh on the threshold of a Retry now, for a test.
     #[cfg(test)]
@@ -896,15 +924,21 @@ impl Drop for Open {
     }
 }
 
-/// Accept connection attempts until the endpoint closes, and serve each one with `serve`, under the
-/// limits of a running server. `serve` gets the connection after its handshake, with the places it
-/// holds. See [`accept_loop`] for the order of the checks.
-pub async fn accept<F, Fut>(endpoint: Listening, protocol: Protocol, service: DnsService, serve: F)
-where
+/// Accept connection attempts until the endpoint closes, and serve each one with `serve`, with the
+/// places `places`, which every DoQ and DoH3 listener of the process shares. `serve` gets the
+/// connection after its handshake, with the places it holds. See [`accept_loop`] for the order of
+/// the checks.
+pub async fn accept<F, Fut>(
+    endpoint: Listening,
+    protocol: Protocol,
+    service: DnsService,
+    places: Places,
+    serve: F,
+) where
     F: Fn(quinn::Connection, Admission) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    accept_loop(endpoint, protocol, service, Places::default(), serve).await;
+    accept_loop(endpoint, protocol, service, places, serve).await;
 }
 
 /// Accept connection attempts until the endpoint closes, and serve each one with `serve`.

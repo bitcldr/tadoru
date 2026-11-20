@@ -872,3 +872,167 @@ fn two_untracked_accepts_at_once_log_one_error() {
         assert_eq!(places.held_now(), 0);
     });
 }
+
+/// A listener that a reload retires keeps the places of its connections until quinn drops them:
+/// its endpoint closes and its loop is aborted, as `tadoru` retires a listener, and a new listener
+/// on the same places refuses an attempt while the old connection drains, then serves it.
+/// Break: places of its own for each loop, so the new listener admits at once.
+#[test]
+fn a_retired_listener_keeps_its_places_until_quinn_drops_them() {
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            connections: 1,
+            ..Limits::SERVED
+        });
+        let drivers = Drivers::default();
+        let first = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let relay = Relay::to(first.address, Duration::from_millis(200)).await;
+        let client = client(first.root.clone(), Protocol::Doq);
+        let _connection = attempt(&client, relay.address).await.unwrap();
+        first.listening.close(Protocol::Doq.no_error(), b"");
+        first.task.abort();
+        let second = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let other = super::client(second.root.clone(), Protocol::Doq);
+        let refusal = attempt(&other, second.address).await.unwrap_err();
+        assert!(refused(&refusal), "{refusal:?}");
+        assert_eq!(
+            places.held_now(),
+            1,
+            "the place came back before the refusal, so the test proves nothing"
+        );
+        assert!(
+            within(|| places.held_now() == 0).await,
+            "the place never came back"
+        );
+        assert!(attempt(&other, second.address).await.is_ok());
+    });
+    assert!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget") >= 1);
+}
+
+/// A DoQ and a DoH3 endpoint on one set of places hold no more than its budget together, while
+/// four clients of each connect and close in a loop: the drivers of both never pass four, reach
+/// four, and some attempt is refused. Break: places of its own for each loop: past four.
+#[test]
+fn doq_and_doh3_endpoints_share_one_budget() {
+    let tally = testing::Tally::default();
+    counted(&tally, async {
+        let places = Places::new(Limits {
+            connections: 4,
+            ..Limits::SERVED
+        });
+        let drivers = Drivers::default();
+        let doq = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let doh3 = served_on(
+            "127.0.0.1:0",
+            Protocol::Http3,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let mut churners = Vec::new();
+        for (served, protocol) in [(&doq, Protocol::Doq), (&doh3, Protocol::Http3)] {
+            for _ in 0..4 {
+                let relay = Relay::to(served.address, Duration::from_millis(50)).await;
+                let client = client(served.root.clone(), protocol);
+                churners.push(tokio::spawn(async move {
+                    for _ in 0..2 {
+                        let connection = connected_after_refusals(&client, relay.address).await;
+                        connection.close(bye(), b"");
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    drop(relay);
+                }));
+            }
+        }
+        for churner in churners {
+            tokio::time::timeout(AT_MOST * 2, churner)
+                .await
+                .expect("the churn ends")
+                .unwrap();
+        }
+        assert!(
+            drivers.most() <= 4,
+            "quinn held {} connections",
+            drivers.most()
+        );
+        assert_eq!(drivers.most(), 4, "the budget was never full");
+        assert!(
+            within(|| places.held_now() == 0).await,
+            "a place never came back"
+        );
+    });
+    assert!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget") > 0);
+}
+
+/// Two loops that reach the threshold of a Retry together cannot both pass it: with a threshold
+/// of one, two unproven attempts on two endpoints meet before their take, and while the admitted
+/// one stalls in its handshake, one attempt alone holds the threshold and the other gets Retries
+/// (review DQ-P-003, DQ-X-102). The relays pass nothing to the clients, so neither handshake ends
+/// and no Retry is answered. It runs on a runtime of several threads, so each loop runs on its
+/// own. Break: a look at the threshold before the meeting and a take with no bound after it, as
+/// two counts that race: both are admitted.
+#[test]
+fn two_loops_cannot_pass_the_threshold_together() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let places = Places::new(Limits {
+            handshakes: 1,
+            ..Limits::SERVED
+        });
+        places.meet_at(Point::Threshold, Meet::of(2));
+        let drivers = Drivers::default();
+        let left = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let right = served_on(
+            "127.0.0.1:0",
+            Protocol::Doq,
+            &places,
+            &drivers,
+            open_service(),
+        );
+        let mut stalled = Vec::new();
+        for served in [&left, &right] {
+            let relay = Relay::passing(served.address, Duration::ZERO, 0).await;
+            let client = client(served.root.clone(), Protocol::Doq);
+            let connecting = client.connect(relay.address, "example.test").unwrap();
+            stalled.push((relay, client, connecting));
+        }
+        assert!(
+            within(|| places.retries_now() >= 1 && drivers.now() == 1).await,
+            "both passed the threshold together, or neither did: {} drivers, {} Retries",
+            drivers.now(),
+            places.retries_now()
+        );
+        assert_eq!(places.pressing_now(), 1);
+        assert_eq!(places.held_now(), 1);
+        drop(stalled);
+    });
+}

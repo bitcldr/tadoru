@@ -1919,13 +1919,25 @@ brackets.
       concurrent admissions with draining predecessors, the stop of a door with backed-off handshake
       timers, churn with a peer cap of one and another peer as the control, and the close code of a
       forced drain. [about 250]
-- [ ] 20b. `http3-quic`, `server` and `api`: the DoQ and DoH3 listeners of `server::quic` count each
+- [x] 20b. `http3-quic`, `server` and `api`: the DoQ and DoH3 listeners of `server::quic` count each
       connection until quinn drops it, with the mechanism of task 20a shared in `http3-quic` (decision
       842, the plan pass of task 20a, DB-P Q5). Today a place returns when its task ends, a closed
       connection that quinn still holds is not counted, and a listener that a reload retires takes its
       budget away with its loop. Plan pass first. Tests: churn past the budget with draining
       predecessors, a retired listener whose closed connections still count, and a peer that cannot
       push others out. It does not block task 21. [about 250]
+      As built: the runtime of task 20a moved to `http3_quic::tracking`, and `api` and `server`
+      share it. `server::quic` keeps a place, the client's permit and the count of an unproven
+      attempt until quinn dropped the connection and the task that serves it ended: the serving of
+      each connection runs inside an outer guard, and each DoQ stream and DoH3 request holds its
+      own. A proven address takes its client's permit before its handshake, and an unproven attempt
+      counts toward the Retry threshold until it takes its permit or quinn drops it. `tadoru` keeps
+      one budget of 1000 for every DoQ and DoH3 address for the life of the process, so a reload
+      carries it (decision 844), and the gauge `dns_quic_connections_held` shows the places taken.
+      Where quinn ever starts a driver that took no places, the listeners latch, refuse every later
+      attempt with the reason `untracked`, and log one `ERROR` line.
+      `docs/08-encrypted-transports/03-doq.md` and the manual say what changed (review DQ-P, DQ-X,
+      DQ-A, DQ-Y).
 - [ ] 20c. `server`: at a reload, each DoH3 connection of a retired listener closes with `H3_NO_ERROR`
       before its abort, as task 20a does for the console doors, so a client does not read a normal
       reload as an error (decision 845, the plan of task 20b, Q7). After task 20b. It does not block

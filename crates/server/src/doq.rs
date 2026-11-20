@@ -359,6 +359,7 @@ mod tests {
             endpoint,
             Protocol::Doq,
             service,
+            quic::Places::default(),
             move |connection, admission| {
                 serve_within(
                     connection,

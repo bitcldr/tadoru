@@ -182,10 +182,10 @@ pub const HTTPS_RESPONSES: &str = "dns_https_responses_total";
 /// refuses after its handshake closes at once and never counts (`08-encrypted-transports/03-doq.md`).
 pub const QUIC_CONNECTIONS: &str = "dns_quic_connections_open";
 
-/// QUIC connection attempts refused, by `reason`: `budget` where the listener holds its 1000
-/// connections, closed ones that quinn has not dropped yet included, `client` where the client is
-/// at its connection cap, and `untracked` for every new attempt once the listeners cannot see when
-/// quinn drops a connection (`08-encrypted-transports/03-doq.md`).
+/// QUIC connection attempts refused, by `reason`: `budget` where the DoQ and DoH3 listeners hold
+/// their 1000 connections together, closed ones that quinn has not dropped yet included, `client`
+/// where the client is at its connection cap, and `untracked` for every new attempt once the
+/// listeners cannot see when quinn drops a connection (`08-encrypted-transports/03-doq.md`).
 pub const QUIC_REFUSED: &str = "dns_quic_connections_refused_total";
 
 /// QUIC connection attempts answered with a Retry, which makes the client prove its address. A

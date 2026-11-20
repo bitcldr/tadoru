@@ -428,6 +428,7 @@ mod tests {
             endpoint,
             Protocol::Http3,
             service,
+            quic::Places::default(),
             move |connection, admission| {
                 serve(
                     connection,

@@ -317,10 +317,21 @@ ADR-305 keeps this: it is a ticketer, so rustls refuses early data on its ticket
 
 ### The accept loop
 
-The accept loop of `quic.rs` follows the one of `tcp.rs`, with a budget of 1000 connections per
-endpoint (`tcp::MAX_CONNECTIONS`). The order of checks differs, because a QUIC attempt arrives
-before anything proves its address. A TCP accept comes after the TCP handshake, so the address is
-proven there.
+The accept loop of `quic.rs` follows the one of `tcp.rs`, with a budget of 1000 connections
+(`tcp::MAX_CONNECTIONS`). The order of checks differs, because a QUIC attempt arrives before
+anything proves its address. A TCP accept comes after the TCP handshake, so the address is proven
+there.
+
+The budget, the threshold of a Retry and the latch below are one `quic::Places`, which every DoQ
+and DoH3 listener of the process shares, and which `tadoru` keeps across revisions (decision 844).
+Until task 20b each endpoint had 1000 of its own, as each TCP listener does, and a listener that a
+reload retired took its budget with its loop while quinn still held its connections. A TCP
+connection that its listener drops is gone at once, and a QUIC one is not, so only one budget for
+all bounds what quinn holds. What an operator loses: a node with several QUIC addresses held up to
+1000 on each, and now holds 1000 in all, and the two protocols are no longer kept apart, so load
+on DoH3, or on one address, can refuse DoQ or another address. Rejected: a budget per protocol,
+which keeps them apart at twice the bound, and a budget per address kept across revisions, which
+starts a new one for each new address beside the drains of the old.
 
 For each `Incoming` that quinn yields, each check in the loop before any state is spent:
 
@@ -329,7 +340,7 @@ For each `Incoming` that quinn yields, each check in the loop before any state i
    (`04-blocking-and-first-deploy/05-client-identity.md`).
 1. If an accept once started a connection that the places cannot follow (below), refuse it, with
    the reason `untracked`.
-2. If the endpoint budget is full, refuse it (`Incoming::refuse`), which sends
+2. If the budget is full, refuse it (`Incoming::refuse`), which sends
    CONNECTION_REFUSED. Otherwise the attempt takes its place here.
 3. If the address is not proven, and either 64 attempts weigh on the threshold of a Retry or the
    client is at its connection cap, send a Retry (`Incoming::retry`). The Retry costs this server

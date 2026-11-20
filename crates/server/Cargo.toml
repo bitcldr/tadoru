@@ -50,6 +50,11 @@ h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-
 # The glue between h3 and quinn, with bounds on what h3 holds (ADR-367).
 http3-quic.workspace = true
 
+[features]
+# The hooks that a test of another crate reaches, such as a small budget of the QUIC listeners.
+# Each is behind `debug_assertions` too, so no release build holds one (`tadoru/tests/hook_gates.rs`).
+test-support = []
+
 [dev-dependencies]
 # The h3 client of the tests, which knows no bound of a server.
 h3-quinn.workspace = true
