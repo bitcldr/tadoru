@@ -130,26 +130,7 @@ pub fn unread_at(text: &str, error: &toml::de::Error) -> String {
     }
 }
 
-/// A refusal as a log line shows it: the file, the setting, the line and the token of the rule,
-/// and never the text of the problem, which can quote a value that the server refused, such as a
-/// string of the wrong type (task 8s, review LR-8S-001). The full text goes to the person who
-/// asked: the answer of the API, and `tadoru config validate` or `tadoru config apply`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Logged(String);
-
-impl Logged {
-    /// A summary of the code's own words, with no outside text in it.
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self(text.into())
-    }
-}
-
-impl std::fmt::Display for Logged {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use crate::file_error::Logged;
 
 impl ConfigError {
     /// This refusal as a log line shows it.
@@ -169,7 +150,22 @@ impl ConfigError {
             }
             None => text.push_str(": refused"),
         }
-        Logged(text)
+        Logged::new(text)
+    }
+}
+
+impl ConfigError {
+    /// A file of the server that does not read or write, as an error of the configuration: the same
+    /// file, setting, line and problem, with no rule. A method rather than `From`, so the `?` of a
+    /// reader that collects errors of the configuration keeps one type to infer.
+    pub fn of_file(error: crate::file_error::FileError) -> Self {
+        Self {
+            file: error.file,
+            setting: error.setting,
+            line: error.line,
+            problem: error.problem,
+            rule: None,
+        }
     }
 }
 

@@ -6,6 +6,9 @@
 //! serves at the head of the journal, where the head of the zone proves it, or else the journal
 //! replayed onto the files. See `09-authoritative-zones/05-dynamic-updates.md`.
 
+pub use crate::journal::prune::{
+    CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
+};
 use std::time::{Duration, Instant};
 
 use tadoru_core::ChangeOrigin;
@@ -1027,13 +1030,6 @@ fn mark_of(reading: &zone::journal::Outline) -> JournalMark {
         checksum,
     }
 }
-
-/// More transactions than this after the base of a zone make it due for a checkpoint (ADR-070).
-pub const CHECKPOINT_TRANSACTIONS: u64 = 1_000;
-
-/// More bytes of transactions than this after the base of a zone make it due for a checkpoint
-/// (ADR-070).
-pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A zone whose replay work past its base passes this is due for a checkpoint (ADR-081). The work
 /// is the size of the zone, in records, at each transaction after the base, summed. A replay folds
@@ -2205,9 +2201,6 @@ pub const CHECKPOINT_RETRY_TRANSACTIONS: u64 = 100;
 
 /// This many seconds after a checkpoint failed, its zone is due again.
 pub const CHECKPOINT_RETRY_SECONDS: u64 = 3600;
-
-/// A due zone gives way to waiting updates for at most this many seconds.
-pub const CHECKPOINT_WAIT_SECONDS: u64 = 600;
 
 fn retry_wait() -> Duration {
     Duration::from_secs(CHECKPOINT_RETRY_SECONDS)

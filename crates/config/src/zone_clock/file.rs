@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::ConfigError;
+use crate::file_error::FileError;
 
 /// The name of the file in the state root.
 pub const FILE: &str = "aging.clock";
@@ -284,7 +284,7 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
     let staged = stage(state_root, &new, stored.to_text().as_bytes()).and_then(|()| {
         step(WriteStep::Rename, state_root)
             .and_then(|()| std::fs::rename(&new, &path))
-            .map_err(|error| ConfigError::unwritable(&path, &error))?;
+            .map_err(|error| FileError::unwritable(&path, &error))?;
         hook::after(WriteStep::Rename, &path)
     });
     if let Err(error) = staged {
@@ -300,7 +300,7 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
                 "aging.clock is written, and the directory could not be synced, so a power loss \
                  can bring back the file before it: {error}"
             );
-            ConfigError::unwritable(state_root, &std::io::Error::new(error.kind(), why))
+            FileError::unwritable(state_root, &std::io::Error::new(error.kind(), why))
         })
         .and_then(|()| hook::after(WriteStep::SyncDirectory, state_root))
         .map_err(|error| Unwritten::new(Failed::DirectorySync, error))
@@ -311,7 +311,7 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
 #[error("{error}")]
 pub struct Unwritten {
     failed: Failed,
-    error: ConfigError,
+    error: FileError,
 }
 
 /// Where a write of the file of the clock failed.
@@ -369,7 +369,7 @@ impl Failed {
 }
 
 impl Unwritten {
-    fn new(failed: Failed, error: ConfigError) -> Self {
+    fn new(failed: Failed, error: FileError) -> Self {
         Self { failed, error }
     }
 
@@ -378,8 +378,8 @@ impl Unwritten {
         self.failed
     }
 
-    /// The error, with the text of the system, for the log through [`ConfigError::logged`].
-    pub fn error(&self) -> &ConfigError {
+    /// The error, with the text of the system, for the log through [`FileError::logged`].
+    pub fn error(&self) -> &FileError {
         &self.error
     }
 
@@ -415,8 +415,8 @@ impl Unwritten {
 
 /// Steps 1 and 2: the text in a new `.new`, synced. A `.new` that a crash left goes first, and
 /// `create_new` follows no link.
-fn stage(state_root: &Path, new: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    let unwritable = |error: std::io::Error| ConfigError::unwritable(new, &error);
+fn stage(state_root: &Path, new: &Path, bytes: &[u8]) -> Result<(), FileError> {
+    let unwritable = |error: std::io::Error| FileError::unwritable(new, &error);
     let file = step(WriteStep::Write, state_root)
         .and_then(|()| {
             std::fs::remove_file(new).or_else(|error| match error.kind() {
@@ -471,7 +471,7 @@ pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
             };
             Aside::Unmoved(Unwritten::new(
                 Failed::AsideRename,
-                ConfigError::unwritable(named, &error),
+                FileError::unwritable(named, &error),
             ))
         })?;
     hook::after(WriteStep::Aside, &path)
@@ -485,7 +485,7 @@ pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
             );
             Aside::Unsynced(Unwritten::new(
                 Failed::AsideSync,
-                ConfigError::unwritable(state_root, &std::io::Error::new(error.kind(), why)),
+                FileError::unwritable(state_root, &std::io::Error::new(error.kind(), why)),
             ))
         })?;
     hook::after(WriteStep::AsideSync, state_root)
@@ -603,7 +603,7 @@ pub(crate) mod hook {
     use std::path::Path;
 
     use super::WriteStep;
-    use crate::ConfigError;
+    use crate::file_error::FileError;
 
     thread_local! {
         static FAIL: RefCell<VecDeque<WriteStep>> = const { RefCell::new(VecDeque::new()) };
@@ -652,8 +652,8 @@ pub(crate) mod hook {
         DEAD.with(Cell::get)
     }
 
-    fn refused(path: &Path, why: &str) -> ConfigError {
-        ConfigError::unwritable(path, &std::io::Error::other(why.to_owned()))
+    fn refused(path: &Path, why: &str) -> FileError {
+        FileError::unwritable(path, &std::io::Error::other(why.to_owned()))
     }
 
     /// The result of `step` where a test fails it, in place of the result of the system.
@@ -687,7 +687,7 @@ pub(crate) mod hook {
         }
     }
 
-    pub(super) fn after(step: WriteStep, path: &Path) -> Result<(), ConfigError> {
+    pub(super) fn after(step: WriteStep, path: &Path) -> Result<(), FileError> {
         if STOP.with(Cell::get) == Some(step)
             && SKIP.with(|left| left.replace(left.get().saturating_sub(1))) > 0
         {
@@ -706,13 +706,13 @@ mod hook {
     use std::path::Path;
 
     use super::WriteStep;
-    use crate::ConfigError;
+    use crate::file_error::FileError;
 
     pub(super) fn io(_: WriteStep) -> std::io::Result<()> {
         Ok(())
     }
 
-    pub(super) fn after(_: WriteStep, _: &Path) -> Result<(), ConfigError> {
+    pub(super) fn after(_: WriteStep, _: &Path) -> Result<(), FileError> {
         Ok(())
     }
 
