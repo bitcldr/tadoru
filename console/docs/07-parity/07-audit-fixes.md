@@ -247,11 +247,29 @@ The Minor findings:
       `features/zones/records-table.tsx`, `features/zones/aname-table.tsx` and `features/settings/review.tsx`. Tests:
       rendered, each table with its rows and its phone layout; the server log rows still wrap. (UI-5, `console.md`)
       [about 400]
-- [ ] 14. `eslint.config.mjs`, `package.json` and `features/query-log/table.tsx`: `jsx-a11y` recommended at `error`,
+- [x] 14. `eslint.config.mjs`, `package.json` and `features/query-log/table.tsx`: `jsx-a11y` recommended at `error`,
       unused names at `error`, and `eslint --max-warnings 0`, with the faults it finds fixed in the same commit. A row
       of the query log opens the path panel through a button in its first cell, or as a named button with Space, as
       the design system says. Tests: rendered, Enter and Space open the panel, and the row has a name for a screen
       reader. (UI-12, UI-19, `console.md`) [about 300]
+  - As built: the lint runs `jsxA11y.flatConfigs.recommended`, `no-unused-vars` and `no-unused-expressions` at
+    `error`, and `pnpm lint` is `eslint --max-warnings 0`. Two choices of the config differ from the set: a `<ul>`
+    or an `<ol>` may say `role="list"`, because some browsers drop the role of a list with a style, and a named
+    region may take `tabIndex={0}`, so the keyboard can scroll it. The rules read `Button`, `Input` and
+    `Textarea` as the element that each draws. `Label` is left out: the cache page has its own `Label` of a
+    value, and a `Label` of a choice holds a radio of Base UI, which the rule cannot see. The shadcn CLI owns
+    `components/ui/`, so the rules of accessibility skip it. The set found 17 faults: 3 in `components/ui/`, 5
+    that the two choices allow, 6 that the code fixes, and 3 that keep their code with a comment that says why.
+    The fixes: the tooltips of the node name and of three parts of the blocking switch are on a `<button>` in
+    place of a `<span>` with `tabIndex`, with `closeOnClick={false}`, so Enter or Space keeps the tooltip open;
+    the scroll box of the roll back is a `<div role="region">`; the frame of the search box has
+    `role="presentation"`. The comments: the link of the help, whose content `SidebarMenuButton` gives; the
+    status line of the search box, whose press only keeps the focus in its input; and `autoFocus` of the pager,
+    which gives the focus back after a remount. Two tests lost an unused name. In the query log, `OpenButton` in
+    the first cell of each row is the stop of the keyboard. After the text of the cell, a screen reader hears
+    "Show the path of the answer to example.com". A click on the row opens the panel too, and the focus comes
+    back to the button. `tests/features/query-log/table.test.tsx` and `tests/components/blocking-tips.test.tsx`
+    hold the rendered tests.
 - [x] 15. Comments and docs: the two comments that name a React Compiler (`features/query-log/table.tsx:320`,
       `features/rules/rule-list.tsx:66`) say what is true, and the compiler stays off (decision 886). The list of
       features in `01-architecture.md` names `dns-client` and `server-log`. (UI-13, `console.md`) [about 30]

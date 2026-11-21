@@ -319,9 +319,12 @@ press Escape.
 
 ### Use the keyboard
 
-1. Press Tab until a row has a focus ring. The rows come after the filters.
+1. Press Tab until a row has a focus ring. The rows come after the filters. The focus is on the
+   button in the first cell of the row. A screen reader first reads the time of the row, or on a
+   phone its two lines, and then "Show the path of the answer to example.com". Where the privacy
+   settings hide the name, it says "Show the path of this answer".
 2. Press Tab or Shift+Tab to go to the next or the previous row.
-3. Press Enter to open the panel of the row.
+3. Press Enter or Space to open the panel of the row.
 4. Press Escape to close the panel. The focus goes back to the same row.
 
 ## On a phone

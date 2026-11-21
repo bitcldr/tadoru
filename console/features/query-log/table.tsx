@@ -1,7 +1,7 @@
 import { RiArrowDownLine, RiArrowUpDownLine, RiArrowUpLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
+import { type MouseEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ColumnHead, type HeadFocus, PhoneHeads, type Refusals } from "@/features/query-log/heads"
@@ -148,39 +148,60 @@ function ResultCell({ row }: { row: Query }) {
   return <span className={result.color ? RESULT_CLASS[result.color] : undefined}>{t(result.key, result.values)}</span>
 }
 
+// The button in the first cell of a row, which opens the path panel. The
+// keyboard reaches the row here, and Enter or Space presses it. It shows what
+// the cell shows, and a screen reader hears after it what the button does and
+// for which name. The button has no ring of its own: the row shows the ring.
+// A click elsewhere on the row opens the panel too (openFrom).
+function OpenButton({ row, children }: { row: Query; children: ReactNode }) {
+  const { t } = useTranslation()
+  const name = row.name
+  const words = present(name) ? t("queries.openPath", { name }) : t("queries.openPathHidden")
+  return (
+    <button type="button" data-open="" className="block w-full min-w-0 cursor-pointer truncate text-left outline-none">
+      {children}
+      <span className="sr-only">{` ${words}`}</span>
+    </button>
+  )
+}
+
 // The one cell of a row on a phone, in two lines: the name and the result on
 // top, and the device, the type and the time below. The phone table has no
-// column names, so each value of the second line has its label.
+// column names, so each value of the second line has its label. The whole
+// cell is the button that opens the path panel, so its two lines are spans.
 function PhoneCell({ row, range }: { row: Query; range: LogRange }) {
   const { t } = useTranslation()
   return (
     <td className="px-3">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 truncate">
-          <NameCell row={row} />
+      <OpenButton row={row}>
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="min-w-0 truncate">
+            <NameCell row={row} />
+          </span>
+          <span className="shrink-0">
+            <ResultCell row={row} />
+          </span>
         </span>
-        <span className="shrink-0">
-          <ResultCell row={row} />
+        <span className="text-muted-foreground flex items-baseline gap-3 text-xs">
+          <span className="min-w-0 truncate">
+            {t("queries.device")} <DeviceCell row={row} />
+          </span>
+          <span className="shrink-0">
+            {t("queries.type")} <span className="font-mono">{typeName(row.qtype)}</span>
+          </span>
+          <span className="ml-auto shrink-0 tabular-nums">
+            {t("queries.time")} <TimeCell row={row} range={range} />
+          </span>
         </span>
-      </div>
-      <div className="text-muted-foreground flex items-baseline gap-3 text-xs">
-        <span className="min-w-0 truncate">
-          {t("queries.device")} <DeviceCell row={row} />
-        </span>
-        <span className="shrink-0">
-          {t("queries.type")} <span className="font-mono">{typeName(row.qtype)}</span>
-        </span>
-        <span className="ml-auto shrink-0 tabular-nums">
-          {t("queries.time")} <TimeCell row={row} range={range} />
-        </span>
-      </div>
+      </OpenButton>
     </td>
   )
 }
 
-// A row that opens the path panel, in the look of a stop of the keyboard.
+// A row that opens the path panel. While the button of its first cell has the
+// focus of the keyboard, the whole row shows the ring.
 const ROW_CLASS =
-  "hover:bg-muted/50 focus-visible:bg-muted focus-visible:outline-ring cursor-pointer border-b focus-visible:outline-2 focus-visible:-outline-offset-2"
+  "hover:bg-muted/50 has-focus-visible:bg-muted has-focus-visible:outline-ring cursor-pointer border-b has-focus-visible:outline-2 has-focus-visible:-outline-offset-2"
 
 type QueryTableProps = {
   rows: readonly Query[]
@@ -201,10 +222,10 @@ type QueryTableProps = {
 }
 
 // The rows of the query log, newest first, and the path panel of the row that
-// the user opens. A click or Enter on a row opens the panel. The head with
-// its filters shows in every state, so a filter that leaves no row can go
-// again. A phone has no head, so the filters of the columns are a row of
-// buttons over the rows.
+// the user opens. A click on a row, or Enter or Space on the button of its
+// first cell, opens the panel. The head with its filters shows in every
+// state, so a filter that leaves no row can go again. A phone has no head, so
+// the filters of the columns are a row of buttons over the rows.
 export function QueryTable({ rows, state, box, filters, refusals, focus, onSort }: QueryTableProps) {
   const phone = useIsMobile()
   const [open, setOpen] = useState<Query | null>(null)
@@ -336,16 +357,14 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
   const belowRef = useDomHeight(below)
   const span = phone ? 1 : columns.length
 
-  // A row is a stop of the keyboard. A click or Enter opens the path panel.
-  const rowProps = (query: Query) => ({
-    tabIndex: 0,
-    onClick: (event: MouseEvent<HTMLTableRowElement>) => onOpen(query, event.currentTarget),
-    onKeyDown: (event: KeyboardEvent<HTMLTableRowElement>) => {
-      if (event.key !== "Enter") return
-      event.preventDefault()
-      onOpen(query, event.currentTarget)
-    },
-  })
+  // The button of the first cell is the stop of the keyboard, and Enter or
+  // Space on it gives a click that comes up to the row. A click anywhere on
+  // the row opens the path panel, and the focus comes back to that button
+  // when the panel closes.
+  const openFrom = (query: Query) => (event: MouseEvent<HTMLTableRowElement>) => {
+    const button = event.currentTarget.querySelector<HTMLElement>("[data-open]")
+    if (button !== null) onOpen(query, button)
+  }
 
   return (
     // The browser does not move the view when rows come in above it. The
@@ -405,19 +424,29 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
             const query = row.original
             if (phone) {
               return (
-                <tr key={row.id} className={`h-14 ${ROW_CLASS}`} {...rowProps(query)}>
+                // The keyboard path is the button of the first cell. The lint takes a
+                // <tr> for a row, which it counts as a control, so it asks no key here.
+                <tr key={row.id} className={`h-14 ${ROW_CLASS}`} onClick={openFrom(query)}>
                   <PhoneCell row={query} range={range} />
                 </tr>
               )
             }
             return (
-              <tr key={row.id} className={`h-10 ${ROW_CLASS}`} {...rowProps(query)}>
-                {row.getAllCells().map((cell) => (
+              // The keyboard path is the button of the first cell. The lint takes a
+              // <tr> for a row, which it counts as a control, so it asks no key here.
+              <tr key={row.id} className={`h-10 ${ROW_CLASS}`} onClick={openFrom(query)}>
+                {row.getAllCells().map((cell, index) => (
                   <td
                     key={cell.id}
                     className={`truncate px-3 whitespace-nowrap ${COLUMN_CLASS[cell.column.id as ColumnId].cell}`}
                   >
-                    <table.FlexRender cell={cell} />
+                    {index === 0 ? (
+                      <OpenButton row={query}>
+                        <table.FlexRender cell={cell} />
+                      </OpenButton>
+                    ) : (
+                      <table.FlexRender cell={cell} />
+                    )}
                   </td>
                 ))}
               </tr>

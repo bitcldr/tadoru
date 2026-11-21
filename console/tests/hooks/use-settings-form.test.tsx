@@ -110,7 +110,11 @@ function stopped(calls: Call[]): boolean {
   const checks = sent(calls, "POST")
   return checks.length > 0 && checks.every((call) => call.init.signal?.aborted === true)
 }
-const showing = () => vi.fn((_revision: number) => ({ label: "Open", onClick: () => undefined }))
+const showing = () =>
+  vi.fn<(revision: number) => { label: string; onClick: () => void }>(() => ({
+    label: "Open",
+    onClick: () => undefined,
+  }))
 
 async function readAgain(form: () => Form, calls: Call[]) {
   const before = sent(calls, "GET").length

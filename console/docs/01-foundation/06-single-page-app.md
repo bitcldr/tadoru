@@ -73,12 +73,14 @@ it. `docs/99-reference/server-requests.md` has the row. The console does not ren
 | `eslint-plugin-react-hooks`      | 7.1                   | The rules of hooks, and the rule against state set in an effect |
 | `@tanstack/eslint-plugin-router` | 1.162                 | The order of the options of a route                             |
 | `eslint-plugin-react`            | 7.37.5                | The recommended rules of React, such as `react/jsx-key`         |
-| `eslint-plugin-jsx-a11y`         | 6.10.2                | The six accessibility rules that `eslint-config-next` gave      |
+| `eslint-plugin-jsx-a11y`         | 6.10.2                | The recommended rules of accessibility, at `error`              |
 | `eslint-plugin-import`           | 2.32.0                | `import/no-anonymous-default-export`                            |
 
 The lint keeps every rule that `eslint-config-next` gave, but the rules of Next.js. It turns on
 `react/no-unknown-property` and `react/jsx-no-target-blank`, which that config turned off. So
-it is stricter than before.
+it is stricter than before. Since task 14 of `docs/07-parity/07-audit-fixes.md`, it runs the whole
+recommended set of `jsx-a11y`, an unused name is an error, and `pnpm lint` fails on a warning
+(`eslint --max-warnings 0`).
 
 React 19, TypeScript 6, Tailwind CSS 4, shadcn/ui on Base UI, TanStack Table and Virtual,
 Recharts, Sonner, i18next and `date-fns` stay (ADR-001). `next`, `eslint-config-next`,

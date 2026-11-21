@@ -8,7 +8,7 @@ import { type Form, type FormAction, formStep, nextForm, NO_FORM } from "../../.
 import type { Problem } from "../../../lib/api/problem.ts"
 import { checkStart, type CheckRun, NO_CHECK } from "../../../lib/drafts/check.ts"
 import type { Conflict } from "../../../lib/drafts/conflicts.ts"
-import { editDraft, newDraft } from "../../../lib/drafts/draft.ts"
+import { newDraft } from "../../../lib/drafts/draft.ts"
 import { fieldsOf } from "../../../lib/drafts/fields.ts"
 import { mergeNotice } from "../../../lib/drafts/merge.ts"
 import { saveRequest } from "../../../lib/drafts/outcome.ts"

@@ -133,6 +133,11 @@ The choices are data, in the order of the page map:
 - If a later read fails: the last state stays, with a muted warning icon before it. Its tooltip
   says "The last read of the state failed, so it can be old." and gives the problem. The keyboard
   reaches the icon. The next read that works removes it.
+- The unknown state, the countdown and the warning icon are each a plain button that only shows its
+  tooltip (task 14 of `docs/07-parity/07-audit-fixes.md`). A screen reader hears its words and
+  "button": "Blocking state unknown", the end time, or "The last read of the state failed, so it
+  can be old.". Enter or Space on it keeps the tooltip open (`closeOnClick={false}`), so the
+  problem stays on the screen.
 - A `viewer` sees the state and the countdown, with no menu and no button. ADR-007 refuses a
   disabled stand-in.
 - While a change runs, the controls wait for it. A change that works shows the `saved` toast of

@@ -485,6 +485,14 @@ The server sorts the rows (10.06 of the server). `GET /api/queries` takes `sort`
   "21:40:12". A longer range holds rows of more than one day, so it gives "10-18 21:40:12", and
   its column is wider. The full date and time are on hover.
 - An absent `name` or `client` shows "Hidden by privacy settings".
+- The first cell of each row holds `OpenButton`, the button that opens the path panel (UI-19, task
+  14 of `docs/07-parity/07-audit-fixes.md`). It shows what the cell shows, the time, or the two
+  lines of a phone. After it, a screen reader hears "Show the path of the answer to example.com",
+  or "Show the path of this answer" where the name is hidden. The button is the stop of the
+  keyboard, and Enter or Space on it opens the panel. The row is no stop of its own. A click
+  anywhere on the row opens the panel too, and the focus comes back to the button when the panel
+  closes. While the button has the focus of the keyboard, the whole row shows the ring
+  (`has-focus-visible:`).
 - If `dropped_in_range` is above 0, an `ochre` line says "The log is missing 120 queries of this
   time range.", and why: a burst filled the queue of the log, and the answers still went out
   (decision 241), as the server manual says of the queue of the log.
@@ -572,8 +580,8 @@ of the time taken.
   the result. The filter in the head of the column Result lists each word that it offers with its
   description (`RESULT_INFO_KEYS`, "The heads"). Until decision 620, a popover on the name of the
   column did it. A phone has the same filter over the rows, and its path panel reads the meaning
-  of a row, Update too. A tip on each result cell was rejected: the row is a button that opens
-  the path panel, and a second button in each row would put two stops of the keyboard in it.
+  of a row, Update too. A tip on each result cell was rejected: the first cell of the row holds the button
+  that opens the path panel, and a second button in each row would put two stops of the keyboard in it.
 - Each type that the type filter offers has a description, so AXFR, DNAME, HINFO, IXFR, NAPTR,
   NSEC, NSEC3, NSEC3PARAM, RRSIG, SPF and TLSA have one too.
 - The short descriptions of the types SOA, SVCB, CAA, DS and DNSKEY say more in the same few
@@ -583,7 +591,7 @@ of the time taken.
   "IPv6 address" for AAAA. A type that it does not know gives `null`, and the panel shows the type
   alone.
 
-`features/query-log/path-panel.tsx` opens a sheet at the right of the table on a click or on Enter.
+`features/query-log/path-panel.tsx` opens a sheet at the right of the table on a click, on Enter or on Space.
 On a wide screen the sheet is 32rem wide. On a phone, it takes the full width. Under the title, a
 list of labeled facts says what the query was: "Name", "Type" with its description, "Time" with
 how long ago, such as "2 minutes ago", and "Result" with the dot of its color. Under the facts, the
@@ -722,6 +730,8 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.time`                      | Time                                                     |
 | `queries.elapsed`                   | Time taken                                               |
 | `queries.hidden`                    | Hidden by privacy settings                               |
+| `queries.openPath`                  | Show the path of the answer to {{name}}                  |
+| `queries.openPathHidden`            | Show the path of this answer                             |
 | `queries.fresh.newest`              | {{count}} new queries. Show the newest                   |
 | `queries.fresh.newest_one`          | {{count}} new query. Show the newest                     |
 | `queries.fresh.newestMore`          | More than {{size}} new queries. Show the newest          |

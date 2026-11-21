@@ -17,7 +17,8 @@ import { problemMessage } from "@/lib/feedback/problem-message"
 import { failed, info, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
 
-// The ring of a part that the keyboard reaches and that is not a button.
+// The ring of a plain button with no look of its own: a tooltip trigger, such as the
+// stale mark. It only shows its tooltip, so the ring of a Button would be too much.
 const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-visible:ring-3"
 
 // The blocking switch, at the right end of the top bar. It shows the state of
@@ -105,7 +106,10 @@ export function BlockingSwitch() {
     return (
       <div className="ml-auto">
         <Tooltip>
-          <TooltipTrigger render={<span tabIndex={0} className={`text-muted-foreground text-sm ${FOCUS_RING} px-1`} />}>
+          <TooltipTrigger
+            closeOnClick={false}
+            render={<button type="button" className={`text-muted-foreground text-sm ${FOCUS_RING} px-1`} />}
+          >
             {t("blocking.unknown")}
           </TooltipTrigger>
           <TooltipContent>{problemMessage(problem, t).title}</TooltipContent>
@@ -251,7 +255,10 @@ function EndTime({ end, now }: { end: number; now: number }) {
       {/* The countdown is hidden from screen readers, so a reader does not
           hear each second. They read the end time. At 360 px, the end time
           shows in the tooltip only. */}
-      <TooltipTrigger render={<span tabIndex={0} className={`flex items-baseline gap-2 ${FOCUS_RING} px-1`} />}>
+      <TooltipTrigger
+        closeOnClick={false}
+        render={<button type="button" className={`flex items-baseline gap-2 ${FOCUS_RING} px-1`} />}
+      >
         <span aria-hidden="true" className="tabular-nums">
           {t("blocking.left", { time: countdownOf(end, now) })}
         </span>
@@ -268,7 +275,10 @@ function StaleMark({ title }: { title: string }) {
   const { t } = useTranslation()
   return (
     <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} className={`text-muted-foreground flex ${FOCUS_RING} p-0.5`} />}>
+      <TooltipTrigger
+        closeOnClick={false}
+        render={<button type="button" className={`text-muted-foreground flex ${FOCUS_RING} p-0.5`} />}
+      >
         <RiErrorWarningLine aria-hidden="true" className="size-4" />
         <span className="sr-only">{t("blocking.stale")}</span>
       </TooltipTrigger>

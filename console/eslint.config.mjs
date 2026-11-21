@@ -1,8 +1,9 @@
 // The lint of the console (06-single-page-app.md, "The stack"): the recommended rules of
 // typescript-eslint, of React, of the hooks of React, of the routes of TanStack Router and of the
-// queries of TanStack Query (07-server-state.md), and
-// the rules of accessibility and imports that eslint-config-next gave before the move, and the
-// rule of the layers of ADR-048 (01-architecture.md, "Layers of the code").
+// queries of TanStack Query (07-server-state.md), the recommended rules of accessibility of
+// jsx-a11y, and the rule of the layers of ADR-048 (01-architecture.md, "Layers of the code").
+// `pnpm lint` fails on a warning too, so a rule at warn stops a commit as an error does
+// (07-audit-fixes.md, task 14).
 import { join } from "node:path"
 
 import query from "@tanstack/eslint-plugin-query"
@@ -75,6 +76,7 @@ export default defineConfig([
   reactHooks.configs.flat.recommended,
   router.configs["flat/recommended"],
   query.configs["flat/recommended"],
+  jsxA11y.flatConfigs.recommended,
   // A read takes the fetch, the clock and the deadline of a test as its last parameters: `send`,
   // `now` and `deadline`. They do not change what the read means, so they stay out of its key. The
   // rule skips these three names and still checks every other value of each query function, so a
@@ -85,21 +87,31 @@ export default defineConfig([
     },
   },
   {
-    plugins: { "jsx-a11y": jsxA11y, import: importPlugin },
-    settings: { react: { version: "detect" } },
+    plugins: { import: importPlugin },
+    settings: {
+      react: { version: "detect" },
+      // The rules of accessibility read these parts of components/ui/ as the element that each
+      // one draws, so a use of them is checked as the element would be. Label is not one of them:
+      // the cache page has a Label of its own for a value, and a Label of a choice holds a radio
+      // of Base UI, which the rule cannot see as a control.
+      "jsx-a11y": { components: { Button: "button", Input: "input", Textarea: "textarea" } },
+    },
     rules: {
       // TypeScript checks the props.
       "react/prop-types": "off",
-      "jsx-a11y/alt-text": ["warn", { elements: ["img"], img: ["Image"] }],
-      "jsx-a11y/aria-props": "warn",
-      "jsx-a11y/aria-proptypes": "warn",
-      "jsx-a11y/aria-unsupported-elements": "warn",
-      "jsx-a11y/role-has-required-aria-props": "warn",
-      "jsx-a11y/role-supports-aria-props": "warn",
-      "import/no-anonymous-default-export": "warn",
-      // An unused name or expression warns and does not fail the lint, as before the move.
-      "@typescript-eslint/no-unused-vars": "warn",
-      "@typescript-eslint/no-unused-expressions": "warn",
+      // A list with a style can lose its list role in some browsers, so a <ul> or an <ol> may
+      // say role="list" again.
+      "jsx-a11y/no-redundant-roles": ["error", { nav: ["navigation"], ul: ["list"], ol: ["list"] }],
+      // A box that scrolls is a named region that the keyboard reaches, so the arrow keys can
+      // scroll it. The other roles keep the rule of the recommended set.
+      "jsx-a11y/no-noninteractive-tabindex": [
+        "error",
+        { tags: [], roles: ["tabpanel", "region"], allowExpressionValues: true },
+      ],
+      "import/no-anonymous-default-export": "error",
+      // An unused name or expression fails the lint.
+      "@typescript-eslint/no-unused-vars": "error",
+      "@typescript-eslint/no-unused-expressions": "error",
       // The Link of the router puts aria-current="page" and data-status on an active link, over
       // the marks of the caller. NavLink of components/nav/link.tsx keeps the marks of the caller.
       "no-restricted-imports": [
@@ -115,6 +127,13 @@ export default defineConfig([
         },
       ],
     },
+  },
+  // The shadcn CLI owns components/ui/, and nobody edits it (AGENTS.md), so the rules of
+  // accessibility do not read it. A use of its Button, Input or Textarea is checked as the
+  // element (the setting above); the other parts are checked only as far as the rule sees them.
+  {
+    files: ["components/ui/**"],
+    rules: Object.fromEntries(Object.keys(jsxA11y.flatConfigs.recommended.rules).map((rule) => [rule, "off"])),
   },
   // A test builds its queries around a stub of fetch and its own counters, which are no part of
   // the answer. So the rule that every value of a query function is in its key holds for the code

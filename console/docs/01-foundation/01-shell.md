@@ -140,7 +140,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   no name shows nothing there. The name takes only the room that the page name and the switch
   leave, at most 16rem, so in a full bar it gives up its width first and ends in an ellipsis. The
   page name ends in an ellipsis too, if the switch alone fills the bar. The keyboard and a tap
-  reach the name, and its tooltip holds the whole text. `useNodeName` reads `infoQuery`. A save
+  reach the name, a plain button that only shows its tooltip, and the tooltip holds the whole
+  text. Enter or Space keeps the tooltip open (task 14 of `docs/07-parity/07-audit-fixes.md`). `useNodeName` reads `infoQuery`. A save
   of `node.toml` marks it stale (`afterChange` of `lib/api/keys.ts`), so a new name shows at
   once. A failed read keeps the last name. The node selector arrives in phase 05, in the
   place of the name (ADR-005).

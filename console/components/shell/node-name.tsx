@@ -20,10 +20,11 @@ export function NodeName() {
     <div className="flex min-w-0 flex-1 basis-0 justify-end">
       <Tooltip>
         <TooltipTrigger
+          closeOnClick={false}
           render={
-            <span
-              tabIndex={0}
-              className={`text-muted-foreground block max-w-64 min-w-0 truncate px-1 text-sm ${FOCUS_RING}`}
+            <button
+              type="button"
+              className={`text-muted-foreground block max-w-64 min-w-0 truncate px-1 text-left text-sm ${FOCUS_RING}`}
             />
           }
         >
