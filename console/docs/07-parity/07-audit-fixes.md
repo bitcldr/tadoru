@@ -112,6 +112,10 @@ The Major findings:
       task 3 bring `react-is` 17.0.2, and the lock file moved the peer of `recharts` from 16.13.1 to it. Tests: the
       build passes, and the chart pages of the Overview show their charts in both themes. After task 3.
       (UI-1, `console.md`) [about 20]
+- [ ] 9a. Tests: `ZoneBody` of `features/zones/zone-page.tsx` (task 9) runs under the runner. The page gets a new
+      first page of records, and a save right after it sends the new tag in `If-Match`. A break check gives
+      `useRecordsSave` the tag of the render before, and the test fails. After task 3. (UI-1, UI-7, `console.md`,
+      decision 898) [about 150]
 - [ ] 4. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
       read again with edits, a save), and the focus return of the devices, rules and blocklists pages is rendered:
       after an add, an edit, a delete and an undo, the focus lands where the design says. The source tests of those
@@ -149,9 +153,19 @@ The Minor findings:
     merge gives a key, and a new merge comes first. One effect of `form.tsx` runs it, opens the tab, moves the
     focus, and keeps the ask in a ref that only that effect reads and writes. No effect copies a prop into a
     ref any more. The rendered test of the effect is task 3a, after the runner of task 3.
-- [ ] 9. `features/zones/zone-page.tsx`: `ZoneBody` reads the records query, and passes the data down. No effect
+- [x] 9. `features/zones/zone-page.tsx`: `ZoneBody` reads the records query, and passes the data down. No effect
       pushes the tag up. Tests: a save right after a new page of records sends the new tag in `If-Match`. (UI-7,
       `console.md`) [about 150]
+  - As built: `ZoneBody` calls `useInfiniteQuery(recordsQuery(id))` with the same key, on while the zone has loaded,
+    is no stub and is not gone. It gives `recordsView` of the data to `Records`, and its tag to `useRecordsSave`.
+    The read of the draft goes into the state in the same render, through `withShownRead` of
+    `features/zones/records-save.ts`, so the second effect (`onRead`) goes too, and the tag and the draft always
+    come from one read. `withShownRead` gives the same state for the read that the state holds, so the render that
+    sets it ends. The tests hold the pure parts that the page wires. `tests/features/zones/reads.test.ts` holds
+    `withShownRead` and the tag of the view: after a new first page, the view gives the new tag, and a save with it
+    sends that tag in `If-Match`. `tests/features/zones/records-save.test.ts` holds `withShownRead` alone. Neither
+    runs `ZoneBody` or `useRecordsSave`, so neither fails where the page gives the save an old tag. The rendered
+    test of the page is task 9a, after the runner of task 3 (decision 898).
 - [ ] 10. `hooks/`: `useKept`, used in each place that updates state during render to keep a value while a drawer
       closes. Tests: the hook; a drawer that closes keeps its form until its animation ends. (UI-8, `console.md`)
       [about 400]

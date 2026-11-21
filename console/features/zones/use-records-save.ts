@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useCallback, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -13,7 +13,7 @@ import {
   afterSave,
   discard as discardState,
   withDraft,
-  withRead,
+  withShownRead,
   withRowEdit,
   withRowNotesEdit,
   initialRecords,
@@ -27,8 +27,13 @@ type Options = {
   id: string
   // The name of the zone without its final dot, for the toasts.
   name: string
-  // The ETag of the first page of the records, for If-Match.
+  // The ETag of the first page of the records, for If-Match, from the read
+  // that the page shows.
   etag: string | undefined
+  // The lines of that read, and whether it holds every line of the zone, or
+  // null before the records read. The page makes a new object for each new
+  // read only.
+  read: RecordsRead | null
   // Reads the zone and its records again, after "Discard" of a save with no
   // known outcome. A save asks its mutation to read them again.
   reload: () => void
@@ -40,15 +45,16 @@ type Options = {
 // their state and runs their effects. The save is the mutation of
 // recordsChange, which reads the zone and its records again where the outcome
 // asks for it, and the draft stays.
-export function useRecordsSave({ id, name, etag, reload }: Options) {
+export function useRecordsSave({ id, name, etag, read, reload }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
   const [state, setState] = useState(initialRecords)
   const { mutate: send, isPending: saving } = useMutation(recordsChange(id))
   const inFlight = useRef(false)
-  // Stable, because the table calls it from an effect after each read.
-  const readRecords = useCallback((read: RecordsRead) => setState((current) => withRead(current, read)), [])
+  // A new read goes into the state in the render that shows it, before React
+  // draws, so the tag of If-Match and the draft come from the same read.
+  if (withShownRead(state, read) !== state) setState((current) => withShownRead(current, read))
 
   // The toasts and the move of an outcome. The read again is the mutation's.
   function run(effect: RecordsEffect) {
@@ -92,8 +98,6 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
     moved: state.moved,
     unknown: unknownShown(state),
     dropped: state.dropped,
-    // A read of the records gives the lines that are off.
-    readRecords,
     // The latest read, for the records that a replace removes.
     read: state.read,
     // The Edit dialog of a row, with the off state of the latest read.

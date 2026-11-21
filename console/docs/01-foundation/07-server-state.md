@@ -745,6 +745,12 @@ gives the new path of each file.
   with `from` is read after the save. A save that asks for a read reads the zone and the first page of the records again after
   the page takes the outcome. One that asks for none, or that answers after the end of the
   session, reads nothing.
+- `tests/features/zones/reads.test.ts` and `tests/features/zones/records-save.test.ts`: after a new
+  first page, the view of the records gives its tag, and a save with that tag sends it in
+  `If-Match`. `withShownRead` takes a new read once, and gives the same state for the read that the
+  state holds and for no read. These tests do not run the page. The rendered test of `ZoneBody`, a
+  save right after a new first page that sends the new tag, comes with task 9a of
+  `07-parity/07-audit-fixes.md`.
 - `tests/features/zones/reads.test.ts`: `askRemoval` reads the zone under its key at each ask and
   asks with its tag, a zone that is gone reads the list again, a failure and an answer with no tag
   toast, and a page that closes or a cancel of the cache stops the read and gets nothing.

@@ -16,6 +16,7 @@ import {
   startSave,
   unknownShown,
   withReview,
+  withShownRead,
 } from "../../../features/zones/records-save.ts"
 
 const TAG = '"0c32f53fd4aed9a5850da91b1694746d"'
@@ -143,6 +144,20 @@ test("withRead keeps the read, drops what it makes stale, names it, and a save c
   assert.equal(withRead(state, on).draft, state.draft)
   const next = withRead({ ...read, draft: withEdit(read.draft, { kind: "remove", line: OLD }) }, off)
   assert.deepEqual(startSave(next, TAG)?.state.dropped, [])
+})
+
+// 07.07 task 9: the page puts the read that it shows into the state in the same render.
+test("withShownRead takes a new read once, as withRead does, and keeps the state for the same read or none", () => {
+  const edit = { kind: "edit" as const, old: NAS, line: "nas.home.arpa. IN A 192.168.1.21" }
+  const state = { ...initialRecords(), draft: withEdit(initialRecords().draft, edit) }
+  assert.equal(withShownRead(state, null), state)
+  const off = { lines: [{ record: NAS, off: true }], complete: true }
+  const shown = withShownRead(state, off)
+  assert.deepEqual(shown, withRead(state, off))
+  assert.deepEqual(shown.dropped, [{ kind: "edit", line: NAS }])
+  assert.equal(withShownRead(shown, off), shown)
+  // A new read with the same lines is a new read: the page makes a new object only for one.
+  assert.notEqual(withShownRead(shown, { ...off }), shown)
 })
 
 test("withRowEdit uses the off state of the latest read", () => {

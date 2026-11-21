@@ -31,8 +31,16 @@ import { importOpen } from "@/features/zones/records-import"
 import { useRecordsImport } from "@/features/zones/use-records-import"
 import { useRecordsSave } from "@/features/zones/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
-import { exportChange, loadNextRecords, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
+import {
+  exportChange,
+  loadNextRecords,
+  recordsQuery,
+  type RecordsView,
+  recordsView,
+  zoneQuery,
+} from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
+import type { Problem } from "@/lib/api/problem"
 import type { RecordLine } from "@/lib/api/zones"
 import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
@@ -50,7 +58,6 @@ import {
   replacedLines,
   replaceId,
   replacesSet,
-  type RecordsRead,
   setKey,
   editId,
   rowEdits,
@@ -116,26 +123,30 @@ function ZoneBody({ id }: { id: string }) {
   // The changes of the records that the review sends as one request
   // (ADR-038), and the dialog that adds or edits one record.
   const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
-  // The version of the records that the table shows, for If-Match.
-  const [recordsTag, setRecordsTag] = useState<string | undefined>(undefined)
+  // The records page by page, once the zone has loaded and is no stub. The
+  // page reads them itself, so the tag of If-Match and the read of the draft
+  // come from the render that shows the records, with no effect between.
+  const gone = error !== null && !reading && zoneGone(error)
+  const hasRecords = zone !== null && zone.data.kind !== "stub" && !gone
+  const records = useInfiniteQuery({ ...recordsQuery(id), enabled: hasRecords })
+  const view = useMemo(() => recordsView(records.data), [records.data])
+  const complete = !view.more && !records.isFetching && records.error === null
+  // A new object only for a new read, so the save takes each read once.
+  const read = useMemo(
+    () => (hasRecords ? { lines: view.records, complete } : null),
+    [hasRecords, view.records, complete],
+  )
   // The records a page of the table. It stays through "Read again" and a
   // save, which mount the table again.
   const [size, setSize] = useState(RECORDS_SHOWN)
-  const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: recordsTag, reload })
+  const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: view.etag, read, reload })
   const { draft, setDraft } = save
   // The lines that "Add to a zone" of the DNS client handed to this zone go into the draft once, as
   // adds, under "New records", once the zone has loaded and the role can change its records
   // (ADR-080). Otherwise a line says why they did not go in. Either way the handoff lets them go.
   const handoff = useRecordsHandoff()
   const [taken, setTaken] = useState<RecordsHanded | null>(null)
-  const step = handoffStep(
-    handoff.held,
-    taken,
-    id,
-    zone?.data ?? null,
-    error !== null && !reading && zoneGone(error),
-    role,
-  )
+  const step = handoffStep(handoff.held, taken, id, zone?.data ?? null, gone, role)
   if (step.kind !== "wait") {
     setTaken(step.handed)
     if (step.kind === "take") setDraft((current) => withAdds(current, step.handed.lines))
@@ -165,7 +176,6 @@ function ZoneBody({ id }: { id: string }) {
   )
 
   // The problem comes first: a zone that is gone shows no old data.
-  const gone = error !== null && !reading && zoneGone(error)
   // The top bar names the zone as the title does.
   useCrumb(gone ? null : (header?.name ?? null))
   if (gone) return <NotFound id={id} />
@@ -313,10 +323,13 @@ function ZoneBody({ id }: { id: string }) {
           editing={editing}
           size={size}
           onSize={setSize}
-          onTag={setRecordsTag}
+          view={view}
+          problem={records.error}
+          loading={records.isFetching}
+          readAt={Math.floor(records.dataUpdatedAt / 1000)}
+          fetchNext={() => records.fetchNextPage({ cancelRefetch: false })}
           notice={recordsNotice}
           onNotice={setRecordsNotice}
-          onRead={save.readRecords}
         />
       )}
       {count > 0 ? (
@@ -458,40 +471,42 @@ function Gone({ text }: { text: string }) {
 
 // The records of the zone: the table, the line about a restart, and the
 // button for the next page. A failed page keeps the lines loaded and names
-// the problem above the button.
+// the problem above the button. The page of the zone reads the records and
+// passes the read down.
 type RecordsProps = {
   id: string
   apex: string
   editing?: RecordsEditing
   size: number
   onSize: (size: number) => void
-  // Gets the version of the records that the table shows, for If-Match.
-  onTag: (etag: string | undefined) => void
-  // Gets each read of the lines, and whether it holds every line of the zone,
-  // so a change that the read makes stale goes.
-  onRead: (read: RecordsRead) => void
+  // Every line loaded, whether the server holds more, and the size of the
+  // last page.
+  view: RecordsView
+  // The problem of the last read, whether a read runs, and the time of the
+  // read in seconds since 1970.
+  problem: Problem | null
+  loading: boolean
+  readAt: number
+  // Reads the next page.
+  fetchNext: Parameters<typeof loadNextRecords>[2]
   // The line after the records moved under a page. The page keeps it, so
   // "Read again" and a save clear it.
   notice: Phrase | null
   onNotice: (notice: Phrase | null) => void
 }
 
-function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNotice }: RecordsProps) {
+function Records(props: RecordsProps) {
+  const { id, apex, editing, size, onSize, view, problem, loading, readAt, fetchNext, notice, onNotice } = props
   const { t } = useTranslation()
   const client = useQueryClient()
-  // The records page by page. A failed page keeps the lines that are loaded,
-  // and offers the same page again.
-  const { data, error: problem, isFetching: loading, fetchNextPage, dataUpdatedAt } = useInfiniteQuery(recordsQuery(id))
-  const { records, more: next, pageSize, etag } = useMemo(() => recordsView(data), [data])
+  const { records, more: next, pageSize } = view
+  // A failed first page offers the first page again.
   const restart = () => void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
   // The line about a move goes when the next page loads, and a 409 brings it.
   const loadNext = async () => {
     onNotice(null)
-    onNotice(await loadNextRecords(client, id, () => fetchNextPage({ cancelRefetch: false })))
+    onNotice(await loadNextRecords(client, id, fetchNext))
   }
-  useEffect(() => onTag(etag), [etag, onTag])
-  const complete = !next && !loading && problem === null
-  useEffect(() => onRead({ lines: records, complete }), [records, complete, onRead])
   if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
   if (records.length === 0 && problem) return <Failure problem={problem} onRetry={restart} busy={loading} />
   return (
@@ -504,7 +519,7 @@ function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNot
         size={size}
         onSize={onSize}
         editing={editing}
-        readAt={Math.floor(dataUpdatedAt / 1000)}
+        readAt={readAt}
       />
       <StaleProblem problem={problem} />
       {next ? (
