@@ -12292,7 +12292,7 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   consequence on hosted arm64 minutes. For a release, the consequence of ADR-350 that the systemd test uses a
   disposable hosted runner.
 - **Accepted risk:**
-  - Emulation runs the arm64 binary on the x86-64 kernel. It does not test native arm64 behaviour.
+  - Emulation runs the arm64 binary on the x86-64 kernel. It does not test native arm64 behavior.
   - It does not test the unit, the installer, port 53 or the file capability on arm64.
   - The Raspberry Pi of the maintainer is a separate manual test. It is not a gate of a release.
   - The tests run on the machine that built the payload. A second machine no longer checks the bytes.

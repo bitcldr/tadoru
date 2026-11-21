@@ -226,10 +226,10 @@ run downloads without a token, so the jobs need no `actions: read`. The jobs hav
 - `arm64-emulated`: the arm64 payload under QEMU user emulation. The binary prints the exact version in
   `debian:bullseye`, the image holds the archive binary, and the image starts and answers one query.
 
-Emulation runs the arm64 binary on the x86-64 kernel. It does not test native arm64 behaviour, the unit or the
+Emulation runs the arm64 binary on the x86-64 kernel. It does not test native arm64 behavior, the unit or the
 installer. It does not test port 53 through the file capability, the refusal of `--cap-drop ALL`, the health
-check of the image or the restart. The image digest stays checked by `check-payload` and publication. The Raspberry Pi of the
-maintainer is a separate manual test, not a gate.
+check of the image or the restart. The image digest stays checked by `check-payload` and publication. The
+Raspberry Pi of the maintainer is a separate manual test, not a gate.
 
 No job compiles or builds an image. Each job first runs the guards and the recovery of
 `packaging/runner.sh`, then `packaging/release/unpack-payload.sh`. The script refuses a runner of the wrong
@@ -455,15 +455,52 @@ succeeded.
 1. Tasks 1 to 22b are on main. runner01 runs Debian 13 or Ubuntu 24.04 or later. It has the labels
    `self-hosted, Linux, X64`, rustup, and mise 2026.11.8 or later on the path of its runner. It has GNU
    `readelf`, git, tar, `sha256sum`, and Docker with buildx that its runner user can use. It reaches the pinned
-   BuildKit and base images over the network. It has no cargo configuration outside a checkout, and the one-time setup of "The
-   self-hosted runner". On 2026-11-19 runner01 met all of this with Debian 13, rustup 1.29.3, mise 2026.11.9, buildx
-   0.38.1 and no cargo config, so it was not rebuilt.
-2. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
-3. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
+   BuildKit and base images over the network. It has no cargo configuration outside a checkout. On 2026-11-19
+   runner01 had this inventory, with Debian 13, rustup 1.29.3, mise 2026.11.9, buildx 0.38.1 and no cargo
+   config, so it was not rebuilt. That date covers this inventory alone.
+2. Every job of a release now runs on runner01, so it also needs the one-time setup of "The self-hosted
+   runner": sudo without a password, arm64 emulation with the flag F, and skopeo 1.13.3 with its policy. None
+   of it has evidence yet. "The first real run" below gives the steps that bring that evidence. Publication
+   stays off until they pass.
+3. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
+4. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
    uploads, then fails. "Re-run failed jobs" finishes it with the same artifacts. A re-run of `publish` alone
    then passes.
-4. The maintainer gives the repository the admin role on the new image package. The proof of the package API
+5. The maintainer gives the repository the admin role on the new image package. The proof of the package API
    in task 23 runs before the first prune, which comes with the 21st dev release.
+
+### The first real run
+
+The move of every job of a release to the self-hosted runner ([ADR-373](../00-project/02-decisions.md) and
+[ADR-374](../00-project/02-decisions.md)) needs this run before releases start again. Tasks 24 to 30 hold it.
+
+1. Before the merge, no publication runs: the group `release-publish` is empty. The maintainer sets
+   `RELEASES_ENABLED` to `false`. That does not stop a run that already passed its gate, so wait for those.
+2. Do the one-time setup of "The self-hosted runner". Record the source commit and the digest of skopeo, and
+   the digest of the image of binfmt.
+3. Merge. Wait for the push CI of the merge commit to pass on the runner. Where the merge touches a file of the
+   image, `image-source` builds there for the first time.
+4. Prove the real skopeo by hand, on the runner, before any publication:
+   - `skopeo inspect --raw docker://ghcr.io/bitcldr/tadoru:0.0.0-missing` with a login file. The error line
+     equals the line of C7 in `xtask/src/registry.rs`.
+   - `skopeo login` with a wrong token is refused.
+   - Push the image archive of a payload to a throwaway tag with the command of publication, and read it back.
+     The digest equals `image_digest=` of `check-payload`. Delete the tag.
+5. A run by hand of `release.yml`, with `publish` false. Then check the runner: no labelled container, volume
+   or `tadoru-test:*` tag, no marker, no account or group `tadoru`, and nothing on port 53 or 5300.
+6. The interruption drills. After each one, a run by hand with `publish` false:
+   - D1, a marker alone: cancel the run in "Install it" of `unit`, right after `claim`. Or make the marker by
+     hand with `sudo touch /etc/tadoru-packaging-test`.
+   - D2, a service that runs: stop the runner service while `unit` is past "Start the service". Start the
+     runner again.
+   - D3, a container on port 53: stop the runner service while `image` is in "Port 53 with the capability".
+   - The next run recovers each state. Read which test job ran first. Repeat until a job other than the one
+     that made it recovered each state. `image` or `oldest-libc` recovers D1 and D2, and `unit` or
+     `arm64-emulated` recovers D3.
+7. A run by hand with `publish` and `stop_after_upload`. Attempt 1 stops after the uploads. Check that
+   `registry-auth.json` and `release-home` are gone. "Re-run failed jobs" finishes it, and the same check
+   follows. Then a re-run of `publish` alone only checks, and the same check follows again.
+8. The maintainer sets `RELEASES_ENABLED` to `true`.
 
 ## Tasks
 
@@ -576,6 +613,19 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       - The two platform manifests of a deleted index stay as untagged versions. A second index that shares
         them still pulls with both platforms.
       - No version of a private package reaches 5000 downloads, so that refusal stays unproven.
+- [ ] 24. The one-time setup of "The self-hosted runner" on runner01: the packages, sudo without a password,
+      arm64 emulation with the flag F kept over a reboot, and the reserved names. Step 2 of "The first real
+      run". Tests: `sudo -n true` as the runner user, the entry of `qemu-aarch64` with `F`, and `uname -m` of
+      an arm64 container.
+- [ ] 25. skopeo 1.13.3 of the setup, and its proof by hand (step 4 of "The first real run"). Record the
+      source commit, the digest of the Go image and the digest of the binary here.
+- [ ] 26. The merge and the push CI of the merge commit on the runner, with the first build of `image-source`
+      where it builds (step 3).
+- [ ] 27. A run by hand with `publish` false, and the check of the runner after it (step 5).
+- [ ] 28. The interruption drills D1 to D3, each recovered by a job other than the one that made it (step 6).
+- [ ] 29. The rehearsal of the stop after the uploads, its re-run, and a re-run of `publish` alone, each
+      followed by the check of the login and of `release-home` (step 7).
+- [ ] 30. `RELEASES_ENABLED` back to `true` (step 8), with the run numbers of tasks 26 to 29 recorded here.
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (postponed by the maintainer on 2026-11-19). It goes to the tap
       `bitcldr/homebrew-tap`. It waits for a public repository, because Homebrew cannot download

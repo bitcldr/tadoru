@@ -250,8 +250,10 @@ makes it smaller. Not on the socket, for the reason of `GET /api/session` above.
   digits, and fails the build for any other text, so a typo never reaches an answer. A build
   without the variable has no `build`.
 - The image build sets it. `packaging/Dockerfile` gains `ARG TADORU_COMMIT` beside
-  `ARG SOURCE_DATE_EPOCH`, and `.github/workflows/packaging.yml` pass the
-  short hash as a build argument, as they pass `SOURCE_DATE_EPOCH` now. `tadoru --version` prints
+  `ARG SOURCE_DATE_EPOCH`, and the job `image-source` of `.github/workflows/ci.yml` passes the
+  short hash as a build argument, as it passes `SOURCE_DATE_EPOCH`. A release builds its image from
+  the binaries of its archives, and the job `image` of `.github/workflows/release.yml` checks their
+  version line. `tadoru --version` prints
   the build after the version, so the workflow checks the image with the command it already runs. No
   release workflow exists yet. When one is written, it sets the variable the same way. `build.rs`
   does not run `git`. A build from a source archive has no repository. A script that calls `git`
