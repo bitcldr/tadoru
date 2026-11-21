@@ -344,7 +344,9 @@ Group D, the split of `config`:
         groups them into one module later. Tests: `hook_gates.rs`; a hook broken once makes a test that uses it
         fail; a twin makes a release build with the feature fail where a gate loses `debug_assertions`.
   - [ ] 22e. A new crate `zone-store`: `journal`, `learned_stubs` and `zone_clock` move, and `config` re-exports
-        them and turns on `zone-store/test-support` in its dev-dependencies. Move-only. Tests: each of
+        them and turns on `zone-store/test-support` in its dev-dependencies. Each test of `config` that calls a
+        hook of the moved modules then carries `#[cfg(debug_assertions)]`, as a test that calls a hook of another
+        crate does, so a test build in release does not name a hook that it lacks. Move-only. Tests: each of
         `zone-store`, `config`, `api` and `tadoru` alone, with each hook broken once.
   - [ ] 22f. `api` and the binary name `zone_store`. The crate map and the rule of `zone` in
         `01-architecture.md` (the file of a journal is `zone-store`'s, its bytes `zone::journal`'s), the rows of

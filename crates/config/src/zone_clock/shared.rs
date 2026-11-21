@@ -86,13 +86,21 @@ impl SharedClock {
 
     /// Whether a call holds the lock of the clock now, for a test whose sampler or gate checks
     /// that it runs under the lock (review ZC3-F-001). A call of the same thread sees its own lock.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    // Only a test of the witness calls it, from outside this module.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn locked(&self) -> bool {
         matches!(
             self.clock.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         )
     }
+
+    /// A build without debug assertions holds no probe above. A twin of its name makes such a
+    /// build fail to compile where the gate is lost.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    pub(crate) fn locked() {}
 
     /// The count of the calls that can change the clock: each tick, each resume, refused or not,
     /// and the stop. It goes up once the call lets the lock go, a call that panicked included, so
