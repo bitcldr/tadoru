@@ -1,6 +1,6 @@
-// The focus of the devices page of features/devices/page.tsx, rendered: after a removal and its
-// question, after "Undo", and after a move to another page, the focus lands where
-// docs/03-filter/03-devices.md says. The page finds its rows through useFocusTarget (UI-9), and
+// The focus of the devices page of features/devices/page.tsx, rendered: after the add of a device,
+// the edit of a group, a removal and its question, after "Undo", and after a move to another page,
+// the focus lands where docs/03-filter/03-devices.md says. The page finds its rows through useFocusTarget (UI-9), and
 // the conflict line is the ConflictLine of the core (UI-2). The address of the router is a store
 // that moves in a later task, as a navigation does. The server is a stub of fetch.
 import assert from "node:assert/strict"
@@ -76,14 +76,20 @@ vi.mock("@/contexts/session", () => ({ useSession: () => ({ identity: { name: "a
 vi.mock("@/contexts/unsaved", () => ({ useUnsaved: () => undefined }))
 
 const DEFAULT = { name: "default", sources: "all", resolved_sources: [], blocking: true, blocks: 0, allows: 0 }
+const KIDS = { ...DEFAULT, name: "kids" }
 
-// clients.toml with `count` devices, device-1 to device-N, and the tag of revision 3.
+// clients.toml with `count` devices, device-1 to device-N at 192.0.2.1 to 192.0.2.N, the group
+// kids that no device is in, and the tag of revision 3.
 function serve(count: number) {
-  const client = Array.from({ length: count }, (_, index) => ({ name: `device-${index + 1}`, addresses: [] }))
+  const client = Array.from({ length: count }, (_, index) => ({
+    name: `device-${index + 1}`,
+    addresses: [`192.0.2.${index + 1}`],
+  }))
   const net = stubFetch(() => {
     const call = net.calls.at(-1)
     if (call?.init.method === "GET" && call.url === "/api/clients") {
-      return json({ clients: [], file: { client }, groups: [DEFAULT] }, 200, { etag: serverTag(3) })
+      const file = { client, group: [{ name: "kids" }] }
+      return json({ clients: [], file, groups: [DEFAULT, KIDS] }, 200, { etag: serverTag(3) })
     }
     return problem(404, { type: "about:blank", title: "Not Found" })
   })
@@ -102,6 +108,24 @@ function mount(count: number) {
 
 const focused = () => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent
 
+// The form of a device or a group: a new name in the field "Name", an address where the form
+// has none, then "Done". The drawer then closes.
+async function fillName(user: ReturnType<typeof userEvent.setup>, name: string, address?: string) {
+  const form = await screen.findByRole("dialog")
+  const field = within(form).getByRole("textbox", { name: "Name" })
+  await user.clear(field)
+  await user.type(field, name)
+  if (address !== undefined) await user.type(within(form).getByRole("textbox", { name: "Addresses" }), address)
+  await user.click(within(form).getByRole("button", { name: "Done" }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the drawer closed"))
+}
+
+// The tab "Groups", once the address holds it.
+async function openGroups(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("tab", { name: /^Groups/ }))
+  await screen.findByRole("button", { name: "Actions of kids" })
+}
+
 test("after a removal the Undo of the row takes the focus, and after Undo its menu", async () => {
   const user = userEvent.setup()
   mount(2)
@@ -109,7 +133,7 @@ test("after a removal the Undo of the row takes the focus, and after Undo its me
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
   const question = await screen.findByRole("alertdialog")
   await user.click(within(question).getByRole("button", { name: "Remove" }))
-  await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true, "the question closed"))
   await waitFor(() => assert.equal(focused(), "Undo"))
   await user.click(screen.getByRole("button", { name: "Undo" }))
   assert.equal(focused(), "Actions of device-2")
@@ -122,7 +146,7 @@ test("a question that closes with no removal gives the focus back to the menu of
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
   const question = await screen.findByRole("alertdialog")
   await user.click(within(question).getByRole("button", { name: "Cancel" }))
-  await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true, "the question closed"))
   await waitFor(() => assert.equal(focused(), "Actions of device-1"))
 })
 
@@ -137,4 +161,43 @@ test("a move to the next page gives the focus to the table once the address move
   await screen.findByRole("button", { name: "Actions of device-51" })
   assert.equal(focused(), "Devices")
   assert.equal(document.activeElement?.getAttribute("role"), "region")
+})
+
+test("a new device opens the page that holds it, and its menu takes the focus", async () => {
+  const user = userEvent.setup()
+  mount(60)
+  await screen.findByRole("button", { name: "Actions of device-1" })
+  await user.click(screen.getByRole("button", { name: "Add a device" }))
+  await fillName(user, "printer", "192.0.2.200")
+  // The new device is the 61st, at the end of the list, so it shows on the second page.
+  await waitFor(() => assert.equal(focused(), "Actions of printer"))
+  assert.equal(screen.queryByRole("button", { name: "Actions of device-1" }) === null, true, "the first page is gone")
+})
+
+test("an edit of a group gives the focus back to the menu of its row", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await openGroups(user)
+  await user.click(screen.getByRole("button", { name: "Actions of kids" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }))
+  // The form of a group keeps its name, so the edit turns blocking off.
+  const form = await screen.findByRole("dialog")
+  await user.click(within(form).getByRole("switch", { name: "Block for this group" }))
+  await user.click(within(form).getByRole("button", { name: "Done" }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the drawer closed"))
+  await waitFor(() => assert.equal(focused(), "Actions of kids"))
+})
+
+test("after the removal of a group the Undo of its row takes the focus, and after Undo its menu", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await openGroups(user)
+  await user.click(screen.getByRole("button", { name: "Actions of kids" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
+  const question = await screen.findByRole("alertdialog")
+  await user.click(within(question).getByRole("button", { name: "Remove" }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true, "the question closed"))
+  await waitFor(() => assert.equal(focused(), "Undo"))
+  await user.click(screen.getByRole("button", { name: "Undo" }))
+  assert.equal(focused(), "Actions of kids")
 })
