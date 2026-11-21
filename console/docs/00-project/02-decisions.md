@@ -138,7 +138,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A save links to its revision in History, so the undo is one click away.
   - The first screen still answers "is it healthy". That part of ADR-006 stands.
 
-## ADR-013: The overview shows a panel that waits for the server, and says so (supersedes part of ADR-007)
+## ADR-013: The overview shows a panel that waits for the server, and says so (supersedes part of ADR-007, superseded by ADR-089)
 
 - **Context:** The maintainer chose the panels of the overview: cards, a chart of queries, a chart
   of device activity, three top lists and three donuts. The API of today fills the cards, the
@@ -167,7 +167,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   numbers: queries, blocked with its share, answered from cache, rules on lists, and the time of
   the slowest answers.
 
-## ADR-015: The query log shows its waiting filters (extends ADR-013, point 1 no longer holds since the server gave the filters and builds the console, ADR-071)
+## ADR-015: The query log shows its waiting filters (extends ADR-013, point 1 no longer holds since the server gave the filters and builds the console, ADR-071, superseded by ADR-089)
 
 - **Context:** The server filters the query log by time and by device only (D4). The maintainer
   approved a filter bar with name, type and result too. A filter in the browser covers only the
@@ -1663,7 +1663,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   the light theme is a little lighter than the band of the check. `chart-1` to `chart-5` keep their
   shadcn values and have no use in the console.
 
-## ADR-059: "How answered" has six parts by source, and Failed is a line under the ring (supersedes the parts of the donut in ADR-018)
+## ADR-059: "How answered" has six parts by source, and Failed is a line under the ring (supersedes the parts of the donut in ADR-018, point 5 superseded by ADR-089)
 
 - **Context:** The donut "How answered" had the four parts of the chart of queries: Cached,
   Answered, Blocked and Failed. Answered was what was left of the queries, and a cached failure
@@ -1799,7 +1799,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - Most refusals of a device name only the list or the member today. They show above the table
     until the server names the place (`server-requests.md`).
 
-## ADR-063: Response time shows percentiles of the whole range as bands (supersedes point 2 and the hour labels of ADR-060)
+## ADR-063: Response time shows percentiles of the whole range as bands (supersedes point 2 and the hour labels of ADR-060, point 5 superseded by ADR-089)
 
 - **Context:** ADR-060 showed p50, p95 and p99 of the latest recorded hour, because percentiles
   of hours do not add up. On 2026-11-04 the maintainer asked to name that hour beside the title,
@@ -2914,3 +2914,33 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     component adds: the roles, the names, the focus, the keys and the calls.
   - Tasks 3 to 5 of `07-parity/07-audit-fixes.md` replace the 48 files of source text and the
     scan of the picker. The eight scans of hard rules stay, and `06-typescript-style.md` names them.
+
+## ADR-089: A page counts on every route and field of the server that builds it, and probes none (supersedes ADR-013, ADR-015, point 5 of ADR-059 and point 5 of ADR-063)
+
+- **Context:** Since ADR-071, one commit builds the server and the console from `console/`, so
+  the console always runs with the server that it ships with. The server has no build feature
+  that turns a route of the API off: the feature `console` only adds the files of the console,
+  and the other features are hooks of tests. So no probe of the OpenAPI document could find a
+  route or a field missing. The probes still held seven panels of the overview, the buttons of
+  the known lists, of an upload, of the import and of the export, the picker of the public
+  forwarders, "What the list does", the column "Next read", the items of a list file and two
+  panels of a zone. While the document of about 900 KB loaded, each of them showed gray bars or
+  nothing, and a document that failed hid them (console audit UI-14).
+- **Decision:** (decision 883 of the maintainer)
+  1. No page asks the OpenAPI document whether a route or a field is there. Each panel, button,
+     column and field shows on every server, for the roles that ADR-007 lets see it. The one
+     exception is in point 3: two panels of a zone need the rules of the document.
+  2. A probe comes back only for a route that a build feature of the server can turn off. Its
+     panel then keeps its place with a waiting line where the route is absent. No such route
+     exists now.
+  3. The console still reads the document, for the line of the contract and for the rules of the
+     forms: `rulesOf` of `lib/drafts/rules.ts`, and `nsTtlLimits` and `transfersLimits` of
+     `features/zones/`, which give the limits of the drawers of the panels "NS records" and
+     "Transfers and NOTIFY". Those two panels show gray rows while the document loads, and do not
+     show where its read failed, because their drawers cannot check a value without the limits.
+  4. Under `pnpm dev` against an older server, a missing route fails the read of its panel with
+     the problem of the 404, as any read that fails does.
+- **Consequences:** `lib/api/capabilities.ts`, `features/overview/waiting.ts`,
+  `features/overview/waiting-panel.tsx`, the `offers*` gates, `showsNextRead` and their words go.
+  The reads of the top blocked names and of the response times start with the page. A route that
+  a later build feature turns off brings its probe back in the same commit.

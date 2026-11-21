@@ -162,8 +162,7 @@ range has times", because the newest queries can be missing from the times.
 
 If the range has no queries, the card says "No queries in this range". If the range has queries but
 no hour has times, the card says "No hour of this range has times". This happens when an older
-Tadoru release, which kept no times that add up over a range, counted all hours of the range. If the
-server is older than this console, the card says "Arrives with a later Tadoru release".
+Tadoru release, which kept no times that add up over a range, counted all hours of the range.
 
 "Inspect slow queries" opens the query log for the same range, with the longest answers first.
 
@@ -233,9 +232,6 @@ queries in this range".
 A screen reader reads the busiest hour and its number of devices, for example "The most devices in
 one hour: 7, at 14:00.", and how many hours were not counted.
 
-An older server does not count the devices. Then the panel says "Arrives with a later Tadoru
-release".
-
 ## The top lists
 
 Three panels side by side list what was busiest in the time range. On a phone, they show one
@@ -260,9 +256,6 @@ name that a blocklist blocked.
 A long name ends with "…". To see the full name, put the pointer on it. If the range has no
 queries, the list says "No queries in this range". If no query of the range was blocked, "Top
 blocked names" says "No blocked queries in this range".
-
-An older server does not list the blocked names. Then "Top blocked names" says "Arrives with a
-later Tadoru release".
 
 ### Names of the top devices
 
@@ -404,13 +397,6 @@ it too. The pointer on a line of the list shows the part on the ring the same wa
 keyboard or a screen reader, use the lines of the list: their boxes hold all that the box of the
 ring shows.
 
-While the page reads the description of the server, the ring shows gray bars. An older server does
-not count the sources. Then the ring has the four parts of the chart of queries: "Cached", "Answered", "Blocked" and "Failed", biggest first. "Answered" is what is left
-of the queries, and a cached answer with an error counts in two parts, so these parts can add up to
-more than the queries. A line under the list then says "Authoritative, resolved and forwarded
-arrive with a later Tadoru release.". The box of each of these four parts gives what the part
-means and no fact.
-
 The rings use shades of gray for categories. "Cached" and "Blocked" keep the colors from the chart of queries.
 Each ring has its own list with names and counts. Use those names to identify parts with similar shades.
 
@@ -436,9 +422,6 @@ line under the list then gives their number, for example "120 queries have no re
 Tadoru release counted them, but not by record type.". If no query of the range has a record type,
 this line takes the place of the ring.
 
-An older server does not count the record types. Then the panel says "Arrives with a later
-Tadoru release".
-
 ## Response codes
 
 The ring "Response codes" works as the ring "Record types" does. Its parts are the response codes
@@ -461,8 +444,7 @@ of the answers, the word that says how each question went. Each code has a short
 
 An older Tadoru release counted the queries of each hour, but not by response code. A gray line
 under the list then gives their number, for example "120 queries have no response code. An older
-Tadoru release counted them, but not by response code.". An older server does not count the
-response codes at all. Then the panel says "Arrives with a later Tadoru release".
+Tadoru release counted them, but not by response code.".
 
 ## Transports
 
@@ -494,9 +476,6 @@ the DNS settings. A gray line under the list then gives the number of those quer
 "120 queries have no transport. An older Tadoru release did not record their transports, or the
 privacy settings left them out.". If no query of the range has a transport, this line takes the
 place of the ring.
-
-An older server does not count the transports. Then the panel says "Arrives with a later Tadoru
-release".
 
 ## The reads of the page
 

@@ -29,9 +29,9 @@ cover a range one hour later than the hours. The next poll reads them all again 
 | ---------------------------- | -------- | --------------------------------------------------------------------------- |
 | `GET /api/health`            | Open     | Gives the problems of the status icon                                       |
 | `GET /api/stats/hourly`      | Any role | Gives Query activity and the charts. `from` and `to` are epoch milliseconds |
-| `GET /api/stats/latency`     | Any role | Gives Response time, where the OpenAPI document has the route               |
+| `GET /api/stats/latency`     | Any role | Gives Response time                                                         |
 | `GET /api/stats/top`         | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)           |
-| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names, where the OpenAPI document has the route       |
+| `GET /api/stats/top-blocked` | Any role | Gives the top blocked names                                                 |
 | `GET /api/blocking/sources`  | Any role | Gives the card "Rules on lists", the sum of `serving.rules`                 |
 | `GET /api/info`              | Any role | Gives the start of the server and the settings that wait for a restart      |
 | `GET /api/clients`           | Any role | Gives the names of the top devices, from `addresses` and `subnets`          |
@@ -287,9 +287,8 @@ gives the current rule count from its own read. Three cards group the figures by
   queries says "No queries in this range". A range with queries and no bands says "No hour of this
   range has times". Both show the note of `behind` under their line too, because an hour with no
   bucket before its first fold counts no query yet and is behind all the same (Athena BH-A-001).
-- A server without the route keeps the card in its place with "Arrives with a later Tadoru
-  release" (ADR-013). The page reads the times only where the OpenAPI document has the route, and
-  the card loads while the document loads (`latencyPanel`).
+- The page reads the times as it opens, and the card loads until the first read lands
+  (`latencyPanel`). Every server that builds the console has the route (ADR-089).
 - Blocklists shows Rules on lists, the sum of `serving.rules`, labeled "Current count".
   The count does not depend on the selected range. A 503 of the blocklists gives "No blocklists".
   The server names no problem type for that 503, so any 503 gives it.
@@ -429,8 +428,7 @@ more than 30,000 rows as `behind` after a restart, though it is folded, until it
   how many hours were not counted.
 - `devicesEmpty(points)` gives the line in place of the chart where no hour has a count above 0:
   "No queries in this range", or the note where hours with queries have no count.
-- The page draws the chart where the probe of its panel is ready. The hours come from the read of
-  `GET /api/stats/hourly`, so the chart shares the loading and error state of the chart of
+- The hours of the chart come from the read of `GET /api/stats/hourly`, so the chart shares the loading and error state of the chart of
   queries.
 
 The page map says "resolved" for a part of the bars and of the donut. The console says
@@ -456,14 +454,11 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - The top blocked names sit between the two other lists. `blockedRows(names)` in
   `lib/top-rows.ts` leaves out the `other` row. The table has two columns: the name, and its
   blocked queries, 8rem wide so that "Blocked queries" fits on one line. A list with no row says "No blocked queries in this range", or its note where it
-  has one. The page reads the list only where the probe of its panel is ready (`panelReady` in
-  `features/overview/waiting.ts`). A server without the route answers 404, which would fail the
-  panel in place of its waiting line. A poll does not read a query that waits.
-- `donutParts(parts)` in `features/overview/donuts.ts` gives every part, biggest first. A part of 0 is
-  left out. Each part has its number and its percent for the legend. The percent has one decimal.
-  The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
-  one donut add up to 100. A donut has at most 6 parts. `fixedParts(parts)` does the same in the
-  order given, for the donuts of categories below.
+  has one. The page reads the list as it opens, and each poll reads it again.
+- `fixedParts(parts)` in `features/overview/donuts.ts` gives every part in the order given, so each
+  part keeps its place on the ring. A part of 0 is left out. Each part has its number and its
+  percent for the legend. The percent has one decimal. The tenths that rounding leaves go to the
+  parts with the biggest remainders, so the percents of one donut add up to 100.
 - The "How answered" donut has six parts by source, which add up to the queries (decision 140 of
   the maintainer, ADR-059). `sourcesDonut(hours)` gives them, in the order of the ring: Cached
   (`cached`, `stale` and `synthesized`), Authoritative (`authoritative`), Written by this server
@@ -492,13 +487,8 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - An hour that an older build counted has no sources. Its cached and blocked queries keep their
   parts, and the rest of its queries are `missing`, with the line "120 queries have no source."
   under the legend, as for the record types (`SOURCES_DONUT`).
-- `howAnswered(view, hours)` chooses the donut from the view of the probe `answerParts` (`forwarded`
-  in `Hour`) and the hours, and the page only draws it. While the OpenAPI document loads, the donut
-  shows its gray bars. Where the probe waits, the donut keeps its four parts of the chart: Cached,
-  Answered, Blocked and Failed, with the words and the colors of the chart (ADR-018), biggest first
-  (`answeredDonut`), and the line "Authoritative, resolved and forwarded arrive with a later Tadoru
-  release." Where it is ready, the donut has the parts by source and the line of the failed
-  queries.
+- `howAnswered(hours)` gives the donut by source and the line of the failed queries, and the page
+  only draws it. Until the hours are read, the donut shows its gray bars.
 - The legend sits beside the ring when the panel is 21rem wide or more, and under the ring in a
   narrower panel. A container query decides, so the width of the panel counts, not of the
   window. Each row of the
@@ -548,8 +538,7 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   and counts in them: a Bogus answer keeps the source of its resolution, and is never Written by
   this server. Blocked names each kind of rule that blocks, also a blocked name of the group of
   the device, and still says that a name blocked on its question reaches no upstream server (the
-  alias test of a blocklist runs after an upstream answered). `SOURCE_FACTS` names the facts of each part. The four parts of the chart on
-  an older server have no fact.
+  alias test of a blocklist runs after an upstream answered). `SOURCE_FACTS` names the facts of each part.
 - The maintainer asked on 2026-11-06 for more context in each popover, with an example of when
   the part happens, because some users do not know DNS well (decision 241). A long popover keeps
   a short first sentence, and its example is a line of its own, so it reads at 360 px.
@@ -557,9 +546,6 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   as 0.
 - The hole of "How answered" gives the queries of the range, the number of the card "Queries", with
   the word "queries" under it, where every query has a source. The parts by source add up to it.
-  In the four parts of an older server, the hole gives the queries too, and the percents stay
-  shares of the sum of the parts, which can be more than the queries: the server can count one
-  query in two parts, such as a cached failure, and `answered` never goes below 0.
 - The pointer on a part of the ring shows a tip, and the pointer that leaves the part closes it.
   On a phone, a tap on a part shows its tip, and a second tap on the same part closes it. A press
   outside the ring, or Escape, closes it too. The tip gives the words, the number, the percent and
@@ -688,37 +674,13 @@ HourTransports`, so a transport that a newer server adds fails the type check of
   line of the missing queries, or none for 0. `Donut` is generic over the keys of its parts, so
   each part has its look.
 
-### Waiting panels
+### Panels that waited for the server
 
-`hasParameter(spec, method, path, name)` joins `hasRoute` and `hasField` in
-`lib/api/capabilities.ts`. It reads the `parameters` of the operation and of the path. The query
-log uses it for its filters. The probes of the panels are data, in `features/overview/waiting.ts`.
-
-| Panel                   | Probe                                       | Request |
-| ----------------------- | ------------------------------------------- | ------- |
-| Top blocked names       | `hasRoute("GET", "/api/stats/top-blocked")` | D7      |
-| Active devices per hour | `hasField("Hour", "devices")`               | D8      |
-| Record types            | `hasField("Hour", "qtypes")`                | D9      |
-| Response codes          | `hasField("Hour", "rcodes")`                | none    |
-| Transports              | `hasField("Hour", "transports")`            | none    |
-| Parts of How answered   | `hasField("Hour", "forwarded")`             | none    |
-| Response time           | `hasRoute("GET", "/api/stats/latency")`     | none    |
-
-The probes name the route and the fields of the server. A wrong name keeps a panel waiting, and a
-change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
-later Tadoru release".
-
-The probes meet the names of the OpenAPI document of the server on `main` (54811de8), so none
-changed.
-
-`WaitingPanel` in `features/overview/waiting-panel.tsx` draws one. `probeView(api, probe)` in
-`lib/api/capabilities.ts` gives what it shows: gray bars while the OpenAPI document loads, or the
-waiting line. The filters of the query log use the same function. A document that the console
-cannot read keeps the panel waiting. A panel that the console draws gives its content as the
-children of `WaitingPanel`, which shows them in place of the waiting line where the probe is
-ready. A panel without children keeps its waiting line, also with a ready probe. The top blocked
-names, the active devices per hour, the record types, the response codes and the transports draw. The parts of "How
-answered" wait for their task.
+Seven panels waited for the server behind probes of the OpenAPI document (ADR-013): the top
+blocked names (D7), the active devices per hour (D8), the record types (D9), the response codes,
+the transports, the parts of "How answered" by source, and Response time. The server now builds
+the console and turns none of their routes off, so the probes and the waiting line went, and
+every panel draws on every server (ADR-089, decision 883).
 
 ### Deferred
 
@@ -911,7 +873,6 @@ lists:
 | `overview.parts.missing`                        | {{count, number}} queries have no source. An older Tadoru release counted them, but not by source.                                                                               |
 | `overview.donut.queries_one`                    | query                                                                                                                                                                            |
 | `overview.donut.queries`                        | queries                                                                                                                                                                          |
-| `overview.donut.waitingParts`                   | Authoritative, resolved and forwarded arrive with a later Tadoru release.                                                                                                        |
 | `overview.donut.total_one`                      | {{count, number}} query in all.                                                                                                                                                  |
 | `overview.donut.total`                          | {{count, number}} queries in all.                                                                                                                                                |
 | `overview.donut.counted_one`                    | The ring counts {{count, number}} query.                                                                                                                                         |
@@ -958,7 +919,6 @@ lists:
 | `overview.devicesNote`                          | Some hours with queries have no count of devices. An older Tadoru release did not record it, or the privacy settings left it out.                                                |
 | `overview.qtypes`                               | Record types                                                                                                                                                                     |
 | `overview.transports`                           | Transports                                                                                                                                                                       |
-| `overview.waiting`                              | Arrives with a later Tadoru release                                                                                                                                              |
 | `overview.noQueries`                            | No queries in this range                                                                                                                                                         |
 
 The words of the donut of response codes:
@@ -1249,12 +1209,6 @@ of help of each group of reasons (server 11.07 task 7):
 - `tests/lib/api/health.test.ts`, `stats.test.ts`, `blocklists.test.ts` and `info.test.ts`: each
   function calls
   its method and path, and gives the data or the problem of the answer.
-- `tests/lib/api/capabilities.test.ts` and `tests/features/overview/waiting.test.ts`: each probe
-  answers "ready" for the fixture, and "waiting" for a copy of the fixture without its route or
-  field. `panelReady` is false while the document loads, for a document that failed and for a
-  server without the route. From the source: only the top blocked names and the active devices per
-  hour give `WaitingPanel` their content, and the read of the top blocked names waits for
-  `panelReady`.
 - `tests/features/overview/health.test.ts`: each of the 15 reasons of a secret gives its key, the
   name and the help of its group, a reason of a newer server gives `other` with the word, an empty
   list gives no problem, and two secrets give two problems. A zone, a secret and a refusal come in that order. `words.test.ts` holds that each key of a
@@ -1303,7 +1257,7 @@ of help of each group of reasons (server 11.07 task 7):
   not counted, the summary, and the ticks of the time axis. From the source: the tip keeps the
   entry of a null hour, both charts take `timeAxis` and `Y_AXIS_WIDTH`, the bars take
   `series-devices`, the legend, the bands, the name and the line for a screen reader, and the page
-  gives the chart to its `WaitingPanel`.
+  draws the chart.
 - `tests/features/overview/donuts.test.ts`: `codesDonut` sums the codes in their order with Other
   last, counts the hours with no `rcodes` apart, and gives the rows of Other. Each code has its
   words, its meaning, its facts and the shade of its place, and `codeInfo` gives a plain line for a
@@ -1313,9 +1267,8 @@ of help of each group of reasons (server 11.07 task 7):
   up to the queries of the card, Failed is no part and gives its line, an hour of an older build
   gives its cached and blocked queries and the rest as missing, Written by this server never goes
   below 0, Cached is more than the cached answers of the chart, Cached and Blocked keep the looks
-  of the chart, and no other part takes a color of the chart. `howAnswered` gives gray bars while
-  the document loads, the four parts with the waiting line on an older server, and the parts by
-  source with or without the line of the failed queries. `sourcesDonut` sums `failures`, and gives
+  of the chart, and no other part takes a color of the chart. `howAnswered` gives the parts by
+  source with or without the line of the failed queries, and no donut before the hours are read. `sourcesDonut` sums `failures`, and gives
   null where one hour has none. `failedPhrase` counts every failure, or SERVFAIL alone where
   `failures` is null, and `howAnswered` gives the link of the failed queries only with the line of
   every failure. The transports sum the hours in their order, with the
@@ -1344,17 +1297,14 @@ of help of each group of reasons (server 11.07 task 7):
   whose hours keep no bands has no figures, `since` shows only where hours were left out and it is
   later than the first hour of the range, a `since` at the first hour gives the general note,
   `counting` gives no note, and `behind` gives its note, also beside the note of `since` or of
-  `some`, and on an empty card and a card with no times. `latencyPanel` waits for a server
-  without the route, loads while the document loads, and keeps the last times after a failed
-  read. `bandParts` gives each upper edge
+  `some`, and on an empty card and a card with no times. `latencyPanel` gives the times of the
+  read, none before the first read, and keeps the last times after a failed read. `bandParts` gives each upper edge
   rounded up after "<" in four signs at most, also for each of the 41 edges of the server, the last band after "≥", and the numbers of the
   language.
   `words.test.ts` holds from the source that the range is beside the title of Query activity and
   of Response time, and not of Blocklists, before the figures,
   that it describes the list of the figures, that no hour and no slowest hour is named, and that
   the time of `since` is a span that does not wrap, and that the card shows the note of `behind`.
-  `waiting.test.ts` holds that the times are read
-  only where the probe of the card is ready.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.

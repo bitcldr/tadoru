@@ -36,8 +36,7 @@ shadcn parts: a field with an error, and the button of an action that removes. T
 not edit those parts, so `destructive` keeps its shadcn value.
 
 The parts of the chart of queries have four tokens of their own (ADR-018). The normal mass is two
-steps of gray, and the parts that went wrong are two steps of crimson. The donut "How answered" of
-an older server has the same four parts. The one series of the chart "Active devices per hour" has a gray of its own (ADR-057),
+steps of gray, and the parts that went wrong are two steps of crimson. The one series of the chart "Active devices per hour" has a gray of its own (ADR-057),
 and an hour that was not counted has a band in `muted`.
 
 | Token             | Light              | Dark               | Use                    |

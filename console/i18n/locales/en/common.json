@@ -1769,7 +1769,6 @@
       "answered": "How answered",
       "queries_one": "query",
       "queries": "queries",
-      "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release.",
       "total_one": "{{count, number}} query in all.",
       "total": "{{count, number}} queries in all.",
       "counted_one": "The ring counts {{count, number}} query.",
@@ -1940,7 +1939,6 @@
     "qtypes": "Record types",
     "rcodes": "Response codes",
     "transports": "Transports",
-    "waiting": "Arrives with a later Tadoru release",
     "noQueries": "No queries in this range"
   },
   "queries": {

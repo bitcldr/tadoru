@@ -249,6 +249,18 @@ Suggestions:
       the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pages render with the
       fixture document; a probe that stays still shows its waiting line when its route is absent. (UI-14,
       `console.md`) [about 300]
+  - [x] 20a. The overview: its seven waiting panels, the probes of `features/overview/waiting.ts`, the words of
+        the waiting line, and the console ADR of the rule. [about 450]
+    - As built: no Cargo feature of the server turns a route of the API off. The feature `console` only adds the
+      files of the console, and the others are hooks of tests. So no probe stays, and ADR-089 records the rule.
+      `features/overview/waiting.ts`, `features/overview/waiting-panel.tsx`, their test, the words
+      `overview.waiting` and `overview.donut.waitingParts`, and `answeredDonut` and `donutParts`, which only the
+      old donut of an older server used, go. The seven panels draw at once, and the reads of the top blocked
+      names and of the response times start with the page. The pure rules keep their tests without the
+      document. The design file, the manual page and `server-requests.md` drop the sentences about an older
+      server.
+  - [ ] 20b. The other pages: the `offers*` gates, `showsNextRead`, the items of a list file, the rows of the two
+        panels of a zone, and `lib/api/capabilities.ts`. [about 480]
 - [x] 21. `eslint.config.mjs`: the option `allowlist` of the rule `@tanstack/query/exhaustive-deps` skips the test
       parameters `send`, `now` and `deadline`, and the comments that turned the rule off for them go (decision
       891). `docs/05-cluster/` gets a task line that adds the node to each per-node key when the node selector

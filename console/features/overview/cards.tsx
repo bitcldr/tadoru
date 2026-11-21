@@ -15,8 +15,7 @@ import { cn } from "@/lib/utils"
 
 type CardsProps = {
   hours: Panel<Hour[]>
-  // The response times of the whole range, from their own read, or "waiting" for a server
-  // without the route.
+  // The response times of the whole range, from their own read.
   latency: Panel<LatencyCard>
   // The sum of the rules on lists, or "none" for a server that keeps no lists.
   rules: Panel<number | "none">
@@ -212,7 +211,6 @@ function ResponseTimes({
   lang: string
 }) {
   const { t } = useTranslation()
-  if (card.kind === "waiting") return <p className="text-muted-foreground text-sm">{t("overview.waiting")}</p>
   if (card.kind === "empty" || card.kind === "none") {
     // An hour with no bucket before its first fold counts no query yet, so an empty card can be
     // behind too. The two lines are one element, which takes the rows of the card.

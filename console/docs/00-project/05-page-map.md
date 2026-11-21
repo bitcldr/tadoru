@@ -125,8 +125,8 @@ Each donut shows at most six parts, with the number and the percent of each in i
 Transports is better than UDP and TCP alone: with the encrypted listeners, it shows how many
 queries use an encrypted transport. It does not say which devices use one.
 
-A panel that waits for the server keeps its place and says "Arrives with a later Tadoru release"
-(ADR-013).
+Every panel draws on every server, because the server that builds the console has each route and
+field that the panels read (ADR-089).
 
 ## The query log
 

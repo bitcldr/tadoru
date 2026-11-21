@@ -41,7 +41,7 @@ const FEATURE = "docs/02-monitor/02-overview.md"
 const SETTINGS = [true, false]
 
 // The parts of the page that are built: the range control, the status icon,
-// the cards, the chart, the top lists, the donuts, the waiting panels and the
+// the cards, the chart, the top lists, the donuts and the
 // line of a panel with no queries.
 const BUILT = [
   "overview.range.",
@@ -61,7 +61,6 @@ const BUILT = [
   "overview.qtypes",
   "overview.rcodes",
   "overview.transports",
-  "overview.waiting",
   "overview.noQueries",
 ]
 

@@ -4,18 +4,12 @@ import type { Hour, HourTransports } from "../../lib/api/stats.ts"
 import { formatCount, formatShare } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { recordTypeInfoKey, responseCodeInfoKey } from "../../lib/query-rows.ts"
-import { partsOf, SERIES, type SeriesKey } from "./series.ts"
+import { SERIES, type SeriesKey } from "./series.ts"
 
 export type DonutInput<Key extends string = string> = { key: Key; count: number }
 
 // `percent` has one decimal, and the percents of one donut add up to 100.
 export type DonutPart<Key extends string = string> = DonutInput<Key> & { percent: number }
-
-// Every part, biggest first. A part of 0 is left out. The donut "How answered" of an older server
-// has the four parts of the chart, in this order.
-export function donutParts<Key extends string>(parts: readonly DonutInput<Key>[]): DonutPart<Key>[] {
-  return withPercents(parts.filter((part) => part.count > 0).toSorted((a, b) => b.count - a.count))
-}
 
 // Every part, in the order given. A part of 0 is left out. A donut of categories, such as the
 // record types, keeps one order, so each part keeps its place on the ring and its color (ADR-058).
@@ -40,25 +34,6 @@ export type Donut<Key extends string = string> = {
   total: number
   missing?: number
   groups?: Partial<Record<Key, readonly GroupRow[]>>
-}
-
-// The "How answered" donut: the parts of the chart, summed over the range.
-// Each part is keyed by its part of the chart, so it takes its words and its
-// color from SERIES. The parts that wait for the server are not here.
-//
-// The hole gives the queries of the server, as the card "Queries" does. The
-// percents are shares of the sum of the parts, which can be more: the server
-// can count one query in two parts, such as a cached failure, and the
-// Answered of an hour never goes below 0 (`partsOf`).
-export function answeredDonut(hours: readonly Hour[]): Donut<SeriesKey> {
-  const counts = SERIES.map(({ key }) => ({ key, count: 0 }))
-  let total = 0
-  for (const hour of hours) {
-    const parts = partsOf(hour)
-    for (const part of counts) part.count += parts[part.key]
-    total += hour.queries
-  }
-  return { parts: donutParts(counts), total }
 }
 
 // The look of one part: its words, the line that says what it means, and its color. `color`
@@ -380,37 +355,16 @@ export const CODES_DONUT = { looks: CODE_LOOKS, missingKey: "overview.codeParts.
 export const TRANSPORT_DONUT = { looks: TRANSPORT_LOOKS, missingKey: "overview.transportParts.missing" } as const
 export const SOURCES_DONUT = { looks: SOURCE_LOOKS, missingKey: "overview.parts.missing" } as const
 
-// The donut that "How answered" shows. While the OpenAPI document loads, it shows gray bars. A
-// server without the sources (the probe `answerParts` waits) gives the four parts of the chart, with
-// the line that names the parts that wait. Otherwise the parts by source, with the line of the
-// failed queries where some failed. `failedLink` is true where that line counts every failure, so
-// the page links it to the failed queries of the query log. `donut` is undefined until the hours
-// are read.
-export type HowAnswered =
-  | { kind: "loading" }
-  | { kind: "chart"; donut: Donut<SeriesKey> | undefined; looks: typeof ANSWER_LOOKS; note: Phrase }
-  | {
-      kind: "sources"
-      donut: SourcesDonut | undefined
-      looks: typeof SOURCE_LOOKS
-      missingKey: string
-      note: Phrase | null
-      failedLink: boolean
-    }
+// The donut that "How answered" shows: the parts by source, with the line of the failed queries
+// where some failed. `failedLink` is true where that line counts every failure, so the page links
+// it to the failed queries of the query log. `donut` is undefined until the hours are read. The
+// page gives the looks and the line of the queries with no part (SOURCES_DONUT).
+export type HowAnswered = { donut: SourcesDonut | undefined; note: Phrase | null; failedLink: boolean }
 
-export function howAnswered(view: "loading" | "waiting" | "ready", hours: readonly Hour[] | undefined): HowAnswered {
-  if (view === "loading") return { kind: "loading" }
-  if (view === "waiting") {
-    return {
-      kind: "chart",
-      donut: hours && answeredDonut(hours),
-      looks: ANSWER_LOOKS,
-      note: phrase("overview.donut.waitingParts"),
-    }
-  }
+export function howAnswered(hours: readonly Hour[] | undefined): HowAnswered {
   const donut = hours && sourcesDonut(hours)
   const note = donut ? failedPhrase(donut) : null
-  return { kind: "sources", donut, ...SOURCES_DONUT, note, failedLink: note?.key === "overview.parts.failures" }
+  return { donut, note, failedLink: note?.key === "overview.parts.failures" }
 }
 
 // A donut of categories: its parts, the queries in its hole, which are the sum of its parts, and

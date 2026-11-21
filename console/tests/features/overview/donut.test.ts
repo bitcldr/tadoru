@@ -39,7 +39,7 @@ test("the facts of a part come before what it holds", () => {
 // line counts, because it keeps its rows for less time and its range does not start at an hour.
 test("the link of the failed queries keeps the range and picks the result Failed", () => {
   const page = readFileSync(`${ROOT}/features/overview/page.tsx`, "utf8")
-  assert.match(page, /how\.kind === "sources" && how\.failedLink/)
+  assert.match(page, /how\.failedLink \? \(/)
   assert.match(page, /logHref\(\{ range, device: null, result: "failed" \}\)/)
   assert.match(page, /t\("overview\.parts\.showFailed"\)/)
   const donut = readFileSync(`${ROOT}/features/overview/donut.tsx`, "utf8")

@@ -49,8 +49,7 @@ export function hourlyQuery(range: OverviewRange, send?: typeof fetch) {
 
 // The response times of the whole range, with the ends of the range that the read asked for. The
 // card names the hour where the times start only where it is later than the first hour of the
-// range (`latencyCard`). The page reads them only where the server has the route (`panelReady` of
-// `waiting.ts`).
+// range (`latencyCard`).
 export function latencyQuery(range: OverviewRange, send?: typeof fetch) {
   return {
     queryKey: keys.latency(range),
@@ -71,8 +70,7 @@ export function topQuery(list: TopList, range: OverviewRange, send?: typeof fetc
   }
 }
 
-// The top blocked names. The page reads them only where the server has the route
-// (`panelReady` of `waiting.ts`).
+// The top blocked names.
 export function topBlockedQuery(range: OverviewRange, send?: typeof fetch) {
   return {
     queryKey: keys.topBlocked(range),

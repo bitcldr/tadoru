@@ -4,7 +4,6 @@
 // docs/02-monitor/02-overview.md.
 import type { SourceReport } from "../../lib/api/blocklists.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import type { ProbeState } from "../../lib/api/capabilities.ts"
 import type { Hour, LatencyBand } from "../../lib/api/stats.ts"
 import { formatHour, formatHourOfDate } from "../../lib/format.ts"
 import type { Panel } from "../../lib/polling/panel.ts"
@@ -56,7 +55,7 @@ export function hourTime(hour: number, range: OverviewRange): string {
 // The card "Response time", from the answer of GET /api/stats/latency: p50, p95 and p99 of the
 // whole range (decisions 150 and 179 of the maintainer, ADR-063). "empty" is a range with no
 // queries, and "none" a range whose hours keep no times, such as hours that an older build
-// counted. "waiting" is a server without the route.
+// counted.
 //
 // `note` says that the server left hours out, where `answers` is less than `queries`. "since"
 // names the hour where the times start, where it is later than the first hour of the range
@@ -73,7 +72,6 @@ export function hourTime(hour: number, range: OverviewRange): string {
 export type LatencyNote = { kind: "since"; hour: number } | { kind: "some" }
 
 export type LatencyCard =
-  | { kind: "waiting" }
   | { kind: "empty"; behind: boolean }
   | { kind: "none"; behind: boolean }
   | {
@@ -96,13 +94,9 @@ function latencyNote(from: number, answers: number, queries: number, since?: num
   return since !== undefined && since !== null && since > from ? { kind: "since", hour: since } : { kind: "some" }
 }
 
-// The panel of the card. A server without the route answers 404, so the page reads the times only
-// where the OpenAPI document has the route, and the card waits for it in its place (ADR-013).
-// While the document loads, the card loads. `panel` is that of the query, which keeps the last
-// answer after a failed read.
-export function latencyPanel(view: "loading" | ProbeState, panel: Panel<LatencyRead>): Panel<LatencyCard> {
-  if (view === "waiting") return { data: { kind: "waiting" }, problem: null }
-  if (view === "loading") return { data: null, problem: null }
+// The panel of the card. `panel` is that of the query, which keeps the last answer after a failed
+// read.
+export function latencyPanel(panel: Panel<LatencyRead>): Panel<LatencyCard> {
   return { data: panel.data && latencyCard(panel.data), problem: panel.problem }
 }
 

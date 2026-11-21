@@ -10,17 +10,14 @@ import { Donut } from "@/features/overview/donut"
 import { HealthStatus } from "@/features/overview/health-status"
 import { QueriesChart } from "@/features/overview/queries-chart"
 import { BlockedTable, TopTable } from "@/features/overview/top-table"
-import { WaitingPanel } from "@/features/overview/waiting-panel"
 import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
-import { useApi } from "@/contexts/api"
 import { RangeControl } from "@/components/polling/range-control"
 import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
 import { devicesQuery } from "@/lib/api/devices"
 import { healthQuery } from "@/lib/api/health"
 import { infoQuery } from "@/lib/api/info"
-import { probeView } from "@/lib/api/capabilities"
 import { keys } from "@/lib/api/keys"
 import { latencyPanel, rulesCard } from "@/features/overview/card-data"
 import { deviceNames } from "@/features/overview/device-names"
@@ -29,7 +26,7 @@ import {
   CODES_DONUT,
   codesDonut,
   howAnswered,
-  SOURCE_LOOKS,
+  SOURCES_DONUT,
   TRANSPORT_DONUT,
   transportsDonut,
   TYPES_DONUT,
@@ -48,7 +45,6 @@ import {
 import { logHref } from "@/lib/polling/log-filters"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { chartBehind, hourlySeries } from "@/features/overview/series"
-import { PANEL_PROBES, panelReady } from "@/features/overview/waiting"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
@@ -92,8 +88,7 @@ const blockedViewOf = (read: TopBlockedRead) => ({ rows: blockedRows(read.names)
 // Each route is a query, and each poll reads them all again in parallel.
 // Each query fills its own panel, so a failed route fails only its panel.
 // The rows of the top lists come from `select`, so they change only with a
-// new answer. The top blocked names wait for the route of their panel, and a
-// poll does not read a query that waits. The devices of clients.toml name
+// new answer. The devices of clients.toml name
 // the addresses of the top devices once their read arrives. Their read has no
 // panel, so a failure fails no panel. A failed first read leaves the
 // addresses, and a later failed read keeps the names of the last read.
@@ -106,16 +101,8 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const devices = useQuery({ ...topQuery("devices", range), select: viewOf })
   const policy = useQuery(devicesQuery()).data
   const named = useMemo(() => (policy ? deviceNames(policy) : null), [policy])
-  const api = useApi()
-  const blocked = useQuery({
-    ...topBlockedQuery(range),
-    enabled: panelReady(api, "topBlocked"),
-    select: blockedViewOf,
-  })
-  const latencyRead = useQuery({
-    ...latencyQuery(range),
-    enabled: panelReady(api, "latency"),
-  })
+  const blocked = useQuery({ ...topBlockedQuery(range), select: blockedViewOf })
+  const latencyRead = useQuery(latencyQuery(range))
   const polling = usePolling({
     keys: [
       keys.health,
@@ -156,30 +143,25 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const series = panelOf({ data: points, error: hourly.error })
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
   const rules = rulesCard(sources)
-  const latency = latencyPanel(
-    probeView(api, PANEL_PROBES.latency),
-    panelOf({ data: latencyRead.data, error: latencyRead.error }),
-  )
+  const latency = latencyPanel(panelOf({ data: latencyRead.data, error: latencyRead.error }))
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
   const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
-  // The donut of "How answered", from the probe of the sources (`howAnswered`).
-  const answerView = probeView(api, PANEL_PROBES.answerParts)
-  const how = useMemo(() => howAnswered(answerView, hoursData?.hours), [answerView, hoursData])
-  const howNote = how.kind === "loading" || how.note === null ? undefined : t(how.note.key, how.note.values)
+  // The donut of "How answered", by source (`howAnswered`).
+  const how = useMemo(() => howAnswered(hoursData?.hours), [hoursData])
+  const howNote = how.note === null ? undefined : t(how.note.key, how.note.values)
   // Where the line counts every failure, it links to the query log with the result Failed over
   // the same choice of range. The log can hold fewer rows, as the design says.
-  const failedLink =
-    how.kind === "sources" && how.failedLink ? (
-      <NavLink
-        {...logHref({ range, device: null, result: "failed" })}
-        className="self-start text-sm underline underline-offset-4"
-      >
-        {t("overview.parts.showFailed")}
-      </NavLink>
-    ) : undefined
+  const failedLink = how.failedLink ? (
+    <NavLink
+      {...logHref({ range, device: null, result: "failed" })}
+      className="self-start text-sm underline underline-offset-4"
+    >
+      {t("overview.parts.showFailed")}
+    </NavLink>
+  ) : undefined
 
   return (
     <>
@@ -199,9 +181,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       </div>
       <Cards hours={hours} latency={latency} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} behind={behind} retry={retry} />
-      <WaitingPanel title={t("overview.devices")} panel="devicesPerHour">
-        <DevicesChart panel={activeDevices} range={range} retry={retry} />
-      </WaitingPanel>
+      <DevicesChart panel={activeDevices} range={range} retry={retry} />
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <TopTable
           title={t("overview.top.names")}
@@ -211,13 +191,11 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           range={range}
           retry={retry}
         />
-        <WaitingPanel title={t("overview.top.blocked")} panel="topBlocked">
-          <BlockedTable
-            panel={topBlocked}
-            notes={blockedListNotes(blocked.data?.read, hoursData?.hours, range)}
-            retry={retry}
-          />
-        </WaitingPanel>
+        <BlockedTable
+          panel={topBlocked}
+          notes={blockedListNotes(blocked.data?.read, hoursData?.hours, range)}
+          retry={retry}
+        />
         <TopTable
           title={t("overview.top.devices")}
           list="devices"
@@ -229,53 +207,32 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {how.kind === "chart" ? (
-          <Donut
-            title={t("overview.donut.answered")}
-            panel={panelOf({ data: how.donut, error: hourly.error })}
-            looks={how.looks}
-            note={howNote}
-            retry={retry}
-          />
-        ) : (
-          // While the OpenAPI document loads, the donut has no data, so it shows its gray bars.
-          <Donut
-            title={t("overview.donut.answered")}
-            panel={panelOf({
-              data: how.kind === "sources" ? how.donut : undefined,
-              error: how.kind === "sources" ? hourly.error : null,
-            })}
-            looks={SOURCE_LOOKS}
-            missingKey={how.kind === "sources" ? how.missingKey : undefined}
-            note={howNote}
-            link={failedLink}
-            retry={retry}
-          />
-        )}
-        <WaitingPanel title={t("overview.qtypes")} panel="recordTypes">
-          <Donut
-            title={t("overview.qtypes")}
-            panel={panelOf({ data: types, error: hourly.error })}
-            {...TYPES_DONUT}
-            retry={retry}
-          />
-        </WaitingPanel>
-        <WaitingPanel title={t("overview.rcodes")} panel="responseCodes">
-          <Donut
-            title={t("overview.rcodes")}
-            panel={panelOf({ data: codes, error: hourly.error })}
-            {...CODES_DONUT}
-            retry={retry}
-          />
-        </WaitingPanel>
-        <WaitingPanel title={t("overview.transports")} panel="transports">
-          <Donut
-            title={t("overview.transports")}
-            panel={panelOf({ data: transports, error: hourly.error })}
-            {...TRANSPORT_DONUT}
-            retry={retry}
-          />
-        </WaitingPanel>
+        <Donut
+          title={t("overview.donut.answered")}
+          panel={panelOf({ data: how.donut, error: hourly.error })}
+          {...SOURCES_DONUT}
+          note={howNote}
+          link={failedLink}
+          retry={retry}
+        />
+        <Donut
+          title={t("overview.qtypes")}
+          panel={panelOf({ data: types, error: hourly.error })}
+          {...TYPES_DONUT}
+          retry={retry}
+        />
+        <Donut
+          title={t("overview.rcodes")}
+          panel={panelOf({ data: codes, error: hourly.error })}
+          {...CODES_DONUT}
+          retry={retry}
+        />
+        <Donut
+          title={t("overview.transports")}
+          panel={panelOf({ data: transports, error: hourly.error })}
+          {...TRANSPORT_DONUT}
+          retry={retry}
+        />
       </div>
     </>
   )

@@ -81,23 +81,12 @@ already showed rows. The server main at 4bfd1487 counts the current hour of
 `GET /api/stats/top` then still answered from the hourly totals alone. The server now counts the
 current hour there too, from the rows of the query log, so its row here is gone.
 
-The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). The
-server on `main` (54811de8) had the route and the fields of the probes below, with the names that
-the probes looked for.
-
-| Request      | Probe of the console                    | Where                          |
-| ------------ | --------------------------------------- | ------------------------------ |
-| D7           | Route `GET /api/stats/top-blocked`      | `features/overview/waiting.ts` |
-| D8           | Field `devices` of the schema `Hour`    | `features/overview/waiting.ts` |
-| D9           | Field `qtypes` of the schema `Hour`     | `features/overview/waiting.ts` |
-| By transport | Field `transports` of the schema `Hour` | `features/overview/waiting.ts` |
-| By source    | Field `forwarded` of the schema `Hour`  | `features/overview/waiting.ts` |
-
-The top blocked names of D7, the devices per hour of D8, the record types of D9, the transports
-and the parts of "How answered" by source draw where their probe is ready. The filters of D4, by
-name, type, response and group, had waiting chips and probes that guessed the names of the
-parameters. The server then added the filters, with `name`, `qtype` and `rcode` as the probes
-guessed. The console then built the filters, and the chips and their probes went.
+The console found a later server through probes of the OpenAPI document (ADR-013, ADR-015). The
+server on `main` (54811de8) had the route of D7 (`GET /api/stats/top-blocked`) and the fields of
+`Hour` that D8, D9, the transports and the parts by source needed (`devices`, `qtypes`,
+`transports`, `forwarded`). The filters of D4 had waiting chips until the server added them. The
+server now builds the console (ADR-071), so the probes went, and every panel draws on every
+server (ADR-089).
 
 ## What phase 03 learned
 
