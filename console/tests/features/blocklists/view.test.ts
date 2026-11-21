@@ -684,20 +684,6 @@ test("deleteAnswer gives each outcome of the delete its place", () => {
   assert.deepEqual(deleteAnswer({ kind: "aborted" }, "ours"), { kind: "aborted" })
 })
 
-// The tests run no browser, so they read the source: the review of "Delete" opens alone, with the
-// destructive button, and a delete that removed the row puts the focus on "Add a list". A close
-// with no delete gives it back to the menu button of the row.
-test("the review of Delete opens alone, and the focus goes to Add a list after the row went", () => {
-  const parts = readFileSync(`${ROOT}/features/blocklists/edit-parts.tsx`, "utf8")
-  assert.match(parts, /from=\{\{ kind: "alone", open, onClose, finalFocus \}\}/)
-  assert.match(parts, /action="blocklists\.askDeleteButton"\s+destructive/)
-  assert.match(parts, /onGone\(\)\s+onClose\(\)/)
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(page, /<Button ref=\{addButton\}/)
-  assert.match(page, /if \(after \|\| key === null\) return addButton\.current \?\? true/)
-  assert.match(page, /return focus\.control\(key, \[MENU\]\) \?\? addButton\.current \?\? true/)
-})
-
 // UL-A-001: the key of a delete with an unknown outcome goes once a read shows that the delete
 // landed, so a delete of a new list of the same name never replays the old 200.
 test("deleteKept drops the key of a delete once a read holds no uploaded list of its id", () => {
@@ -738,13 +724,4 @@ test("deleteKept drops the key of a delete once the read moved from its tag", ()
   const next = nextSend(deleteKept(kept, { entries: [ours], etag: '"r7"' }), { id: "ours" }, '"r7"')
   assert.notEqual(next.key, "key-1")
   assert.equal(next.etag, '"r7"')
-})
-
-// UL-A-003: a delete that ended after its review closed does not send the focus of the next review
-// to "Add a list": the item that opens a review clears the mark, so its Back gives the focus back
-// to the menu button of its row.
-test("each review of Delete starts with no mark of an earlier delete", () => {
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  const opener = page.slice(page.indexOf("delete: () => {"), page.indexOf("setDeleting(row.key)"))
-  assert.match(opener, /deleteRow\.current = row\.key[\s\S]*deleted\.current = false/)
 })

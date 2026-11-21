@@ -1,5 +1,6 @@
-// The focus of the Rules page of features/rules/page.tsx, rendered: after a removal and its
-// question, and after "Undo", the focus lands where docs/03-filter/04-rules.md says. The page and
+// The focus of the Rules page of features/rules/page.tsx, rendered: after an add, an edit, a
+// removal and its question, and after "Undo", the focus lands where docs/03-filter/04-rules.md
+// says. The page and
 // its list find the rows through useFocusTarget (UI-9), and the dialogs and the question come
 // from useEntryDialog (UI-2). The address of the router is a store that moves in a later task, as
 // a navigation does. The server is a stub of fetch.
@@ -80,7 +81,17 @@ async function removeRow(user: ReturnType<typeof userEvent.setup>, menu: string,
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
   const question = await screen.findByRole("alertdialog")
   await user.click(within(question).getByRole("button", { name: answer }))
-  await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true, "the question closed"))
+}
+
+// The dialog of a name: the text of the field "Name", then "Done". The drawer then closes.
+async function fillName(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const form = await screen.findByRole("dialog")
+  const field = within(form).getByRole("textbox", { name: "Name" })
+  await user.clear(field)
+  await user.type(field, name)
+  await user.click(within(form).getByRole("button", { name: "Done" }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the drawer closed"))
 }
 
 function mount() {
@@ -111,4 +122,22 @@ test("a question that closes with no removal gives the focus back to the menu of
   mount()
   await removeRow(user, "Actions of ads.example", "Cancel")
   await waitFor(() => assert.equal(focused(), "Actions of ads.example"))
+})
+
+test("after an add the focus goes back to the button of the add", async () => {
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole("button", { name: "Add a blocked name" }))
+  await fillName(user, "clicks.example")
+  await screen.findByRole("button", { name: "Actions of clicks.example" })
+  await waitFor(() => assert.equal(focused(), "Add a blocked name"))
+})
+
+test("after an edit the focus goes back to the menu of its row", async () => {
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole("button", { name: "Actions of ads.example" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }))
+  await fillName(user, "ads.example.net")
+  await waitFor(() => assert.equal(focused(), "Actions of ads.example.net"))
 })

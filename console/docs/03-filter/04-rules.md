@@ -315,6 +315,9 @@ task.
 - `tests/features/rules/summary.test.ts`: the line of a block, an allow, an inverted rule, a rule with
   types and groups, and a rule with an address.
 - `tests/features/rules/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/rules/page-focus.test.tsx`, rendered: the "Undo" of a removed name takes the
+  focus, and after "Undo" the menu of its row. A question that closes with no removal gives the focus
+  back to the menu. An add gives the focus back to its button, and an edit to the menu of its row.
 - By hand, against a scratch server: an add, an edit and a removal in each tab, and the filter with
   10,000 names. A refused pattern, a 409, and a 413 from long names and long notes. A viewer, the
   keyboard, both themes and 360 px.

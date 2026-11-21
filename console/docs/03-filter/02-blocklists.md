@@ -637,6 +637,11 @@ the words table of that file now.
   also of a removed row.
 - `tests/features/blocklists/edits.test.ts`: the list of the sources, `joinRows`, `takenIds` and
   `aboutDevices`.
+- `tests/features/blocklists/page-focus.test.tsx`, rendered: the "Undo" of a removed list takes
+  the focus, and after "Undo" the menu of its row. A question that closes with no removal gives the
+  focus back to the menu. An add gives the focus back to "Add a list", and an edit to the menu of its
+  row. The delete of an uploaded list gives the focus to "Add a list", also while its row still
+  shows, and a review of the delete that closes with no delete gives it back to the menu of its row.
 - `tests/lib/drafts/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
   `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.

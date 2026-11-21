@@ -142,9 +142,28 @@ The Major findings:
     the review: the save sends the key of the check, a read checks again only while the review is open, a close
     turns a refused field into the refusal, and an edit or a close stops the check that runs. New fields keep the
     merged keys and send no check again. No source test pinned this hook, so none goes.
-- [ ] 4b. Tests: the focus return of the devices, rules and blocklists pages is rendered: after an add, an edit, a
+- [x] 4b. Tests: the focus return of the devices, rules and blocklists pages is rendered: after an add, an edit, a
       delete and an undo, the focus lands where the design says. The source tests of those lines go. (UI-1,
       `console.md`) [about 350]
+  - As built: the rendered focus tests of tasks 6 and 7 hold more. Devices: a new device opens the page that
+    holds it and its menu takes the focus, an edit of a group gives the focus back to the menu of its row, and
+    the removal of a group gives the focus to its "Undo", then to its menu. Rules: an add gives the focus back
+    to its button, and an edit to the menu of its row. Blocklists: an add gives the focus back to "Add a list",
+    an edit to the menu of its row, the delete of an uploaded list to "Add a list", also while the read that
+    drops its row still waits, and a review of the delete that closes with no delete to the menu of its row.
+    Each test failed against a break of the line that it holds.
+  - As built: the two source tests of `tests/features/blocklists/view.test.ts` that pinned the focus after a
+    delete go. The rendered tests above hold the first. The second held that each review of "Delete" starts
+    with no mark of an earlier delete. Only the back gesture of a phone closes a review while its delete
+    sends, so no rendered test reaches that line, and it has no test now.
+  - As built: an edit of a device gave the focus to the page, not to the menu of its row, so its rendered test
+    comes with the fix of task 4c.
+- [ ] 4c. Devices page: the cells of the devices table stay the same from render to render, so the menu button
+      that opened a form is still there when the form closes, and an open menu of a row stays open while the
+      page renders again. `finalFocus` of the form of a device gives the focus to the menu of its row, or to
+      the table where the edit hides the row. Tests: rendered, an edit of a device gives the focus back to the
+      menu of its row, and an open menu of a row stays open across a render. (UI-1, UI-9, `console.md`,
+      decision 909) [about 40]
 - [ ] 5. Tests: the other source-text tests go, each replaced by a test that runs the code. The scans of hard rules
       stay. (UI-1, `console.md`)
   - [ ] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]
@@ -176,9 +195,9 @@ The Major findings:
     `tests/hooks/use-entry-dialog.test.tsx`, `tests/components/list-words.test.ts`, and the rendered focus test of
     the devices page, `tests/features/devices/page-focus.test.tsx`: the "Undo" after a removal, the menu after
     "Undo" and after a question with no removal, and the table once the address of the next page has come.
-    A test of the hook draws the tab panels of `components/ui/tabs.tsx`. Task 4b, the rendered focus return of
-    the three pages after an add, an edit, a delete and an undo, stays open, and the test of the devices page
-    here is a first part of it.
+    A test of the hook draws the tab panels of `components/ui/tabs.tsx`. The test of the devices page here is a
+    first part of task 4b, the rendered focus return of the three pages after an add, an edit, a delete and an
+    undo.
 - [x] 7. The rules and blocklists pages use `useEntryDialog` and `useFocusTarget`, and `features/rules/rule-list.tsx`
       and `features/zones/use-thaw-focus.ts` use `useFocusTarget`. No `document.querySelector` with a raw key is
       left. Tests: the rendered focus tests of task 4b pass unchanged. After task 6. (UI-2,
@@ -195,7 +214,7 @@ The Major findings:
     removal, the menu after "Undo" and after a question with no removal), `tests/features/rules/rule-list.test.tsx`
     (a row that shows, a row far down the list, and a row that is not there or has no control), and
     `tests/features/zones/use-thaw-focus.test.tsx`. Two source tests of the Blocklists page now match the new
-    lines. Task 4b, the rendered focus return after an add, an edit and a delete, is still open.
+    lines. Task 4b adds the rendered focus return after an add, an edit and a delete.
 
 The Minor findings:
 

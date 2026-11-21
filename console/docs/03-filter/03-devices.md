@@ -708,6 +708,11 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
   ask.
 - `tests/features/devices/words.test.ts`: holds `common.json` to the table above, and the keys of
   the page, of `parts.tsx` and of the helpers of the tabs and the search to their texts.
+- `tests/features/devices/page-focus.test.tsx`, rendered: the "Undo" of a removed device and of a
+  removed group takes the focus, and after "Undo" the menu of its row. A question that closes with no
+  removal gives the focus back to the menu. A new device opens the page that holds it, and its menu
+  takes the focus. An edit of a group gives the focus back to the menu of its row. After "Next", the
+  table takes the focus once the address has moved.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and the page of a viewer.
 - By hand, against a scratch server with `pnpm serve:csp`: add a device and a group in one save,
