@@ -605,14 +605,25 @@ export function Devices() {
           groups={(current) => groupChoices(state, current)}
           onClose={forms.closeForm}
           // A new device goes to the end of the list, so its page opens and its
-          // menu takes the focus. An edit gives the focus back to the menu
-          // that opened it.
+          // menu takes the focus. An edit gives the focus back to the menu of
+          // its row, to the table where the search or the group now hides the
+          // row, and to the open tab where no row is left.
           finalFocus={() => {
             const before = addedFrom.current
             addedFrom.current = null
             const added = before && draftOf(state, "client").list.find((item) => !before.has(item.key))
-            if (!added) return true
-            show(added.key)
+            if (added) {
+              show(added.key)
+              return false
+            }
+            const key = keyOf(shownDevice)
+            if (key === null) return true
+            const menu = focus.control(key, [MENU])
+            if (menu !== null) return menu
+            // The drawer would give the focus to the first control inside the
+            // box of the table, so the box takes it after the render, as after
+            // a move to another page, or the open tab where no row is left.
+            aimTable(view)
             return false
           }}
           onDone={(entry) => done("client", entry)}

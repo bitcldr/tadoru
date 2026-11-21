@@ -1,5 +1,5 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { type ReactNode, type RefCallback, useMemo } from "react"
+import { createContext, type ReactNode, type RefCallback, useContext, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -50,6 +50,16 @@ type DeviceTableProps = {
   rowRef?: (id: string) => RefCallback<HTMLElement>
 }
 
+// The actions of the rows of the devices table. The page makes a new function at each render, so
+// the cells read it here, and the columns stay the same. Each cell then stays mounted, with an open
+// menu and the menu button that opened a form.
+const DeviceActions = createContext<((row: DeviceRow) => ReactNode) | undefined>(undefined)
+
+function ActionsCell({ device }: { device: DeviceRow }) {
+  const actions = useContext(DeviceActions)
+  return actions ? actions(device) : null
+}
+
 // The devices of one page of the table, in the order of the file, and
 // "Every other device" last on the last page (search.ts). A wide screen shows the values that pick a device in a third
 // column. On a phone, the two short columns keep their shape, and the values
@@ -60,6 +70,7 @@ type DeviceTableProps = {
 // every role can search the lists for it, Every other device too.
 export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
   const { t } = useTranslation()
+  const hasActions = actions !== undefined
   const columns = useMemo(
     () =>
       deviceHelper.columns([
@@ -85,17 +96,17 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
           header: t("devices.pickedBy"),
           cell: ({ row }) => <Selectors device={row.original} />,
         }),
-        ...(actions
+        ...(hasActions
           ? [
               deviceHelper.display({
                 id: "actions",
                 header: "",
-                cell: ({ row }) => actions(row.original),
+                cell: ({ row }) => <ActionsCell device={row.original} />,
               }),
             ]
           : []),
       ]),
-    [t, actions],
+    [t, hasActions],
   )
   // The key of the draft names the row, so a row keeps its place in React
   // when a device above it goes.
@@ -106,66 +117,68 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
     getRowId: (device) => (device.kind === "named" ? device.key : "every-other"),
   })
   return (
-    <div className="rounded-lg border">
-      <table className="w-full text-sm" aria-label={t("devices.title")}>
-        <thead className="text-muted-foreground text-left">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th
-                  key={header.id}
-                  scope="col"
-                  className={`px-3 font-normal whitespace-nowrap ${DEVICE_CLASS[header.column.id] ?? ""}`}
-                >
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        {table.getRowModel().rows.map((row) => {
-          const device = row.original
-          const picked = device.kind === "named" && pickedCount(device) > 0
-          const refused = device.kind === "named" ? device.refused : null
-          const mark = device.kind === "named" ? device.mark : null
-          return (
-            <tbody
-              key={row.id}
-              ref={rowRef?.(row.id)}
-              className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}
-            >
-              <tr className="align-top">
-                {row.getAllCells().map((cell) => (
-                  <td
-                    key={cell.id}
-                    className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${picked ? "pb-2.5 max-md:pb-1" : "pb-2.5"}`} ${DEVICE_CLASS[cell.column.id] ?? ""}`}
+    <DeviceActions value={actions}>
+      <div className="rounded-lg border">
+        <table className="w-full text-sm" aria-label={t("devices.title")}>
+          <thead className="text-muted-foreground text-left">
+            {table.getHeaderGroups().map((group) => (
+              <tr key={group.id} className="h-10 border-b">
+                {group.headers.map((header) => (
+                  <th
+                    key={header.id}
+                    scope="col"
+                    className={`px-3 font-normal whitespace-nowrap ${DEVICE_CLASS[header.column.id] ?? ""}`}
                   >
-                    <table.FlexRender cell={cell} />
-                  </td>
+                    <table.FlexRender header={header} />
+                  </th>
                 ))}
               </tr>
-              {picked ? (
-                <tr className="md:hidden">
-                  <td colSpan={columns.length} className="px-3 pb-2.5">
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-                      <span className="text-muted-foreground">{t("devices.pickedBy")}</span>
-                      <Selectors device={device} />
-                    </div>
-                  </td>
+            ))}
+          </thead>
+          {table.getRowModel().rows.map((row) => {
+            const device = row.original
+            const picked = device.kind === "named" && pickedCount(device) > 0
+            const refused = device.kind === "named" ? device.refused : null
+            const mark = device.kind === "named" ? device.mark : null
+            return (
+              <tbody
+                key={row.id}
+                ref={rowRef?.(row.id)}
+                className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}
+              >
+                <tr className="align-top">
+                  {row.getAllCells().map((cell) => (
+                    <td
+                      key={cell.id}
+                      className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${picked ? "pb-2.5 max-md:pb-1" : "pb-2.5"}`} ${DEVICE_CLASS[cell.column.id] ?? ""}`}
+                    >
+                      <table.FlexRender cell={cell} />
+                    </td>
+                  ))}
                 </tr>
-              ) : null}
-              {refused ? (
-                <tr>
-                  <td colSpan={columns.length} className="px-3 pb-2.5">
-                    <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p>
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          )
-        })}
-      </table>
-    </div>
+                {picked ? (
+                  <tr className="md:hidden">
+                    <td colSpan={columns.length} className="px-3 pb-2.5">
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                        <span className="text-muted-foreground">{t("devices.pickedBy")}</span>
+                        <Selectors device={device} />
+                      </div>
+                    </td>
+                  </tr>
+                ) : null}
+                {refused ? (
+                  <tr>
+                    <td colSpan={columns.length} className="px-3 pb-2.5">
+                      <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p>
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            )
+          })}
+        </table>
+      </div>
+    </DeviceActions>
   )
 }
 
@@ -259,6 +272,49 @@ type GroupTableProps = {
   rowRef?: (id: string) => RefCallback<HTMLElement>
 }
 
+// What the cells of the groups table take from the page: the actions of a row, and the link of
+// the count of devices of a group. The page makes new functions at each render, so the cells read
+// them here, and the columns stay the same. Each cell then stays mounted, with an open menu.
+type GroupParts = Pick<GroupTableProps, "actions" | "devicesLink" | "onDevicesLink">
+const GroupPartsOf = createContext<GroupParts | null>(null)
+
+function useGroupParts(): GroupParts {
+  const parts = useContext(GroupPartsOf)
+  if (parts === null) throw new Error("A cell of the groups table needs its GroupTable.")
+  return parts
+}
+
+function GroupActionsCell({ group }: { group: GroupRow }) {
+  const { actions } = useGroupParts()
+  return actions ? actions(group) : null
+}
+
+// The count of devices of a group. A count above 0 opens the tab "Devices" with the devices of
+// the group alone (decision 487).
+function GroupDevicesCell({ group }: { group: GroupRow }) {
+  const { t, i18n } = useTranslation()
+  const { devicesLink, onDevicesLink } = useGroupParts()
+  const { name, devices } = group
+  return (
+    <>
+      <PhoneLabel text={t("devices.groups.devices")} />
+      {devices === 0 ? (
+        formatCount(devices, i18n.language)
+      ) : (
+        <NavLink
+          {...devicesLink(name)}
+          resetScroll={false}
+          onClick={() => onDevicesLink(name)}
+          aria-label={t("devices.groups.devicesOf", { count: devices, name })}
+          className="focus-visible:outline-ring rounded-sm underline underline-offset-4 focus-visible:outline-2"
+        >
+          {formatCount(devices, i18n.language)}
+        </NavLink>
+      )}
+    </>
+  )
+}
+
 // Each group and its policy, in the order of the server, `default` first.
 // The "Also" line under a row names the extra parts that the group sets.
 // On a phone, the header goes and each row stacks its parts. A changed row
@@ -266,8 +322,9 @@ type GroupTableProps = {
 // words of the server under it. `actions` gives the menu or the "Undo" of a
 // group, for an operator and an admin only.
 export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }: GroupTableProps) {
-  const { t, i18n } = useTranslation()
-  const lang = i18n.language
+  // The words follow the language through t, and the counts read it in their cell.
+  const { t } = useTranslation()
+  const hasActions = actions !== undefined
   const columns = useMemo(
     () =>
       groupHelper.columns([
@@ -275,7 +332,7 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
           id: "name" satisfies GroupColumn,
           header: t("devices.group"),
           cell: ({ row }) => (
-            <div className={actions ? "max-md:pr-20" : undefined}>
+            <div className={hasActions ? "max-md:pr-20" : undefined}>
               <MarkedName name={row.original.name} mark={row.original.mark} />
             </div>
           ),
@@ -283,29 +340,7 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
         groupHelper.display({
           id: "devices" satisfies GroupColumn,
           header: t("devices.groups.devices"),
-          // A count above 0 opens the tab "Devices" with the devices of the
-          // group alone (decision 487).
-          cell: ({ row }) => {
-            const { name, devices } = row.original
-            return (
-              <>
-                <PhoneLabel text={t("devices.groups.devices")} />
-                {devices === 0 ? (
-                  formatCount(devices, lang)
-                ) : (
-                  <NavLink
-                    {...devicesLink(name)}
-                    resetScroll={false}
-                    onClick={() => onDevicesLink(name)}
-                    aria-label={t("devices.groups.devicesOf", { count: devices, name })}
-                    className="focus-visible:outline-ring rounded-sm underline underline-offset-4 focus-visible:outline-2"
-                  >
-                    {formatCount(devices, lang)}
-                  </NavLink>
-                )}
-              </>
-            )
-          },
+          cell: ({ row }) => <GroupDevicesCell group={row.original} />,
         }),
         groupHelper.display({
           id: "blocking" satisfies GroupColumn,
@@ -370,78 +405,80 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
             )
           },
         }),
-        ...(actions
+        ...(hasActions
           ? [
               groupHelper.display({
                 id: "actions" satisfies GroupColumn,
                 header: "",
-                cell: ({ row }) => actions(row.original),
+                cell: ({ row }) => <GroupActionsCell group={row.original} />,
               }),
             ]
           : []),
       ]),
-    [t, lang, actions, devicesLink, onDevicesLink],
+    [t, hasActions],
   )
   // The key of the draft names the row. The group default keeps one id, also
   // when the file starts to hold it.
   const table = useTable({ features, columns, data: rows, getRowId: groupRowId })
   const span = columns.length
   return (
-    <div className="rounded-lg border">
-      <table className="w-full text-sm max-md:block" aria-label={t("devices.groupsTable")}>
-        <thead className="text-muted-foreground text-left max-md:hidden">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th
-                  key={header.id}
-                  scope="col"
-                  className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as GroupColumn].head}`}
-                >
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        {table.getRowModel().rows.map((row) => {
-          const { also, refused, mark } = row.original
-          const under = also.length > 0 || refused !== null
-          return (
-            <tbody
-              key={row.id}
-              ref={rowRef?.(row.id)}
-              className={`border-b border-l-2 last:border-b-0 max-md:relative max-md:block ${markClass(mark, refused !== null)}`}
-            >
-              <tr
-                className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
-              >
-                {row.getAllCells().map((cell) => (
-                  <td
-                    key={cell.id}
-                    className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${under ? "" : "pb-2.5"}`} max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as GroupColumn].cell}`}
+    <GroupPartsOf value={{ actions, devicesLink, onDevicesLink }}>
+      <div className="rounded-lg border">
+        <table className="w-full text-sm max-md:block" aria-label={t("devices.groupsTable")}>
+          <thead className="text-muted-foreground text-left max-md:hidden">
+            {table.getHeaderGroups().map((group) => (
+              <tr key={group.id} className="h-10 border-b">
+                {group.headers.map((header) => (
+                  <th
+                    key={header.id}
+                    scope="col"
+                    className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as GroupColumn].head}`}
                   >
-                    <table.FlexRender cell={cell} />
-                  </td>
+                    <table.FlexRender header={header} />
+                  </th>
                 ))}
               </tr>
-              {under ? (
-                <tr className="max-md:block">
-                  <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
-                    {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
-                    {also.length > 0 ? (
-                      <p className="text-muted-foreground">
-                        <span className="mr-1.5">{t("devices.also")}</span>
-                        {also.map((part) => t(part.key, part.values)).join(" ")}
-                      </p>
-                    ) : null}
-                  </td>
+            ))}
+          </thead>
+          {table.getRowModel().rows.map((row) => {
+            const { also, refused, mark } = row.original
+            const under = also.length > 0 || refused !== null
+            return (
+              <tbody
+                key={row.id}
+                ref={rowRef?.(row.id)}
+                className={`border-b border-l-2 last:border-b-0 max-md:relative max-md:block ${markClass(mark, refused !== null)}`}
+              >
+                <tr
+                  className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
+                >
+                  {row.getAllCells().map((cell) => (
+                    <td
+                      key={cell.id}
+                      className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${under ? "" : "pb-2.5"}`} max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as GroupColumn].cell}`}
+                    >
+                      <table.FlexRender cell={cell} />
+                    </td>
+                  ))}
                 </tr>
-              ) : null}
-            </tbody>
-          )
-        })}
-      </table>
-    </div>
+                {under ? (
+                  <tr className="max-md:block">
+                    <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
+                      {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
+                      {also.length > 0 ? (
+                        <p className="text-muted-foreground">
+                          <span className="mr-1.5">{t("devices.also")}</span>
+                          {also.map((part) => t(part.key, part.values)).join(" ")}
+                        </p>
+                      ) : null}
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            )
+          })}
+        </table>
+      </div>
+    </GroupPartsOf>
   )
 }
