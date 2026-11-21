@@ -159,6 +159,7 @@ test("each table that hides its header on a phone is in the table of labels", ()
 
 test("each DataTable names its phone layout as a word", () => {
   const tables = files.flatMap((path) => dataTables(sourceOf(path)).map((props) => [name(path), props] as const))
+  assert.ok(tables.length >= 11, `the scan found only ${tables.length} tables of DataTable`)
   for (const [path, props] of tables) {
     assert.ok(['"stack"', '"keep"'].includes(props.get("phone") ?? ""), `${path}: phone=${props.get("phone")}`)
   }

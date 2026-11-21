@@ -3,6 +3,7 @@ import { createContext, type ReactNode, type RefCallback, useContext, useMemo } 
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import type { groupDevicesHref } from "@/features/devices/tabs"
 import { type DeviceRow, type GroupRow, groupRowId } from "@/features/devices/view"
@@ -118,44 +119,23 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
   })
   return (
     <DeviceActions value={actions}>
-      <div className="rounded-lg border">
-        <table className="w-full text-sm" aria-label={t("devices.title")}>
-          <thead className="text-muted-foreground text-left">
-            {table.getHeaderGroups().map((group) => (
-              <tr key={group.id} className="h-10 border-b">
-                {group.headers.map((header) => (
-                  <th
-                    key={header.id}
-                    scope="col"
-                    className={`px-3 font-normal whitespace-nowrap ${DEVICE_CLASS[header.column.id] ?? ""}`}
-                  >
-                    <table.FlexRender header={header} />
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          {table.getRowModel().rows.map((row) => {
-            const device = row.original
-            const picked = device.kind === "named" && pickedCount(device) > 0
-            const refused = device.kind === "named" ? device.refused : null
-            const mark = device.kind === "named" ? device.mark : null
-            return (
-              <tbody
-                key={row.id}
-                ref={rowRef?.(row.id)}
-                className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}
-              >
-                <tr className="align-top">
-                  {row.getAllCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${picked ? "pb-2.5 max-md:pb-1" : "pb-2.5"}`} ${DEVICE_CLASS[cell.column.id] ?? ""}`}
-                    >
-                      <table.FlexRender cell={cell} />
-                    </td>
-                  ))}
-                </tr>
+      <DataTable
+        table={table}
+        label={t("devices.title")}
+        phone="keep"
+        columns={DEVICE_CLASS}
+        group={(row) => {
+          const device = row.original
+          const picked = device.kind === "named" && pickedCount(device) > 0
+          const refused = device.kind === "named" ? device.refused : null
+          const mark = device.kind === "named" ? device.mark : null
+          return {
+            ref: rowRef?.(row.id),
+            className: `border-l-2 ${markClass(mark, refused !== null)}`,
+            // On a phone, the line "Picked by" follows the cells closely.
+            cellClass: picked ? (id) => (id === "actions" ? undefined : "max-md:pb-1") : undefined,
+            after: (
+              <>
                 {picked ? (
                   <tr className="md:hidden">
                     <td colSpan={columns.length} className="px-3 pb-2.5">
@@ -173,22 +153,22 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
                     </td>
                   </tr>
                 ) : null}
-              </tbody>
-            )
-          })}
-        </table>
-      </div>
+              </>
+            ),
+          }
+        }}
+      />
     </DeviceActions>
   )
 }
 
 // The class of the header and of the cells of each column of the devices
 // table. The column "Picked by" shows only on a wide screen.
-const DEVICE_CLASS: Readonly<Record<string, string>> = {
-  device: "md:w-1/4 max-md:w-1/2",
-  group: "md:w-1/6",
-  pickedBy: "max-md:hidden",
-  actions: "w-0 text-right whitespace-nowrap",
+const DEVICE_CLASS: Readonly<Record<string, ColumnClass>> = {
+  device: { head: "md:w-1/4 max-md:w-1/2", cell: "md:w-1/4 max-md:w-1/2" },
+  group: { head: "md:w-1/6", cell: "md:w-1/6" },
+  pickedBy: { head: "max-md:hidden", cell: "max-md:hidden" },
+  actions: { head: "w-0 text-right whitespace-nowrap", cell: "w-0 px-2 py-1.5 text-right whitespace-nowrap" },
 }
 
 type Named = Extract<DeviceRow, { kind: "named" }>
@@ -247,7 +227,7 @@ type GroupColumn = "name" | "devices" | "blocking" | "lists" | "rules" | "answer
 // The class of the header and of the cells of each column. On a phone, the
 // header goes, the name takes the first line, and the other parts follow it,
 // each with its own label.
-const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>> = {
+const COLUMN_CLASS: Readonly<Record<GroupColumn, ColumnClass>> = {
   name: { head: "", cell: "min-w-0 max-md:basis-full" },
   devices: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
   blocking: { head: "", cell: "whitespace-nowrap" },
@@ -257,7 +237,7 @@ const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>
   // On a phone, the menu or "Undo" sits at the top right of the row.
   actions: {
     head: "",
-    cell: "w-0 text-right whitespace-nowrap max-md:absolute max-md:top-1.5 max-md:right-2 max-md:w-auto",
+    cell: "w-0 px-2 py-1.5 text-right whitespace-nowrap max-md:absolute max-md:top-1.5 max-md:right-2 max-md:w-auto",
   },
 }
 
@@ -420,65 +400,34 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
   // The key of the draft names the row. The group default keeps one id, also
   // when the file starts to hold it.
   const table = useTable({ features, columns, data: rows, getRowId: groupRowId })
-  const span = columns.length
   return (
     <GroupPartsOf value={{ actions, devicesLink, onDevicesLink }}>
-      <div className="rounded-lg border">
-        <table className="w-full text-sm max-md:block" aria-label={t("devices.groupsTable")}>
-          <thead className="text-muted-foreground text-left max-md:hidden">
-            {table.getHeaderGroups().map((group) => (
-              <tr key={group.id} className="h-10 border-b">
-                {group.headers.map((header) => (
-                  <th
-                    key={header.id}
-                    scope="col"
-                    className={`px-3 font-normal whitespace-nowrap ${COLUMN_CLASS[header.column.id as GroupColumn].head}`}
-                  >
-                    <table.FlexRender header={header} />
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          {table.getRowModel().rows.map((row) => {
-            const { also, refused, mark } = row.original
-            const under = also.length > 0 || refused !== null
-            return (
-              <tbody
-                key={row.id}
-                ref={rowRef?.(row.id)}
-                className={`border-b border-l-2 last:border-b-0 max-md:relative max-md:block ${markClass(mark, refused !== null)}`}
-              >
-                <tr
-                  className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
-                >
-                  {row.getAllCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className={`${cell.column.id === "actions" ? "px-2 py-1.5" : `px-3 pt-2.5 ${under ? "" : "pb-2.5"}`} max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as GroupColumn].cell}`}
-                    >
-                      <table.FlexRender cell={cell} />
-                    </td>
-                  ))}
-                </tr>
-                {under ? (
-                  <tr className="max-md:block">
-                    <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
-                      {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
-                      {also.length > 0 ? (
-                        <p className="text-muted-foreground">
-                          <span className="mr-1.5">{t("devices.also")}</span>
-                          {also.map((part) => t(part.key, part.values)).join(" ")}
-                        </p>
-                      ) : null}
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            )
-          })}
-        </table>
-      </div>
+      <DataTable
+        table={table}
+        label={t("devices.groupsTable")}
+        phone="stack"
+        columns={COLUMN_CLASS}
+        rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
+        group={(row) => {
+          const { also, refused, mark } = row.original
+          return {
+            ref: rowRef?.(row.id),
+            className: `max-md:relative border-l-2 ${markClass(mark, refused !== null)}`,
+            under:
+              also.length > 0 || refused !== null ? (
+                <>
+                  {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
+                  {also.length > 0 ? (
+                    <p className="text-muted-foreground">
+                      <span className="mr-1.5">{t("devices.also")}</span>
+                      {also.map((part) => t(part.key, part.values)).join(" ")}
+                    </p>
+                  ) : null}
+                </>
+              ) : null,
+          }
+        }}
+      />
     </GroupPartsOf>
   )
 }

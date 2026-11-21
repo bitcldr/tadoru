@@ -7,7 +7,7 @@
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createRef, type ReactNode } from "react"
 import { beforeEach, test, vi } from "vitest"
@@ -99,6 +99,43 @@ async function tabTo(user: ReturnType<typeof userEvent.setup>, button: HTMLEleme
   for (let step = 0; step < 40 && document.activeElement !== button; step++) await user.tab()
   assert.ok(document.activeElement === button, "Tab never reached the button of the row")
 }
+
+test("the head of each column holds its filter or its sort, and the column that sorts says so", async () => {
+  mount()
+  await opener("example.com")
+  const heads = screen.getAllByRole("columnheader")
+  // Each head holds one control: a button that sorts Time and Time taken, and the filter of each
+  // of the five others, a combobox of its choices or a button that opens its field.
+  const controls = heads.map((head) => [
+    ...within(head).queryAllByRole("button"),
+    ...within(head).queryAllByRole("combobox"),
+  ])
+  assert.deepEqual(
+    controls.map((found) => found.length),
+    [1, 1, 1, 1, 1, 1, 1],
+  )
+  // A filter opens its choices or its field, so it says whether it is open. A sort opens nothing.
+  assert.deepEqual(
+    controls.map(([control]) => [
+      control?.getAttribute("role") ?? "button",
+      control?.textContent,
+      control?.hasAttribute("aria-expanded"),
+    ]),
+    [
+      ["button", "Time", false],
+      ["combobox", "Device", true],
+      ["button", "Name", true],
+      ["combobox", "Type", true],
+      ["combobox", "Result", true],
+      ["combobox", "Code", true],
+      ["button", "Time taken", false],
+    ],
+  )
+  assert.deepEqual(
+    heads.map((head) => head.getAttribute("aria-sort")),
+    ["descending", null, null, null, null, null, null],
+  )
+})
 
 test("the first cell of a row holds a button whose name says what it opens, for which name", async () => {
   mount()

@@ -30,7 +30,9 @@ export function scrollBoxFaults(source: string): string[] {
     .flatMap((body) => {
       const name = /getScrollElement: \(\) => (\w+)\.current/.exec(body)?.[1]
       if (name === undefined) return ["getScrollElement reads no ref"]
-      return body.includes(`ref={${name}}`) ? [] : [`the component of useVirtualizer does not set the ref ${name}`]
+      // A DataTable that the component draws sets the ref on its own box, inside the component.
+      const own = body.includes(`ref={${name}}`) || body.includes(`boxRef={${name}}`)
+      return own ? [] : [`the component of useVirtualizer does not set the ref ${name}`]
     })
 }
 

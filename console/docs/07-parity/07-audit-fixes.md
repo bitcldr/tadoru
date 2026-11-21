@@ -309,8 +309,27 @@ The Minor findings:
     `placePhrase` and `changedPages`. The shared pager went to task 11b (decision 890).
 - [ ] 11b. The pagers of the devices and of the records of a zone use `components/tables/pager.tsx`, or an extension
       of it. The screen changes, so the commit carries screenshots. (UI-3, `console.md`, decision 890)
-- [ ] 12. `components/tables/`: `DataTable`, used by the ten tables of the report. Tests: rendered, header, rows, the
+- [x] 12. `components/tables/`: `DataTable`, used by the ten tables of the report. Tests: rendered, header, rows, the
       phone layout. Two commits if it passes 600 lines. (UI-4, `console.md`) [about 600]
+  - As built: `components/tables/data-table.tsx` takes the table, the label, the phone layout (`stack` or `keep`),
+    the class of the header and of the cells of each column, and a size (`row`, `list` or `line`). It draws the
+    box, the header row and the rows, and each cell through `FlexRender`. A table of row groups gives `group`: the
+    attributes of the `<tbody>` of a row, the lines under the row, its own rows after it, and a class per cell.
+    The query log gives its sort buttons and filters through `heading` and `sortOf`, the rows near the view
+    through `rows`, its state line and spacers through `top` and `bottom`, and the click on a row through
+    `onRowClick`. The ten files of the report draw their eleven tables through it, and each keeps its columns.
+  - As built: the look does not change. Shots of the eleven tables with fixed rows, in both themes at 1280 and
+    360 px, match before and after, pixel for pixel. The top lists of the overview now name their table with the
+    title of their panel, and the full text of a cut name is the title of the text, not of the cell.
+  - As built: the tables of zones, accounts and tokens read their row actions through a context, as the devices
+    tables do. Their columns followed `onRemove`, the actions or `waiting`, so each new render of the page drew
+    each cell again and closed an open menu. The scan of `tests/components/phone-label.test.ts` reads the props of
+    each `<DataTable`: `phone="stack"`, or a `withHead` that is not always true, hides the header row, and a
+    `phone` that is not the word `stack` or `keep` fails. The scan of the virtual tables takes the box of
+    `boxRef`. The tests are `tests/components/tables/data-table.test.tsx`, `tests/features/zones/table.test.tsx`,
+    `tests/features/accounts/tables.test.tsx`, `tests/features/overview/top-table.test.tsx`, and the heads of the
+    query log in `tests/features/query-log/table.test.tsx`. The moves passed 600 lines, so the task is three
+    commits: the component, then two commits of tables.
 - [ ] 13. The four tables of UI-5 move to `DataTable`, the shared TanStack table, with no exception in the style
       guide (decision 884): `features/server-log/table.tsx` (its rows wrap, and it shows 500 lines a page),
       `features/zones/records-table.tsx`, `features/zones/aname-table.tsx` and `features/settings/review.tsx`. Tests:

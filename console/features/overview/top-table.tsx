@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import type { DeviceNames } from "@/features/overview/device-names"
 import type { TopList } from "@/lib/api/stats"
 import { formatCount, formatShare } from "@/lib/format"
@@ -175,7 +176,7 @@ function ListPanel<T extends { key: string }>({
       >
         {(rows) => (
           <>
-            <Rows columns={columns} rows={rows} tall={tall} />
+            <Rows title={title} columns={columns} rows={rows} tall={tall} />
             {noteTexts.map((text) => (
               <p key={text} className="text-muted-foreground text-sm">
                 {text}
@@ -189,65 +190,55 @@ function ListPanel<T extends { key: string }>({
 }
 
 function Rows<T extends { key: string }>({
+  title,
   columns,
   rows,
   tall,
 }: {
+  title: string
   columns: readonly Column<T>[]
   rows: T[]
   tall: boolean
 }) {
   const tableColumns = useMemo(() => {
     const helper = createColumnHelper<typeof features, T>()
+    const keyTitle = columns.find((column) => column.id === "key")?.title ?? ((row: T) => row.key)
     return columns.map((column) =>
-      helper.display({ id: column.id, header: column.header, cell: (info) => column.cell(info.row.original) }),
+      helper.display({
+        id: column.id,
+        header: column.header,
+        // The key gives the full text of a cut cell in its title.
+        cell: (info) =>
+          column.id === "key" ? (
+            <span title={keyTitle(info.row.original)}>{column.cell(info.row.original)}</span>
+          ) : (
+            column.cell(info.row.original)
+          ),
+      }),
     )
   }, [columns])
-  const widths = new Map(columns.map((column) => [column.id, column.width ?? "w-18"]))
-  const keyTitle = columns.find((column) => column.id === "key")?.title ?? ((row: T) => row.key)
   const cellPadding = tall ? "py-0.5" : "py-1.5"
+  const classes: Record<string, ColumnClass> = Object.fromEntries(
+    columns.map((column) =>
+      column.id === "key"
+        ? [column.id, { head: "text-left", cell: cn(cellPadding, "truncate pr-2 font-mono") }]
+        : [
+            column.id,
+            { head: cn(column.width ?? "w-18", "text-right"), cell: cn(cellPadding, "text-right tabular-nums") },
+          ],
+    ),
+  )
   const table = useTable({ features, columns: tableColumns, data: rows, getRowId: (row) => row.key })
-
   return (
-    <table className="w-full table-fixed text-sm">
-      <thead className="text-muted-foreground">
-        {table.getHeaderGroups().map((group) => (
-          <tr key={group.id} className="border-b">
-            {group.headers.map((header) => (
-              <th
-                key={header.id}
-                scope="col"
-                className={
-                  header.column.id === "key"
-                    ? "py-1.5 text-left font-normal"
-                    : cn(widths.get(header.column.id), "py-1.5 text-right font-normal")
-                }
-              >
-                <table.FlexRender header={header} />
-              </th>
-            ))}
-          </tr>
-        ))}
-      </thead>
-      <tbody>
-        {table.getRowModel().rows.map((row) => (
-          <tr key={row.id} className={cn("border-b last:border-b-0", tall && "h-10")}>
-            {row.getAllCells().map((cell) => (
-              <td
-                key={cell.id}
-                title={cell.column.id === "key" ? keyTitle(row.original) : undefined}
-                className={
-                  cell.column.id === "key"
-                    ? cn(cellPadding, "truncate pr-2 font-mono")
-                    : cn(cellPadding, "text-right tabular-nums")
-                }
-              >
-                <table.FlexRender cell={cell} />
-              </td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <DataTable
+      table={table}
+      label={title}
+      phone="keep"
+      size="list"
+      columns={classes}
+      box=""
+      tableClass="table-fixed"
+      rowClass={tall ? "h-10" : undefined}
+    />
   )
 }
