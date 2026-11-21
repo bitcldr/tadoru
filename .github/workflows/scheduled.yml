@@ -1,8 +1,8 @@
 name: Scheduled checks
 
 # The checks that no push causes to fail, and the checks that take too long for the gate: the
-# published blocklists and the public forwarders, a minute of fuzz for each target, and each Sunday
-# the benchmark harness, the comparison with BIND, the test at the bound
+# published blocklists and the public forwarders, a minute of fuzz for each target, the long fuzz as
+# a rotation, and each Sunday the benchmark harness, the comparison with BIND, the test at the bound
 # of a config root and the test of the lookups of a named forwarder.
 #
 # Every job runs on the self-hosted runner, so a night costs no hosted minute. The runner runs one
@@ -22,8 +22,8 @@ name: Scheduled checks
 # say how long it takes.
 #
 # The times on runner01: the lists about 10 minutes, the forwarders 8, the smoke fuzz 14 jobs of 4
-# to 8 minutes. On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10. A
-# night takes about 80 minutes from 03:00 UTC, and Sunday about 2 hours.
+# to 8 minutes, the rotation 3 jobs of about 45. On Sunday the harness 15, the comparison 20, the
+# bound 10 and the lookups 10. A night takes about 3 hours from 03:00 UTC, and Sunday about 4.
 on:
   schedule:
     # Monday to Saturday: the daily suites.
@@ -47,6 +47,17 @@ on:
           - bounds
           - lookups
           - smoke-fuzz
+          - fuzz-rotation
+      fuzz_slot:
+        description: "fuzz-rotation: the night of the rotation, 0 (Sunday) to 6, or today"
+        type: choice
+        required: false
+        default: today
+        options: [today, "0", "1", "2", "3", "4", "5", "6"]
+      fuzz_minutes:
+        description: "fuzz-rotation: minutes for each target, 1 to 45"
+        required: false
+        default: "30"
 
 # Nothing here writes to the repository.
 permissions:
@@ -292,10 +303,10 @@ jobs:
           fi
           cargo +nightly fuzz build
 
-      # A minute is not a search. It finds what a mutation finds quickly. The targets run side by
-      # side: at most half as many at once as the host has cores, and at most one for each 2.5 GB
-      # of free memory, because libFuzzer lets each one grow to 2 GB. `FUZZ_JOBS` sets the number
-      # by hand.
+      # A minute is not a search. It finds what a mutation finds quickly. The search is the
+      # rotation below. The targets run side by side: at most half as many at once as the host has
+      # cores, and at most one for each 2.5 GB of free memory, because libFuzzer lets each one grow
+      # to 2 GB. `FUZZ_JOBS` sets the number by hand.
       - name: Fuzz each target for a minute
         working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
         env:
@@ -370,8 +381,304 @@ jobs:
           # nothing looks the same as a broken path.
           if-no-files-found: warn
 
-  harness:
+  # The long fuzz, the search. Each night takes the targets at the places i of the list ROTATION
+  # where i mod 7 is the number of the day (Sunday 0), so each target has its turn once a week. The
+  # day is the day on which GitHub made the run, not the day on which a job starts. So a run that
+  # waited for the runner past midnight, and the three parts of one run, all take the same night.
+  # The night splits into three parts, one job each, so a job of a release waits for one part at a
+  # time, not for the whole rotation. A part runs its targets side by side, 30 minutes each.
+  #
+  # The corpus of each target stays on the runner, in ~/.cache/tadoru-fuzz-corpus/<target>, so
+  # each turn starts where the last one stopped. Not the cache of GitHub: that needs an upload and
+  # a download each night, and it shares 10 GB with the Rust caches of the gate. A directory per
+  # target keeps its corpus when a new target moves the others to another night. After each run,
+  # libFuzzer merges the corpus into a new directory that keeps only the inputs that add coverage,
+  # and that directory takes its place. The job refuses to start while the whole directory holds
+  # more than 4 GB, and it fails where a part ends above that size. So 4 GB is a threshold at the
+  # start of a part, not a cap: a part can grow the corpora past it ("The self-hosted runner" in
+  # docs/18-ops-polish/01-packaging-final.md says how to clear them by hand).
+  fuzz-rotation:
     needs: smoke-fuzz
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'fuzz-rotation') }}
+    name: fuzz rotation, part ${{ matrix.part }}
+    runs-on: [self-hosted, Linux, X64]
+    # The builds of up to three fuzz workspaces with no cache, the search, and the merge. These
+    # times are not measured yet: the input fuzz_minutes stops at 45, so the search leaves 55
+    # minutes for the builds and the merges.
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        part: [1, 2, 3]
+    # To read the day of the run from the API of the runs. A private repository needs the scope
+    # `actions` for that read.
+    permissions:
+      actions: read
+      contents: read
+    env:
+      # Each target of every fuzz workspace once, as `<directory>:<target>`, in the order of the
+      # matrix of smoke-fuzz. crates/dns-proto/tests/fuzz_schedule.rs holds the list to the fuzz
+      # workspaces, and checks that each target has its turn once a week.
+      ROTATION: >-
+        crates/dns-proto:name_parse crates/dns-proto:rdata_parse crates/dns-proto:header_parse
+        crates/dns-proto:record_parse crates/dns-proto:message_parse crates/dns-proto:write_within
+        crates/dns-proto:client_subnet_parse crates/dns-proto:extended_error_parse
+        crates/dns-proto:canonical_write crates/dns-proto:freshness crates/dns-proto:svcb_parse
+        crates/dns-proto:rdata_text crates/dns-proto:update_parse crates/dns-proto:name_offsets
+        crates/dns-proto:transfer_pack crates/dns-proto:transfer_read crates/dns-proto:notify_read
+        crates/dns-proto:message_parse_keeping
+        crates/pipeline:pipeline
+        crates/server:doh_request crates/server:proxy_header crates/server:plain_route
+        crates/blocklist:read_line crates/blocklist:artifact_decode crates/blocklist:list_compile
+        crates/cache:snapshot_decode
+        crates/state:bands_decode
+        crates/outbound:proxy_head crates/outbound:proxy_reply
+        crates/zone:zone_read crates/zone:zone_update crates/zone:journal_read crates/zone:zone_rewrite
+        crates/zone:stub_learn crates/zone:replay_fold crates/zone:zone_edit crates/zone:edit_line
+        crates/zone:zone_expire crates/zone:record_expiry crates/zone:zone_differences
+        crates/zone:record_line crates/zone:record_import
+        crates/resolver:step_read crates/resolver:signature_check crates/resolver:plan_denial
+        crates/acme:certificate_read crates/acme:order_step
+        crates/config:setting_write crates/config:blocking_read crates/config:clients_read
+        crates/config:list_import crates/config:pkcs12_read crates/config:pkcs12_inside
+        crates/api:settings_body crates/api:dns_client_reply crates/api:secret_body
+        crates/http3-quic:frame_read crates/http3-quic:head_read
+        tadoru:feed_page
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The night of `today` is the day of the week on which GitHub made the run (Sunday 0), in
+      # UTC. Each part reads the same run, so each part takes the same night.
+      - name: Read the day of the run
+        id: day
+        if: ${{ (inputs.fuzz_slot || 'today') == 'today' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools curl python3
+          curl -fsS --retry 3 --max-time 60 \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/run.json"
+          day=$(python3 -I -c 'import datetime, json, sys; made = json.load(open(sys.argv[1]))["created_at"]; print(datetime.datetime.strptime(made, "%Y-%m-%dT%H:%M:%SZ").isoweekday() % 7)' \
+            "$RUNNER_TEMP/run.json")
+          echo "the run was made on night $day"
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+
+      # The plan alone, with no tool but bash, so the test of the rotation can run it.
+      - name: Choose the targets of this part
+        id: plan
+        env:
+          FUZZ_SLOT: ${{ inputs.fuzz_slot || 'today' }}
+          RUN_DAY: ${{ steps.day.outputs.day }}
+          PART: ${{ matrix.part }}
+        run: |
+          set -eo pipefail
+          case "$FUZZ_SLOT" in
+            today) slot=$RUN_DAY ;;
+            *) slot=$FUZZ_SLOT ;;
+          esac
+          case "$slot" in
+            [0-6]) ;;
+            *) echo "::error::the night is today or a night from 0 to 6, not '$FUZZ_SLOT' (the day of the run: '$RUN_DAY')"; exit 1 ;;
+          esac
+          IFS=$' \n' read -r -d '' -a all <<<"$ROTATION" || true
+          tonight=()
+          for i in "${!all[@]}"; do
+            if (( i % 7 == slot )); then
+              tonight+=("${all[$i]}")
+            fi
+          done
+          mine=()
+          for j in "${!tonight[@]}"; do
+            if (( j % 3 == PART - 1 )); then
+              mine+=("${tonight[$j]}")
+            fi
+          done
+          echo "night $slot, part $PART of 3: ${mine[*]-}"
+          echo "targets=${mine[*]-}" >> "$GITHUB_OUTPUT"
+
+      # A cancel in the swap of a corpus, or a move that failed, can leave the merged corpus in
+      # `.new` and the old one in `.old`, with no corpus in place. The merged one is whole once the
+      # old one moved aside, so it goes back first. Then a `.new` or an `.old` beside a corpus is a
+      # merge that did not end or an old copy, and goes. Where a move fails, the step stops and
+      # removes nothing. This runs before the size check, so the size counts no copy twice. The
+      # plain bash lets crates/dns-proto/tests/fuzz_schedule.rs run it.
+      - name: Put back a corpus that a swap left
+        if: steps.plan.outputs.targets != ''
+        run: |
+          set -euo pipefail
+          corpora="$HOME/.cache/tadoru-fuzz-corpus"
+          mkdir -p "$corpora"
+          shopt -s nullglob
+          for left in "$corpora"/*.old "$corpora"/*.new; do
+            corpus=${left%.*}
+            if [ ! -d "$corpus" ] && [ -d "$corpus.old" ]; then
+              whole="$corpus.old"
+              if [ -d "$corpus.new" ]; then
+                whole="$corpus.new"
+              fi
+              mv "$whole" "$corpus" || {
+                echo "::error::$whole cannot move back to $corpus, so both copies stay"
+                exit 1
+              }
+              echo "put $whole back as $corpus"
+            fi
+            rm -rf "$corpus.new" "$corpus.old" || {
+              echo "::error::the copies beside $corpus cannot be removed"
+              exit 1
+            }
+          done
+
+      - name: Check the tools
+        if: steps.plan.outputs.targets != ''
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools rustup awk du nproc xargs
+          mkdir -p "$HOME/.cache/tadoru-fuzz-corpus"
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" "$HOME/.cache/tadoru-fuzz-corpus"
+          used=$(du -sk "$HOME/.cache/tadoru-fuzz-corpus" | awk '{print $1}')
+          echo "the corpora hold $((used / 1024)) MB"
+          if [ "$used" -gt $((4 * 1024 * 1024)) ]; then
+            echo "::error::the corpora of the rotation hold more than 4 GB. Clear the largest by hand: du -sh ~/.cache/tadoru-fuzz-corpus/* | sort -h, then rm -rf ~/.cache/tadoru-fuzz-corpus/<target>"
+            exit 1
+          fi
+
+      - name: Install nightly
+        if: steps.plan.outputs.targets != ''
+        run: |
+          rustup toolchain install nightly
+          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+
+      - name: Install cargo-fuzz
+        if: steps.plan.outputs.targets != ''
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Fuzz the targets of this part
+        if: steps.plan.outputs.targets != ''
+        env:
+          TARGETS: ${{ steps.plan.outputs.targets }}
+          MINUTES: ${{ inputs.fuzz_minutes || '30' }}
+        run: |
+          set -euo pipefail
+          # A free-text field reaches shell arithmetic, so check it first. "0" would mean fuzz
+          # until the job is killed, and "08" is not a valid octal literal. Above 45, the search
+          # leaves too little of the 100 minutes of the job for the builds and the merges.
+          case "$MINUTES" in
+            ''|*[!0-9]*) echo "::error::minutes must be a number: $MINUTES"; exit 1 ;;
+          esac
+          MINUTES=$((10#$MINUTES))
+          if [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 45 ]; then
+            echo "::error::minutes must be between 1 and 45, got $MINUTES"
+            exit 1
+          fi
+          export SECONDS_EACH=$((MINUTES * 60))
+          export CORPORA="$HOME/.cache/tadoru-fuzz-corpus"
+          export LOGS="$RUNNER_TEMP/rotation"
+          rm -rf "$LOGS"
+          mkdir -p "$LOGS"
+          read -r -a targets <<<"$TARGETS"
+          # Each workspace builds once, before any search starts, so a build does not take a core
+          # from a fuzzer.
+          for dir in $(printf '%s\n' "${targets[@]}" | cut -d: -f1 | sort -u); do
+            (cd "$dir" && cargo +nightly fuzz build)
+          done
+          by_cores=$(( $(nproc) / 2 ))
+          by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
+          limit=$(( by_cores < by_memory ? by_cores : by_memory ))
+          (( limit >= 1 )) || limit=1
+          echo "${#targets[@]} targets, $limit at a time, $MINUTES minutes each"
+          # One target: the search over its corpus, its seeds and its regressions, then the merge
+          # of the corpus. It records its exit code in a file and always returns 0, so the report
+          # below reads every code.
+          # xargs calls it through bash -c below, which shellcheck cannot see.
+          # shellcheck disable=SC2317,SC2329
+          run_one() {
+            local dir=${1%%:*} target=${1#*:}
+            local corpus="$CORPORA/$target"
+            # The step "Put back a corpus that a swap left" put back each corpus that a swap left.
+            mkdir -p "$corpus"
+            # The corpus first: libFuzzer writes to the first directory alone.
+            local dirs=("$corpus" "fuzz/seeds/$target")
+            if [ -d "$dir/fuzz/regressions/$target" ]; then
+              dirs+=("fuzz/regressions/$target")
+            fi
+            local code=0
+            (cd "$dir" && cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
+              -max_total_time="$SECONDS_EACH" -timeout=25 -print_final_stats=1) \
+              >"$LOGS/$target.log" 2>&1 || code=$?
+            # The merge keeps each input that adds coverage. Where it fails, the old corpus stays.
+            if [ "$code" = 0 ]; then
+              rm -rf "$corpus.new"
+              mkdir "$corpus.new"
+              if (cd "$dir" && cargo +nightly fuzz run "$target" "$corpus.new" "$corpus" -- \
+                -merge=1 -timeout=25) >>"$LOGS/$target.log" 2>&1; then
+                # The old corpus moves aside before the new one moves in, and goes only after. So a
+                # cancel at any point leaves a whole corpus in one of the two places, and the start
+                # of the next turn puts it back. bash -c of xargs does not take `set -e` from this
+                # step, so each move is checked: a move that fails removes nothing, and fails the
+                # target.
+                if ! mv "$corpus" "$corpus.old"; then
+                  echo "the corpus $corpus cannot move aside" >>"$LOGS/$target.log"
+                  code=1
+                elif ! mv "$corpus.new" "$corpus"; then
+                  echo "the merged corpus cannot move to $corpus" >>"$LOGS/$target.log"
+                  code=1
+                elif ! rm -rf "$corpus.old"; then
+                  echo "the old corpus $corpus.old cannot be removed" >>"$LOGS/$target.log"
+                  code=1
+                fi
+              else
+                code=$?
+                rm -rf "$corpus.new"
+              fi
+            fi
+            echo "$code" >"$LOGS/$target.exit"
+          }
+          export -f run_one
+          # The single quotes keep $1 for the inner shell.
+          # shellcheck disable=SC2016
+          printf '%s\n' "${targets[@]}" | xargs -P "$limit" -I '{}' bash -c 'run_one "$1"' _ '{}'
+          failed=0
+          for entry in "${targets[@]}"; do
+            target=${entry#*:}
+            code=$(cat "$LOGS/$target.exit")
+            if [ "$code" = 0 ]; then
+              echo "ok $entry"
+              grep -E '^stat::number_of_executed_units' "$LOGS/$target.log" || true
+            else
+              echo "::error title=fuzz rotation $entry::exit $code"
+              tail -n 80 "$LOGS/$target.log"
+              failed=1
+            fi
+          done
+          # The merges can take the corpora past the threshold, and the next part would then refuse
+          # to start. So this part says it now.
+          used=$(du -sk "$CORPORA" | awk '{print $1}')
+          echo "the corpora hold $((used / 1024)) MB"
+          if [ "$used" -gt $((4 * 1024 * 1024)) ]; then
+            echo "::error::the corpora of the rotation now hold more than 4 GB, and the next part will refuse to start. Clear the largest by hand: du -sh ~/.cache/tadoru-fuzz-corpus/* | sort -h, then rm -rf ~/.cache/tadoru-fuzz-corpus/<target>"
+            failed=1
+          fi
+          exit "$failed"
+
+      - name: Keep whatever crashed
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-rotation-part-${{ matrix.part }}
+          path: |
+            crates/*/fuzz/artifacts/
+            tadoru/fuzz/artifacts/
+            ${{ runner.temp }}/rotation/
+          if-no-files-found: warn
+
+  harness:
+    needs: fuzz-rotation
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bench') }}
     name: the harness runs
     runs-on: [self-hosted, Linux, X64]
