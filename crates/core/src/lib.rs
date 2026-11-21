@@ -5,6 +5,7 @@
 //! reverse). See docs/00-project/01-architecture.md.
 pub mod access;
 pub mod account;
+pub mod acme;
 pub mod aname;
 pub mod anchors;
 pub mod blocked;
@@ -30,6 +31,7 @@ pub mod prefetch;
 pub mod rates;
 pub mod rebinding;
 pub mod recursion;
+pub mod redact;
 pub mod release;
 pub mod retry;
 pub mod route;
