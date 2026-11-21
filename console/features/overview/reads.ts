@@ -38,8 +38,6 @@ export type LatencyRead = Range & Latency
 export type TopBlockedRead = Range & TopBlocked
 
 export function hourlyQuery(range: OverviewRange, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.hourly(range),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<HoursRead> => {
@@ -54,8 +52,6 @@ export function hourlyQuery(range: OverviewRange, send?: typeof fetch) {
 // range (`latencyCard`). The page reads them only where the server has the route (`panelReady` of
 // `waiting.ts`).
 export function latencyQuery(range: OverviewRange, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.latency(range),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LatencyRead> => {
@@ -66,8 +62,6 @@ export function latencyQuery(range: OverviewRange, send?: typeof fetch) {
 }
 
 export function topQuery(list: TopList, range: OverviewRange, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.top(list, range),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<TopRead> => {
@@ -80,8 +74,6 @@ export function topQuery(list: TopList, range: OverviewRange, send?: typeof fetc
 // The top blocked names. The page reads them only where the server has the route
 // (`panelReady` of `waiting.ts`).
 export function topBlockedQuery(range: OverviewRange, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.topBlocked(range),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<TopBlockedRead> => {

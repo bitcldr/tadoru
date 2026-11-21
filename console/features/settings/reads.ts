@@ -106,8 +106,6 @@ export function checkChange(file: SettingsFile, send?: typeof fetch) {
 // follows server.toml, and the mark of decision 360 follows the proxy of node.toml
 // (docs/07-parity/02-forwarders.md, "The read").
 export function forwarderCatalogQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.forwarderCatalog,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readForwarderCatalog(signal, send)),
@@ -117,8 +115,6 @@ export function forwarderCatalogQuery(send?: typeof fetch) {
 // Which secrets of the node are set (docs/07-parity/01-new-settings.md, "The secret"). It reads with
 // the form, and after each write or clear. No answer holds a value.
 export function nodeSecretsQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.nodeSecrets,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readNodeSecrets(signal, send)),

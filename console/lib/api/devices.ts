@@ -24,8 +24,6 @@ export function readDevices(signal?: AbortSignal, send?: typeof fetch): Promise<
 // dialogs that name groups read. Its data is the Settings of the file, with the tag of the read, as
 // for each settings file, and `select` gives the policy.
 export function devicesQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.settings("clients"),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<Settings<DevicePolicy>> => {

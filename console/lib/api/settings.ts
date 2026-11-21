@@ -121,8 +121,6 @@ const READS: { [F in keyof Files]: Read<Files[F]> } = {
 // The query of a settings file, under ["settings", file]. Its data is the
 // settings with the tag of the read, so the form takes both from one answer.
 export function settingsQuery<F extends keyof Files>(file: F, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.settings(file),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<Settings<Files[F]>> => {
