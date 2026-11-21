@@ -16,7 +16,6 @@ test("the head of each column that does not sort holds its filter", () => {
     table,
     /\) : id === "time" \|\| id === "elapsed" \? null : \(\s*\/\/[^\n]*\n\s*<ColumnHead column=\{id\}/,
   )
-  assert.doesNotMatch(table, /<table\.FlexRender header=/)
   // Response code has its own column, so its filter is in its own head, not in the head of Result.
   assert.match(
     heads,

@@ -4,6 +4,7 @@ import { Trans, useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { LabeledRecord } from "@/components/records/labeled-record"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { DnssecTip } from "@/features/cache/dnssec-tip"
 import { denialSoa, entryPart, entryWhat, spanText, validationOf, type ValidationWord } from "@/features/cache/view"
@@ -17,6 +18,15 @@ const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, st
 
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, CacheEntry>()
+
+// The class of the cells of each column of the entries. The records take the rest of the width.
+const ENTRY_CLASS: Readonly<Record<string, ColumnClass>> = {
+  type: { cell: "whitespace-nowrap font-mono" },
+  what: { cell: "whitespace-nowrap" },
+  ttl: { cell: "whitespace-nowrap" },
+  dnssec: { cell: "whitespace-nowrap" },
+  records: { cell: "w-full" },
+}
 
 // The line that names the validating forwarder whose part of the cache
 // holds the name. It says where the answers go, not what the cache holds.
@@ -214,35 +224,15 @@ function EntryTable({ view }: { view: CacheView }) {
   // The server sends one entry per type, so the type names the row.
   const table = useTable({ features, columns, data: view.entries, getRowId: (entry) => entry.type })
   return (
-    <div className="overflow-x-auto rounded-lg border">
-      <table className="w-full min-w-2xl text-sm" aria-label={view.name}>
-        <thead className="text-muted-foreground text-left">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody>
-          {table.getRowModel().rows.map((row) => (
-            <tr key={row.id} className="border-b align-top last:border-b-0">
-              {row.getAllCells().map((cell) => (
-                <td
-                  key={cell.id}
-                  className={`px-3 py-2.5 ${cell.column.id === "records" ? "w-full" : "whitespace-nowrap"} ${cell.column.id === "type" ? "font-mono" : ""}`}
-                >
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      table={table}
+      label={view.name}
+      phone="keep"
+      columns={ENTRY_CLASS}
+      box="overflow-x-auto rounded-lg border"
+      tableClass="min-w-2xl"
+      rowClass="align-top"
+    />
   )
 }
 

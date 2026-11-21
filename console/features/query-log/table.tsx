@@ -1,9 +1,10 @@
 import { RiArrowDownLine, RiArrowUpDownLine, RiArrowUpLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { type MouseEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
+import { type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { ColumnHead, type HeadFocus, PhoneHeads, type Refusals } from "@/features/query-log/heads"
 import { PathPanel } from "@/features/query-log/path-panel"
 import { useDomHeight } from "@/hooks/use-dom-height"
@@ -152,7 +153,7 @@ function ResultCell({ row }: { row: Query }) {
 // keyboard reaches the row here, and Enter or Space presses it. It shows what
 // the cell shows, and a screen reader hears after it what the button does and
 // for which name. The button has no ring of its own: the row shows the ring.
-// A click elsewhere on the row opens the panel too (openFrom).
+// A click elsewhere on the row opens the panel too (onRowClick of RowTable).
 function OpenButton({ row, children }: { row: Query; children: ReactNode }) {
   const { t } = useTranslation()
   const name = row.name
@@ -172,29 +173,27 @@ function OpenButton({ row, children }: { row: Query; children: ReactNode }) {
 function PhoneCell({ row, range }: { row: Query; range: LogRange }) {
   const { t } = useTranslation()
   return (
-    <td className="px-3">
-      <OpenButton row={row}>
-        <span className="flex items-baseline justify-between gap-3">
-          <span className="min-w-0 truncate">
-            <NameCell row={row} />
-          </span>
-          <span className="shrink-0">
-            <ResultCell row={row} />
-          </span>
+    <OpenButton row={row}>
+      <span className="flex items-baseline justify-between gap-3">
+        <span className="min-w-0 truncate">
+          <NameCell row={row} />
         </span>
-        <span className="text-muted-foreground flex items-baseline gap-3 text-xs">
-          <span className="min-w-0 truncate">
-            {t("queries.device")} <DeviceCell row={row} />
-          </span>
-          <span className="shrink-0">
-            {t("queries.type")} <span className="font-mono">{typeName(row.qtype)}</span>
-          </span>
-          <span className="ml-auto shrink-0 tabular-nums">
-            {t("queries.time")} <TimeCell row={row} range={range} />
-          </span>
+        <span className="shrink-0">
+          <ResultCell row={row} />
         </span>
-      </OpenButton>
-    </td>
+      </span>
+      <span className="text-muted-foreground flex items-baseline gap-3 text-xs">
+        <span className="min-w-0 truncate">
+          {t("queries.device")} <DeviceCell row={row} />
+        </span>
+        <span className="shrink-0">
+          {t("queries.type")} <span className="font-mono">{typeName(row.qtype)}</span>
+        </span>
+        <span className="ml-auto shrink-0 tabular-nums">
+          {t("queries.time")} <TimeCell row={row} range={range} />
+        </span>
+      </span>
+    </OpenButton>
   )
 }
 
@@ -298,7 +297,12 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
         helper.display({
           id: "time" satisfies ColumnId,
           header: t("queries.time"),
-          cell: ({ row }) => <TimeCell row={row.original} range={range} />,
+          // The button of the first cell opens the path panel.
+          cell: ({ row }) => (
+            <OpenButton row={row.original}>
+              <TimeCell row={row.original} range={range} />
+            </OpenButton>
+          ),
         }),
         helper.display({
           id: "device" satisfies ColumnId,
@@ -333,8 +337,15 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
       ]),
     [t, lang, range],
   )
+  // On a phone, each row has one cell of two lines.
+  const phoneColumns = useMemo(
+    () => [
+      helper.display({ id: "phone", header: "", cell: ({ row }) => <PhoneCell row={row.original} range={range} /> }),
+    ],
+    [range],
+  )
   const [rowId] = useState(rowIds)
-  const table = useTable({ features, columns, data: rows, getRowId: rowId })
+  const table = useTable({ features, columns: phone ? phoneColumns : columns, data: rows, getRowId: rowId })
   const tableRows = table.getRowModel().rows
   const headerHeight = phone ? 0 : ROW_HEIGHT
 
@@ -357,57 +368,57 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
   const belowRef = useDomHeight(below)
   const span = phone ? 1 : columns.length
 
-  // The button of the first cell is the stop of the keyboard, and Enter or
-  // Space on it gives a click that comes up to the row. A click anywhere on
-  // the row opens the path panel, and the focus comes back to that button
-  // when the panel closes.
-  const openFrom = (query: Query) => (event: MouseEvent<HTMLTableRowElement>) => {
-    const button = event.currentTarget.querySelector<HTMLElement>("[data-open]")
-    if (button !== null) onOpen(query, button)
-  }
+  // The width and the alignment of each column, and a cell cuts its text at its end.
+  const classes: Record<string, ColumnClass> = phone
+    ? {}
+    : Object.fromEntries(
+        (Object.keys(COLUMN_CLASS) as ColumnId[]).map((id) => [
+          id,
+          { head: headClass(id, range), cell: `truncate whitespace-nowrap ${COLUMN_CLASS[id].cell}` },
+        ]),
+      )
 
   return (
     // The browser does not move the view when rows come in above it. The
     // page decides that, so the table never jumps under the reader.
-    <div ref={box} className="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]">
-      <table className={`w-full table-fixed text-sm ${phone ? "" : "min-w-4xl"}`} aria-label={t("nav.queries")}>
-        {/* On a phone, each row has one cell of two lines, so the table has
-            no column names. */}
-        {phone ? null : (
-          <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
-            {table.getHeaderGroups().map((group) => (
-              <tr key={group.id} className="h-10 border-b">
-                {group.headers.map((header) => {
-                  const id = header.column.id as ColumnId
-                  const by = SORT_OF[id]
-                  const active = by === filters.sort
-                  return (
-                    <th
-                      key={header.id}
-                      scope="col"
-                      aria-sort={active ? (filters.order === "desc" ? "descending" : "ascending") : undefined}
-                      className={`px-3 font-normal ${headClass(id, range)}`}
-                    >
-                      {by !== undefined ? (
-                        <SortButton
-                          label={String(header.column.columnDef.header)}
-                          active={active}
-                          order={filters.order}
-                          end={id === "elapsed"}
-                          onClick={() => onSort(by)}
-                        />
-                      ) : id === "time" || id === "elapsed" ? null : (
-                        // The other columns have their filter in the head.
-                        <ColumnHead column={id} filters={filters} refusals={refusals} focus={focus} chip={false} />
-                      )}
-                    </th>
-                  )
-                })}
-              </tr>
-            ))}
-          </thead>
-        )}
-        <tbody>
+    <DataTable
+      table={table}
+      label={t("nav.queries")}
+      phone="keep"
+      size="line"
+      columns={classes}
+      box="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]"
+      boxRef={box}
+      tableClass={`table-fixed ${phone ? "" : "min-w-4xl"}`}
+      headClass="bg-background sticky top-0 z-10"
+      // On a phone, each row has one cell of two lines, so the table has no
+      // column names.
+      withHead={!phone}
+      sortOf={(id) => {
+        const by = SORT_OF[id as ColumnId]
+        if (by === undefined || by !== filters.sort) return undefined
+        return filters.order === "desc" ? "descending" : "ascending"
+      }}
+      heading={(header) => {
+        const id = header.column.id as ColumnId
+        const by = SORT_OF[id]
+        return by !== undefined ? (
+          <SortButton
+            label={String(header.column.columnDef.header)}
+            active={by === filters.sort}
+            order={filters.order}
+            end={id === "elapsed"}
+            onClick={() => onSort(by)}
+          />
+        ) : id === "time" || id === "elapsed" ? null : (
+          // The other columns have their filter in the head.
+          <ColumnHead column={id} filters={filters} refusals={refusals} focus={focus} chip={false} />
+        )
+      }}
+      rowClass={`${phone ? "h-14" : "h-10"} ${ROW_CLASS}`}
+      rows={items.flatMap((item) => tableRows[item.index] ?? [])}
+      top={
+        <>
           {state === null ? null : (
             <tr>
               <td colSpan={span} className="p-3">
@@ -418,45 +429,21 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
           <tr aria-hidden="true">
             <td ref={aboveRef} colSpan={span} className="p-0" />
           </tr>
-          {items.map((item) => {
-            const row = tableRows[item.index]
-            if (row === undefined) return null
-            const query = row.original
-            if (phone) {
-              return (
-                // The keyboard path is the button of the first cell. The lint takes a
-                // <tr> for a row, which it counts as a control, so it asks no key here.
-                <tr key={row.id} className={`h-14 ${ROW_CLASS}`} onClick={openFrom(query)}>
-                  <PhoneCell row={query} range={range} />
-                </tr>
-              )
-            }
-            return (
-              // The keyboard path is the button of the first cell. The lint takes a
-              // <tr> for a row, which it counts as a control, so it asks no key here.
-              <tr key={row.id} className={`h-10 ${ROW_CLASS}`} onClick={openFrom(query)}>
-                {row.getAllCells().map((cell, index) => (
-                  <td
-                    key={cell.id}
-                    className={`truncate px-3 whitespace-nowrap ${COLUMN_CLASS[cell.column.id as ColumnId].cell}`}
-                  >
-                    {index === 0 ? (
-                      <OpenButton row={query}>
-                        <table.FlexRender cell={cell} />
-                      </OpenButton>
-                    ) : (
-                      <table.FlexRender cell={cell} />
-                    )}
-                  </td>
-                ))}
-              </tr>
-            )
-          })}
-          <tr aria-hidden="true">
-            <td ref={belowRef} colSpan={span} className="p-0" />
-          </tr>
-        </tbody>
-      </table>
-    </div>
+        </>
+      }
+      bottom={
+        <tr aria-hidden="true">
+          <td ref={belowRef} colSpan={span} className="p-0" />
+        </tr>
+      }
+      // The button of the first cell is the stop of the keyboard, and Enter or
+      // Space on it gives a click that comes up to the row. A click anywhere on
+      // the row opens the path panel, and the focus comes back to that button
+      // when the panel closes.
+      onRowClick={(row, event) => {
+        const button = event.currentTarget.querySelector<HTMLElement>("[data-open]")
+        if (button !== null) onOpen(row.original, button)
+      }}
+    />
   )
 }
