@@ -169,13 +169,39 @@ do not.
 
 ## Tests
 
-- Tests live in `tests/`, in the shape of the source, and end in `.test.ts`. The test of
-  `features/zones/add.ts` is `tests/features/zones/add.test.ts`, and the test of
-  `lib/drafts/save.ts` is `tests/lib/drafts/save.test.ts`.
-- They use `node:test` and `node:assert/strict`. There is no test framework.
+- Tests live in `tests/`, in the shape of the source. The test of `features/zones/add.ts` is
+  `tests/features/zones/add.test.ts`, and the test of `hooks/use-polling.ts` is
+  `tests/hooks/use-polling.test.tsx`.
+- Two runners share the tests (ADR-088). Each takes only its own ending.
+  - A file that ends in `.test.ts` runs under `node:test`. It tests a pure file, a script, the
+    words or a scan, and it follows "Code that Node runs".
+  - A file that ends in `.test.tsx` runs under Vitest, in the DOM of happy-dom. It renders a
+    component with `render`, or runs a hook with `renderHook`, of `@testing-library/react`. It
+    takes `test` and `vi` from `vitest`, and it imports the code of the console with `@/`, as the
+    code does. `vitest.config.ts` merges `vite.config.ts`, so the alias, JSX and JSON imports work
+    as in the build.
+- Both runners assert with `node:assert/strict`. A Vitest test uses no matcher of `expect`. It
+  compares a text, a number or a boolean of an element, such as its `aria-checked`, and never the
+  element itself. A failed assert prints its values, and an element of happy-dom is too large to
+  print: the worker runs out of memory and gives no message.
+- A rendered test acts as a user does, with `userEvent` of `@testing-library/user-event`. It finds
+  an element by its role and its name, such as `getByRole("button", { name: String(english("a.b")) })`.
+  The setup file `tests/dom-setup.ts` loads the English words of `i18n/`, and unmounts each render
+  after its test.
+- `waitFor` and the `find` queries of Testing Library wait up to 30 seconds, which
+  `tests/dom-setup.ts` sets with `configure({ asyncUtilTimeout: 30_000 })`. The default of one
+  second fails on a busy machine. A wait ends as soon as its check passes.
 - Test behavior, not implementation. Mock the network at the API client. `stubFetch` and
   `heldFetch` of `tests/helpers.ts` take the one `Request` that the client sends, and keep its
   path, headers, body and signal. `followsSignal` says whether the call stops with an abort.
+- A hook test or a component test that reads the server puts the stub in place of the global
+  `fetch` with `vi.stubGlobal("fetch", send)`. Each call then goes through the generated client
+  and `call` of `lib/api/client.ts`, as in the browser. The wrapper of `renderHook` gives a new
+  client of `makeQueryClient` to `QueryClientProvider` in each test. Vitest removes the stub after
+  each test.
+- A test of a timer uses `vi.useFakeTimers()`, and moves the time with
+  `await act(() => vi.advanceTimersByTimeAsync(ms))`. Vitest gives the real timers back after each
+  test.
 - A stub of `fetch` that waits for the abort of its call is `stalledFetch` of `tests/helpers.ts`.
   Do not write one by hand. A test can wait for a deadline. In that wait, a collection of garbage
   can drop a `Request` that only the stub holds. Its signal then never aborts, and the test never
@@ -186,12 +212,14 @@ do not.
 - The rule does not cover a stub that answers and then breaks the body on an abort, such as
   `cutBody` of `tests/lib/api/client.test.ts`. Its test aborts in the same turn, with no wait for
   a timer, so no collection can fall between the call and the abort.
-- `pnpm test:run` stops each test after 60 seconds. The limit is for each test, not for each
-  file. A test that hangs fails with its name, and does not stop the whole run with no output.
+- `pnpm test:run` runs `node:test`, then Vitest, and fails where one of them fails. Both stop
+  each test after 60 seconds. The limit is for each test, not for each file. A test that hangs
+  fails with its name, and does not stop the whole run with no output.
 - A test must be able to fail. Run it once against code that is wrong, and see it fail.
 - Every behavior change comes with a test. A fixed bug comes with the test that found it.
-- Put a rule that a test must reach in a pure file (`lib/` or `features/<feature>/`), as data or
-  as a pure function. Example: the sidebar
+- Put a rule in a pure file (`lib/` or `features/<feature>/`), as data or as a pure function. A
+  `node:test` test holds the rule, and a rendered test holds what the component adds: the roles,
+  the names, the focus, the keys and the calls. Example: the sidebar
   is the data `navigation` in `lib/navigation.ts`, and `visibleNavigation` and `canOpen` apply the
   roles.
 - A context or a page keeps its rules in a pure file (`lib/` or `features/<feature>/`) too, and
@@ -222,17 +250,33 @@ do not.
   `tests/features/blocklists/`, `tests/features/devices/`, `tests/features/settings/`, `tests/features/history/`,
   `tests/features/accounts/` and `tests/features/session/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.
-- A test can scan the source for a hard rule. Six tests do now. The first finds `fetch(`,
-  `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
-  finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third
-  finds `style=` and `<style` outside `components/ui/`. The fourth is in
-  `tests/features/accounts/words.test.ts`. It finds the keys of the Accounts page and Your account in
-  their source with no comments. It also finds any storage or log call in the code of a new
-  token. The fifth finds an import of `next` or of a path under `next/` in any
-  file. The sixth is in `tests/features/settings/catalog.test.ts`. It finds a form element in the
-  picker of the public forwarders, where Enter must send nothing, and a link to a new tab there
-  without `rel="noopener noreferrer"`. A scan finds a name, so it cannot find `fetch` that a
-  variable holds under another name. A review checks that.
+- A test can scan the source for a hard rule. Eight tests do, and they stay. A ninth scan stays
+  until task 5 of `07-parity/07-audit-fixes.md` replaces it:
+  - `tests/lib/api/client.test.ts` finds `fetch(`, `XMLHttpRequest`, `sendBeacon`, `EventSource`
+    and `WebSocket` outside `lib/api/`.
+  - `tests/lib/api/gen.test.ts` finds an import of `lib/api/gen/` outside `lib/api/`.
+  - `tests/components/session-calls.test.ts` finds an import of `logIn`, `setUp` or `logOut`
+    outside `lib/api/`.
+  - `tests/lib/session/store.test.ts` finds `localStorage`, `sessionStorage` and `indexedDB` in
+    the code of the console.
+  - `tests/components/inline-style.test.ts` finds `style=` and `<style` outside `components/ui/`.
+  - `tests/components/pure-files.test.ts` finds each value import of a pure file that "Code that
+    Node runs" refuses.
+  - `tests/components/next-import.test.ts` finds an import of `next` or of a path under `next/`.
+  - "the new token goes to no storage and no log" in `tests/features/accounts/words.test.ts` finds
+    any storage or log call in the code of a new token.
+  - The ninth, in `tests/features/settings/catalog.test.ts`, finds a form element in the picker of
+    the public forwarders, where Enter must send nothing, and a link to a new tab there without
+    `rel="noopener noreferrer"`. It holds behavior, so task 5 replaces it with a rendered test: each
+    link with `target="_blank"` has that `rel`, and Enter in the picker sends nothing.
+
+  A scan finds a name, so it cannot find `fetch` that a variable holds under another name. A
+  review checks that.
+
+- A test that matches the text of a component, a page or a hook with a regular expression is no
+  longer written. Such a test fails on a rename and passes on wrong behavior. The ones that are
+  left go in tasks 3 to 5 of `07-parity/07-audit-fixes.md`. A test goes when a test that runs the
+  code holds the same behavior, and the commit that removes it names that test.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `apiBase(env)` in `scripts/serve-csp.ts`.
 
@@ -244,9 +288,10 @@ is one of these:
 - A `.ts` file of `lib/` or `scripts/`.
 - A `.ts` file of `features/` whose name does not start with `use-`.
 
-A `.tsx` file and a hook (`use-*.ts`) are not pure files. Node never loads them, so no test imports
-them. Three rules hold for each value import of a pure file. An `import type` is not a value import:
-type stripping removes the whole line before Node runs, so an `import type` line passes the scan
+A `.tsx` file and a hook (`use-*.ts`) are not pure files. Node never loads them, so no `.test.ts`
+file imports them. A `.test.tsx` file runs under Vitest, and it can import them (ADR-088). Three
+rules hold for each value import of a pure file. An `import type` is not a value import: type
+stripping removes the whole line before Node runs, so an `import type` line passes the scan
 whatever it names: `@/`, a `.tsx` file, a hook or a React package. An import with
 `{ type X }` for each name is a value import, because type stripping keeps it as an import with no
 names, and Node then loads its file.

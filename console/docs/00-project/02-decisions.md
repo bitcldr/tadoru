@@ -4,7 +4,7 @@ Append-only. Newest at the bottom. Each entry gives the context, the decision an
 To change a decision, append a new entry that supersedes it, and name the old entry in its title.
 The entries below were made on 2026-10-17 with the maintainer, before the first line of a page.
 
-## ADR-001: Next.js 16 as a static export, with shadcn/ui on Base UI (the framework and the limit on route segments superseded by ADR-045)
+## ADR-001: Next.js 16 as a static export, with shadcn/ui on Base UI (the framework and the limit on route segments superseded by ADR-045, the test runner for components and hooks by ADR-088)
 
 - **Context:** The console is a set of files that Tadoru embeds and serves. RustFS builds its
   console the same way, with Next.js and shadcn/ui, and that console works.
@@ -1143,7 +1143,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A run that takes more than 10 minutes ends the reads with "The run still goes on. Read again
     in a minute."
 
-## ADR-045: A Vite single-page app with TanStack Router (supersedes the framework of ADR-001, its limit on route segments, and point 4 of ADR-017)
+## ADR-045: A Vite single-page app with TanStack Router (supersedes the framework of ADR-001, its limit on route segments, and point 4 of ADR-017, the test runner of point 10 superseded for components and hooks by ADR-088)
 
 - **Context:** ADR-001 chose Next.js 16 with `output: "export"`, after a reference console that
   uses Next.js. The evaluation of 2026-10-30 found that the console uses no feature that needs
@@ -2850,3 +2850,67 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     EDNS. Their disabled state says it while EDNS is off.
   - The two groups of the first row of Options share one edge in each column, row by row.
   - Task 8i follows this rule for the other forms with a switch.
+
+## ADR-088: Vitest with happy-dom and Testing Library runs the tests of components and hooks, and the test runner of Node keeps the pure files (supersedes the test runner of ADR-001 and of point 10 of ADR-045, for components and hooks)
+
+- **Context:** ADR-001 chose the test runner of Node, and ADR-045 kept it. Node loads a `.ts`
+  file with type stripping, but it cannot load JSX, the `@/` alias or a CSS import. So no test
+  rendered a component or ran a hook. On main `b924d293d`, 59 test files read the code of the
+  console. Eight of them scan it for a hard rule, and one more scans the picker of the public
+  forwarders. Two read it for another reason:
+  `tests/lib/theme.test.ts` runs `public/theme.js`, and `tests/eslint-layout.test.ts` lints its
+  fixture tree. The other 48 match the text of a component, a page or a hook with a regular
+  expression. Such a test fails on a rename and passes on wrong behavior. The hooks with the most
+  state, `hooks/use-lists-edit.ts` and `features/settings/use-settings-form.ts`, have no test that
+  runs them. The audit of 2026-11-20 made this its finding UI-1 (Major). The maintainer chose the
+  runner in decision 881 (DU1 of the triage).
+- **Decision:**
+  1. Vitest runs each test file that ends in `.test.tsx`, in the DOM of happy-dom. Such a test
+     renders a component with `render`, or runs a hook with `renderHook`, of
+     `@testing-library/react`. It acts as a user does, with `@testing-library/user-event`, and it
+     finds an element by its role and its name, as a screen reader does.
+  2. The test runner of Node keeps each test file that ends in `.test.ts`: the tests of the pure
+     files, of `scripts/`, of the words and of the scans. Each runner takes only its own ending.
+     The rules of "Code that Node runs" in `06-typescript-style.md` hold for the pure files, as
+     before.
+  3. `vitest.config.ts` merges `vite.config.ts`, so a test resolves `@/`, JSX and the JSON
+     imports as the build does. Its setup file loads the English words of `i18n/` and unmounts
+     each render after its test.
+  4. `pnpm test:run` runs the two runners one after the other, each with `TZ=UTC` and a limit of
+     60 seconds for each test. It fails where one of them fails. So the five checks stay the same.
+  5. A hook test reaches the server only through the API client. It puts `stubFetch` or
+     `heldFetch` of `tests/helpers.ts` in place of the global `fetch`, so each call goes through
+     the generated client and `call` of `lib/api/client.ts`, as in the browser. Each test gets a
+     new client of `makeQueryClient`, the client of the console.
+  6. A test asserts with `node:assert/strict` under both runners, so the tests read alike. A
+     Vitest test takes `test` and `vi` from `vitest`, and no matcher of `expect`. It compares a
+     text, a number or a boolean of an element, and never the element: a failed assert prints its
+     values, and an element of happy-dom is too large to print.
+  7. A source scan stays where it holds a hard rule. A test that matches the text of a component,
+     a page or a hook goes when a test that runs the code holds the same behavior. The commit that
+     removes it names the test that replaces it.
+  8. The scan of the picker of the public forwarders in `tests/features/settings/catalog.test.ts`
+     (no form element, and `rel="noopener noreferrer"` on each link to a new tab) holds behavior,
+     not a hard rule. Task 5 of `07-parity/07-audit-fixes.md` replaces it with a rendered test of
+     the `rel` of each link with `target="_blank"` and of Enter that sends nothing. Until then it
+     stays.
+- **Options rejected:**
+  - All the tests under Vitest. The 250 test files of today would move with no gain, and the rule
+    that Node loads each pure file with no build step would lose its check.
+  - The test runner of Node with a loader for JSX and the alias, and a DOM from a package. The
+    loader is a second build of the code beside Vite, and the alias and the CSS imports need their
+    own work. Vitest uses the configuration of Vite as it is.
+  - jsdom in place of happy-dom. It is larger and slower, and the tests need no part of the DOM
+    that happy-dom lacks.
+  - A real browser, such as the browser mode of Vitest. A check then needs a browser binary on each
+    machine, and a run takes longer.
+  - The matchers of `@testing-library/jest-dom`. A test asserts with `node:assert/strict`, and one
+    more dependency gives the same checks under other names.
+- **Consequences:**
+  - Five dev dependencies come in: `vitest`, `happy-dom`, `@testing-library/react`,
+    `@testing-library/dom` and `@testing-library/user-event`.
+  - The count of tests in the checks is the sum of the two runners.
+  - A rule still goes in a pure file where a test must reach it. A rendered test holds what the
+    component adds: the roles, the names, the focus, the keys and the calls.
+  - Tasks 3 to 5 of `07-parity/07-audit-fixes.md` replace the 48 files of source text and the
+    scan of the picker. The eight scans of hard rules stay, and `06-typescript-style.md` names them.
