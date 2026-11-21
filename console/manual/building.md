@@ -39,7 +39,7 @@ pnpm build
 
 - `pnpm lint:fix` fixes what the linter can fix.
 - `pnpm format` writes the format of every file.
-- `pnpm test:run` runs the tests in Node with the time zone set to UTC.
+- `pnpm test:run` runs the tests of Node first, then the tests of Vitest, both with the time zone set to UTC.
 
 ## Build the console
 

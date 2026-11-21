@@ -21,7 +21,7 @@
     "type-check": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:run": "TZ=UTC node --test --test-timeout=60000 \"tests/**/*.test.ts\"",
+    "test:run": "TZ=UTC node --test --test-timeout=60000 \"tests/**/*.test.ts\" && TZ=UTC vitest run",
     "serve:csp": "node scripts/serve-csp.ts",
     "check:same-build": "node scripts/same-build.ts",
     "api:types": "openapi-ts",
@@ -55,6 +55,9 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/eslint-plugin-query": "^5.107.2",
     "@tanstack/eslint-plugin-router": "1.162.0",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.13",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -65,12 +68,14 @@
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react": "7.37.5",
     "eslint-plugin-react-hooks": "7.1.1",
+    "happy-dom": "21.0.4",
     "prettier": "^3.10.1",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.5",
     "tw-animate-css": "^1.4.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "8.73.0",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "5.1.1"
   }
 }

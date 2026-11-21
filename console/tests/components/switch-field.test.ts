@@ -1,7 +1,9 @@
 // A switch with its label and its help beside it (03-design-system.md, "Layout", ADR-086). The
 // switch sits on the first line of its label, and the help starts under the label. The source form
 // of Blocklists, the group form of Devices and the pattern form of Rules use it (task 8i of
-// docs/07-parity/04-tools.md). These tests read the source, because the tests run no browser.
+// docs/07-parity/04-tools.md). These tests read the source for the look of the box and for the
+// forms that use it. The name, the help and the state of the switch are rendered tests in
+// tests/components/forms/switch-field.test.tsx.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -21,14 +23,6 @@ test("the switch sits in the middle of a box as high as the first line of its la
   // label, and the Field of shadcn sets its children at the top (items-start).
   assert.match(FIELD, /<\/span>\s*<FieldContent>\s*<FieldLabel /)
   assert.match(FIELD, /<FieldDescription id=\{`\$\{id\}-help`\}>\{help\}<\/FieldDescription>/)
-})
-
-test("the switch takes its id and its state, and names its help only where it shows", () => {
-  for (const prop of ["id={id}", "checked={checked}", "onCheckedChange={onCheckedChange}"]) {
-    assert.ok(FIELD.includes(prop), prop)
-  }
-  assert.match(FIELD, /aria-describedby=\{help === undefined \? undefined : `\$\{id\}-help`\}/)
-  assert.match(FIELD, /\{help === undefined \? null : \(?\s*<FieldDescription /)
 })
 
 // The source between two places of a form, without its JSX comments and its spaces. Between an
