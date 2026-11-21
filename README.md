@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml)
 
+**[tadorudns.com](https://tadorudns.com)** · [Manual](manual/) · [Cookbook](cookbook/)
+
 A DNS (Domain Name System) server for a home network, written in Rust. 辿る (tadoru) is Japanese for following a path
 step by step, which is what a recursive resolver does from the root down to the answer.
 
@@ -104,5 +106,3 @@ machine. The first one runs it on a Raspberry Pi that updates itself each night 
 
 Whoever changes the code reads [Tadoru Documentation](docs/README.md) first. It maps the design, the decisions and the
 work order. A change to behavior that an operator sees ships with its manual page in the same commit.
-
-
