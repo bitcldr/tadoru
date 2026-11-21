@@ -224,11 +224,9 @@ The manual and the README of the console:
     sentence names the page and the link follows in parentheses, as in "on the Accounts page
     ([The Accounts](accounts.md))". Each quoted section name with "below" or "above" is now a link to its section, 27
     in all, and so are seven sections of the server manual. A quoted name of a button, a field or a tab stays in
-    quotes. The screen still says "configuration folder" in `blocklists.dialog.path`, `dialog.help.path`,
-    `dialog.help.pathUpload`, `dialog.help.upload`, `upload.conflictAdds` and the help of "Fewest rules", and "state
-    folder" in `setup.tokenHelp` and `setup.newToken`. Task 18a changes those words. Until then, `blocklists.md` names
-    the choice by its words on the screen, "A file in the configuration folder", and `setup.md` quotes the message as
-    the screen shows it. No link goes to the glossary of the server yet.
+    quotes. The screen then still said "configuration folder" and "state folder" in eight strings. Task 18a changed
+    them to "config root" and "state root", with the quotes of `blocklists.md` and `setup.md`. No link goes to the
+    glossary of the server yet.
 - [x] 18a. `i18n/locales/en/common.json`: the words of decision 876 on the screen: "config root" for "configuration
       folder" in `blocklists.dialog.path`, `dialog.help.path`, `dialog.help.pathUpload`, `dialog.help.upload`,
       `upload.conflictAdds` and the help of `min_rules`, and "state root" for "state folder" in `setup.tokenHelp` and
@@ -260,7 +258,7 @@ opened again shows its loading state until its new read lands (decision 882).
 
 Notes for Zeus:
 
-- 21 lines. No task needs a server change, so none adds a row to `server-requests.md`.
+- 26 task lines, and two sub-lines of task 5. No task needs a server change, so none adds a row to `server-requests.md`.
 - Risk, by the server rubric: no console task crosses a high-risk boundary. Task 2 is a console ADR, whose
   choice the maintainer made (decision 881). Tasks 3 to 16 and 18 to 21 are medium: one Athena review each, and the four sides of the
   console workflow. Tasks 1 and 17 are low. Task 16 is a move, reviewed with `git diff --color-moved`.
