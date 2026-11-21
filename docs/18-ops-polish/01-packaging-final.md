@@ -268,14 +268,14 @@ of those jobs.
 
 ### The self-hosted runner
 
-runner01 runs every test job. It needs a one-time setup, on Debian 13, as root. No job installs a package on
-the runner.
+runner01 runs every test job, and every job of `scheduled.yml`. It needs a one-time setup, on Debian 13, as
+root. No job installs a package on the runner.
 
-1. The packages:
+1. The packages. The benchmark harness of `scheduled.yml` needs `dnsperf`:
 
    ```sh
    apt-get update
-   apt-get install -y bind9-dnsutils iproute2 diffutils
+   apt-get install -y bind9-dnsutils iproute2 diffutils dnsperf
    ```
 
 2. sudo without a password for the user of the runner:

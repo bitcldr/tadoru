@@ -1,14 +1,16 @@
-//! Every fuzz target of the workspace runs in CI and in the nightly fuzz job.
+//! Every fuzz target of the workspace runs in CI, in the smoke fuzz of the night and in the nightly
+//! fuzz job.
 //!
 //! A target that no workflow names is never fuzzed after its first local run, and nothing says so.
-//! The matrices of `.github/workflows/ci.yml` and `.github/workflows/nightly-fuzz.yml` list each
-//! target by hand, so this test holds them to the binaries of each `crates/*/fuzz/Cargo.toml`.
+//! The matrices of `.github/workflows/ci.yml`, `.github/workflows/scheduled.yml` and
+//! `.github/workflows/nightly-fuzz.yml` name each target by hand, so this test holds them to the
+//! binaries of each `crates/*/fuzz/Cargo.toml`.
 //! It lives in `dns-proto` because that crate has the most targets, but it reads every crate.
 //!
-//! `ci.yml` has one row per crate, with its targets in a folded `targets: >-` value, because one
-//! smoke job builds a crate once and runs all its targets. `nightly-fuzz.yml` has one row per
-//! target, `- { crate: <crate>, target: <target> }`. The binary has its own workspace,
-//! `tadoru/fuzz/`, which both files name as the crate `tadoru`.
+//! `ci.yml` and the smoke fuzz of `scheduled.yml` have one row per crate, with its targets in a
+//! folded `targets: >-` value, because one job builds a crate once and runs all its targets.
+//! `nightly-fuzz.yml` has one row per target, `- { crate: <crate>, target: <target> }`. The binary
+//! has its own workspace, `tadoru/fuzz/`, which the files name as the crate `tadoru`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -133,14 +135,24 @@ fn nightly_rows(text: &str) -> Rows {
     rows
 }
 
-#[test]
-fn every_fuzz_target_is_in_both_workflow_matrices() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &Path| {
-        std::fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
-    };
+/// The root of the repository.
+fn root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
 
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+}
+
+/// One file of `.github/workflows/`, as text.
+fn workflow(name: &str) -> String {
+    read(&root().join(".github/workflows").join(name))
+}
+
+/// Each fuzz workspace with its directory and its targets, from the manifests.
+fn expected() -> Resolved {
+    let root = root();
     let mut expected: Resolved = BTreeMap::new();
     let crates = root.join("crates");
     let entries = std::fs::read_dir(&crates)
@@ -183,16 +195,28 @@ fn every_fuzz_target_is_in_both_workflow_matrices() {
             .is_some_and(|(_, targets)| targets.len() > 10),
         "found only {expected:?} under crates/*/fuzz"
     );
+    expected
+}
 
-    let workflows = root.join(".github/workflows");
-    let ci = ci_rows(&read(&workflows.join("ci.yml")));
+#[test]
+fn every_fuzz_target_is_in_each_workflow_list() {
+    let expected = expected();
+
+    let ci = ci_rows(&workflow("ci.yml"));
     assert_eq!(
         resolve(ci),
         expected,
-        "the smoke fuzz rows of ci.yml must name each crate with a fuzz workspace, and each of its \
+        "the fuzz rows of ci.yml must name each crate with a fuzz workspace, and each of its \
          targets in `targets: >-`"
     );
-    let nightly = nightly_rows(&read(&workflows.join("nightly-fuzz.yml")));
+    let smoke = ci_rows(&workflow("scheduled.yml"));
+    assert_eq!(
+        resolve(smoke),
+        expected,
+        "the smoke fuzz rows of scheduled.yml must name each crate with a fuzz workspace, and each \
+         of its targets in `targets: >-`"
+    );
+    let nightly = nightly_rows(&workflow("nightly-fuzz.yml"));
     assert_eq!(
         resolve(nightly),
         expected,

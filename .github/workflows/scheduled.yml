@@ -1,0 +1,621 @@
+name: Scheduled checks
+
+# The checks that no push causes to fail, and the checks that take too long for the gate: the
+# published blocklists and the public forwarders, a minute of fuzz for each target, and each Sunday
+# the benchmark harness, the comparison with BIND, the test at the bound
+# of a config root and the test of the lookups of a named forwarder.
+#
+# Every job runs on the self-hosted runner, so a night costs no hosted minute. The runner runs one
+# job at a time. So the jobs form one chain: each job needs the one before it, and only one job of
+# the night waits for the runner at a time. Each job runs even where the one before it failed
+# (`!cancelled()`), so a failure hides no other suite. Each job of this file runs only for `main`.
+# That guard is in the copy of this file on each branch, so a branch can remove it. What keeps the
+# code of other people off the runner is one collaborator and no workflow for a pull request from a
+# fork, as `.github/workflows/README.md` says.
+#
+# A release or a CI run that comes in the night waits. Each of its jobs waits for the night job that
+# runs now, and the next night job can take the runner before each of its jobs. A release has seven
+# jobs (plan, build, image, unit, oldest-libc, arm64-emulated, publish), and the runner runs them one
+# at a time. So a release can wait for a night job before each of the seven, and a CI run for one
+# night job before each of its jobs. A night job has a limit of 30 to 100 minutes. In the worst
+# case, a release waits until the night ends. The night starts at 03:00 UTC, and the times below
+# say how long it takes.
+#
+# The times on runner01: the lists about 10 minutes, the forwarders 8, the smoke fuzz 14 jobs of 4
+# to 8 minutes. On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10. A
+# night takes about 80 minutes from 03:00 UTC, and Sunday about 2 hours.
+on:
+  schedule:
+    # Monday to Saturday: the daily suites.
+    - cron: "0 3 * * 1-6"
+    # Sunday: the daily suites and the weekly ones. The weekly jobs read this exact string.
+    - cron: "0 3 * * 0"
+  # A run by hand selects one suite or all of them.
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - bench
+          - differential
+          - blocklists
+          - forwarders
+          - bounds
+          - lookups
+          - smoke-fuzz
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # runner01 has 8 cores and 16 GB, as `ci.yml` says.
+  CARGO_BUILD_JOBS: "6"
+
+# One run at a time on the one runner. A running run is never cancelled. A newer run replaces a run
+# that still waits, so the runs do not pile up while the runner is off: the newest checks the newest
+# commit. Only a run of `main` joins the group. A run of another branch runs no job, and has a group
+# of its own, so it cannot replace a run of `main` that waits.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'scheduled' || format('scheduled-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  real-lists:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'blocklists') }}
+    name: read the published lists
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools curl rustup
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+
+      # The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. So each Rust job
+      # reads the channel from the file, as the jobs of `ci.yml` do.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # The four files the design names (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`).
+      # `--fail` so a 404 or a 503 stops the job here rather than making the test say the list
+      # is empty.
+      - name: Fetch the lists
+        run: |
+          set -euo pipefail
+          mkdir -p lists
+          hagezi=https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard
+          curl -sS --fail --retry 3 -o lists/hagezi-pro.txt "$hagezi/pro.txt"
+          curl -sS --fail --retry 3 -o lists/hagezi-pro-onlydomains.txt \
+            "$hagezi/pro-onlydomains.txt"
+          curl -sS --fail --retry 3 -o lists/oisd-domainswild.txt https://small.oisd.nl/domainswild
+          curl -sS --fail --retry 3 -o lists/oisd-domainswild2.txt \
+            https://small.oisd.nl/domainswild2
+          # And the three Adblock lists, which `03-abp-syntax.md` reads. The AdGuard DNS filter
+          # is the one with the rare shapes in it: exceptions, `$badfilter`, regular expressions.
+          curl -sS --fail --retry 3 -o lists/oisd-abp.txt https://small.oisd.nl/
+          curl -sS --fail --retry 3 -o lists/hagezi-abp.txt \
+            https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt
+          curl -sS --fail --retry 3 -o lists/adguard-dns.txt \
+            https://filters.adtidy.org/extension/chromium/filters/15.txt
+          wc -l lists/*
+
+      # An absolute path, because `cargo test` runs a test from the directory of its crate. The
+      # relative `lists` named `crates/blocklist/lists`, and the job failed every night on a file
+      # that was not there.
+      - name: Read them
+        env:
+          TADORU_REAL_LISTS: ${{ github.workspace }}/lists
+        run: cargo test -p blocklist --test real_lists -- --ignored --nocapture
+
+      - name: Read the Adblock lists
+        env:
+          TADORU_REAL_LISTS: ${{ github.workspace }}/lists
+        run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture
+
+      # Reads each address of the catalog of known lists with the fetcher of the server, and reads
+      # each body with the format and the limits of its entry
+      # (`docs/11-console-parity/02-allow-and-block-lists.md`, "The catalog", task 28). It names
+      # each list that is down or no longer reads, and it shows nothing about its license.
+      # `!cancelled()` so that a failed step before this one does not skip it. The output must
+      # say that the one test ran, so a name that matches nothing cannot pass.
+      - name: Read the lists of the catalog
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo test -p blocklist-sources --lib -- --ignored --exact \
+            catalog_check::catalog_lists_answer --nocapture | tee catalog.log
+          grep -q "1 passed" catalog.log
+
+  forwarders:
+    needs: real-lists
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'forwarders') }}
+    name: ask the public forwarders
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools rustup
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # Asks each public forwarder of the catalog one question over each transport that the catalog
+      # lists (`docs/11-console-parity/05-resolver-and-forwarders.md`, task 20). It shows that an
+      # entry answers, and nothing about its policy.
+      - name: Ask the public forwarders
+        run: cargo test -p tadoru --test catalog_forwarders_answer -- --ignored --nocapture
+
+  smoke-fuzz:
+    needs: forwarders
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'smoke-fuzz') }}
+    name: smoke fuzz ${{ matrix.crate }}
+    runs-on: [self-hosted, Linux, X64]
+    # One job per fuzz workspace: it builds the crate once and runs its targets side by side
+    # (the maintainer, 2026-11-13). `-max_total_time` bounds the search, not a single input, so
+    # `-timeout` below bounds an input that hangs. The limit covers a cold cache: the install of
+    # cargo-fuzz and a sanitizer build of up to 18 targets.
+    timeout-minutes: 60
+    strategy:
+      # One crate failing is worth knowing about on its own, so let the rest finish.
+      fail-fast: false
+      # One job at a time, so a job of a release that comes in waits for one crate, not for all
+      # of them.
+      max-parallel: 1
+      matrix:
+        include:
+          - crate: dns-proto
+            targets: >-
+              name_parse rdata_parse header_parse record_parse message_parse write_within
+              client_subnet_parse extended_error_parse canonical_write freshness svcb_parse
+              rdata_text update_parse name_offsets transfer_pack transfer_read notify_read
+              message_parse_keeping
+          - crate: pipeline
+            targets: >-
+              pipeline
+          - crate: server
+            targets: >-
+              doh_request proxy_header plain_route
+          - crate: blocklist
+            targets: >-
+              read_line artifact_decode list_compile
+          - crate: cache
+            targets: >-
+              snapshot_decode
+          - crate: state
+            targets: >-
+              bands_decode
+          - crate: outbound
+            targets: >-
+              proxy_head proxy_reply
+          - crate: zone
+            targets: >-
+              zone_read zone_update journal_read zone_rewrite stub_learn replay_fold zone_edit
+              edit_line zone_expire record_expiry zone_differences record_line record_import
+          - crate: resolver
+            targets: >-
+              step_read signature_check plan_denial
+          - crate: acme
+            targets: >-
+              certificate_read order_step
+          - crate: config
+            targets: >-
+              setting_write blocking_read clients_read
+              list_import pkcs12_read pkcs12_inside
+          - crate: api
+            targets: >-
+              settings_body dns_client_reply secret_body
+          - crate: http3-quic
+            targets: >-
+              frame_read head_read
+          # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
+          - crate: tadoru
+            dir: tadoru
+            targets: >-
+              feed_page
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner sets `RUSTUP_TOOLCHAIN`, which wins over a `+nightly` that a command leaves
+      # out, as `cargo install` does. So nightly becomes the toolchain of every later step.
+      # The sanitizer builds of a fuzz workspace take many gigabytes, as the builds of the other jobs
+      # do.
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools rustup nproc awk xargs
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+
+      - name: Install nightly
+        run: |
+          rustup toolchain install nightly
+          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+
+      # The cache that the fuzz job of `ci.yml` saves on a push, under the same key. This job
+      # reads it and saves nothing, so the 10 GB of the repository hold one copy. The key holds the
+      # version of nightly, which moves each day. So this job restores the cache only where no new
+      # nightly came out since the last push, and most nights it builds cold.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz
+          shared-key: fuzz-${{ matrix.crate }}
+          save-if: false
+
+      # An exact version, so the night builds no newer release of crates.io on the runner of the
+      # releases.
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      # Every target of the crate, built once. The list of the matrix must name each target of
+      # the crate, so a new target cannot be left out.
+      - name: Build the targets
+        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          listed=$(tr ' ' '\n' <<<"$TARGETS" | sort)
+          found=$(cargo +nightly fuzz list | sort)
+          if [ "$listed" != "$found" ]; then
+            echo "::error::the targets in scheduled.yml do not match the targets of the crate"
+            diff <(echo "$listed") <(echo "$found") || true
+            exit 1
+          fi
+          cargo +nightly fuzz build
+
+      # A minute is not a search. It finds what a mutation finds quickly. The targets run side by
+      # side: at most half as many at once as the host has cores, and at most one for each 2.5 GB
+      # of free memory, because libFuzzer lets each one grow to 2 GB. `FUZZ_JOBS` sets the number
+      # by hand.
+      - name: Fuzz each target for a minute
+        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+          FUZZ_SECONDS: "60"
+        run: |
+          set -euo pipefail
+          # Every word of the value, on any line, as the build step reads it.
+          # tr maps the two characters on purpose.
+          # shellcheck disable=SC2020
+          mapfile -t targets < <(tr -s ' \n' '\n\n' <<<"$TARGETS" | grep -v '^$')
+          by_cores=$(( $(nproc) / 2 ))
+          by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
+          limit=${FUZZ_JOBS:-$(( by_cores < by_memory ? by_cores : by_memory ))}
+          (( limit >= 1 )) || limit=1
+          echo "${#targets[@]} targets, $limit at a time"
+          # A log or an exit code of an earlier run must not stand in for this one.
+          rm -rf fuzz/logs
+          mkdir -p fuzz/logs
+          # One target: its own corpus, its seeds and its regressions. It records its exit code in
+          # a file and always returns 0, so a fuzzer that fails does not stop the others, and the
+          # report below reads every code.
+          # xargs calls it through bash -c below, which shellcheck cannot see.
+          # shellcheck disable=SC2317,SC2329
+          run_one() {
+            local target=$1
+            # The corpus directory comes first: libFuzzer writes to whichever it is given first
+            # and treats the rest as read-only. It is gitignored, so a fresh checkout has to
+            # create it.
+            mkdir -p "fuzz/corpus/$target"
+            local dirs=("fuzz/corpus/$target" "fuzz/seeds/$target")
+            # Not every target has crashed yet, so not every one has regressions.
+            if [ -d "fuzz/regressions/$target" ]; then
+              dirs+=("fuzz/regressions/$target")
+            fi
+            # `-timeout` is per input. Without it a single slow input can run for libFuzzer's
+            # default of 1200 seconds inside a 60 second budget.
+            local code=0
+            cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
+              -max_total_time="$FUZZ_SECONDS" -timeout=25 >"fuzz/logs/$target.log" 2>&1 || code=$?
+            echo "$code" >"fuzz/logs/$target.exit"
+          }
+          export -f run_one
+          # xargs keeps `limit` fuzzers running, and starts the next target as one ends.
+          # The single quotes keep $1 for the inner shell.
+          # shellcheck disable=SC2016
+          printf '%s\n' "${targets[@]}" | xargs -P "$limit" -I '{}' bash -c 'run_one "$1"' _ '{}'
+          failed=0
+          for target in "${targets[@]}"; do
+            code=$(cat "fuzz/logs/$target.exit")
+            if [ "$code" = 0 ]; then
+              echo "ok $target"
+            else
+              echo "::error title=fuzz ${{ matrix.crate }}/$target::exit $code"
+              tail -n 80 "fuzz/logs/$target.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # Also on a cancel, which is what the time limit of the job gives, so its logs say which
+      # target was still running.
+      - name: Keep whatever crashed
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.crate }}
+          path: |
+            ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/artifacts/
+            ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/logs/
+          # `warn`, not `ignore`: a job can fail before it ever fuzzes, and a silent upload of
+          # nothing looks the same as a broken path.
+          if-no-files-found: warn
+
+  harness:
+    needs: smoke-fuzz
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bench') }}
+    name: the harness runs
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # dnsperf is a package of the one-time setup of the runner. No job installs one.
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools dnsperf dig rustup ss
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          packaging/runner.sh ports 5300
+          dnsperf -h 2>&1 | head -3 || true
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # `--release`, because the harness refuses to run a debug build for a reason: it makes this
+      # server look 20 times slower than it is.
+      - name: Build the binary
+        run: cargo build --release --bin tadoru
+
+      # Small on purpose. The point is that every line runs, not that the numbers mean anything.
+      - name: A whole run, all three loads
+        run: |
+          ./bench/run.sh load --local \
+            --hot 100 --mixed 500 --blocked 100 \
+            --rate 2000 --length 3 --warmup 1 \
+            --scratch "${RUNNER_TEMP}/bench" | tee "${RUNNER_TEMP}/record.md"
+
+      # The record block is what an operator copies into the reference file, so an empty cell in it
+      # is the failure worth catching. Every one of these is parsed out of `dnsperf` output by a
+      # `sed` that nothing else exercises.
+      - name: The record block has numbers in it
+        run: |
+          record="${RUNNER_TEMP}/record.md"
+          for load in hot mixed blocked; do
+            grep -q "the $load load" "$record" || {
+              echo "no block for the $load load" >&2
+              exit 1
+            }
+          done
+          # One row per number the reference file documents, and none of them empty.
+          while IFS= read -r label; do
+            line=$(grep -F "| $label |" "$record" | head -1)
+            [ -n "$line" ] || {
+              echo "the record has no row for '$label'" >&2
+              exit 1
+            }
+            value=$(printf '%s' "$line" | awk -F'|' '{print $3}' | sed 's/^ *//;s/ *$//')
+            [ -n "$value" ] || {
+              echo "the row for '$label' is empty, so its parser found nothing" >&2
+              exit 1
+            }
+            echo "$label: $value"
+          done <<'EOF'
+          Queries per second
+          Queries completed
+          Queries lost
+          Latency average, with its range
+          Latency standard deviation
+          Response codes seen
+          Average packet size
+          Memory at the end
+          Cache entries at the end
+          Cache hit ratio the server reports
+          EOF
+
+      # The rate has to be a number. A parser that pulls out `rcvd:` or `(0.00%)` passes the check
+      # above and fails this one.
+      - name: The rate is a number
+        run: |
+          rate=$(grep -F '| Queries per second |' "${RUNNER_TEMP}/record.md" | head -1 |
+            awk -F'|' '{print $3}' | tr -d ' ')
+          case "$rate" in
+          '' | *[!0-9.]*)
+            echo "the rate came out as '$rate', which is not a number" >&2
+            exit 1
+            ;;
+          esac
+          echo "the harness measured $rate queries a second on the runner, which is not a target"
+
+      # The hit ratio is the one number the fixture is built to control. The mixed load asks for 95
+      # percent, and the miss names carry a TTL of 0 so nothing caches them. A ratio near 100 percent
+      # means the prefill or the warm-up cached them after all, which is the defect this guards.
+      - name: The mixed load really misses
+        run: |
+          # From the mixed heading to the next one, by counting rather than by a range: the line
+          # after a heading is blank, and a range ending on a blank line stops there.
+          block=$(awk '/the mixed load/ {inside = 1; next} inside && /^### / {exit} inside' \
+            "${RUNNER_TEMP}/record.md")
+          ratio=$(printf '%s\n' "$block" | grep -F '| Cache hit ratio' | head -1 |
+            sed 's/.*| \([0-9.]*\)%.*/\1/')
+          echo "the mixed load reported a $ratio percent hit ratio"
+          case "$ratio" in
+          '' | *[!0-9.]*)
+            echo "could not read a ratio out of the mixed block" >&2
+            printf '%s\n' "$block" >&2
+            exit 1
+            ;;
+          esac
+          # Wide bounds, because a three second run is noisy. What this catches is a ratio of 100,
+          # which means every intended miss was served from the cache.
+          awk -v r="$ratio" 'BEGIN { exit !(r > 80 && r < 99.5) }' || {
+            echo "a 95 percent fixture reported $ratio percent, so the miss names are being cached" >&2
+            exit 1
+          }
+
+      - name: Show the record
+        if: always()
+        run: cat "${RUNNER_TEMP}/record.md" || true
+
+      - name: Show the server log
+        if: always()
+        run: tail -40 "${RUNNER_TEMP}/bench/under-test.log" || true
+
+  differential:
+    needs: harness
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'differential') }}
+    name: the answers agree with BIND
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    env:
+      # `differential/run.sh` puts this label on its container of BIND, so a recovery removes a
+      # container that a killed run left.
+      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.differential
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # BIND runs in a container that `differential/run.sh` builds and removes, on ports 5300 and
+      # 5301 of the loopback. The recovery removes a labelled container that an earlier run left,
+      # before the check of the ports. It removes no object without the label.
+      - name: Check the runner
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools dig docker python3 rustup ss
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" /var/lib/docker
+          packaging/runner.sh recover
+          packaging/runner.sh foreign
+          packaging/runner.sh ports 5300 5301
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Build the binary
+        run: cargo build --release --bin tadoru
+
+      - name: Ask both servers
+        run: ./differential/run.sh
+
+      - name: Ask both servers, with BIND on the exports of this server
+        run: ./differential/run.sh --exports
+
+      - name: Ask both servers, with BIND a secondary over AXFR and NOTIFY
+        run: ./differential/run.sh --secondary
+
+      - name: Check that a zone with no transfer rule does not load in BIND
+        run: ./differential/run.sh --control
+
+      - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
+        run: ./differential/run.sh --notify-control
+
+      # After a failure, a cancel or a timeout of a step too.
+      - name: Remove what the test made
+        if: always()
+        run: packaging/runner.sh recover
+
+  bounds:
+    needs: differential
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
+    name: the tests at the bound of a config root
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools rustup
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # A pass of the watcher 10 bytes below the bound of 256 MiB, with a stop between the change of
+      # `blocking.toml` and its list (`docs/11-console-parity/02-allow-and-block-lists.md`, task 10d,
+      # review WP-K-002). It writes two sets of 256 MiB, so it is left out of `cargo test`.
+      - name: A list near the bound of the set survives a stop
+        run: cargo test -p config --lib watcher::tests::owed::a_list_near_the_bound_of_the_set_survives_a_stop -- --ignored --exact --nocapture
+
+  lookups:
+    needs: bounds
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'lookups') }}
+    name: a named forwarder makes no lookup
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools rustup unshare
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # The test runs itself again in a user, network and mount namespace of its own, where every
+      # lookup of the process reaches a fake DNS server, and checks that a forwarder that a SOCKS5
+      # proxy reaches by its name makes none (`docs/11-console-parity/08-outbound-proxy.md`, task
+      # 12a, review PF-P-001). A hosted Ubuntu runner needed a sysctl for user namespaces first.
+      # Debian 13 on the runner allows them, and the device tests of `ci.yml` prove it on each
+      # push. No job changes a setting of the kernel of the runner.
+      - name: A named forwarder makes no lookup
+        run: cargo test -p resolver --lib named::a_named_upstream -- --ignored --nocapture
