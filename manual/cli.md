@@ -2,7 +2,7 @@
 
 `tadoru` with no subcommand runs the server. Every subcommand reads or changes something
 and then exits. Most of them work whether or not a server is running. Some need it running:
-`health`, `cache show`, and the `zone` commands `list`, `records`, `change`, `create`, `delete`, `enable` and `disable`,
+`health`, `cache show`, the `blocking` commands, `secret list`, and the `zone` commands `list`, `records`, `change`, `create`, `delete`, `enable` and `disable`,
 which work on the zones of the running server. A `config`
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
@@ -15,7 +15,7 @@ server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|regex-test|zone|health|dig|backup|restore|rewrite] ...
+        [config|accounts|blocklist|blocking|cache|acme|secret|regex-test|zone|health|dig|backup|restore|rewrite] ...
 ```
 
 ## The flags every command takes
@@ -51,6 +51,7 @@ one command's own.
 | `blocklist status`  | Works. It reads what the server is serving                      |
 | `blocklist refresh` | Works. The server makes the pass                                |
 | `blocklist accept`  | Works. The same way                                             |
+| `blocking disable`, `enable`, `status` | Needs it. The switch lives in the memory of the server |
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `zone list`         | Needs it. It lists the zones that the server runs               |
@@ -83,7 +84,8 @@ one command's own.
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Eleven commands need the server stopped. `restore` replaces the files the server is reading, so it
+Eleven commands need the server stopped. `config recover-pending` moves aside `pending-lists.toml`, which the
+running server writes, so it takes the state root's lock. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
 lock too. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
