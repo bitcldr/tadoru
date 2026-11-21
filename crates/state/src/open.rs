@@ -12,6 +12,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
 use crate::error::StoreError;
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::open";
+
 /// How long a writer waits for another writer before it gives up.
 ///
 /// Long enough for a transaction that is running, and short enough that a stuck one is
@@ -563,7 +567,7 @@ fn apply_steps(
         (hooks.prepare)(connection, migration.version)?;
         // A step can read every row of a table, so a first start after an upgrade can take a
         // while on a large database, and this line says what it waits for.
-        tracing::info!(
+        tracing::info!(target: TARGET,
             database = %path.display(),
             version = migration.version,
             "migrating"
@@ -618,7 +622,7 @@ fn apply_steps(
             });
         }
 
-        tracing::info!(
+        tracing::info!(target: TARGET,
             database = %path.display(),
             version = migration.version,
             "migrated"
@@ -1162,5 +1166,31 @@ mod tests {
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "somebody else can read it: {mode:o}");
+    }
+
+    /// Each event of the open names its target, `state::open`, which `manual/observability.md` covers
+    /// under `state`, so a move of this file keeps the target. The scan reads the file by its place
+    /// under `src/`, which the move keeps. Break: drop `target: TARGET,` from the line `migrating`.
+    #[test]
+    fn each_event_of_the_open_names_its_target() {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/open.rs"))
+                .unwrap();
+        let production = text.split("\nmod tests {").next().unwrap();
+        let mut named = 0;
+        for level in ["trace", "debug", "info", "warn", "error"] {
+            let call = format!("tracing::{level}!(");
+            for (start, _) in production.match_indices(&call) {
+                let rest = production[start + call.len()..].trim_start();
+                assert!(
+                    rest.starts_with("target: TARGET,"),
+                    "an event names no target: {}",
+                    &production[start..start + 60]
+                );
+                named += 1;
+            }
+        }
+        assert!(named >= 2, "the scan found {named} events");
+        assert_eq!(TARGET, "state::open");
     }
 }

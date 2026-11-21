@@ -25,6 +25,10 @@ use crate::telemetry::{
     Column, HOUR_MS, HOURS_PER_PASS, MAX_NAME_TEXT, TOP_PER_HOUR, hour_end, hour_of, pages, scrub,
 };
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::room::redaction";
+
 /// How long the exact measure may hold the writer (decision 186).
 pub(in crate::telemetry) const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -171,7 +175,7 @@ pub(in crate::telemetry) fn measure(
         None => Backlog::default(),
     };
     if matches!(waiting, Some(Waiting::Past)) {
-        tracing::info!(
+        tracing::info!(target: TARGET,
             walked = walk_rows(),
             "more rows wait for the fold of the hours than the first figure of a redaction reads \
              in its bound or its time, so it counts every hour of the log, and each waiting row as \
@@ -905,7 +909,7 @@ pub(in crate::telemetry) fn free_space(
     Ok(match free_bytes(path) {
         Ok(free) => Some(free),
         Err(error) => {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 %error,
                 stage,
                 "could not read the free space of the state root, so the redaction runs without \
@@ -964,7 +968,7 @@ pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
     match temp_directory() {
         Some(directory) => disk_of(path, directory),
         None => {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 "found no temporary directory that SQLite can write, so the redaction does not \
                  check the room of its temporary files"
             );
@@ -976,7 +980,7 @@ pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
 /// Where `directory` is, against the disk of the query log at `path`.
 pub(in crate::telemetry) fn disk_of(path: &Path, directory: PathBuf) -> TempDisk {
     let unknown = |error: &dyn std::fmt::Display| {
-        tracing::warn!(
+        tracing::warn!(target: TARGET,
             %error,
             directory = %directory.display(),
             "could not read the disk of SQLite's temporary directory, so the redaction does not \
@@ -1048,7 +1052,7 @@ pub(in crate::telemetry) fn room_of(
         TempDisk::Apart { directory, free } => (Some(directory.display().to_string()), Some(*free)),
         TempDisk::Same | TempDisk::Unknown | TempDisk::InMemory => (None, None),
     };
-    tracing::info!(
+    tracing::info!(target: TARGET,
         column = column.label(),
         needed = needed(&measured.figure, temp == TempDisk::Same),
         free,

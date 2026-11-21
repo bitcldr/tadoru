@@ -12,6 +12,10 @@ use super::pages::{self, ListPages};
 use super::recount::Recount;
 use super::{PRUNE_ROWS, Retention, StoreError, checkpoint_without_waiting, room};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::share";
+
 /// The three lists of an hour, which ADR-320 holds to [`Retention::share`] together. The record
 /// types and the response codes of an hour are small and are counts, so they go with the bucket.
 pub(super) const LISTS: [&str; 3] = ["stats_domains", "stats_clients", "stats_blocked"];
@@ -102,7 +106,7 @@ pub(super) fn hold_lists(
         if let Err(error) =
             room::incremental_vacuum(connection, super::admit::writer::budget().pages)
         {
-            tracing::debug!(%error, "could not give back the pages a cut of the lists freed");
+            tracing::debug!(target: TARGET, %error, "could not give back the pages a cut of the lists freed");
         }
         checkpoint_without_waiting(connection, path);
     }

@@ -32,6 +32,10 @@ use crate::error::StoreError;
 use crate::open::open;
 use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry";
+
 pub mod bands;
 #[cfg(test)]
 mod bands_fold_tests;
@@ -167,6 +171,8 @@ mod start_tests;
 mod state_root_binding_tests;
 #[cfg(test)]
 mod tallies_tests;
+#[cfg(test)]
+mod target_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod unfit_tests;
 mod upkeep;
@@ -1676,13 +1682,13 @@ impl Stage {
             due
         };
         match (&*stall, &next) {
-            (None, Some(next)) if due(&mut told.0) => tracing::warn!(
+            (None, Some(next)) if due(&mut told.0) => tracing::warn!(target: TARGET,
                 reason = %next,
                 "the query log in memory writes no row now, and counts each row that it drops. DNS \
                  answers"
             ),
             (Some(_), None) if due(&mut told.1) => {
-                tracing::info!("the query log in memory writes rows again");
+                tracing::info!(target: TARGET, "the query log in memory writes rows again");
             }
             _ => {}
         }
@@ -2444,7 +2450,7 @@ impl Writer {
             if self.stage.give_up_after(limit) == Lifecycle::Opening {
                 #[cfg(test)]
                 gave_up::record();
-                tracing::warn!(
+                tracing::warn!(target: TARGET,
                     "the query log was still opening at the stop. A step of its upgrade that had \
                      not committed runs again at the next start, a give-back of free space that \
                      had not ended goes on at the next start, and the rows of this start are \
@@ -2544,7 +2550,7 @@ impl TelemetryStore {
         match spawned {
             Ok(()) => telemetry.writer.places = Some(places),
             Err(error) => {
-                tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
+                tracing::error!(target: TARGET, %error, "the query log could not be opened, so nothing is recorded");
             }
         }
         telemetry
@@ -3036,7 +3042,7 @@ fn close_pass(
                 if let Err(error) = record_drops(connection, window) {
                     // Put it back, so the next pass tries again rather than losing the
                     // fact that rows were lost.
-                    tracing::warn!(%error, lost = window.lost, "could not record dropped rows");
+                    tracing::warn!(target: TARGET, %error, lost = window.lost, "could not record dropped rows");
                     dropped.put_back(window);
                 }
             }
@@ -3054,7 +3060,7 @@ fn close_pass(
     let bounds = match bounds {
         Some(Err(unfit)) => {
             if sink.stage.turn_off_running(Off::Unfit(unfit), path) {
-                tracing::error!(
+                tracing::error!(target: TARGET,
                     reason = %unfit,
                     "telemetry is off from this pass until a restart, so no query and no statistic \
                      is recorded. The rows of the store stay. DNS answers"
@@ -3308,7 +3314,7 @@ fn said_ready(began: Instant, dropped: &Dropped, path: &Path) {
     let took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
     let dropped = dropped.lost_to_a_full_queue();
     if dropped > 0 {
-        tracing::warn!(
+        tracing::warn!(target: TARGET,
             took_ms,
             dropped,
             "the query log lost {dropped} rows while it opened, because its queue was full"
@@ -3334,7 +3340,7 @@ fn place_in_thread(
 ) -> Option<(Connection, mount::StoreFile)> {
     let Ok(asked) = places.recv() else {
         stage.reach(Lifecycle::Failed);
-        tracing::debug!("the stop came before the query log had its place, so it is not opened");
+        tracing::debug!(target: TARGET, "the stop came before the query log had its place, so it is not opened");
         return None;
     };
     gate::reach(gate::Point::Settle, &asked.state_root.join(FILE));
@@ -3452,7 +3458,7 @@ fn open_in_thread(
                     if let Err(problem) = reset::end(held) {
                         return turned_off(stage, marker_stays(held, &problem));
                     }
-                    tracing::info!(
+                    tracing::info!(target: TARGET,
                         reason = %found.emptied,
                         "a reset of the query log in memory that a stop left had removed nothing, \
                          so the start measures the upgrade again"
@@ -3460,7 +3466,7 @@ fn open_in_thread(
                 }
                 reset::Removal::Begun | reset::Removal::NotKnown => {
                     if found.removal == reset::Removal::NotKnown {
-                        tracing::warn!(
+                        tracing::warn!(target: TARGET,
                             reason = %found.emptied,
                             "the marker of a reset of the query log in memory cannot tell whether \
                              its removal began, so the start finishes the reset"
@@ -3481,7 +3487,7 @@ fn open_in_thread(
     if stopping.load(Ordering::Relaxed) {
         // A stop before the open. On the disk no file is made for a log that stops anyway.
         stage.reach(Lifecycle::Failed);
-        tracing::debug!("the stop came before the query log opened, so it is not opened");
+        tracing::debug!(target: TARGET, "the stop came before the query log opened, so it is not opened");
         return None;
     }
     let began = Instant::now();
@@ -3591,7 +3597,7 @@ fn open_in_thread(
     }
     if opened.is_ok() {
         if let (Some(held), Some(reason)) = (file.held(), emptied) {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 reason = %reason,
                 directory = %held.path().display(),
                 "the query log in memory starts empty at the new version, and its rows and \
@@ -3613,7 +3619,7 @@ fn open_in_thread(
     }
     match opened {
         Ok(connection) if stage.reach_ready(file.effective()) => {
-            tracing::info!(
+            tracing::info!(target: TARGET,
                 took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
                 directory = %path.parent().unwrap_or(path).display(),
                 "the query log is open"
@@ -3621,12 +3627,12 @@ fn open_in_thread(
             Some(connection)
         }
         Ok(_) => {
-            tracing::debug!("the stop gave up on the open of the query log, so nothing is written");
+            tracing::debug!(target: TARGET, "the stop gave up on the open of the query log, so nothing is written");
             None
         }
         Err(error) => {
             if stage.cancelled.load(Ordering::Relaxed) {
-                tracing::debug!(%error, "the stop gave up on the open of the query log");
+                tracing::debug!(target: TARGET, %error, "the stop gave up on the open of the query log");
                 stage.reach(Lifecycle::Failed);
             } else if elsewhere.get() || file.check().is_err() {
                 // SQLite found a file that is not the one of the held directory, or the open met
@@ -3652,7 +3658,7 @@ fn open_in_thread(
                     },
                 );
             } else {
-                tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
+                tracing::error!(target: TARGET, %error, "the query log could not be opened, so nothing is recorded");
                 stage.turn_off(Off::Unopenable {
                     problem: error.to_string(),
                 });
@@ -3680,7 +3686,7 @@ fn make_unless_given_up(stage: &Stage, held: &mount::Held) -> Result<(), reset::
 fn reset_stopped(stage: &Stage, held: &mount::Held, stopped: reset::Stopped) -> Option<Connection> {
     match stopped {
         reset::Stopped::GivenUp => {
-            tracing::debug!("the stop gave up on the open during a reset of the query log");
+            tracing::debug!(target: TARGET, "the stop gave up on the open during a reset of the query log");
             stage.reach(Lifecycle::Failed);
             None
         }
@@ -3805,7 +3811,7 @@ fn marker_stays(held: &mount::Held, problem: &str) -> Off {
 
 /// Turn the log off for `off`, with its line, and answer `None`.
 fn turned_off(stage: &Stage, off: Off) -> Option<Connection> {
-    tracing::error!(
+    tracing::error!(target: TARGET,
         reason = %off,
         "telemetry is off at this start, so no query and no statistic is recorded. DNS answers"
     );
@@ -3897,7 +3903,7 @@ fn write_and_clear_as(
             match full {
                 true => Loss::StoreFull.count(count as u64),
                 false => {
-                    tracing::error!(%error, rows = count, "could not write query log rows");
+                    tracing::error!(target: TARGET, %error, rows = count, "could not write query log rows");
                     Loss::WriteFailed.count(count as u64);
                 }
             }
@@ -4096,7 +4102,7 @@ fn after_a_stall(sink: &Sink<'_>, folding: &mut folding::Folding, path: &Path) {
         if let room::Checkpointed::Failed { wal_bytes } =
             room::checkpoint_now(sink.connection, path)
         {
-            tracing::debug!(
+            tracing::debug!(target: TARGET,
                 wal_bytes,
                 "could not fold in the query log's write-ahead log"
             );
@@ -4241,7 +4247,7 @@ fn do_work_checked(
     // of its room, so it owes no scrub. The switches never go back to not known, so a redaction
     // that passes here folds (decision 237). A redaction of `name` folds nothing.
     if column == Column::Client && !privacy.known() {
-        tracing::warn!(
+        tracing::warn!(target: TARGET,
             column = column.label(),
             %who,
             "refused to clear a column before the privacy settings are read"
@@ -4259,13 +4265,15 @@ fn do_work_checked(
     // caller hears back reuses a count of the rows as they were (`07-hourly-stats.md`).
     live.void();
     match &answer {
-        Ok(rows) => tracing::warn!(
+        Ok(rows) => tracing::warn!(target: TARGET,
             column = column.label(),
             rows,
             %who,
             "cleared a column in the query log"
         ),
-        Err(error) => tracing::error!(%error, column = column.label(), "could not clear a column"),
+        Err(error) => {
+            tracing::error!(target: TARGET, %error, column = column.label(), "could not clear a column")
+        }
     }
     gate::reach(gate::Point::Redacted, path);
     // A caller that gave up is not an error: the work is done either way, and the
@@ -4554,7 +4562,7 @@ fn drain(
         match write_batch(connection, &batch, privacy, live) {
             Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
             Err(error) => {
-                tracing::error!(%error, rows = count, "could not write query log rows at shutdown");
+                tracing::error!(target: TARGET, %error, rows = count, "could not write query log rows at shutdown");
                 Loss::WriteFailed.count(count as u64);
                 for row in &batch {
                     dropped.record(row.at);
@@ -4835,7 +4843,9 @@ fn prune_within(
                 }
                 age_left |= i64::try_from(removed).unwrap_or(0) >= chunk;
             }
-            Err(error) => tracing::warn!(%error, "could not prune the dropped rows"),
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "could not prune the dropped rows")
+            }
         }
         step_back(connection, path);
     }
@@ -4860,7 +4870,7 @@ fn prune_within(
                 step_back(connection, path);
             }
             Err(error) => {
-                tracing::warn!(%error, "could not prune the query log by age");
+                tracing::warn!(target: TARGET, %error, "could not prune the query log by age");
                 full = false;
                 break;
             }
@@ -4916,7 +4926,7 @@ fn prune_within(
             }
             Ok(removed) => removed,
             Err(error) => {
-                tracing::warn!(%error, "could not prune the query log by size");
+                tracing::warn!(target: TARGET, %error, "could not prune the query log by size");
                 failed = true;
                 break;
             }
@@ -4940,7 +4950,7 @@ fn prune_within(
         // which freed one page (review CA-02).
         if admit::steps::may_move_pages(connection, path) {
             if let Err(error) = room::incremental_vacuum(connection, budget.pages) {
-                tracing::debug!(%error, "could not give back the pages a prune freed");
+                tracing::debug!(target: TARGET, %error, "could not give back the pages a prune freed");
             }
             checkpoint_without_waiting(connection, path);
         }
@@ -4990,7 +5000,7 @@ fn prune_within(
             // passed (review A-LM-001).
             match pages::forget(connection) {
                 Err(error) => {
-                    tracing::warn!(%error, "could not give the query log's free space back");
+                    tracing::warn!(target: TARGET, %error, "could not give the query log's free space back");
                 }
                 // A read that began on a cut log does not stop the checkpoint above, which had
                 // nothing to fold. The forget is a commit, so the read stops this one, and the
@@ -5001,10 +5011,10 @@ fn prune_within(
                     recount_tests::before_a_vacuum::run();
                     vacuumed = true;
                     if let Err(error) = connection.execute_batch("VACUUM") {
-                        tracing::warn!(%error, "could not give the query log's free space back");
+                        tracing::warn!(target: TARGET, %error, "could not give the query log's free space back");
                     }
                     if let Err(error) = pages::forget(connection) {
-                        tracing::warn!(
+                        tracing::warn!(target: TARGET,
                             %error,
                             "could not forget the count of the hourly lists after a VACUUM"
                         );
@@ -5073,12 +5083,12 @@ fn checkpoint(connection: &Connection) {
 fn checkpoint_without_waiting(connection: &Connection, path: &Path) {
     match room::checkpoint_now(connection, path) {
         room::Checkpointed::Truncated => {}
-        room::Checkpointed::Held { wal_bytes } => tracing::debug!(
+        room::Checkpointed::Held { wal_bytes } => tracing::debug!(target: TARGET,
             wal_bytes,
             "a reader holds the query log's write-ahead log, so its space stays until that \
              reader finishes"
         ),
-        room::Checkpointed::Failed { wal_bytes } => tracing::debug!(
+        room::Checkpointed::Failed { wal_bytes } => tracing::debug!(target: TARGET,
             wal_bytes,
             "could not fold in the query log's write-ahead log"
         ),

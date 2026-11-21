@@ -16,6 +16,10 @@ use super::old_copy::{self, OldCopy, Watch};
 use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritten, Recorded};
 use super::{Place, Root, Storage, StoreId};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::placing";
+
 /// What the start read of the file, for the write after the open.
 #[derive(Debug)]
 pub(crate) struct Keeping {
@@ -71,10 +75,12 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
     }
     let state_root = &asked.state_root;
     match place_file::remove_leftover(state_root) {
-        Ok(true) => tracing::info!("removed telemetry.place.new, which a stop left half written"),
+        Ok(true) => {
+            tracing::info!(target: TARGET, "removed telemetry.place.new, which a stop left half written")
+        }
         Ok(false) => {}
         Err(error) => {
-            tracing::warn!(%error, "telemetry.place.new, which a stop left, could not be removed")
+            tracing::warn!(target: TARGET, %error, "telemetry.place.new, which a stop left, could not be removed")
         }
     }
     let (id, found) = match place_file::read(state_root) {
@@ -106,7 +112,7 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
         PlaceFile::Missing => anew(asked, None)?,
         PlaceFile::Unread(unread) => {
             let problem = unread.to_string();
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 reason = %problem,
                 directories = %directories_of_this_user(&asked.runtime_root),
                 "telemetry.place does not read, so where an older copy of the query log is cannot \
@@ -173,7 +179,7 @@ fn identity_unread(asked: &Asked, failure: &str) -> Result<Prepared, Off> {
         "the device and the inode of the state root, which bind telemetry.place to it, could not \
          be read: {failure}"
     );
-    tracing::warn!(
+    tracing::warn!(target: TARGET,
         reason = %problem,
         "this start cannot tell whether telemetry.place is the record of this state root, so it \
          writes nothing. The query log on the disk runs in the state root, and one in memory is off"
@@ -204,7 +210,7 @@ fn say_foreign(recorded: &Recorded, asked: &Asked) {
     .map(|(place, _)| place.directory(&asked.state_root, &asked.runtime_root))
     .find(|directory| std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()));
     match left {
-        Some(directory) => tracing::warn!(
+        Some(directory) => tracing::warn!(target: TARGET,
             directory = %directory.display(),
             "telemetry.place was written for another state root, or by a development build, so \
              this start leaves the query log in memory that it names as it is, and gives this \
@@ -212,7 +218,7 @@ fn say_foreign(recorded: &Recorded, asked: &Asked) {
              such as the one whose state root this one was copied from: check that no server uses \
              it before you delete it"
         ),
-        None => tracing::info!(
+        None => tracing::info!(target: TARGET,
             "telemetry.place was written for another state root, so this state root takes a new id. \
              Nothing is deleted"
         ),
@@ -560,7 +566,7 @@ fn say_pending(
     // new directory the device and the inode of the old one (Zeus decision 672).
     if pending.replaced {
         if held && pending.unkept.is_none() {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 directory_name = %keeping.id.directory_name(),
                 starts_empty = placed.made,
                 "{REPLACED}"
@@ -571,11 +577,11 @@ fn say_pending(
         && let Some(found) = found.filter(|found| found.place.root() == Root::Runtime)
     {
         match found.boot.is_some() && found.boot == boot_at(&keeping.state_root) {
-            false => tracing::info!(
+            false => tracing::info!(target: TARGET,
                 directory = %placed.file.directory().display(),
                 "the query log in memory went with a reboot, so it starts empty. Nothing is deleted"
             ),
-            true => tracing::warn!(
+            true => tracing::warn!(target: TARGET,
                 directory = %placed.file.directory().display(),
                 "the directory of the query log in memory was gone in this boot, so it starts \
                  empty. Nothing is deleted"
@@ -595,7 +601,7 @@ fn say_pending(
         Some(placed.file.directory().to_path_buf()),
     );
     if looked.is_some() {
-        tracing::warn!(
+        tracing::warn!(target: TARGET,
             directory_name = %unkept.place.id().directory_name(),
             root = %unkept.place.root().word(),
             "{UNKEPT}"
@@ -690,7 +696,7 @@ fn identity_of(directory: &Path) -> Result<Identity, PlaceUnwritten> {
 }
 
 fn warn_unwritten(unwritten: &PlaceUnwritten) {
-    tracing::warn!(
+    tracing::warn!(target: TARGET,
         error = %unwritten.problem,
         renamed = unwritten.renamed,
         "telemetry.place could not be written, so the next start writes or syncs it again"

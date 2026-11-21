@@ -24,6 +24,10 @@ pub(super) mod redaction;
 use super::upkeep::Deadline;
 use crate::error::StoreError;
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::room";
+
 /// The migration that copies `queries`.
 pub(super) const COPY: u32 = 10;
 
@@ -220,7 +224,7 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     if needed > free {
         needed = needed_for(table_bytes(connection, path)?);
     }
-    tracing::info!(
+    tracing::info!(target: TARGET,
         needed,
         free,
         "the query log copies its rows once, to give each one an identifier"
@@ -249,10 +253,12 @@ fn measured_free(
 ) -> Result<Option<u64>, StoreError> {
     match checkpoint_now(connection, path) {
         Checkpointed::Truncated => {}
-        Checkpointed::Held { wal_bytes } | Checkpointed::Failed { wal_bytes } => tracing::debug!(
-            wal_bytes,
-            "the query log's write-ahead log is not folded in, so its space does not count as free"
-        ),
+        Checkpointed::Held { wal_bytes } | Checkpointed::Failed { wal_bytes } => {
+            tracing::debug!(target: TARGET,
+                wal_bytes,
+                "the query log's write-ahead log is not folded in, so its space does not count as free"
+            )
+        }
     }
     let mount = free_bytes(path);
     if let Some(room) = super::admit::writer::room() {
@@ -274,7 +280,7 @@ fn measured_free(
     match mount {
         Ok(free) => Ok(Some(free)),
         Err(error) => {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 %error,
                 "could not read the free space of the state root, so the upgrade of the query log \
                  runs without the check"
@@ -311,7 +317,7 @@ fn tallies_room(connection: &Connection, path: &Path) -> Result<(), StoreError> 
         )
         .map_err(|error| refused(path, TALLIES, format!("measuring the tallies: {error}")))?;
     let needed = needed_for(bytes.unsigned_abs());
-    tracing::info!(
+    tracing::info!(target: TARGET,
         needed,
         free,
         "the query log copies the types and the codes of its hours once, into tables without a rowid"
@@ -388,7 +394,7 @@ fn fold_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
             page_size,
         ),
     );
-    tracing::info!(
+    tracing::info!(target: TARGET,
         rows,
         needed,
         free,
@@ -432,7 +438,7 @@ fn index_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
         pragma(connection, path, INDEX, "page_size")?,
         pragma(connection, path, INDEX, "freelist_count")?,
     );
-    tracing::info!(
+    tracing::info!(target: TARGET,
         rows,
         needed,
         free,
@@ -784,27 +790,29 @@ pub(super) fn give_back_within(
     let gave_back = chunks(connection, path, stopped, deadline, begin);
     match gave_back {
         GaveBack::NotNeeded => {}
-        GaveBack::Skipped => tracing::info!(
+        GaveBack::Skipped => tracing::info!(target: TARGET,
             "the query log was made without incremental vacuum, so its free space comes back at \
              the first prune, which rewrites it"
         ),
-        GaveBack::Done { bytes } => tracing::info!(bytes, "gave back free space of the query log"),
-        GaveBack::Held { stays_bytes } => tracing::info!(
+        GaveBack::Done { bytes } => {
+            tracing::info!(target: TARGET, bytes, "gave back free space of the query log")
+        }
+        GaveBack::Held { stays_bytes } => tracing::info!(target: TARGET,
             stays_bytes,
             "a reader holds the query log's write-ahead log, so part of its free space stays in \
              the file until the next prune"
         ),
-        GaveBack::Unfolded { stays_bytes } => tracing::warn!(
+        GaveBack::Unfolded { stays_bytes } => tracing::warn!(target: TARGET,
             stays_bytes,
             "could not fold the query log's write-ahead log into its file, so part of its free \
              space stays in the file until the next prune"
         ),
-        GaveBack::Stopped { stays_bytes } => tracing::info!(
+        GaveBack::Stopped { stays_bytes } => tracing::info!(target: TARGET,
             stays_bytes,
             "the stop came while the query log gave back free space. Its upgrade is done, and the \
              next start goes on with the rest"
         ),
-        GaveBack::Paused { stays_bytes } => tracing::debug!(
+        GaveBack::Paused { stays_bytes } => tracing::debug!(target: TARGET,
             stays_bytes,
             "the budget of the pass ended the give-back of free space of the query log, and the \
              next pass goes on"
@@ -887,7 +895,7 @@ fn chunks(
         }
         let pages = GIVE_BACK_PAGES.min(super::admit::writer::budget().pages);
         if let Err(error) = incremental_vacuum(connection, pages) {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 %error,
                 stays_bytes = stays_bytes(),
                 "could not give back free space of the query log, so part of it stays in the file \
