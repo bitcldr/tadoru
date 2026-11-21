@@ -132,12 +132,36 @@ The Major findings:
       stay. (UI-1, `console.md`)
   - [ ] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]
   - [ ] 5b. The rest. [about 600]
-- [ ] 6. Core: `ConflictLine` in `components/forms/list-parts.tsx` with the words `lists.keepMine` and
+- [x] 6. Core: `ConflictLine` in `components/forms/list-parts.tsx` with the words `lists.keepMine` and
       `lists.takeTheirs`, used by the three pages. The pairs `keepMine` and `takeTheirs` of `devices`, `rules` and
       `blocklists` go, with the words test. Each `pickFirst` stays, because its words differ. Then `useFocusTarget`
       and `useEntryDialog` in `hooks/`, and the devices page uses them. Tests: rendered, both buttons of the line and
       their actions; the hook tests; the rendered focus test of task 4b passes unchanged. After task 3,
       which brings the runner of its rendered tests. (UI-2, UI-9, `console.md`) [about 600]
+  - As built: `ConflictLine` takes the words of the file of its page (`devices.conflict`, `rules.conflict`,
+    `blocklists.conflict`), the revision and `onPick`, and draws `lists.keepMine` and `lists.takeTheirs`. The
+    rules and blocklists pages use it in this task too, so the three pairs of the pages go here.
+  - As built: `useFocusTarget(place)` keeps a map from a row key to its element. A row gives its element
+    through `rowRef(key)`, `control(key, controls)` finds a control in that row, and `focusLater` moves the
+    focus in a layout effect after the render that draws it. The selectors of the controls (`MENU`, `UNDO`)
+    hold no key, so no key needs `CSS.escape`. In place of the wait of 30 frames, a target names the place of
+    the page where its row shows (`at`): the devices page gives the tab, the search, the group and the page of
+    its address. While the address stays at the place of the call, the target waits. It acts only at its own
+    place: there, the row or its control takes the focus, and a row with no control, or no row, gives the focus
+    to `orElse`, the table or the open tab. A move to a third place, or a newer target, ends it with no focus.
+    Each tab panel gives its element under a key of its own (`panel-devices`, `panel-groups`), because the old
+    panel stays drawn until it has gone.
+  - As built: `useEntryDialog` keeps the open form, the entry that it edits, the form of each drawer while it
+    slides out, the question before a removal, and the row whose "Undo" or menu takes the focus after it
+    (`askedFocus`). The review and its `afterReview` stay on each page, because each page opens the row of a
+    refusal in its own way.
+  - As built: the tests are `tests/components/forms/conflict-line.test.tsx`, `tests/hooks/use-focus-target.test.tsx`,
+    `tests/hooks/use-entry-dialog.test.tsx`, `tests/components/list-words.test.ts`, and the rendered focus test of
+    the devices page, `tests/features/devices/page-focus.test.tsx`: the "Undo" after a removal, the menu after
+    "Undo" and after a question with no removal, and the table once the address of the next page has come.
+    A test of the hook draws the tab panels of `components/ui/tabs.tsx`. Task 4b, the rendered focus return of
+    the three pages after an add, an edit, a delete and an undo, stays open, and the test of the devices page
+    here is a first part of it.
 - [ ] 7. The rules and blocklists pages use `useEntryDialog` and `useFocusTarget`, and `features/rules/rule-list.tsx`
       and `features/zones/use-thaw-focus.ts` use `useFocusTarget`. No `document.querySelector` with a raw key is
       left. Tests: the rendered focus tests of task 4b pass unchanged. After task 6. (UI-2,

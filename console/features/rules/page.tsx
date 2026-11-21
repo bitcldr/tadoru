@@ -8,7 +8,7 @@ import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/sta
 import { NameDialog } from "@/components/forms/name-dialog"
 import { PatternDialog } from "@/features/rules/pattern-dialog"
 import { RuleRows, type RowTarget, type TargetOutcome } from "@/features/rules/rule-list"
-import { EntryMenu, ListsReview, RefusalLines } from "@/components/forms/list-parts"
+import { ConflictLine, EntryMenu, ListsReview, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { PageTab } from "@/components/shell/page-tab"
@@ -405,15 +405,11 @@ function RuleTabs(props: TabsProps) {
         return (
           <TabsContent key={tab.id} value={tab.id} className="flex flex-col gap-4">
             {theirs !== null ? (
-              <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
-                <p className="text-ochre">{t("rules.conflict", { revision: theirs.revision ?? "" })}</p>
-                <Button variant="outline" size="sm" onClick={() => onPick(tab.id, "mine")}>
-                  {t("rules.keepMine")}
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => onPick(tab.id, "theirs")}>
-                  {t("rules.takeTheirs", { revision: theirs.revision ?? "" })}
-                </Button>
-              </div>
+              <ConflictLine
+                message={t("rules.conflict", { revision: theirs.revision ?? "" })}
+                revision={theirs.revision}
+                onPick={(pick) => onPick(tab.id, pick)}
+              />
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Input

@@ -573,8 +573,8 @@ draft in the order of the file. Each text is a `Phrase`.
 | `devices.builtIn`            | Use the built-in policy for default?                                                                               |
 | `devices.builtInLine`        | After the save, the group default uses every list and the answer of blocking.toml.                                 |
 | `devices.conflict`           | Another change of clients.toml came first, in revision {{revision}}.                                               |
-| `devices.keepMine`           | Keep your list                                                                                                     |
-| `devices.takeTheirs`         | Take the list of revision {{revision}}                                                                             |
+| `lists.keepMine`             | Keep your list                                                                                                     |
+| `lists.takeTheirs`           | Take the list of revision {{revision}}                                                                             |
 | `devices.pickFirst`          | Pick a list first above each table that shows a newer revision.                                                    |
 | `devices.reviewAbout`        | "Save changes" sends each list of clients.toml that changed to the server.                                         |
 | `devices.comments`           | Comments of the file stay in place. A removal can leave one above another entry. Comments in an entry are lost.    |

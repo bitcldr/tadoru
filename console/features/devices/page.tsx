@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceForm } from "@/features/devices/device-form"
@@ -31,7 +31,7 @@ import {
 } from "@/features/devices/tabs"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
-import { EntryMenu, ListsReview, type MenuItem, RefusalLines } from "@/components/forms/list-parts"
+import { ConflictLine, EntryMenu, ListsReview, type MenuItem, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { NavLink } from "@/components/nav/link"
@@ -39,6 +39,8 @@ import { PageTab } from "@/components/shell/page-tab"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
+import { useEntryDialog } from "@/hooks/use-entry-dialog"
+import { MENU, UNDO, useFocusTarget } from "@/hooks/use-focus-target"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import type { DevicePolicy } from "@/lib/api/devices"
 import { settingsQuery } from "@/lib/api/settings"
@@ -64,7 +66,7 @@ import {
   takenNames,
   undoAllowed,
 } from "@/features/devices/view"
-import { nextShown, type Shown } from "@/lib/form-close"
+import type { Shown } from "@/lib/form-close"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } from "@/lib/drafts/lists-draft"
@@ -84,32 +86,23 @@ type Opened = { list: "client" | "group"; key: string; entry?: Entry }
 // default of the file, which "Use the built-in policy" removes.
 type Removing = { list: "client" | "group"; key: string; builtIn?: true }
 
+// The lists of the file, each with the drawer of its form.
+const LISTS = ["client", "group"] as const
+
 // A key of a form that names no entry of the draft.
 const unlisted = (key: string) => key === "new" || key === BUILT_IN
 
-// The control of a row: the "Undo" of a removed row, or the menu button of a
-// row. A row of another tab or of another page is not drawn.
-const control = (id: string, kind: "undo" | "menu") =>
-  document.querySelector<HTMLElement>(`[data-row="${id}"] [data-focus="${kind}"]`)
+// The controls of a row that can take the focus, in order: its menu button,
+// its "Undo", or else a link or a button of the row, such as an address of a
+// viewer's row, which has no menu.
+const ROW_CONTROLS = [MENU, UNDO, ":is(a[href], button:not([disabled]))"]
 
-// The first control of the row of the id that can take the focus: its menu
-// button, its "Undo", or else a link or a button of the row, such as an
-// address of a viewer's row, which has no menu.
-function rowFocus(id: string): HTMLElement | null {
-  return (
-    control(id, "menu") ??
-    control(id, "undo") ??
-    document.querySelector<HTMLElement>(`[data-key="${id}"] :is(a[href], button:not([disabled]))`)
-  )
-}
+// The key of the box of the devices table among the rows (useFocusTarget).
+const TABLE = "devices-table"
 
-// The frames that the page waits for the row of a target to be drawn after a
-// move to its tab or its page.
-const TARGET_FRAMES = 30
-
-// What takes the focus after a move of the view: the row of an id, or the box
-// of the devices table, such as after a move to another page.
-type Target = { kind: "row"; id: string } | { kind: "table" }
+// The place of a view, so a focus target waits for the move to its tab, its
+// search and its page.
+const placeOf = (view: DevicesView) => [view.tab, view.q, view.group, view.page, view.size].join("\n")
 
 // The open tab panel is a focus stop after the tabs, so it shows the ring.
 // outline-none of TabsContent sets the style of the outline to none, so the
@@ -150,39 +143,33 @@ export function Devices() {
     moveView({ q: value, page: 0 })
   }
   const field = useRef<HTMLInputElement>(null)
-  const tableBox = useRef<HTMLDivElement>(null)
   // What takes the focus after a move to another tab or page: the row that a
   // refusal names, the first row that the search hid, a new device, or the
   // table after a move to another page or the link of a group. The focus
-  // waits a few frames for React to draw it. A row with no control, or a row
-  // that did not come, gives the focus to the table, or else to the open tab.
-  const [target, setTarget] = useState<(Target & { seq: number }) | null>(null)
-  const aim = (next: Target) => setTarget((old) => ({ ...next, seq: (old?.seq ?? 0) + 1 }))
-  useEffect(() => {
-    if (target === null) return
-    let tries = 0
-    let frame = 0
-    const step = () => {
-      const found = target.kind === "row" ? rowFocus(target.id) : tableBox.current
-      const drawn = target.kind === "row" && document.querySelector(`[data-key="${target.id}"]`) !== null
-      if (found) found.focus({ preventScroll: target.kind === "table" })
-      else if (drawn || tries >= TARGET_FRAMES) {
-        ;(tableBox.current ?? document.querySelector<HTMLElement>("[role=tabpanel]"))?.focus()
-      } else {
-        tries += 1
-        frame = requestAnimationFrame(step)
-      }
-    }
-    frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
-  }, [target])
+  // waits for the address to reach the place of the target. There, a row
+  // with no control, or a row that did not come, gives the focus to the
+  // table, or else to the open tab.
+  const focus = useFocusTarget(placeOf(view))
+  // Each tab panel has a key of its own, because the old panel stays drawn
+  // until it has gone. The fallback names the tab of the target.
+  const tabPanel = (tab: DevicesTab) => focus.control(`panel-${tab}`)
+  const aimRow = (id: string, next: DevicesView) =>
+    focus.focusLater({
+      key: id,
+      controls: ROW_CONTROLS,
+      at: placeOf(next),
+      orElse: () => focus.control(TABLE) ?? tabPanel(next.tab),
+    })
+  const aimTable = (next: DevicesView) =>
+    focus.focusLater({ key: TABLE, at: placeOf(next), orElse: () => tabPanel(next.tab), preventScroll: true })
   // A new page starts at the top of the table, where the page had scrolled
   // past it, and the table takes the focus, because the button that moved can
   // be disabled or gone (as the records of a zone do).
   const turnTo = (next: Partial<DevicesView>) => {
     moveView(next)
-    if ((tableBox.current?.getBoundingClientRect().top ?? 0) < 0) tableBox.current?.scrollIntoView({ block: "start" })
-    aim({ kind: "table" })
+    const box = focus.control(TABLE)
+    if ((box?.getBoundingClientRect().top ?? 0) < 0) box?.scrollIntoView({ block: "start" })
+    aimTable({ ...view, ...next })
   }
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
@@ -191,35 +178,26 @@ export function Devices() {
   // A failed read keeps the policy that the page had, with its problem.
   const policy = panel.data?.settings as DevicePolicy | undefined
   const problem = panel.problem
-  const [dialog, setDialog] = useState<Opened | null>(null)
-  const [removing, setRemoving] = useState<Removing | null>(null)
+  // The form of an entry, with a drawer for each list, and the question
+  // before a removal.
+  const forms = useEntryDialog<Opened, Opened["list"], Removing>({
+    state,
+    focus,
+    drawers: LISTS,
+    drawerOf: (form) => form.list,
+    unlisted,
+  })
+  const { open, removing } = forms
+  const shownDevice = forms.shownIn("client")
+  const shownGroup = forms.shownIn("group")
   // The group whose "Remove" waits for its devices to move (decision 155).
   const [inUse, setInUse] = useState<{ name: string; devices: string[] } | null>(null)
 
-  // The control of a row takes the focus after the render of a change.
-  const focusLater = (key: string, kind: "undo" | "menu") => requestAnimationFrame(() => control(key, kind)?.focus())
-  // The row whose control takes the focus when the review or the question
-  // closes: the menu button of a row that a refusal names (show), and
-  // the "Undo" of the row of the question.
+  // The row whose control takes the focus when the review closes: the menu
+  // button of a row that a refusal names (show).
   const afterReview = useRef<string | null>(null)
-  const asked = useRef<string | null>(null)
 
   const devices = draftOf(state, "client")
-  // The entry that the form edits, or null. An entry that went away, such as
-  // by a pick of its list, closes its form.
-  const editing =
-    dialog === null || unlisted(dialog.key)
-      ? null
-      : (draftOf(state, dialog.list).list.find((item) => item.key === dialog.key) ?? null)
-  if (dialog !== null && !unlisted(dialog.key) && editing === null) setDialog(null)
-  const open = dialog !== null && (unlisted(dialog.key) || editing !== null) ? dialog : null
-  // Each drawer keeps its last form while it slides out (nextShown).
-  const [shownDevice, setShownDevice] = useState<Shown<Opened>>(null)
-  const nextDevice = nextShown(shownDevice, open?.list === "client" ? open : null)
-  if (nextDevice !== shownDevice) setShownDevice(nextDevice)
-  const [shownGroup, setShownGroup] = useState<Shown<Opened>>(null)
-  const nextGroup = nextShown(shownGroup, open?.list === "group" ? open : null)
-  if (nextGroup !== shownGroup) setShownGroup(nextGroup)
   // "Done" adds or edits only in the open form of its list (formStep).
   // The keys of the devices before an add, so the close of the form finds the
   // new device and opens its page (show).
@@ -230,7 +208,7 @@ export function Devices() {
     if (step.kind === "add" && list === "client") addedFrom.current = new Set(devices.list.map((item) => item.key))
     if (step.kind === "add") edit.add(list, entry)
     else if (step.kind === "edit") edit.edit(list, step.key, entry)
-    setDialog(null)
+    forms.closeForm()
   }
   const keyOf = (form: Shown<Opened>) => (form === null || unlisted(form.item.key) ? null : form.item.key)
 
@@ -251,13 +229,13 @@ export function Devices() {
     const tab = tabOfKey(state, key)
     if (tab === "groups") {
       moveView({ tab })
-      aim({ kind: "row", id: refusedRowId(state, key) })
+      aimRow(refusedRowId(state, key), { ...view, tab })
     } else if (tab === "devices") {
       const place = placeOfKey(all, key, { ...search, size: view.size }, everyOther)
       if (place === null) return
       setText(place.q)
       moveView({ tab, ...place })
-      aim({ kind: "row", id: key })
+      aimRow(key, { ...view, tab, ...place })
     }
   }
   // "Clear the search" of an empty search: no text and no group. The field
@@ -287,12 +265,7 @@ export function Devices() {
   if (nextAbout.loading !== about.loading || nextAbout.patterns.join("\n") !== about.patterns.join("\n")) {
     setAbout(nextAbout)
   }
-  // `focus` is the id of the row whose control takes the focus after the
-  // question.
-  const ask = (next: Removing, focus = next.key) => {
-    asked.current = focus
-    setRemoving(next)
-  }
+  const { ask } = forms
 
   // "Search lists for this device" writes nothing, so every role sees it (decision 181). A new or
   // changed device gets it after the save, because the server does not know it before.
@@ -303,7 +276,7 @@ export function Devices() {
   const actions = (row: DeviceRow) => {
     if (row.kind === "every-other") {
       return (
-        <div data-row="every-other">
+        <div>
           <EntryMenu
             label={t("devices.rowActions", { name: t("devices.everyOther") })}
             items={[searchItem("default")]}
@@ -313,7 +286,7 @@ export function Devices() {
     }
     if (!writer) {
       return row.mark === null ? (
-        <div data-row={row.key}>
+        <div>
           <EntryMenu label={t("devices.rowActions", { name: row.name })} items={[searchItem(row.name)]} />
         </div>
       ) : null
@@ -323,7 +296,7 @@ export function Devices() {
 
   const writerActions = (row: Extract<DeviceRow, { kind: "named" }>) =>
     row.mark === "removed" ? (
-      <div data-row={row.key}>
+      <div>
         {undoAllowed(state, "client", row.key) ? (
           <Button
             variant="outline"
@@ -331,7 +304,7 @@ export function Devices() {
             data-focus="undo"
             onClick={() => {
               edit.undo("client", row.key)
-              focusLater(row.key, "menu")
+              focus.focusLater({ key: row.key, controls: [MENU] })
             }}
           >
             {t("devices.undo")}
@@ -339,14 +312,14 @@ export function Devices() {
         ) : null}
       </div>
     ) : (
-      <div data-row={row.key}>
+      <div>
         <EntryMenu
           label={t("devices.rowActions", { name: row.name })}
           items={[
             {
               label: t("devices.edit"),
               onClick: () =>
-                setDialog({
+                forms.openForm({
                   list: "client",
                   key: row.key,
                   entry: devices.list.find((item) => item.key === row.key)?.entry,
@@ -368,7 +341,7 @@ export function Devices() {
     const id = groupRowId(row)
     if (key !== null && row.mark === "removed") {
       return (
-        <div data-row={id}>
+        <div>
           {undoAllowed(state, "group", key) ? (
             <Button
               variant="outline"
@@ -376,7 +349,7 @@ export function Devices() {
               data-focus="undo"
               onClick={() => {
                 edit.undo("group", key)
-                focusLater(id, "menu")
+                focus.focusLater({ key: id, controls: [MENU] })
               }}
             >
               {t("devices.undo")}
@@ -387,7 +360,7 @@ export function Devices() {
     }
     const entry = key === null ? BUILT_IN_ENTRY : draftOf(state, "group").list.find((item) => item.key === key)?.entry
     const items: MenuItem[] = [
-      { label: t("devices.edit"), onClick: () => setDialog({ list: "group", key: key ?? BUILT_IN, entry }) },
+      { label: t("devices.edit"), onClick: () => forms.openForm({ list: "group", key: key ?? BUILT_IN, entry }) },
     ]
     if (key !== null && row.name === DEFAULT_GROUP) {
       items.push({
@@ -402,14 +375,14 @@ export function Devices() {
         onClick: () => {
           const removal = groupRemoval(state, key)
           if (removal?.kind === "in-use") {
-            asked.current = id
+            forms.returnTo(id)
             setInUse({ name: removal.name, devices: removal.devices })
           } else if (removal?.kind === "free") ask({ list: "group", key }, id)
         },
       })
     }
     return (
-      <div data-row={id}>
+      <div>
         <EntryMenu label={t("devices.rowActions", { name: row.name })} items={items} />
       </div>
     )
@@ -419,20 +392,13 @@ export function Devices() {
   const [question, setQuestion] = useState(QUESTIONS.client)
   const nextQuestion = removing === null ? question : QUESTIONS[removing.builtIn ? "builtIn" : removing.list]
   if (nextQuestion !== question) setQuestion(nextQuestion)
-  // The focus goes back to the row of the question or of the dialog: its
-  // "Undo" after a removal, else its menu button.
-  const finalFocus = () => {
-    const key = asked.current
-    asked.current = null
-    return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
-  }
 
   // A refusal that names no row shows above the tabs (refusalAbove).
   const above = refusalAbove(state)
   const marks = deviceTabMarks(state)
   const counts = policy === undefined ? { devices: 0, groups: 0 } : tabCounts(state, policy)
   const addDevice = (
-    <Button size="sm" onClick={() => setDialog({ list: "client", key: "new" })}>
+    <Button size="sm" onClick={() => forms.openForm({ list: "client", key: "new" })}>
       {t("devices.addDevice")}
     </Button>
   )
@@ -482,7 +448,7 @@ export function Devices() {
               ))}
             </TabsList>
           </div>
-          <TabsContent value="devices" className={PANEL}>
+          <TabsContent ref={focus.rowRef("panel-devices")} value="devices" className={PANEL}>
             <Conflict list="client" state={state} onPick={edit.pick} />
             {isUnnamed(state) ? (
               <Empty
@@ -526,13 +492,13 @@ export function Devices() {
                 ) : (
                   // The box takes the focus after a move to another page.
                   <div
-                    ref={tableBox}
+                    ref={focus.rowRef(TABLE)}
                     role="region"
                     tabIndex={-1}
                     aria-label={t("devices.title")}
                     className="focus-visible:ring-ring scroll-mt-4 rounded-lg outline-none focus-visible:ring-2"
                   >
-                    <DeviceTable rows={page.rows} actions={actions} />
+                    <DeviceTable rows={page.rows} actions={actions} rowRef={focus.rowRef} />
                   </div>
                 )}
                 {pagerShows(page.place.total) ? (
@@ -547,21 +513,22 @@ export function Devices() {
               </>
             )}
           </TabsContent>
-          <TabsContent value="groups" className={PANEL}>
+          <TabsContent ref={focus.rowRef("panel-groups")} value="groups" className={PANEL}>
             <Conflict list="group" state={state} onPick={edit.pick} />
             {writer ? (
               <div className="flex justify-end">
-                <Button size="sm" onClick={() => setDialog({ list: "group", key: "new" })}>
+                <Button size="sm" onClick={() => forms.openForm({ list: "group", key: "new" })}>
                   {t("devices.addGroup")}
                 </Button>
               </div>
             ) : null}
             <GroupTable
+              rowRef={focus.rowRef}
               rows={groupRows(state, policy)}
               actions={writer ? groupActions : undefined}
               devicesLink={(group) => groupDevicesHref(group, view.size)}
               // The link opens the tab "Devices", and its table takes the focus.
-              onDevicesLink={() => aim({ kind: "table" })}
+              onDevicesLink={(group) => aimTable({ tab: "devices", q: "", group, page: 0, size: view.size })}
             />
           </TabsContent>
         </Tabs>
@@ -614,8 +581,8 @@ export function Devices() {
                 // A row that shows takes the focus at once, or the save bar
                 // keeps it where the row has no control.
                 const id = tab === "groups" ? refusedRowId(state, key) : key
-                if (tab === view.tab && document.querySelector(`[data-key="${id}"]`) !== null) {
-                  return rowFocus(id) ?? true
+                if (tab === view.tab && focus.control(id) !== null) {
+                  return focus.control(id, ROW_CONTROLS) ?? true
                 }
                 show(key)
                 return false
@@ -636,7 +603,7 @@ export function Devices() {
           entry={shownDevice.item.entry}
           taken={takenNames(state, "client", keyOf(shownDevice))}
           groups={(current) => groupChoices(state, current)}
-          onClose={() => setDialog(null)}
+          onClose={forms.closeForm}
           // A new device goes to the end of the list, so its page opens and its
           // menu takes the focus. An edit gives the focus back to the menu
           // that opened it.
@@ -656,21 +623,21 @@ export function Devices() {
           open={open?.list === "group"}
           entry={shownGroup.item.entry}
           taken={takenNames(state, "group", keyOf(shownGroup))}
-          onClose={() => setDialog(null)}
+          onClose={forms.closeForm}
           // The focus goes back to the menu of the row, also of the row of
           // default that the form of the built-in policy adds.
           finalFocus={() => {
             const { key, entry } = shownGroup.item
             if (key === "new") return true
             const id = groupRowId({ key: key === BUILT_IN ? null : key, name: String(entry?.name ?? "") })
-            return control(id, "menu") ?? true
+            return focus.control(id, [MENU]) ?? true
           }}
           onDone={(entry, edited) => done("group", entry, edited)}
         />
       )}
       <Ask
         open={removing !== null}
-        onOpenChange={(next) => (next ? undefined : setRemoving(null))}
+        onOpenChange={(next) => (next ? undefined : forms.closeQuestion())}
         question={t(question.title, { name: asking })}
         description={t(question.line)}
         action={t(question.action)}
@@ -678,7 +645,7 @@ export function Devices() {
           // A device can join the group while the question shows (removes).
           if (removing !== null && removes(state, removing)) edit.remove(removing.list, removing.key)
         }}
-        finalFocus={finalFocus}
+        finalFocus={forms.askedFocus}
       >
         {question === QUESTIONS.group && about.loading ? <Loading rows={1} className="h-5 w-48" /> : null}
         {question === QUESTIONS.group && about.patterns.length > 0 ? (
@@ -694,7 +661,7 @@ export function Devices() {
           </div>
         ) : null}
       </Ask>
-      <InUseDialog group={inUse} onClose={() => setInUse(null)} finalFocus={finalFocus} />
+      <InUseDialog group={inUse} onClose={() => setInUse(null)} finalFocus={forms.askedFocus} />
     </div>
   )
 }
@@ -712,23 +679,17 @@ type ConflictProps = {
   onPick: (list: string, pick: "mine" | "theirs") => void
 }
 
-// The line above a table whose list waits for a pick after a newer read
-// came over its edits (ADR-043): "Keep your list" or "Take the list of
-// revision N".
+// The line above a table whose list waits for a pick after a newer read came
+// over its edits (ConflictLine).
 function Conflict({ list, state, onPick }: ConflictProps) {
   const { t } = useTranslation()
   const theirs = draftOf(state, list).theirs
   if (theirs === null) return null
-  const revision = theirs.revision ?? ""
   return (
-    <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
-      <p className="text-ochre">{t("devices.conflict", { revision })}</p>
-      <Button variant="outline" size="sm" onClick={() => onPick(list, "mine")}>
-        {t("devices.keepMine")}
-      </Button>
-      <Button variant="outline" size="sm" onClick={() => onPick(list, "theirs")}>
-        {t("devices.takeTheirs", { revision })}
-      </Button>
-    </div>
+    <ConflictLine
+      message={t("devices.conflict", { revision: theirs.revision ?? "" })}
+      revision={theirs.revision}
+      onPick={(pick) => onPick(list, pick)}
+    />
   )
 }

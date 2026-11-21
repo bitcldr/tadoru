@@ -2412,6 +2412,10 @@
       "spans_one": "{{count, number}} zone with proven gaps"
     }
   },
+  "lists": {
+    "keepMine": "Keep your list",
+    "takeTheirs": "Take the list of revision {{revision}}"
+  },
   "blocklists": {
     "title": "Blocklists",
     "totalLists": "{{count, number}} lists",
@@ -2594,8 +2598,6 @@
     "notReadYet": "Not read yet",
     "stateUnknown": "State unknown",
     "conflict": "Another change of blocking.toml came first, in revision {{revision}}.",
-    "keepMine": "Keep your list",
-    "takeTheirs": "Take the list of revision {{revision}}",
     "pickFirst": "Pick a list first: keep your list, or take the list of the newer revision.",
     "toDevices": "Open the Devices page",
     "reviewAbout": "\"Save changes\" sends the new list of blocklists to the server.",
@@ -2756,8 +2758,6 @@
       "removed": "removed"
     },
     "conflict": "Another change of clients.toml came first, in revision {{revision}}.",
-    "keepMine": "Keep your list",
-    "takeTheirs": "Take the list of revision {{revision}}",
     "pickFirst": "Pick a list first above each table that shows a newer revision.",
     "reviewAbout": "\"Save changes\" sends each list of clients.toml that changed to the server.",
     "comments": "Comments of the file stay in place. A removal can leave one above another entry. Comments in an entry are lost.",
@@ -3507,8 +3507,6 @@
       "removed": "removed"
     },
     "conflict": "Another change of blocking.toml came first, in revision {{revision}}.",
-    "keepMine": "Keep your list",
-    "takeTheirs": "Take the list of revision {{revision}}",
     "pickFirst": "Pick a list first in each tab that shows a newer revision.",
     "reviewAbout": "\"Save changes\" sends each list that changed to the server.",
     "dialog": {

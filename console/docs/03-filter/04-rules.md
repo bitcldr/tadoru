@@ -220,8 +220,8 @@ the server by hand.
 | `rules.mark.changed`             | changed                                                                                     |
 | `rules.mark.removed`             | removed                                                                                     |
 | `rules.conflict`                 | Another change of blocking.toml came first, in revision {{revision}}.                       |
-| `rules.keepMine`                 | Keep your list                                                                              |
-| `rules.takeTheirs`               | Take the list of revision {{revision}}                                                      |
+| `lists.keepMine`                 | Keep your list                                                                              |
+| `lists.takeTheirs`               | Take the list of revision {{revision}}                                                      |
 | `rules.pickFirst`                | Pick a list first in each tab that shows a newer revision.                                  |
 | `rules.reviewAbout`              | "Save changes" sends each list that changed to the server.                                  |
 | `rules.dialog.about`             | Nothing goes to the server before "Save changes".                                           |
