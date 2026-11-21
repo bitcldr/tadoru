@@ -116,10 +116,18 @@ The Major findings:
       first page of records, and a save right after it sends the new tag in `If-Match`. A break check gives
       `useRecordsSave` the tag of the render before, and the test fails. After task 3. (UI-1, UI-7, `console.md`,
       decision 898) [about 150]
-- [ ] 4. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
-      read again with edits, a save), and the focus return of the devices, rules and blocklists pages is rendered:
-      after an add, an edit, a delete and an undo, the focus lands where the design says. The source tests of those
-      lines go. Two commits if it passes 600 lines. (UI-1, `console.md`) [about 600]
+- [x] 4a. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
+      read again with edits, a save). Each test fails against a deliberate break of the hook. (UI-1, `console.md`)
+      [about 330]
+  - As built: `tests/hooks/use-settings-form.test.tsx` plays `server.toml` and `blocking.toml` on a stub of fetch,
+    as the test of `use-lists-edit` plays `clients.toml`. It also holds the toasts and the action of a saved toast,
+    a save with no answer that keeps its key, the rule of the addresses that clears a refusal, and the dry run of
+    the review: the save sends the key of the check, a read checks again only while the review is open, a close
+    turns a refused field into the refusal, and an edit or a close stops the check that runs. New fields keep the
+    merged keys and send no check again. No source test pinned this hook, so none goes.
+- [ ] 4b. Tests: the focus return of the devices, rules and blocklists pages is rendered: after an add, an edit, a
+      delete and an undo, the focus lands where the design says. The source tests of those lines go. (UI-1,
+      `console.md`) [about 350]
 - [ ] 5. Tests: the other source-text tests go, each replaced by a test that runs the code. The scans of hard rules
       stay. (UI-1, `console.md`)
   - [ ] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]
@@ -128,11 +136,11 @@ The Major findings:
       `lists.takeTheirs`, used by the three pages. The pairs `keepMine` and `takeTheirs` of `devices`, `rules` and
       `blocklists` go, with the words test. Each `pickFirst` stays, because its words differ. Then `useFocusTarget`
       and `useEntryDialog` in `hooks/`, and the devices page uses them. Tests: rendered, both buttons of the line and
-      their actions; the hook tests; the rendered focus test of task 4 passes unchanged. After task 3,
+      their actions; the hook tests; the rendered focus test of task 4b passes unchanged. After task 3,
       which brings the runner of its rendered tests. (UI-2, UI-9, `console.md`) [about 600]
 - [ ] 7. The rules and blocklists pages use `useEntryDialog` and `useFocusTarget`, and `features/rules/rule-list.tsx`
       and `features/zones/use-thaw-focus.ts` use `useFocusTarget`. No `document.querySelector` with a raw key is
-      left. Tests: the rendered focus tests of task 4 pass unchanged. After task 6. (UI-2,
+      left. Tests: the rendered focus tests of task 4b pass unchanged. After task 6. (UI-2,
       UI-9, `console.md`) [about 350]
 
 The Minor findings:
@@ -243,8 +251,8 @@ The manual and the README of the console:
 Suggestions:
 
 - [ ] 19. `features/settings/use-settings-form.ts` and `hooks/use-lists-edit.ts`: `useReducer` over the step
-      functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4. Tests: the tests of tasks 3
-      and 4 pass unchanged. (UI-11, `console.md`) [about 300]
+      functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4a. Tests: the tests of tasks
+      3 and 4a pass unchanged. (UI-11, `console.md`) [about 300]
 - [x] 20. The capability probes: a probe stays only where a build feature of the server can turn its route off, and
       the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pure rules hold
       their cases without the document, and the rendered tests are task 20d (decision 898). (UI-14, `console.md`)
@@ -298,9 +306,9 @@ Notes for Zeus:
   `pnpm-lock.yaml`.
 - No line waits for a decision. Tasks 2, 8, 9, 11, 15, 17, 18, 20 and 21 can start now. Tasks 4 to 7, 10, 12 to 14,
   19 and 20d have rendered tests, so they start after task 3.
-- Order: the runner before the shared parts, so tasks 6 and 7 land with tests that render them, and task 4 holds the
+- Order: the runner before the shared parts, so tasks 6 and 7 land with tests that render them, and task 4b holds the
   focus return across the move of tasks 6 and 7.
-- Files that several tasks touch: the three list pages (tasks 4, 6, 7, 10), `features/zones/` (9, 12, 13, 16), and
+- Files that several tasks touch: the three list pages (tasks 4b, 6, 7, 10), `features/zones/` (9, 12, 13, 16), and
   `common.json` (6, 14). Task 16 moves the zones files, so it lands after 9, 12 and 13.
 - `console/AGENTS.md` moves to "about 600 changed lines" (decision 871). It is untracked steering, so the edit is
   local to Zeus.
