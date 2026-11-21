@@ -1019,6 +1019,124 @@ fn each_prelude_recovers_then_refuses_then_checks_ports() {
     assert_eq!(first, claim + 1, "unit installs before its marker");
 }
 
+/// scheduled.yml runs on a clock or by hand, and only on the self-hosted runner, with a read of the
+/// checkout. Its runs share one group and never cancel a run that runs. Its jobs form one chain in
+/// the order of the file, and each one runs even where the one before it failed. Each job runs only
+/// for `main`. The input `suite` keeps each suite of the old extended checks, and each suite selects
+/// a job.
+#[test]
+fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
+    let text = workflow("scheduled.yml");
+    let lines: Vec<&str> = text.lines().collect();
+    for line in [
+        "  schedule:",
+        "    - cron: \"0 3 * * 1-6\"",
+        "    - cron: \"0 3 * * 0\"",
+        "  workflow_dispatch:",
+        "permissions:",
+        "  contents: read",
+        "concurrency:",
+        "  group: ${{ github.ref == 'refs/heads/main' && 'scheduled' || format('scheduled-{0}', github.run_id) }}",
+        "  cancel-in-progress: false",
+    ] {
+        assert!(lines.contains(&line), "scheduled.yml lacks `{line}`");
+    }
+    assert!(
+        !text.contains("queue:"),
+        "scheduled.yml keeps a queue of runs"
+    );
+    let options: Vec<&str> = lines
+        .iter()
+        .skip_while(|line| line.trim() != "suite:")
+        .skip_while(|line| line.trim() != "options:")
+        .skip(1)
+        .take_while(|line| line.trim().starts_with("- "))
+        .map(|line| line.trim().trim_start_matches("- "))
+        .collect();
+    for old in [
+        "all",
+        "bench",
+        "differential",
+        "blocklists",
+        "forwarders",
+        "bounds",
+        "lookups",
+    ] {
+        assert!(options.contains(&old), "the suite {old} is gone");
+    }
+    let jobs = jobs(&text);
+    let mut chosen = Vec::new();
+    for (at, (name, job)) in jobs.iter().enumerate() {
+        let job = format!("\n{job}");
+        assert!(
+            job.contains("\n    runs-on: [self-hosted, Linux, X64]\n"),
+            "{name} runs elsewhere"
+        );
+        assert!(
+            !job.contains("permissions:"),
+            "{name} asks for a permission"
+        );
+        let body = steps(&job).join("\n");
+        if name.contains("fuzz") {
+            assert!(
+                body.contains("packaging/runner.sh disk 20 \"$GITHUB_WORKSPACE\""),
+                "{name} builds the fuzz targets with no check of the disk"
+            );
+        }
+        assert!(
+            !body.contains("sysctl"),
+            "{name} changes a setting of the kernel"
+        );
+        assert!(!body.contains("apt-get"), "{name} installs a package");
+        let condition = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    if: "))
+            .unwrap_or_else(|| panic!("{name} has no condition"));
+        if at > 0 {
+            assert!(
+                job.contains(&format!("\n    needs: {}\n", jobs[at - 1].0)),
+                "{name} does not follow {}",
+                jobs[at - 1].0
+            );
+        }
+        // Each job runs only for `main`, whatever the event: the copy of this file on `main` runs
+        // nothing on the runner for a run by hand of another branch. The rest of the condition is
+        // one group in parentheses, so no `||` can bypass the branch.
+        let group = condition
+            .strip_prefix("${{ !cancelled() && github.ref == 'refs/heads/main' && (")
+            .and_then(|rest| rest.strip_suffix(") }}"))
+            .unwrap_or_else(|| panic!("{name} runs for a branch other than main: {condition}"));
+        let mut depth = 0_i32;
+        for byte in group.bytes() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            assert!(depth >= 0, "{name} closes its group early: {condition}");
+        }
+        assert_eq!(depth, 0, "{name} leaves a group open: {condition}");
+        assert!(
+            condition.contains("inputs.suite == 'all'"),
+            "{name} is not in the suite all"
+        );
+        chosen.extend(
+            options
+                .iter()
+                .filter(|suite| condition.contains(&format!("inputs.suite == '{suite}'")))
+                .copied(),
+        );
+    }
+    let mut chosen: Vec<&str> = chosen.into_iter().filter(|suite| *suite != "all").collect();
+    chosen.sort_unstable();
+    let mut wanted: Vec<&str> = options
+        .into_iter()
+        .filter(|suite| *suite != "all")
+        .collect();
+    wanted.sort_unstable();
+    assert_eq!(chosen, wanted, "each suite selects one job");
+}
+
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
 /// jactionlint uses it too, whatever the runner carries. It runs on every script of
 /// `packaging/release/` and on `packaging/runner.sh`, which jactionlint does not read.
