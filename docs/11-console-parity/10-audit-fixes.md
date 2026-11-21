@@ -330,7 +330,8 @@ Group D, the split of `config`:
         `08-fuzzing.md`. Move-only, after the lanes of PKCS #12 land.
   - [ ] 22b. `config`: `JournalMark`, `ZoneMarks` and `exactly` move from `generation.rs` into `journal.rs`, and
         the marking logic of the journals (`Lineage`, `marks` and their tests) moves out of `journal.rs` into
-        `generation/marks.rs`, where it stays (decision 907). `Marks` stays in `generation.rs`. Tests: the stored
+        `generation/marks.rs`, where it stays (decision 907). `Marks` stays in `generation.rs`. The journal and its
+        submodules then name nothing of `generation`, so the move of 22e takes no edge back to it. Tests: the stored
         TOML of a record with marks against a hand-written fixture, before and after; an id of 15 or 17 octets and a
         checksum of 31 or 33 do not read.
   - [ ] 22c. `config`: one `FileError`, with the text and the `logged()` of `ConfigError`, for `learned_stubs`

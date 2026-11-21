@@ -2825,8 +2825,8 @@ impl ConfigManager {
                 .ok()
                 .flatten()
         };
-        // The chain of a zone under the parent, for `journal::marks` (ADR-079): `None` where the
-        // zone has no anchor, and the reason where the ledger cannot answer.
+        // The chain of a zone under the parent, for `generation::marks::marks` (ADR-079): `None`
+        // where the zone has no anchor, and the reason where the ledger cannot answer.
         let parent_revision = parent.as_ref().map(|parent| parent.revision);
         let chain_of = |zone: &zone::ZoneId,
                         marks: Option<&crate::generation::ZoneMarks>,
@@ -2847,7 +2847,7 @@ impl ConfigManager {
             let in_place = journals
                 .iter()
                 .any(|journal| journal.journal == chain.current() && journal.row.in_place);
-            Ok(Some(crate::journal::ChainReading {
+            Ok(Some(crate::generation::marks::ChainReading {
                 chain,
                 pairs,
                 known: crate::journal::lost::Known {
@@ -2859,12 +2859,12 @@ impl ConfigManager {
         let lineage = match &parent {
             // No generation runs, or its record cannot be read. The second reaches here only
             // through a rollback, because the check of the base refuses every other command first.
-            None => crate::journal::Lineage::Unknown,
-            Some(parent) if put_back => crate::journal::Lineage::PutBack {
+            None => crate::generation::marks::Lineage::Unknown,
+            Some(parent) if put_back => crate::generation::marks::Lineage::PutBack {
                 parent,
                 chain_of: &chain_of,
             },
-            Some(parent) => crate::journal::Lineage::Follow {
+            Some(parent) => crate::generation::marks::Lineage::Follow {
                 parent,
                 unchanged: &unchanged,
                 first_revision: &first_revision,
@@ -2872,7 +2872,7 @@ impl ConfigManager {
             },
         };
         let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
-        let mut marks = crate::journal::marks(&zones_dir, &zone_ids, lineage, &behind);
+        let mut marks = crate::generation::marks::marks(&zones_dir, &zone_ids, lineage, &behind);
         // The file of a checkpoint holds the zone at its head, so the head is its base too, and
         // the zone is no longer listed (ADR-070, ADR-074).
         if let Some((zone, head)) = checkpoint {

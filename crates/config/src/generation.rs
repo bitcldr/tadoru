@@ -11,6 +11,8 @@
 //!
 //! See `docs/03-config-store-and-api/03-generations.md`.
 
+pub mod marks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::atomic;
 use crate::error::ConfigError;
+use crate::journal::exactly;
+pub use crate::journal::{JournalMark, ZoneMarks};
 
 /// The directory under the state root that holds every generation.
 pub const DIRECTORY: &str = "generations";
@@ -214,7 +218,7 @@ impl ThawRecord {
 }
 
 /// The marks a new generation records: the marks of each zone it can mark, and the zones whose
-/// journal it cannot mark (`crate::journal::marks`).
+/// journal it cannot mark ([`marks::marks`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
     pub zones: Vec<ZoneMarks>,
@@ -223,43 +227,6 @@ pub struct Marks {
     pub thaws: Vec<ThawRecord>,
     /// The serials that the generation moved in its texts ([`ConfigGeneration::moves`]).
     pub moves: Vec<MoveRecord>,
-}
-
-/// One point of the journal of a zone: the random id of the journal, a sequence number, and the
-/// checksum of the transaction of that number, as the header of a journal records its base. The
-/// base of a new journal, with no transaction before it, has a checksum of zeros.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JournalMark {
-    /// The id of the journal, read at its length ([`exactly`]).
-    #[serde(deserialize_with = "exactly")]
-    pub journal: [u8; 16],
-    pub sequence: u64,
-    /// The checksum of the transaction, read at its length ([`exactly`]).
-    #[serde(deserialize_with = "exactly")]
-    pub checksum: [u8; 32],
-}
-
-/// The two marks of one zone in a generation (ADR-070). The base is the transaction that the
-/// `records.zone` of the generation already holds, and the head is the last transaction when the
-/// generation was made. The zone at the head is that file with the journal replayed from the base
-/// to the head.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ZoneMarks {
-    /// The id of the zone, as its directory is named.
-    pub zone: String,
-    pub base: JournalMark,
-    pub head: JournalMark,
-}
-
-/// A field of `N` bytes as the record holds it: exactly `N`, each a byte. The reader of a fixed
-/// array of serde takes a longer list without a word and keeps its first `N`, so the length is
-/// checked here. The test of the nonce found a list of 17 read.
-fn exactly<'de, D: serde::Deserializer<'de>, const N: usize>(
-    reader: D,
-) -> Result<[u8; N], D::Error> {
-    let bytes: Vec<u8> = Vec::deserialize(reader)?;
-    <[u8; N]>::try_from(bytes.as_slice())
-        .map_err(|_| serde::de::Error::invalid_length(bytes.len(), &format!("{N} bytes").as_str()))
 }
 
 /// A nonce as the record holds it: exactly 16 bytes ([`exactly`]).
@@ -526,7 +493,7 @@ impl Generations {
     }
 
     /// The same as [`Generations::stage`], with the marks of the journals of the zones, which the
-    /// command applier reads when it makes a generation (`crate::journal::marks`).
+    /// command applier reads when it makes a generation ([`marks::marks`]).
     pub fn stage_with_marks(
         &self,
         revision: u64,
@@ -1751,6 +1718,104 @@ mod tests {
         let older = "revision = 1\nmanifest = []\ndeletions = []\n";
         let read = ConfigGeneration::from_bytes(older.as_bytes()).unwrap();
         assert!(read.journals.is_empty() && read.unmarked.is_empty());
+    }
+
+    /// The record of a generation with the marks of a journal, as the ledger stores it, is this
+    /// TOML: the keys, the nesting of each mark under its zone, and each id and checksum as a list
+    /// of octets. The stored bytes are compared as TOML values, so the order of the keys that the
+    /// writer picks does not matter, and a renamed, moved or retyped key does. A record that an
+    /// older build wrote in this form reads back as the same generation. Breaks: a field of a mark
+    /// renamed; an id stored as a string.
+    #[test]
+    fn the_stored_record_of_marks_is_this_toml() {
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: vec![ZoneMarks {
+                zone: "home-arpa".into(),
+                base: JournalMark {
+                    journal: [1; 16],
+                    sequence: 3,
+                    checksum: [2; 32],
+                },
+                head: JournalMark {
+                    journal: [3; 16],
+                    sequence: 5,
+                    checksum: [4; 32],
+                },
+            }],
+            unmarked: vec!["lab".into()],
+            thaws: Vec::new(),
+            moves: Vec::new(),
+            nonce: None,
+        };
+        let fixture = "revision = 2\n\
+                       parent_revision = 1\n\
+                       manifest = []\n\
+                       deletions = []\n\
+                       unmarked = [\"lab\"]\n\
+                       \n\
+                       [[journals]]\n\
+                       zone = \"home-arpa\"\n\
+                       \n\
+                       [journals.base]\n\
+                       journal = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n\
+                       sequence = 3\n\
+                       checksum = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]\n\
+                       \n\
+                       [journals.head]\n\
+                       journal = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]\n\
+                       sequence = 5\n\
+                       checksum = [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]\n";
+        let stored = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
+        let value = |text: &str| text.parse::<toml::Table>().unwrap();
+        assert_eq!(value(&stored), value(fixture), "{stored}");
+        assert_eq!(
+            ConfigGeneration::from_bytes(fixture.as_bytes()).unwrap(),
+            generation
+        );
+    }
+
+    /// An id of a journal of 15 or 17 octets, and a checksum of 31 or 33, does not read, so a
+    /// mark never takes a part of a longer list, which a fixed array of serde would keep. Break:
+    /// the reader of the length dropped from a field of the mark.
+    #[test]
+    fn a_mark_of_the_wrong_length_does_not_read() {
+        let mark = JournalMark {
+            journal: [7; 16],
+            sequence: 1,
+            checksum: [8; 32],
+        };
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: vec![ZoneMarks {
+                zone: "home-arpa".into(),
+                base: mark,
+                head: mark,
+            }],
+            unmarked: Vec::new(),
+            thaws: Vec::new(),
+            moves: Vec::new(),
+            nonce: None,
+        };
+        let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
+        assert!(ConfigGeneration::from_bytes(text.as_bytes()).is_ok());
+        for (octet, length, wrong) in [("7", 16, 15), ("7", 16, 17), ("8", 32, 31), ("8", 32, 33)] {
+            let other = text.replace(
+                &vec![octet; length].join(", "),
+                &vec![octet; wrong].join(", "),
+            );
+            assert_ne!(other, text, "the test rewrote no field");
+            assert!(
+                ConfigGeneration::from_bytes(other.as_bytes()).is_err(),
+                "{wrong} octets read"
+            );
+        }
     }
 
     /// A generation with the thaws it commits reads back with them, and one written before thaws

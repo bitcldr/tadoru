@@ -130,8 +130,8 @@ pub fn lost_without_ledger(file: FileReading<'_>, had_one: bool) -> Option<Lost>
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::JournalMark;
     use super::*;
-    use crate::generation::JournalMark;
     use crate::journal::chain::{Recorded, Standing, chain};
     use zone::ZoneId;
     use zone::journal::{JournalId, Replacement};
@@ -410,8 +410,8 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod property {
+    use super::super::JournalMark;
     use super::*;
-    use crate::generation::JournalMark;
     use crate::journal::chain::{Recorded, Standing, chain};
     use zone::ZoneId;
     use zone::journal::JournalId;

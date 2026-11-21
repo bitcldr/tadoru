@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use zone::journal::{Header, Replacement};
 
-use crate::generation::JournalMark;
+use super::JournalMark;
 
 /// What the running revision says of a zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
