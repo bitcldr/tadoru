@@ -1,6 +1,6 @@
 import { RiMoreLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useMemo } from "react"
+import { createContext, useContext, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -14,21 +14,22 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { AccountViewRow } from "@/features/accounts/view"
 import { ACCOUNT_PATH } from "@/lib/navigation"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { textOf } from "@/lib/phrase"
 
 type ColumnId = "name" | "display" | "role" | "password" | "changed" | "actions"
 
-// The class of the header and of the cells of each column. On a phone, the
-// header goes, and each row holds two cells: the name, with the other parts
-// on a second line under it, and the menu at the end of the first line.
-const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
-  name: "min-w-0 max-md:flex-1 md:whitespace-nowrap",
-  display: "w-full min-w-0 break-words max-md:hidden",
-  role: "whitespace-nowrap max-md:hidden",
-  password: "whitespace-nowrap max-md:hidden",
-  changed: "whitespace-nowrap tabular-nums max-md:hidden",
-  actions: "text-right whitespace-nowrap",
+// The class of the cells of each column. On a phone, the header goes, and
+// each row holds two cells: the name, with the other parts on a second line
+// under it, and the menu at the end of the first line.
+const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
+  name: { cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
+  display: { cell: "w-full min-w-0 break-words max-md:hidden" },
+  role: { cell: "whitespace-nowrap max-md:hidden" },
+  password: { cell: "whitespace-nowrap max-md:hidden" },
+  changed: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
+  actions: { cell: "text-right whitespace-nowrap" },
 }
 
 const features = tableFeatures({})
@@ -42,6 +43,11 @@ export type RowActions = {
   // A read or a change runs, so the menus wait for it.
   waiting: boolean
 }
+
+// The actions of the rows. The page makes them anew when a read or a change starts or ends, so
+// the cells read them here, and the columns stay the same. Each cell then stays mounted, with an
+// open menu and the menu button that opened a form.
+const RowActionsOf = createContext<RowActions | null>(null)
 
 // The accounts by name. The row of the user says "(you)", has no menu, and
 // links to Your account. Every other row has the menu "Edit", "Set
@@ -115,52 +121,31 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
               </NavLink>
             )
           }
-          return <RowMenu id={account.id} name={account.name} actions={actions} />
+          return <RowMenu id={account.id} name={account.name} />
         },
       }),
     ])
-  }, [t, actions])
+  }, [t])
   // The server gives each account once, so its id names the row.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.id })
   return (
-    <div className="rounded-lg border">
-      <table className="w-full text-sm max-md:block" aria-label={t("accounts.title")}>
-        <thead className="text-muted-foreground text-left max-md:hidden">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody className="max-md:block">
-          {table.getRowModel().rows.map((row) => (
-            <tr
-              key={row.id}
-              className="border-b align-middle last:border-b-0 max-md:flex max-md:items-start max-md:gap-x-3 max-md:px-3 max-md:py-2.5"
-            >
-              {row.getAllCells().map((cell) => (
-                <td
-                  key={cell.id}
-                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId]}`}
-                >
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <RowActionsOf value={actions}>
+      <DataTable
+        table={table}
+        label={t("accounts.title")}
+        phone="stack"
+        columns={COLUMN_CLASS}
+        rowClass="align-middle max-md:items-start max-md:gap-x-3"
+      />
+    </RowActionsOf>
   )
 }
 
 // The menu of one row. Its button names the account to a screen reader.
-function RowMenu({ id, name, actions }: { id: string; name: string; actions: RowActions }) {
+function RowMenu({ id, name }: { id: string; name: string }) {
   const { t } = useTranslation()
+  const actions = useContext(RowActionsOf)
+  if (actions === null) throw new Error("A row menu of the accounts table needs its AccountTable.")
   return (
     <DropdownMenu>
       <DropdownMenuTrigger

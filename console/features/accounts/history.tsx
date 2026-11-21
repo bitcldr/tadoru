@@ -2,18 +2,19 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import type { ChangeWhat, HistoryViewRow } from "@/features/accounts/view"
 import { textOf } from "@/lib/phrase"
 
 type ColumnId = "when" | "who" | "what"
 
-// The class of the header and of the cells of each column. On a phone, the
-// header goes and each row stacks in two lines: the time and who, then what.
-const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
-  when: "whitespace-nowrap tabular-nums",
-  who: "break-words md:max-w-48",
-  what: "w-full min-w-0 break-words max-md:basis-full",
+// The class of the cells of each column. On a phone, the header goes and each
+// row stacks in two lines: the time and who, then what.
+const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
+  when: { cell: "whitespace-nowrap tabular-nums" },
+  who: { cell: "break-words md:max-w-48" },
+  what: { cell: "w-full min-w-0 break-words max-md:basis-full" },
 }
 
 const features = tableFeatures({})
@@ -60,37 +61,12 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
   // moves only draws again.
   const table = useTable({ features, columns, data: rows, getRowId: (_row, index) => String(index) })
   return (
-    <div className="rounded-lg border">
-      <table className="w-full text-sm max-md:block" aria-label={t("accounts.history")}>
-        <thead className="text-muted-foreground text-left max-md:hidden">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody className="max-md:block">
-          {table.getRowModel().rows.map((row) => (
-            <tr
-              key={row.id}
-              className="border-b align-top last:border-b-0 max-md:flex max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1 max-md:px-3 max-md:py-2.5"
-            >
-              {row.getAllCells().map((cell) => (
-                <td
-                  key={cell.id}
-                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId]}`}
-                >
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      table={table}
+      label={t("accounts.history")}
+      phone="stack"
+      columns={COLUMN_CLASS}
+      rowClass="align-top max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1"
+    />
   )
 }
