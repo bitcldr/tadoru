@@ -12,8 +12,76 @@ import { ROOT, sourceFiles } from "../helpers.ts"
 
 // The header row goes on a phone, or stays for a screen reader alone. A table
 // that draws its own phone rows (useIsMobile) leaves the header out instead.
+// A table of DataTable says so through its props (dataTables below).
 const HIDDEN_HEADER =
   /<thead[^>]*max-md:(hidden|sr-only)|\{phone \? null : \(\s*(<>\s*)?(<colgroup>[\s\S]*?<\/colgroup>\s*)?<thead/
+// The shared table draws the header row of each table of DataTable, and holds no cell of its own.
+const SHARED_TABLE = "components/tables/data-table.tsx"
+
+// The props of each <DataTable of a source, by name, each with its raw value: a string in quotes,
+// or an expression in braces. A value in braces can hold quotes, template strings, braces and
+// JSX, so the scan follows them to the brace that closes the value.
+function dataTables(source: string): Map<string, string>[] {
+  const tables: Map<string, string>[] = []
+  for (const start of source.matchAll(/<DataTable\b/g)) {
+    const props = new Map<string, string>()
+    let at = (start.index ?? 0) + start[0].length
+    while (at < source.length) {
+      const rest = source.slice(at)
+      const space = /^\s+|^\/\/[^\n]*/.exec(rest)
+      if (space) {
+        at += space[0].length
+        continue
+      }
+      if (rest.startsWith("/>") || rest.startsWith(">")) break
+      const prop = /^([\w-]+)(=?)/.exec(rest)
+      if (prop === null) break
+      at += prop[0].length
+      if (prop[2] === "") {
+        props.set(prop[1] ?? "", "{true}")
+        continue
+      }
+      const end = source[at] === '"' ? source.indexOf('"', at + 1) + 1 : braceEnd(source, at)
+      props.set(prop[1] ?? "", source.slice(at, end))
+      at = end
+    }
+    tables.push(props)
+  }
+  return tables
+}
+
+// The place after the brace that closes the brace at `open`.
+function braceEnd(source: string, open: number): number {
+  let depth = 0
+  for (let at = open; at < source.length; at++) {
+    const char = source[at]
+    if (char === '"' || char === "'") at = source.indexOf(char, at + 1)
+    else if (char === "`") {
+      // A template string, whose ${ opens a brace of its own.
+      for (at += 1; at < source.length && source[at] !== "`"; at++) {
+        if (source[at] === "$" && source[at + 1] === "{") at = braceEnd(source, at + 1) - 1
+      }
+    } else if (char === "{") depth += 1
+    else if (char === "}") {
+      depth -= 1
+      if (depth === 0) return at + 1
+    }
+  }
+  return source.length
+}
+
+// A table of DataTable hides its header on a phone with phone="stack", or leaves it out with a
+// withHead that is not always true.
+function hidesHeader(props: Map<string, string>): boolean {
+  const withHead = props.get("withHead")
+  return props.get("phone") === '"stack"' || (withHead !== undefined && withHead !== "{true}")
+}
+
+// Whether the source holds a table that hides its header row on a phone.
+function hidden(source: string): boolean {
+  return HIDDEN_HEADER.test(source) || dataTables(source).some(hidesHeader)
+}
+
 const IMPORT = 'import { PhoneLabel } from "@/components/tables/phone-label"'
 
 // The labels of each table, by its file. A value that names itself, or that
@@ -81,10 +149,41 @@ test(`${CARD_FILE} labels each value of the closed line of a card`, () => {
 
 test("each table that hides its header on a phone is in the table of labels", () => {
   const tables = files
-    .filter((path) => HIDDEN_HEADER.test(sourceOf(path)))
+    .filter((path) => hidden(sourceOf(path)))
     .map(name)
-    .filter((path) => !OWN_LABELS.includes(path))
+    .filter((path) => path !== SHARED_TABLE && !OWN_LABELS.includes(path))
   assert.deepEqual(tables.sort(), Object.keys(LABELS).sort())
+  // A table that labels its phone cells another way still hides its header.
+  for (const path of OWN_LABELS) assert.ok(hidden(sourceOf(`${ROOT}/${path}`)), `${path} shows its header on a phone`)
+})
+
+test("each DataTable names its phone layout as a word", () => {
+  const tables = files.flatMap((path) => dataTables(sourceOf(path)).map((props) => [name(path), props] as const))
+  for (const [path, props] of tables) {
+    assert.ok(['"stack"', '"keep"'].includes(props.get("phone") ?? ""), `${path}: phone=${props.get("phone")}`)
+  }
+})
+
+test("the scan of DataTable reads its props past functions, JSX and template strings", () => {
+  const source = [
+    "<DataTable",
+    "  table={table}",
+    '  group={(row) => ({ under: <p className="a">{`${row.id} }`}</p> })}',
+    "  // A comment.",
+    '  phone="keep"',
+    '  tableClass={`table-fixed ${phone ? "" : "min-w-4xl"}`}',
+    "  withHead={!phone}",
+    "  stacked",
+    "/>",
+    "<DataTable phone={layout} withHead={true} />",
+  ].join("\n")
+  const [first, second] = dataTables(source)
+  assert.equal(first?.get("phone"), '"keep"')
+  assert.equal(first?.get("withHead"), "{!phone}")
+  assert.equal(first?.get("stacked"), "{true}")
+  assert.equal(first !== undefined && hidesHeader(first), true)
+  assert.equal(second?.get("phone"), "{layout}")
+  assert.equal(second !== undefined && hidesHeader(second), false)
 })
 
 for (const [file, wanted] of Object.entries(LABELS)) {
