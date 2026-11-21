@@ -37,7 +37,9 @@ pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
 pub mod trust_store;
-pub mod url;
+/// How a URL shows in an error or a log line. The rule lives in `tadoru-core`, so every crate that
+/// shows a URL shares it, and this path stays for the callers until they name it there.
+pub use tadoru_core::redact as url;
 mod walk;
 pub mod watcher;
 pub mod zone_clock;

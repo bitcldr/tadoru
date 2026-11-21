@@ -1,10 +1,15 @@
-//! How an error or a log line shows a URL: its scheme and its host alone, such as
-//! `https://lists.example` (decision 478, `11-console-parity/04-logs-and-stats.md`, task 8s).
+//! How text that can hold a credential, such as a URL, shows in an error or a log line. A URL shows
+//! its scheme and its host alone, such as `https://lists.example` (decision 478,
+//! `11-console-parity/04-logs-and-stats.md`, task 8s).
 //!
 //! A URL can carry a credential in its userinfo, its path or its query, plain or percent-encoded,
 //! and a refused URL has passed no check that rules one out. So a refusal or a failure names the
 //! setting or the source, and shows the URL through [`shown`], which keeps the parts that only
 //! name a place and drops the rest.
+//!
+//! It lives here because every crate that shows a URL to a person needs the one rule: `config` for
+//! the settings that hold a URL, `acme` for the authority, `blocklist-sources` for a source, and
+//! `api` for the target of the DNS client.
 
 /// The scheme and the host of `text`, with its port where one reads, such as
 /// `https://lists.example` or `https://[2001:db8::1]:8443`. A scheme is letters, digits, `+`, `-`
