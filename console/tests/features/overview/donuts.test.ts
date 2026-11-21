@@ -5,13 +5,12 @@ import { test } from "node:test"
 import type { Hour } from "../../../lib/api/stats.ts"
 import {
   ANSWER_LOOKS,
-  answeredDonut,
   CODE_LOOKS,
   codeInfo,
   CODES_DONUT,
   codesDonut,
   type DonutPart,
-  donutParts,
+  fixedParts,
   donutSummary,
   failedPhrase,
   howAnswered,
@@ -34,7 +33,7 @@ import {
 } from "../../../features/overview/donuts.ts"
 import { overviewCards } from "../../../features/overview/card-data.ts"
 import { recordTypeInfoKey } from "../../../lib/query-rows.ts"
-import { SERIES } from "../../../features/overview/series.ts"
+import { partsOf, SERIES } from "../../../features/overview/series.ts"
 import { english } from "../../helpers.ts"
 
 function tenthsOf(parts: readonly DonutPart[]): number {
@@ -57,28 +56,8 @@ function hour(index: number, counts: Partial<Hour>): Hour {
   }
 }
 
-test("donutParts keeps every part, biggest first", () => {
-  const input = [
-    { key: "a", count: 10 },
-    { key: "b", count: 40 },
-    { key: "c", count: 20 },
-    { key: "d", count: 5 },
-    { key: "e", count: 15 },
-    { key: "f", count: 10 },
-  ]
-  const parts = donutParts(input)
-  assert.deepEqual(
-    parts.map((part) => part.key),
-    ["b", "c", "e", "a", "f", "d"],
-  )
-  assert.deepEqual(
-    parts.map((part) => part.percent),
-    [40, 20, 15, 10, 10, 5],
-  )
-})
-
-test("donutParts leaves out a part of 0", () => {
-  const parts = donutParts([
+test("fixedParts leaves out a part of 0", () => {
+  const parts = fixedParts([
     { key: "a", count: 0 },
     { key: "b", count: 3 },
     { key: "c", count: 0 },
@@ -87,7 +66,7 @@ test("donutParts leaves out a part of 0", () => {
 })
 
 test("the percents add up to 100 with one decimal", () => {
-  const thirds = donutParts([
+  const thirds = fixedParts([
     { key: "a", count: 1 },
     { key: "b", count: 1 },
     { key: "c", count: 1 },
@@ -97,41 +76,20 @@ test("the percents add up to 100 with one decimal", () => {
     thirds.map((part) => part.percent),
     [33.4, 33.3, 33.3],
   )
-  const odd = donutParts([1, 2, 3, 4, 5, 6, 7, 8, 9].map((count, index) => ({ key: `k${index}`, count })))
+  const odd = fixedParts([1, 2, 3, 4, 5, 6, 7, 8, 9].map((count, index) => ({ key: `k${index}`, count })))
   assert.equal(tenthsOf(odd), 1000)
 })
 
-test("donutParts gives no parts when all are 0", () => {
-  assert.deepEqual(donutParts([]), [])
-  assert.deepEqual(donutParts([{ key: "a", count: 0 }]), [])
-})
-
-test("the How answered parts sum the hours by answer", () => {
-  const hours = [
-    hour(0, { queries: 100, cached: 40, blocked: 10, failed: 0 }),
-    // A cached failure counts twice, so answered of this hour is 0.
-    hour(1, { queries: 10, cached: 6, blocked: 2, failed: 4 }),
-  ]
-  const { parts } = answeredDonut(hours)
-  assert.deepEqual(
-    parts.map((part) => [part.key, part.count]),
-    [
-      ["answered", 50],
-      ["cached", 46],
-      ["blocked", 12],
-      ["failed", 4],
-    ],
-  )
-  assert.equal(tenthsOf(parts), 1000)
-})
-
-test("the How answered parts leave out an answer of 0", () => {
-  const { parts } = answeredDonut([hour(0, { queries: 8, cached: 8 })])
-  assert.deepEqual(parts, [{ key: "cached", count: 8, percent: 100 }])
+test("fixedParts gives no parts when all are 0", () => {
+  assert.deepEqual(fixedParts([]), [])
+  assert.deepEqual(fixedParts([{ key: "a", count: 0 }]), [])
 })
 
 test("partDetail gives the words, the number and the percent of a part", () => {
-  const [answered, cached] = answeredDonut([hour(0, { queries: 48_210, cached: 8_678, blocked: 0, failed: 0 })]).parts
+  const [answered, cached] = fixedParts([
+    { key: "answered", count: 39_532 },
+    { key: "cached", count: 8_678 },
+  ])
   assert.deepEqual(partDetail(answered as DonutPart, ANSWER_LOOKS.answered, "en"), {
     key: "answered",
     label: { key: "overview.series.answered", values: {} },
@@ -155,39 +113,15 @@ test("each part of How answered has a meaning", () => {
 })
 
 test("a part below one tenth of a percent shows <0.1%, never 0.0%", () => {
-  const { parts } = answeredDonut([hour(0, { queries: 100_000, failed: 3 })])
+  const parts = fixedParts([
+    { key: "answered", count: 99_997 },
+    { key: "failed", count: 3 },
+  ])
   const failed = parts.find((part) => part.key === "failed")
   assert.equal(failed?.percent, 0)
   assert.equal(partDetail(failed as DonutPart, ANSWER_LOOKS.failed, "en").share, "<0.1%")
   // One tenth is shown as it is.
   assert.equal(partDetail({ key: "failed", count: 1, percent: 0.1 }, ANSWER_LOOKS.failed, "en").share, "0.1%")
-})
-
-test("the hole gives the queries of the server, as the card does", () => {
-  assert.equal(answeredDonut([]).total, 0)
-  // A cached failure is in two parts: the parts add up to 12, the queries are 10.
-  const twice = answeredDonut([hour(0, { queries: 10, cached: 6, blocked: 2, failed: 4 })])
-  assert.equal(
-    twice.parts.reduce((sum, part) => sum + part.count, 0),
-    12,
-  )
-  assert.equal(twice.total, 10)
-  // An hour whose counts pass its queries gives an Answered of 0, not below.
-  const clamped = answeredDonut([
-    hour(0, { queries: 5, cached: 5, blocked: 3, failed: 2 }),
-    hour(1, { queries: 20, cached: 4 }),
-  ])
-  assert.equal(clamped.parts.find((part) => part.key === "answered")?.count, 16)
-  assert.equal(clamped.total, 25)
-})
-
-test("the hole gives the same number as the card Queries", () => {
-  const hours = [
-    hour(0, { queries: 100, cached: 40, blocked: 10, failed: 0 }),
-    hour(1, { queries: 10, cached: 6, blocked: 2, failed: 4 }),
-    hour(2, { queries: 5, cached: 5, blocked: 3, failed: 2 }),
-  ]
-  assert.equal(answeredDonut(hours).total, overviewCards(hours).queries)
 })
 
 // The record types of the range: A, AAAA, HTTPS, PTR and TXT, and Other for the rest, in this
@@ -288,7 +222,13 @@ test("donutSummary gives the queries in all and the biggest part with its percen
     total: { key: "overview.donut.total", values: { count: 10 } },
     biggest: { label: "AAAA", share: "70.0%" },
   })
-  const answered = answeredDonut([hour(0, { queries: 4, cached: 3 })])
+  const answered = {
+    parts: fixedParts([
+      { key: "answered", count: 1 },
+      { key: "cached", count: 3 },
+    ]),
+    total: 4,
+  }
   assert.deepEqual(donutSummary(answered, ANSWER_LOOKS, 0, "en")?.biggest, {
     label: { key: "overview.series.cached", values: {} },
     share: "75.0%",
@@ -748,7 +688,7 @@ test("the parts by source keep the looks of the chart for Cached and Blocked, an
 test("the Cached part of the donut by source is more than the cached answers of the chart", () => {
   const hours = [hour(0, BY_SOURCE)]
   const cached = sourcesDonut(hours).parts.find((part) => part.key === "cached")?.count ?? 0
-  const chart = answeredDonut(hours).parts.find((part) => part.key === "cached")?.count ?? 0
+  const chart = partsOf(hours[0] as Hour).cached
   assert.equal(chart, 30)
   assert.equal(cached, 35)
 })
@@ -836,52 +776,30 @@ test("openPart and litPart light the part of the open popover only while it is a
   assert.equal(litPart(gone, null, "blocked"), null)
 })
 
-// The page asks howAnswered which donut to show, from the probe of the sources and the hours.
-test("howAnswered shows gray bars while the OpenAPI document loads", () => {
-  assert.deepEqual(howAnswered("loading", [hour(0, BY_SOURCE)]), { kind: "loading" })
-})
-
-test("howAnswered keeps the four parts of the chart, with the line of the parts that wait, on an older server", () => {
-  const view = howAnswered("waiting", [hour(0, BY_SOURCE)])
-  assert.equal(view.kind, "chart")
-  if (view.kind !== "chart") return
-  assert.deepEqual(view.donut, answeredDonut([hour(0, BY_SOURCE)]))
-  assert.equal(view.looks, ANSWER_LOOKS)
-  assert.deepEqual(view.note, { key: "overview.donut.waitingParts", values: {} })
-  assert.equal(howAnswered("waiting", undefined).kind, "chart")
-})
-
+// The page asks howAnswered for the donut by source of the hours.
 test("howAnswered gives the parts by source, with the line of the failed queries where some failed", () => {
-  const failing = howAnswered("ready", [hour(0, BY_SOURCE)])
-  assert.equal(failing.kind, "sources")
-  if (failing.kind !== "sources") return
+  const failing = howAnswered([hour(0, BY_SOURCE)])
   assert.deepEqual(failing.donut, sourcesDonut([hour(0, BY_SOURCE)]))
-  assert.equal(failing.looks, SOURCE_LOOKS)
-  assert.equal(failing.missingKey, SOURCES_DONUT.missingKey)
   assert.deepEqual(failing.note, { key: "overview.parts.failed", values: { count: 4 } })
   // Without `failures`, the line counts SERVFAIL alone, and no link goes to the failed queries.
   assert.equal(failing.failedLink, false)
-  const fine = howAnswered("ready", [hour(0, { ...BY_SOURCE, failed: 0 })])
-  assert.equal(fine.kind === "sources" ? fine.note : "no", null)
-  assert.equal(fine.kind === "sources" ? fine.failedLink : "no", false)
+  const fine = howAnswered([hour(0, { ...BY_SOURCE, failed: 0 })])
+  assert.equal(fine.note, null)
+  assert.equal(fine.failedLink, false)
   // Before the hours are read, the donut has no data and shows its gray bars.
-  const unread = howAnswered("ready", undefined)
-  assert.equal(unread.kind === "sources" ? unread.donut : "no", undefined)
+  assert.equal(howAnswered(undefined).donut, undefined)
 })
 
 // Where every hour counts `failures`, the line counts every failure, and a link opens the failed
 // queries in the query log.
 test("howAnswered links to the failed queries where the line counts every failure", () => {
-  const failing = howAnswered("ready", [hour(0, { ...BY_SOURCE, failures: 12 })])
-  assert.equal(failing.kind, "sources")
-  if (failing.kind !== "sources") return
+  const failing = howAnswered([hour(0, { ...BY_SOURCE, failures: 12 })])
   assert.deepEqual(failing.note, { key: "overview.parts.failures", values: { count: 12 } })
   assert.equal(failing.failedLink, true)
-  const fine = howAnswered("ready", [hour(0, { ...BY_SOURCE, failed: 0, failures: 0 })])
-  assert.equal(fine.kind === "sources" ? fine.note : "no", null)
-  assert.equal(fine.kind === "sources" ? fine.failedLink : "no", false)
-  const unread = howAnswered("ready", undefined)
-  assert.equal(unread.kind === "sources" ? unread.failedLink : "no", false)
+  const fine = howAnswered([hour(0, { ...BY_SOURCE, failed: 0, failures: 0 })])
+  assert.equal(fine.note, null)
+  assert.equal(fine.failedLink, false)
+  assert.equal(howAnswered(undefined).failedLink, false)
 })
 
 // The response codes of the range: NOERROR, NXDOMAIN, SERVFAIL, REFUSED and FORMERR, and Other for

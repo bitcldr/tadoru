@@ -159,7 +159,7 @@ test("the chart of devices has its color, its legend, its bands and its name", (
   assert.match(css, /--series-devices: #d4d4d4;/)
   assert.match(css, /--color-series-devices: var\(--series-devices\);/)
   const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
-  assert.match(page, /<WaitingPanel title=\{t\("overview\.devices"\)\} panel="devicesPerHour">\s*<DevicesChart/)
+  assert.match(page, /<DevicesChart panel=\{activeDevices\}/)
 })
 
 test("each line of the summary of the devices has a text with a place for each of its values", () => {

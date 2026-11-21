@@ -179,20 +179,20 @@ function cardNote(read: LatencyRead): unknown {
   return card.kind === "figures" ? card.note : undefined
 }
 
-// A server without the route answers 404, so the card waits for the route in
-// the OpenAPI document, and keeps its place with the waiting line (ADR-013).
-test("the card waits for a server without the route, and loads while the document loads", () => {
-  const read = { data: latency({}), problem: null }
-  assert.deepEqual(latencyPanel("waiting", read), { data: { kind: "waiting" }, problem: null })
-  assert.deepEqual(latencyPanel("loading", read), { data: null, problem: null })
-  assert.deepEqual(latencyPanel("ready", read), { data: latencyCard(latency({})), problem: null })
+// The card shows the times of the read, and loads until the first read lands.
+test("the card gives the times of the read, and none before the first read", () => {
+  assert.deepEqual(latencyPanel({ data: latency({}), problem: null }), {
+    data: latencyCard(latency({})),
+    problem: null,
+  })
+  assert.deepEqual(latencyPanel({ data: null, problem: null }), { data: null, problem: null })
 })
 
 // The query keeps its last answer after a failed read, so the card keeps its times.
 test("a failed read of the times gives its problem, with the times of the last read", () => {
   const problem = { type: "about:blank", title: "No log", status: 503 }
-  assert.deepEqual(latencyPanel("ready", { data: null, problem }), { data: null, problem })
-  assert.deepEqual(latencyPanel("ready", { data: latency({}), problem }), {
+  assert.deepEqual(latencyPanel({ data: null, problem }), { data: null, problem })
+  assert.deepEqual(latencyPanel({ data: latency({}), problem }), {
     data: latencyCard(latency({})),
     problem,
   })
