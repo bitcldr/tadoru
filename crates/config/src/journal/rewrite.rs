@@ -135,7 +135,7 @@ pub fn remove_stray(zones: &Path, zone: &ZoneId) -> Result<bool, JournalFileErro
 }
 
 /// Where a test makes the file side of a prune fail, which no test can make the disk do.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fail {
     /// The sync of the copy as it is made.
@@ -150,7 +150,7 @@ pub(crate) enum Fail {
     SyncAfterRename,
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to make the file side of the next prune of this thread fail at one step.
     pub(crate) static FAIL_AT: std::cell::Cell<Option<Fail>> = const { std::cell::Cell::new(None) };
@@ -181,8 +181,32 @@ thread_local! {
     pub(crate) static READ_UNDER_LOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+// A build without debug assertions holds no hook above. A twin of its name makes such a build
+// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+thread_local! {
+    #[allow(dead_code)]
+    static FAIL_AT: () = const {};
+    #[allow(dead_code)]
+    static DURING_COPY: () = const {};
+    #[allow(dead_code)]
+    static DURING_DELTA: () = const {};
+    #[allow(dead_code)]
+    static MADE: () = const {};
+    #[allow(dead_code)]
+    static AFTER_RENAME: () = const {};
+    #[allow(dead_code)]
+    static AFTER_RENAMED_OPEN: () = const {};
+    #[allow(dead_code)]
+    static BEFORE_CHECK: () = const {};
+    #[allow(dead_code)]
+    static LOCKED: () = const {};
+    #[allow(dead_code)]
+    static READ_UNDER_LOCK: () = const {};
+}
+
 /// Count `octets` of frames read, where the lock of the applier is held, for a test.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn note_read(octets: u64) {
     if LOCKED.with(std::cell::Cell::get) {
         READ_UNDER_LOCK.with(|read| read.set(read.get() + octets));
@@ -190,11 +214,11 @@ fn note_read(octets: u64) {
 }
 
 /// What a test runs on a file of a prune, at its path.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(crate) type OnFile = Box<dyn FnOnce(&Path)>;
 
 /// Whether a test asked step `step` to fail, which takes the request.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn fails(step: Fail) -> bool {
     FAIL_AT.with(|fail| {
         if fail.get() == Some(step) {
@@ -207,7 +231,7 @@ fn fails(step: Fail) -> bool {
 }
 
 /// The error a step that a test made fail gives.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn test_failure(path: &Path, doing: &'static str) -> JournalFileError {
     io(
         path,
@@ -231,7 +255,7 @@ impl Copy {
         base: u64,
         served: Served,
     ) -> Result<Self, JournalFileError> {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         MADE.with(|made| made.set(made.get() + 1));
         let directory = zones.join(zone.as_str());
         let old = directory.join(FILE);
@@ -327,11 +351,11 @@ impl Copy {
         }
         out.flush().map_err(written)?;
         drop(out);
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if let Some(during) = DURING_COPY.with(|hook| hook.borrow_mut().take()) {
             during();
         }
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if fails(Fail::CopySync) {
             return Err(test_failure(&copy.path, "sync the copy of a prune"));
         }
@@ -392,7 +416,7 @@ impl Copy {
             .metadata()
             .map_err(|source| io(old, "measure the journal", source))?
             .len();
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if let Some(during) = DURING_DELTA.with(|hook| hook.borrow_mut().take()) {
             during();
         }
@@ -422,7 +446,7 @@ impl Copy {
             count += 1;
             end = (frame.sequence, frame.checksum);
         }
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         note_read(frames.offset() - self.end_offset);
         if let Some(Stop::Damaged(why)) = frames.stopped() {
             return Err(damaged(old, frames.offset(), why));
@@ -443,7 +467,7 @@ impl Copy {
         if delta.frames == 0 {
             return Ok(());
         }
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if fails(Fail::Append) {
             return Err(test_failure(&self.path, "append to the copy of a prune"));
         }
@@ -462,7 +486,7 @@ impl Copy {
             history = history_step(history, frame.sequence, &frame.checksum);
             end = (frame.sequence, frame.checksum);
         }
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         note_read(frames.offset() - self.end_offset);
         if let Some(Stop::Damaged(why)) = frames.stopped() {
             return Err(damaged(old, frames.offset(), why));
@@ -497,7 +521,7 @@ impl Copy {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string()),
             )
         };
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if let Some(before) = BEFORE_CHECK.with(|hook| {
             let mut hook = hook.borrow_mut();
             match hook.as_ref() {
@@ -554,7 +578,7 @@ impl Copy {
             let sequence = frame.sequence;
             at = (sequence, history_step(at.1, sequence, &frame.checksum));
         }
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         note_read(frames.offset() - start);
         if frames.stopped() != Some(Stop::Whole) || at != (self.end.0, self.history) {
             return Err(unlike("does not read as the copy wrote it"));
@@ -574,7 +598,7 @@ impl Copy {
     /// the copy is the journal, and a failed sync is [`Renamed::Unsynced`].
     pub fn rename(mut self, zones: &Path) -> Result<Renamed, JournalFileError> {
         let directory = zones.join(self.zone.as_str());
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if fails(Fail::SyncBeforeRename) {
             return Err(test_failure(&self.path, "sync the copy of a prune"));
         }
@@ -583,14 +607,14 @@ impl Copy {
             .map_err(|source| io(&self.path, "sync the copy of a prune", source))?;
         sync_directory(&directory)?;
         let journal = directory.join(FILE);
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if fails(Fail::Rename) {
             return Err(test_failure(&journal, "rename the copy of a prune"));
         }
         std::fs::rename(&self.path, &journal)
             .map_err(|source| io(&journal, "rename the copy of a prune", source))?;
         self.renamed = true;
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if fails(Fail::SyncAfterRename) {
             return Ok(Renamed::Unsynced(test_failure(
                 &directory,
@@ -619,12 +643,12 @@ pub fn check_renamed(
     checked: Checked,
 ) -> Result<(), JournalFileError> {
     let path = zones.join(zone.as_str()).join(FILE);
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     if let Some(after) = AFTER_RENAME.with(|hook| hook.borrow_mut().take()) {
         after(&path);
     }
     let mut file = File::open(&path).map_err(|source| io(&path, "open the journal", source))?;
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     if let Some(after) = AFTER_RENAMED_OPEN.with(|hook| hook.borrow_mut().take()) {
         after(&path);
     }

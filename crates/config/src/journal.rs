@@ -313,10 +313,24 @@ impl Journal {
     /// returns, so the first update that the zone answers never sits in a file whose name the disk
     /// did not keep. An existing journal is an error, because only the start makes one again. A
     /// create that fails takes its file away again where it can.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    // Only tests call it. They are the tests of `config` now, and from the move to `zone-store` they
+    // reach it across the crate line, which the feature `test-support` opens.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
         Self::create_named(zones, header, FILE)
     }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    pub(crate) fn create() {}
+
+    /// A twin of [`Journal::open_reading`], as for `create`.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    pub(crate) fn open_reading() {}
 
     /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its
     /// zone, with no frame, as `Journal::create` writes a journal, synced with both directories:
@@ -437,7 +451,10 @@ impl Journal {
     /// [`Journal::open`], with the reading that keeps every record, for a test that takes records.
     /// A test that takes the records of a journal reads them here, so a reader of `open` that takes
     /// less does not change it.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    // Only tests call it. They are the tests of `config` now, and from the move to `zone-store` they
+    // reach it across the crate line, which the feature `test-support` opens.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn open_reading(
         zones: &Path,
         zone: &ZoneId,
@@ -713,7 +730,7 @@ impl AppendStage {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to make the next append of this thread fail as a write to the disk fails,
     /// which no test can make the disk do.
@@ -732,13 +749,27 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+// A build without debug assertions holds no hook above. A twin of its name makes such a build
+// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+thread_local! {
+    #[allow(dead_code)]
+    static FAIL_NEXT_APPEND: () = const {};
+    #[allow(dead_code)]
+    static FAIL_NEXT_SYNC: () = const {};
+    #[allow(dead_code)]
+    static TEAR_NEXT_APPEND: () = const {};
+    #[allow(dead_code)]
+    static KEEP_NEXT_TAIL: () = const {};
+}
+
 /// Whether a test asked the next append to tear. Never in a build that is not a test.
 fn tear_for_a_test() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     {
         TEAR_NEXT_APPEND.with(|tear| tear.replace(false))
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     {
         false
     }
@@ -747,11 +778,11 @@ fn tear_for_a_test() -> bool {
 /// Whether a test asked the next failed append to keep its tail. Never in a build that is not a
 /// test.
 fn keep_tail_for_a_test() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     {
         KEEP_NEXT_TAIL.with(|keep| keep.replace(false))
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     {
         false
     }
@@ -791,11 +822,11 @@ fn new_journal_fails_for_a_test() -> bool {
 
 /// Whether a test asked the sync of the next append to fail. Never in a build that is not a test.
 fn sync_fails_for_a_test() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     {
         FAIL_NEXT_SYNC.with(|fail| fail.replace(false))
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     {
         false
     }
@@ -803,11 +834,11 @@ fn sync_fails_for_a_test() -> bool {
 
 /// Whether a test asked the next append to fail. Never in a build that is not a test.
 fn fail_for_a_test() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     {
         FAIL_NEXT_APPEND.with(|fail| fail.replace(false))
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     {
         false
     }
