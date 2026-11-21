@@ -213,7 +213,7 @@ A directory of scripts, and one change inside a crate.
 | `bench/config/upstream/`     | The fixture upstream, which holds the zone with the answers   |
 | `bench/README.md`            | What to install, what to run, and the three comparisons       |
 | `tadoru/tests/bench.rs`     | What the fixture and the record block must be true of         |
-| `.github/workflows/extended-checks.yml`| One tiny run, so the load side is not shipped unrun           |
+| `.github/workflows/scheduled.yml`| One tiny run each Sunday, so the load side is not shipped unrun |
 | `crates/blocklist/benches/`  | The `criterion` benchmark for the matcher                     |
 | `crates/zone/benches/`       | The `criterion` benchmark for the zone lookup                 |
 
@@ -338,9 +338,9 @@ not catch:
 - The matcher benchmark builds in CI and runs no timing. `cargo bench --workspace --no-run` is in
   `ci.yml`, so a benchmark that stops compiling is caught without a timing test that measures the
   runner.
-- The load side runs by hand through the `bench` or `all` suite of `extended-checks.yml`.
-  It installs `dnsperf` and does a three second run of all three loads on one machine. Then it asserts every row of the record block came out with something
-  in it. Nothing else can catch a `dnsperf` flag that does not exist, or a parser that pulls `rcvd:` out
+- The load side runs each Sunday in the job `harness` of `scheduled.yml`, and by hand through its `bench` or
+  `all` suite. The runner has `dnsperf` from its setup. The job does a three second run of all three loads on
+  one machine. Then it asserts every row of the record block came out with something in it. Nothing else can catch a `dnsperf` flag that does not exist, or a parser that pulls `rcvd:` out
   of a line where a number belongs. Both of those were in the first version of this harness.
 - The mixed load really misses. The same job reads the hit ratio out of the mixed block and refuses
   a run that reports more than 99.5 percent. A 95 percent fixture reporting 100 means the prefill or

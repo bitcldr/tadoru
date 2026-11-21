@@ -1,0 +1,36 @@
+# The workflows
+
+Three files, each with one reason to run. The self-hosted runner runs one job at a time, so a job of one file
+waits for the job that runs now in another. The times are those of runner01. The decisions are ADR-372 to ADR-375 in
+`docs/00-project/02-decisions.md`.
+
+| File            | Starts on                                                      | Runs on                                                                        | What it does                                                                                                                                                                                  | Cost                                                                                                                                                           |
+| --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci.yml`        | A pull request, a push to `main`, a run by hand                | Hosted for a pull request and a run by hand. The self-hosted runner for a push | The gate. Format, clippy, the Rust tests, the console checks and the workflow lint. A push adds the fuzz replay and the image from source. `ci passed` is the one status                      | About 25 minutes on the runner for a push (an estimate). A pull request uses the hosted minutes of three jobs and the gate, and builds with no cache of `main` |
+| `release.yml`   | A passed CI run of a push to `main`, a tag `v*`, a run by hand | The self-hosted runner                                                         | The release of one commit: `plan`, `build`, four test jobs and `publish`                                                                                                                      | About 10 minutes without `publish`. No hosted minute                                                                                                           |
+| `scheduled.yml` | 03:00 UTC each day, a run by hand                              | The self-hosted runner                                                         | The published lists, the public forwarders, the three root tests, the smoke fuzz and the fuzz rotation. On Sunday also the benchmark run, the comparison with BIND, the bound and the lookups | About 4 hours a night, 5 on Sunday. No hosted minute                                                                                                           |
+
+## What runs where
+
+- A pull request runs on hosted runners. It runs no fuzz, and it builds no image. The routing does not keep its code
+  off the self-hosted runner, because a pull request runs its own copy of `ci.yml`. The controls are one
+  collaborator, and the setting that runs no workflow for a pull request from a fork. The repository belongs to a
+  user, so GitHub offers no group of runners to limit it further.
+- A release starts only after a CI run of a push passed. `ci passed` needs each job of `ci.yml`, so a failed or
+  skipped job of a push blocks the release of that push.
+- The jobs of `scheduled.yml` form one chain, so only one job of the night waits for the runner at a time. A
+  release that comes in the night still waits. A release has seven jobs, which run one at a time. Before each of
+  them, a job of the night can take the runner first, so a release can wait for seven jobs of the night, of up to
+  100 minutes each. In the worst case it
+  waits until the night ends. The night starts at 03:00 UTC, and takes about 4 hours, or 5 on Sunday. A push to
+  `main` in the night waits the same way.
+- Each job of `scheduled.yml` runs only for `main`, so a run by hand of another branch runs no job of that file. The
+  condition is in the copy of the file on each branch, so a branch can remove it. It is not a security control.
+- A run by hand of `scheduled.yml` takes the input `suite`: `all`, `bench`, `differential`, `blocklists`,
+  `forwarders`, `bounds`, `lookups`, `smoke-fuzz`, `fuzz-rotation` or `root-tests`. `fuzz_slot` and `fuzz_minutes`
+  choose the night and the minutes of the rotation.
+
+## Add a fuzz target
+
+Put its name in the matrix of `ci.yml`, in the matrix of `scheduled.yml` and in the list `ROTATION` of
+`scheduled.yml`. `crates/dns-proto/tests/fuzz_schedule.rs` fails until all three name it.

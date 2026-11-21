@@ -797,9 +797,9 @@ fn a_record_that_does_not_read_holds_every_file() {
 /// no source, and the list 20 bytes larger as Latin-1. In the order of the paths the smaller
 /// `blocking.toml` goes first, so the pass refuses nothing, and a stop between the two refuses
 /// nothing either and ends the same (review WP-K-002). It writes two sets of 256 MiB, so the
-/// extended checks run it (`.github/workflows/extended-checks.yml`, the suite `bounds`).
+/// scheduled checks run it on Sunday (`.github/workflows/scheduled.yml`, the suite `bounds`).
 #[test]
-#[ignore = "writes two sets of 256 MiB: the suite bounds of the extended checks runs it"]
+#[ignore = "writes two sets of 256 MiB: the suite bounds of the scheduled checks runs it"]
 fn a_list_near_the_bound_of_the_set_survives_a_stop() {
     let padding = "#".repeat(100);
     let running = format!("{}{padding}\n", source(X));

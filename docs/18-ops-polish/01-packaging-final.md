@@ -690,6 +690,21 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       and changed nothing. After each attempt the login file and `release-home` were gone.
 - [x] 30. `RELEASES_ENABLED` back to `true` (step 8), with the run numbers of tasks 26 to 29 recorded here.
       Set to `true` on 2026-11-21. The run numbers are in tasks 26 to 29.
+- [x] 31. The workflows of ADR-375. `ci.yml` builds each fuzz target and replays its seeds on a push, runs the
+      checks of the console, and runs a pull request on hosted runners with no fuzz. `scheduled.yml` runs the
+      checks of the night on the self-hosted runner as one chain, for `main` alone: the lists, the forwarders,
+      the three root tests, the smoke fuzz, the fuzz rotation, and the weekly suites. It replaces
+      `extended-checks.yml` and `nightly-fuzz.yml`, and `.github/workflows/README.md` is the map. Tests:
+      `ci passed` needs each job, a pull request runs each job on a hosted runner, each job of the night needs
+      the one before it and runs for `main` alone, and each target has one turn a week. A swap of a corpus
+      that fails or is cut keeps a whole corpus. `runner.sh` stops the unit of the root tests before it
+      unmounts their tmpfs, refuses a symbolic link at their paths, and recovers the marker of a disposable
+      host and the tmpfs of a killed run. [about 2500, five commits]
+- [ ] 32. The first night of `scheduled.yml` on runner01, with every job passed, and the check of the runner
+      after it: no marker, no tmpfs in `/var/lib/tadoru-root-tests`, no unit `tadoru-root-tests.scope`, no
+      install and no labelled object. Record the run number here, and the times of the night, of a push and of
+      a part of the rotation. That run also closes the open task of the root tests in
+      `11-console-parity/04-logs-and-stats.md`.
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (postponed by the maintainer on 2026-11-19). It goes to the tap
       `bitcldr/homebrew-tap`. It waits for a public repository, because Homebrew cannot download
