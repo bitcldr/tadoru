@@ -22,7 +22,7 @@ import { reviewFooter, takesDone } from "@/lib/form-close"
 
 // The parts that the pages share which edit lists of tables, such as the
 // sources of the Blocklists page and the names of the Rules page: the menu
-// of a row, and the review with its save (ADR-040).
+// of a row, the line of a conflict, and the review with its save (ADR-040).
 
 export type MenuItem = { label: string; onClick: () => void; destructive?: boolean }
 
@@ -197,6 +197,32 @@ export function ListsReview(props: ReviewProps) {
         </div>
       </FormDrawer>
     </>
+  )
+}
+
+type ConflictProps = {
+  // What came first, with the file and the revision, such as "Another change
+  // of clients.toml came first, in revision 7."
+  message: string
+  revision: number | null
+  onPick: (pick: "mine" | "theirs") => void
+}
+
+// The line above a list that waits for a pick after a newer read came over
+// its edits (ADR-043): "Keep your list" or "Take the list of revision N".
+// The three list pages use it, each with the words of its own file.
+export function ConflictLine({ message, revision, onPick }: ConflictProps) {
+  const { t } = useTranslation()
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
+      <p className="text-ochre">{message}</p>
+      <Button variant="outline" size="sm" onClick={() => onPick("mine")}>
+        {t("lists.keepMine")}
+      </Button>
+      <Button variant="outline" size="sm" onClick={() => onPick("theirs")}>
+        {t("lists.takeTheirs", { revision: revision ?? "" })}
+      </Button>
+    </div>
   )
 }
 

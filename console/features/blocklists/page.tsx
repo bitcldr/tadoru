@@ -15,7 +15,7 @@ import { useDelete } from "@/features/blocklists/use-delete"
 import { useUpload } from "@/features/blocklists/use-upload"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
-import { ListsReview, RefusalLines } from "@/components/forms/list-parts"
+import { ConflictLine, ListsReview, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
@@ -312,15 +312,11 @@ export function Blocklists() {
       {query.error && state.loaded ? <StateProblem problem={query.error} /> : null}
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
       {draft.theirs !== null ? (
-        <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
-          <p className="text-ochre">{t("blocklists.conflict", { revision: draft.theirs.revision ?? "" })}</p>
-          <Button variant="outline" size="sm" onClick={() => edit.pick("source", "mine")}>
-            {t("blocklists.keepMine")}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => edit.pick("source", "theirs")}>
-            {t("blocklists.takeTheirs", { revision: draft.theirs.revision ?? "" })}
-          </Button>
-        </div>
+        <ConflictLine
+          message={t("blocklists.conflict", { revision: draft.theirs.revision ?? "" })}
+          revision={draft.theirs.revision}
+          onPick={(pick) => edit.pick("source", pick)}
+        />
       ) : null}
       {above !== null ? (
         <div className="flex flex-col gap-2">

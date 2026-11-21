@@ -1,5 +1,5 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { type ReactNode, useMemo } from "react"
+import { type ReactNode, type RefCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -43,6 +43,13 @@ function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
   )
 }
 
+type DeviceTableProps = {
+  rows: DeviceRow[]
+  actions?: (row: DeviceRow) => ReactNode
+  // The ref of the element of each row, by the id of the row (useFocusTarget).
+  rowRef?: (id: string) => RefCallback<HTMLElement>
+}
+
 // The devices of one page of the table, in the order of the file, and
 // "Every other device" last on the last page (search.ts). A wide screen shows the values that pick a device in a third
 // column. On a phone, the two short columns keep their shape, and the values
@@ -51,7 +58,7 @@ function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
 // shows the words of the server under it. `actions` gives the menu or the
 // "Undo" of a device. An operator and an admin can change a device, and
 // every role can search the lists for it, Every other device too.
-export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (row: DeviceRow) => ReactNode }) {
+export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
   const { t } = useTranslation()
   const columns = useMemo(
     () =>
@@ -124,7 +131,7 @@ export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (r
           return (
             <tbody
               key={row.id}
-              data-key={row.id}
+              ref={rowRef?.(row.id)}
               className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}
             >
               <tr className="align-top">
@@ -247,7 +254,9 @@ type GroupTableProps = {
   // The link of the count of devices of a group, and what the page does as
   // the user follows it.
   devicesLink: (group: string) => ReturnType<typeof groupDevicesHref>
-  onDevicesLink: () => void
+  onDevicesLink: (group: string) => void
+  // The ref of the element of each row, by the id of the row (useFocusTarget).
+  rowRef?: (id: string) => RefCallback<HTMLElement>
 }
 
 // Each group and its policy, in the order of the server, `default` first.
@@ -256,7 +265,7 @@ type GroupTableProps = {
 // has a mark at its left edge, and the row that a refusal names shows the
 // words of the server under it. `actions` gives the menu or the "Undo" of a
 // group, for an operator and an admin only.
-export function GroupTable({ rows, actions, devicesLink, onDevicesLink }: GroupTableProps) {
+export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }: GroupTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
@@ -287,7 +296,7 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink }: GroupT
                   <NavLink
                     {...devicesLink(name)}
                     resetScroll={false}
-                    onClick={onDevicesLink}
+                    onClick={() => onDevicesLink(name)}
                     aria-label={t("devices.groups.devicesOf", { count: devices, name })}
                     className="focus-visible:outline-ring rounded-sm underline underline-offset-4 focus-visible:outline-2"
                   >
@@ -401,7 +410,7 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink }: GroupT
           return (
             <tbody
               key={row.id}
-              data-key={row.id}
+              ref={rowRef?.(row.id)}
               className={`border-b border-l-2 last:border-b-0 max-md:relative max-md:block ${markClass(mark, refused !== null)}`}
             >
               <tr

@@ -189,8 +189,6 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.undo",
     "devices.rowActions",
     "devices.conflict",
-    "devices.keepMine",
-    "devices.takeTheirs",
     "devices.pickFirst",
     "devices.reviewAbout",
     "devices.comments",
