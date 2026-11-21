@@ -1,17 +1,24 @@
-// Holds the tagline of the sidebar and the node name of the top bar to the
-// table "Words on the screen" of docs/01-foundation/01-shell.md.
+// Holds the tagline of the sidebar and the node name of the top bar to their rows of the table
+// "Words on the screen" of the design of the shell (SHELL_WORDS).
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { english, wordsTable } from "../helpers.ts"
+import { english } from "../helpers.ts"
 
-const FEATURE = "docs/01-foundation/01-shell.md"
+// Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
+// common.json and its English text. The design leaves this repository (decision 918), so the test
+// reads no page of it and copies the rows that it holds. A change of the table changes the design
+// page, this copy and common.json together.
+const SHELL_WORDS: readonly (readonly [string, string])[] = [
+  ["app.tagline", "<ja>辿る</ja>, to trace a path to its end"],
+  ["shell.node", "Node {{node}}"],
+]
 
 // The line under "Tadoru" in the sidebar.
 const tagline = english("app.tagline")
 
 test("the tagline is the line of the words table of the shell", () => {
-  const row = wordsTable(FEATURE).find(([key]) => key === "app.tagline")
+  const row = SHELL_WORDS.find(([key]) => key === "app.tagline")
   assert.deepEqual(row, ["app.tagline", tagline])
 })
 
@@ -24,7 +31,7 @@ test("the tagline uses no em dash and no middle dot", () => {
 })
 
 test("the node name of the top bar is the line of the words table of the shell", () => {
-  const row = wordsTable(FEATURE).find(([key]) => key === "shell.node")
+  const row = SHELL_WORDS.find(([key]) => key === "shell.node")
   assert.deepEqual(row, ["shell.node", english("shell.node")])
   assert.equal(english("shell.node"), "Node {{node}}")
 })
@@ -32,7 +39,7 @@ test("the node name of the top bar is the line of the words table of the shell",
 test("the old line of the node under the tagline is gone", () => {
   assert.equal(english("app.node"), undefined)
   assert.equal(
-    wordsTable(FEATURE).some(([key]) => key === "app.node"),
+    SHELL_WORDS.some(([key]) => key === "app.node"),
     false,
   )
 })

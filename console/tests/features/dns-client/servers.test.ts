@@ -1,6 +1,4 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { test } from "node:test"
 
 import {
@@ -15,7 +13,6 @@ import {
   serverText,
   textChangeOf,
 } from "../../../features/dns-client/servers.ts"
-import { ROOT } from "../../helpers.ts"
 
 const all = (groups = PUBLIC_SERVERS): KnownServer[] => groups.flatMap((group) => group.items)
 
@@ -25,30 +22,72 @@ const TRANSPORT_WORDS = { udp: "UDP", tcp: "TCP", tls: "DoT", https: "DoH", h3: 
 const wordsOf = (server: KnownServer, provider: keyof typeof WORDS) =>
   `${WORDS[provider]} ${TRANSPORT_WORDS[server.transport]} ${server.does}`
 
-// The table of the public services in docs/07-parity/04-tools.md, "The known servers": the
-// provider, the addresses, the name of DoT, the URL of DoH and the transports of each row.
-function sourceRows(): { provider: string; addresses: string[]; tlsName: string; url: string; transports: string[] }[] {
-  const text = readFileSync(join(ROOT, "docs/07-parity/04-tools.md"), "utf8")
-  const section = text.split("### The known servers")[1]?.split("\n### ")[0] ?? ""
-  return section
-    .split("\n")
-    .filter((line) => line.startsWith("| ") && !line.startsWith("| Provider") && !line.startsWith("| ---"))
-    .map((line) => {
-      const cells = line.split("|").map((cell) => cell.trim())
-      return {
-        provider: cells[1] ?? "",
-        addresses: [...(cells[3] ?? "").split(","), ...(cells[4] ?? "").split(",")].map((part) => part.trim()),
-        tlsName: cells[5] ?? "",
-        url: cells[6] ?? "",
-        transports: (cells[7] ?? "").split(",").map((part) => part.trim()),
-      }
-    })
-}
+// A copy of the table of the public services, "The known servers", of the design page "The Tools"
+// of the console. The design leaves this repository (decision 918), so the test reads no page of
+// it. A change of the table changes the design page, this copy and PUBLIC_SERVERS together. Each
+// row gives the provider, the addresses, the name of DoT, the URL of DoH and the transports.
+const SOURCE_ROWS: readonly {
+  provider: string
+  addresses: readonly string[]
+  tlsName: string
+  url: string
+  transports: readonly string[]
+}[] = [
+  {
+    provider: "Cloudflare",
+    addresses: ["1.1.1.1", "2606:4700:4700::1111"],
+    tlsName: "one.one.one.one",
+    url: "https://cloudflare-dns.com/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH", "DoH3"],
+  },
+  {
+    provider: "Cloudflare",
+    addresses: ["1.1.1.2", "2606:4700:4700::1112"],
+    tlsName: "security.cloudflare-dns.com",
+    url: "https://security.cloudflare-dns.com/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH"],
+  },
+  {
+    provider: "Cloudflare",
+    addresses: ["1.1.1.3", "2606:4700:4700::1113"],
+    tlsName: "family.cloudflare-dns.com",
+    url: "https://family.cloudflare-dns.com/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH"],
+  },
+  {
+    provider: "Quad9",
+    addresses: ["9.9.9.9", "2620:fe::fe"],
+    tlsName: "dns.quad9.net",
+    url: "https://dns.quad9.net/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH"],
+  },
+  {
+    provider: "Quad9",
+    addresses: ["9.9.9.10", "2620:fe::10"],
+    tlsName: "dns10.quad9.net",
+    url: "https://dns10.quad9.net/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH"],
+  },
+  {
+    provider: "Quad9",
+    addresses: ["9.9.9.11", "2620:fe::11"],
+    tlsName: "dns11.quad9.net",
+    url: "https://dns11.quad9.net/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH"],
+  },
+  {
+    provider: "Google",
+    addresses: ["8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"],
+    tlsName: "dns.google",
+    url: "https://dns.google/dns-query",
+    transports: ["UDP", "TCP", "DoT", "DoH"],
+  },
+]
 
 const SCHEMES = { UDP: "udp", TCP: "tcp", DoT: "tls", DoH: "https", DoH3: "h3", DoQ: "quic" } as const
 
 test("the public entries are those of the table of sources, and no others", () => {
-  const rows = sourceRows()
+  const rows = SOURCE_ROWS
   assert.equal(rows.length, 7, "the table of the known servers has 7 services")
   const expected = rows.flatMap((row) =>
     row.addresses.flatMap((address) =>
