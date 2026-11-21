@@ -533,3 +533,44 @@ fn the_sweep_of_a_start_waits_for_an_account_command() {
     let swept = sweep.join().unwrap().unwrap();
     assert!(swept.contains(&Swept::Kept(stranger)), "{swept:?}");
 }
+
+/// The sweep of a rewrite takes the leftover of the query log only at the place of the store. Where
+/// `telemetry.place` names the runtime root, the copy of a rewrite in the state root belongs to the
+/// old copy of the store, and it stays byte for byte. Where the file names the state root, or is
+/// missing, the sweep deletes the copy. Break: sweep the query log whatever the place, and the first
+/// case fails.
+#[test]
+fn the_sweep_takes_the_leftover_of_the_query_log_only_at_its_place() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use crate::telemetry::place_file::{self, Recorded};
+    use crate::telemetry::{Place, Root as Placed, StoreId};
+
+    for (place, kept) in [
+        (Some(Placed::Runtime), true),
+        (Some(Placed::State), false),
+        (None, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("telemetry.sqlite.rewrite");
+        std::fs::write(&copy, b"a copy of a rewrite").unwrap();
+        if let Some(root) = place {
+            let metadata = std::fs::metadata(dir.path()).unwrap();
+            let identity = (metadata.dev(), metadata.ino());
+            let recorded = Recorded {
+                place: Place::new(root, StoreId::from_bytes([0x42; 16])),
+                identity,
+                boot: None,
+                runtime_root: None,
+                state_root: (root == Placed::Runtime).then_some(identity),
+                cleanup: None,
+            };
+            place_file::write(dir.path(), &recorded).unwrap();
+        }
+        sweep_all(dir.path()).unwrap();
+        assert_eq!(copy.exists(), kept, "{place:?}");
+        if kept {
+            assert_eq!(std::fs::read(&copy).unwrap(), b"a copy of a rewrite");
+        }
+    }
+}

@@ -737,7 +737,11 @@ impl PlaceFile {
 }
 
 /// The reads of an old place that a test fails, for the tests of a restore.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(
+    any(not(test), not(debug_assertions)),
+    allow(unused_imports, reason = "only the tests of a debug build call it")
+)]
 pub(crate) use super::old_copy::{Read, hook as read_hook};
 
 /// The identity that a test gives a state root in place of the file system's, for the whole
@@ -775,7 +779,7 @@ pub(crate) mod identity_for_tests {
 /// The boot that a start of the store under `state_root` records: the kernel's, or the one that a
 /// test gives that state root.
 pub(crate) fn boot_at(state_root: &Path) -> Option<BootId> {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     if let Some(given) = boot_for_tests::get(state_root) {
         return given;
     }
@@ -785,7 +789,8 @@ pub(crate) fn boot_at(state_root: &Path) -> Option<BootId> {
 
 /// The boot that a test gives in place of the kernel's, for the whole process. Only a test that
 /// stands for a reboot sets it.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
 pub(crate) mod boot_for_tests {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -812,3 +817,8 @@ pub(crate) mod boot_for_tests {
             .map(|(_, boot)| *boot)
     }
 }
+
+/// A build without debug assertions holds no module above. A twin of its name makes such a build fail
+/// to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+mod boot_for_tests {}

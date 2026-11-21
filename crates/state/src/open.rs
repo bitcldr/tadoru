@@ -142,6 +142,42 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
     Ok(directory.join(name))
 }
 
+/// What the name of a copy adds to the name of its store.
+pub const COPY_SUFFIX: &str = ".rewrite";
+
+/// Copy a live database, consistently.
+///
+/// SQLite's own backup interface, not a file copy. With write-ahead logging, the
+/// file on disk is missing whatever is in the log, so a copy of it opens and is
+/// wrong.
+pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
+    let source = Connection::open_with_flags(
+        resolved(from)?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|error| StoreError::unopenable(from, &error))?;
+    let mut destination = Connection::open_with_flags(resolved(to)?, flags())
+        .map_err(|error| StoreError::unopenable(to, &error))?;
+
+    let backup = rusqlite::backup::Backup::new(&source, &mut destination)
+        .map_err(|error| StoreError::failed("starting a database backup", &error))?;
+    backup
+        .run_to_completion(64, std::time::Duration::from_millis(10), None)
+        .map_err(|error| StoreError::failed("copying a database", &error))?;
+    Ok(())
+}
+
+/// The device and the inode of a file.
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "the types differ between platforms"
+)]
+pub(crate) fn identity_of(stat: &rustix::fs::Stat) -> (u64, u64) {
+    (stat.st_dev as u64, stat.st_ino as u64)
+}
+
 /// Whether this process holds open the file of `identity` (its device and its inode), as
 /// `/proc/self/fd` lists the open files. Linux, as the server is.
 pub(crate) fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
@@ -173,7 +209,7 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
     for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
         let entry = entry.map_err(listed)?;
         match rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty()) {
-            Ok(open) if crate::telemetry::mount::identity_of(&open) == identity => {
+            Ok(open) if identity_of(&open) == identity => {
                 // `.` and `..` are no descriptors, and they are no file of `identity` either.
                 if let Some(number) = entry
                     .file_name()
@@ -200,8 +236,13 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
 
 /// Open a database, set it up, and bring it to the newest schema, with what its deletes leave as
 /// SQLite's default. For the fixtures of the tests that write a file as an older build did: a
-/// store opens with [`open_as`], which names its setting (ADR-328). Only a test build has it.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+/// store opens with [`open_as`], which names its setting (ADR-328). A build of the tests has it. It
+/// changes no path of production, so a release build of the tests has it too.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "only the tests and their fixtures call it")
+)]
 pub(crate) fn open(
     path: &Path,
     durability: Durability,
@@ -382,14 +423,14 @@ fn open_with(
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
     let before = migrate(&connection, path, migrations, steps)?;
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     seen::record(path, &connection);
     Ok((connection, before))
 }
 
 /// What `manual/databases.md` says of each store, read from the connection that its constructor
 /// configured, so a change of `Durability` or `Freed` in a store fails `page_tests`.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(crate) mod seen {
     use std::cell::RefCell;
     use std::path::Path;
@@ -416,6 +457,11 @@ pub(crate) mod seen {
         OPENED.with(|opened| opened.borrow_mut().push(seen));
     }
 }
+
+/// A build without debug assertions holds no module above. A twin of its name makes such a build fail
+/// to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+mod seen {}
 
 /// Bring a database forward to the newest migration, one transaction each, and give the version
 /// that it held before.
@@ -555,9 +601,6 @@ fn apply_steps(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 [migration.version],
             )?;
-            // A test can hold the query log here, inside the step, to show what a stop while it
-            // opens leaves behind. Nothing outside a test holds it (`telemetry::gate`).
-            crate::telemetry::gate::reach(crate::telemetry::gate::Point::InStep, path);
             (hooks.commit)(&|| connection.execute_batch("COMMIT"))?;
             Ok(applied)
         };

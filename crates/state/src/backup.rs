@@ -16,10 +16,10 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
+pub use crate::open::online_backup;
 
 /// The manifest's name inside the archive.
 ///
@@ -2878,31 +2878,6 @@ fn newer(archive: &str, running: &str) -> bool {
     parts(archive) > parts(running)
 }
 
-/// Copy a live database, consistently.
-///
-/// SQLite's own backup interface, not a file copy. With write-ahead logging, the
-/// file on disk is missing whatever is in the log, so a copy of it opens and is
-/// wrong.
-pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
-    let source = Connection::open_with_flags(
-        crate::open::resolved(from)?,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_URI
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|error| StoreError::unopenable(from, &error))?;
-    let mut destination =
-        Connection::open_with_flags(crate::open::resolved(to)?, crate::open::flags())
-            .map_err(|error| StoreError::unopenable(to, &error))?;
-
-    let backup = rusqlite::backup::Backup::new(&source, &mut destination)
-        .map_err(|error| StoreError::failed("starting a database backup", &error))?;
-    backup
-        .run_to_completion(64, std::time::Duration::from_millis(10), None)
-        .map_err(|error| StoreError::failed("copying a database", &error))?;
-    Ok(())
-}
-
 /// The checksum of a file, as hexadecimal.
 fn checksum(path: &Path) -> Result<String, StoreError> {
     #[cfg(test)]
@@ -3381,6 +3356,7 @@ pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+#[cfg_attr(not(debug_assertions), allow(unused_imports))]
 mod query_log_tests;
 
 #[cfg(test)]
@@ -3750,6 +3726,7 @@ mod tests {
     }
 
     /// The query log in `archive`, as bytes.
+    #[cfg(debug_assertions)]
     fn query_log_in(archive: &Path) -> Vec<u8> {
         let staged = tempfile::tempdir().unwrap();
         tar::Archive::new(flate2::read::GzDecoder::new(
@@ -3767,6 +3744,7 @@ mod tests {
     /// allowed (ADR-324 points 5 and 6, plan pass SD-P-006, review R-SD2-004). Breaks: no chunk in
     /// the scrub, and the scrub that the second archive waits for never ends; a scrub that ends
     /// before its chunk, with a redaction at `FAST`, and a free page keeps the path.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_archive_holds_the_query_log_as_the_backup_copied_it() {
         use crate::telemetry::gate::{Gate, Point};
@@ -3825,13 +3803,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, 0, "a row of the second archive keeps a cleared value");
-        let in_use = crate::telemetry::scrub_tests::pages_in_use(&connection);
+        let in_use = crate::telemetry::test_pages::pages_in_use(&connection);
         let page_size: u64 = connection
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .unwrap();
         for cleared in [marker, "zqarchivednamevx"] {
             let free: Vec<u64> =
-                crate::telemetry::scrub_tests::pages_holding(&copied, cleared, page_size)
+                crate::telemetry::test_pages::pages_holding(&copied, cleared, page_size)
                     .into_iter()
                     .filter(|page| !in_use.contains(page))
                     .collect();

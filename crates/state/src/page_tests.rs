@@ -1,7 +1,11 @@
 //! The journal-sync and delete cells of `manual/databases.md` match the connection that each
 //! store's own constructor configures. The tables and the inventory of files are held by
 //! `tests/databases_page.rs`, which sees only the public API.
+//!
+//! It reads what each open records, which a build without debug assertions does not record, so a
+//! release build of the tests leaves it out.
 
+#![cfg(debug_assertions)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;

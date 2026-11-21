@@ -25,6 +25,7 @@ use super::scrub::{
     CHUNK, Ended, RETRY_AFTER, Redacting, SCRUB_PAGES, Scrub, Stepped, fail_a_chunk, fail_a_read,
     pragma,
 };
+use super::test_pages::{pages_holding, pages_in_use};
 use super::*;
 
 /// How long a test waits for the writer. Only a hung test meets it.
@@ -104,39 +105,6 @@ fn wal_len(path: &Path) -> usize {
     beside(path, "-wal").len()
 }
 
-/// The pages of the database that are in use: every page of a tree, its overflow pages included,
-/// by `dbstat`, the first page, and the pointer-map pages. Every other page is free.
-pub(crate) fn pages_in_use(connection: &Connection) -> BTreeSet<u64> {
-    let mut pages: BTreeSet<u64> = connection
-        .prepare("SELECT pageno FROM dbstat")
-        .unwrap()
-        .query_map([], |row| row.get::<_, i64>(0))
-        .unwrap()
-        .map(|page| u64::try_from(page.unwrap()).unwrap())
-        .collect();
-    pages.insert(1);
-    if pragma(connection, "auto_vacuum").unwrap() != 0 {
-        // From page 2, one pointer-map page for each usable page / 5 pages after it.
-        let every = pragma(connection, "page_size").unwrap() / 5 + 1;
-        let mut page = 2;
-        while page <= pragma(connection, "page_count").unwrap() {
-            pages.insert(page);
-            page += every;
-        }
-    }
-    pages
-}
-
-/// The pages of a file of pages of `page_size` bytes where `marker` starts.
-pub(crate) fn pages_holding(bytes: &[u8], marker: &str, page_size: u64) -> Vec<u64> {
-    bytes
-        .windows(marker.len())
-        .enumerate()
-        .filter(|(_, window)| *window == marker.as_bytes())
-        .map(|(at, _)| at as u64 / page_size + 1)
-        .collect()
-}
-
 /// An online backup of the database now, as the backup takes one.
 struct Copy {
     bytes: Vec<u8>,
@@ -160,7 +128,7 @@ impl Copy {
 fn copy_now(path: &Path) -> Copy {
     let place = tempfile::tempdir().unwrap();
     let copy = place.path().join("copy.sqlite");
-    crate::backup::online_backup(path, &copy).unwrap();
+    crate::open::online_backup(path, &copy).unwrap();
     let connection = Connection::open(&copy).unwrap();
     let named = connection
         .query_row(

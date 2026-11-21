@@ -25,8 +25,22 @@ const FEATURES: [&str; 3] = ["test-support", "test-routes", "test-flight"];
 
 /// Fixtures that stay on the feature alone: the file as its path ends, the text that the predicate
 /// holds, and why the fixture changes no production path. The test fails on an entry that matches
-/// nothing, so the list does not outlive its fixtures.
-const ADDITIVE: &[(&str, &str, &str)] = &[];
+/// nothing, so the list does not outlive its fixtures, and on a path that ends more than one file
+/// (`each_fixture_names_one_file`), so an entry lets through no file of another crate.
+const ADDITIVE: &[(&str, &str, &str)] = &[
+    (
+        "crates/state/src/open.rs",
+        "any(test, feature = \"test-support\")",
+        "`open::open`, which opens a database for a test with the default of SQLite and which no \
+         path of production calls",
+    ),
+    (
+        "crates/state/src/telemetry.rs",
+        "any(test, feature = \"test-support\")",
+        "`telemetry::test_pages`, which reads the pages of a database file for a test and which no \
+         path of production calls",
+    ),
+];
 
 #[test]
 fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
@@ -96,6 +110,32 @@ fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
             used[index],
             "ADDITIVE names {path} with `{held}` ({reason}), which no predicate matches"
         );
+    }
+}
+
+/// Each path of [`ADDITIVE`] ends exactly one file of the scan, so an entry for a file of one crate
+/// lets through no file of the same name in another. Break: the path `src/telemetry.rs`, which ends
+/// the telemetry module of nine crates.
+#[test]
+fn each_fixture_names_one_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for top in ["crates", "tadoru"] {
+        collect(&root.join(top), &mut files);
+    }
+    let shown: Vec<String> = files
+        .iter()
+        .map(|file| {
+            file.strip_prefix(&root)
+                .unwrap_or(file)
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        })
+        .collect();
+    for (path, _, _) in ADDITIVE {
+        let ending: Vec<&String> = shown.iter().filter(|file| file.ends_with(path)).collect();
+        assert_eq!(ending.len(), 1, "{path} ends {ending:?}");
     }
 }
 

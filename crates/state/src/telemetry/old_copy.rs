@@ -48,7 +48,7 @@ const STORE_FILES: [&str; 4] = [
 /// copy of a rewrite, its side files, or a file that a rewrite held aside. The start sweeps those
 /// only at the effective place (review PC-X-008), so at an old place they are part of the copy.
 pub(crate) fn is_store_name(name: &str) -> bool {
-    let rewrite = format!("{}{}", super::FILE, crate::rewrite::COPY_SUFFIX);
+    let rewrite = format!("{}{}", super::FILE, crate::open::COPY_SUFFIX);
     STORE_FILES.contains(&name)
         || name == rewrite
         || name
@@ -753,7 +753,8 @@ pub(crate) fn kept(looked: &Looked) -> Option<OldCopy> {
 
 /// A read of the old place that a test fails, keyed by the path and the read, so a test shows that
 /// a refusal of the system is no absent name.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
 pub(crate) mod hook {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -795,7 +796,7 @@ pub(crate) mod hook {
 }
 
 /// Outside the tests no read of the old place fails on purpose.
-#[cfg(not(test))]
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 mod hook {
     #[allow(
         clippy::unnecessary_wraps,
