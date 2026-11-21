@@ -10,14 +10,20 @@
 #   packaging/runner.sh ports PORT...            no listener holds a PORT on the loopback or a wildcard
 #   packaging/runner.sh host                     sudo without a password, and a running systemd
 #   packaging/runner.sh claim                    mark the next install as one that a test made
+#   packaging/runner.sh disposable               make the marker of a disposable host, as a test
+#   packaging/runner.sh tmpfs MB                 mount a tmpfs of MB for the tests, and print its path
 #   packaging/runner.sh emulation IMAGE          the runner runs arm64 programs under QEMU
 #   packaging/runner.sh cargo-config TOP         no cargo configuration outside the checkout TOP
 #   packaging/runner.sh builders PREFIX CURRENT  remove the old BuildKit builders of the release
 #
 # A test made a Docker object where the object carries the label key `org.tadoru.test`, or where
 # it is a tag of the repository `tadoru-test`. A test made the install of the service where the
-# marker /etc/tadoru-packaging-test is there. The script removes nothing else, and never removes
-# an object by its name alone. A refusal prints `::error::` lines and exits 1. A query of Docker,
+# marker /etc/tadoru-packaging-test is there. A test made the marker of a disposable host where
+# its record is in /var/lib/tadoru-root-tests, and a test made the tmpfs mounted on
+# /var/lib/tadoru-root-tests/small-tmpfs. Only the job root-tests of scheduled.yml uses that
+# directory, and the unit tadoru-root-tests.scope runs its tests. The script removes nothing else,
+# and never removes an object by its name alone. A refusal prints `::error::` lines and exits 1. A
+# query of Docker,
 # systemd, ss or df that fails is a refusal too, never an empty answer.
 #
 # TEST_LABEL is the label of the job, `org.tadoru.test=<run>.<attempt>.<job>`. TADORU_RUNNER_ROOT
@@ -30,6 +36,20 @@ root=${TADORU_RUNNER_ROOT:-}
 key=org.tadoru.test
 repository=tadoru-test
 marker="$root/etc/tadoru-packaging-test"
+# The marker of decision 822, which allows the destructive host tests, and the directory of the
+# root tests: the record that a test made that marker, and the mount point of the small tmpfs. The
+# paths are fixed, so a recovery finds what a killed job left.
+disposable="$root/etc/tadoru-disposable-test-host"
+scratch="$root/var/lib/tadoru-root-tests"
+record="$scratch/disposable-test-host"
+tmpfs="$scratch/small-tmpfs"
+# The transient unit that runs the root tests and every process that they start. The job root-tests
+# alone starts it, with `systemd-run --scope --unit=tadoru-root-tests`, and only after it made the
+# directory above. A recovery stops it by this exact name before it unmounts the tmpfs.
+tests_unit=tadoru-root-tests.scope
+# The owner of the directories /etc and /var/lib. It is root on the runner, and only the tests of
+# tadoru/tests/packaging.rs set another one.
+owner=${TADORU_RUNNER_OWNER:-0}
 # The paths that the install of the job `unit` writes, and the file that its change through the
 # socket writes.
 paths="/etc/systemd/system/tadoru.service /etc/systemd/system/multi-user.target.wants/tadoru.service /usr/bin/tadoru /usr/bin/tadoru.new /etc/tadoru /var/lib/tadoru /run/tadoru /tmp/server.toml"
@@ -285,8 +305,163 @@ recover_install() {
     esac
 }
 
+# Whether a file system is mounted on the small tmpfs. The status is 0 where one is, 1 where none
+# is, and 2 where the table of mounts cannot be read, which it reports.
+mounted() {
+    said=$(cat "$root/proc/self/mounts") || {
+        error "the table of mounts cannot be read"
+        return 2
+    }
+    printf '%s\n' "$said" | awk -v at="$tmpfs" '$2 == at { found = 1 } END { exit !found }'
+}
+
+# Whether the directory $1 is a directory of root and not a symbolic link. Each path that the
+# root tests use is under such a directory, so no other user can put a link in its place.
+# Otherwise it reports, and the status is 1.
+owned_by_root() {
+    if [ -L "$1" ] || [ ! -d "$1" ]; then
+        error "$1 is not a directory, or it is a symbolic link"
+        return 1
+    fi
+    # The third field of `ls -ldn` is the number of the owner.
+    said=$(ls -ldn "$1") || {
+        error "the owner of $1 cannot be read"
+        return 1
+    }
+    [ "$(printf '%s\n' "$said" | awk '{ print $3 }')" = "$owner" ] || {
+        error "$1 does not belong to root"
+        return 1
+    }
+}
+
+# Whether each path of the root tests that is there has the type that a test gives it: the
+# directory of the root tests and the mount point are directories, the record and the marker are
+# files, and none is a symbolic link. A path of another type is not a test's. Otherwise it reports,
+# and the status is 1.
+scratch_types() {
+    owned_by_root "$(dirname "$disposable")" || return 1
+    owned_by_root "$(dirname "$scratch")" || return 1
+    for path in "$scratch" "$tmpfs" "$record" "$disposable"; do
+        if [ -L "$path" ]; then
+            error "$path is a symbolic link, and no test made it"
+            return 1
+        fi
+    done
+    if [ -e "$scratch" ]; then
+        owned_by_root "$scratch" || return 1
+    fi
+    if [ -e "$tmpfs" ] && [ ! -d "$tmpfs" ]; then
+        error "$tmpfs is not a directory, and no test made it"
+        return 1
+    fi
+    for path in "$record" "$disposable"; do
+        if [ -e "$path" ] && [ ! -f "$path" ]; then
+            error "$path is not a file, and no test made it"
+            return 1
+        fi
+    done
+}
+
+# The state of the unit of the root tests: `load` (`not-found` where no unit is there) and
+# `activity`. The status is 1 where systemctl failed, which it reports.
+tests_state() {
+    said=$(systemctl show "$tests_unit" --property=LoadState --property=ActiveState 2>/dev/null) || {
+        error "systemctl cannot show $tests_unit"
+        return 1
+    }
+    load=$(printf '%s\n' "$said" | sed -n 's/^LoadState=//p')
+    activity=$(printf '%s\n' "$said" | sed -n 's/^ActiveState=//p')
+    [ -n "$load" ] || {
+        error "systemctl gives no state of $tests_unit"
+        return 1
+    }
+}
+
+# Stops the unit of the root tests where it is loaded, and waits until it has no process left. A
+# test that a cancel killed leaves the servers that it started in this unit, and a server on the
+# tmpfs keeps it busy. The status is 1 where the unit still runs, which it reports.
+stop_tests() {
+    tests_state || return 1
+    [ "$load" = loaded ] || return 0
+    sudo systemctl stop "$tests_unit" || error "the unit $tests_unit cannot be stopped"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        tests_state || return 1
+        case "$load:$activity" in
+        not-found:* | *:inactive) return 0 ;;
+        *:failed)
+            # A failed unit keeps its name, and the next run of the tests could not use it.
+            sudo systemctl reset-failed "$tests_unit" || {
+                error "the failed unit $tests_unit cannot be reset"
+                return 1
+            }
+            return 0
+            ;;
+        esac
+        sleep 1
+    done
+    error "the unit $tests_unit still runs. Stop it by hand: sudo systemctl kill --signal=KILL $tests_unit"
+    return 1
+}
+
+# What the root tests left: the marker of a disposable host that the record says a test made, the
+# processes of the tests, and the small tmpfs. The marker goes first, since it allows the
+# destructive tests, and before its record, so a marker never stays without its record. A marker
+# with no record is not a test's, and stays. Then the unit of the tests stops, so no process of a
+# test keeps the tmpfs busy. A tmpfs that stays mounted fails the recovery.
+recover_scratch() {
+    [ -e "$scratch" ] || [ -L "$scratch" ] || return 0
+    sudo -n true 2>/dev/null || {
+        error "what the root tests left is there, and this job has no sudo to remove it"
+        return
+    }
+    scratch_types || return
+    if [ -e "$record" ]; then
+        sudo rm -f "$disposable" || error "the marker $disposable cannot be removed"
+        if [ -e "$disposable" ]; then
+            error "the marker $disposable stays"
+            return
+        fi
+        sudo rm -f "$record" || {
+            error "the record $record cannot be removed"
+            return
+        }
+    fi
+    stop_tests || return
+    mounted
+    case $? in
+    0)
+        # Only the tmpfs that the command tmpfs mounts goes. Another file system at this path is not a
+        # test's, and it stays.
+        printf '%s\n' "$said" | awk -v at="$tmpfs" '$1 == "tadoru-test-tmpfs" && $2 == at && $3 == "tmpfs" { found = 1 } END { exit !found }' || {
+            error "a file system that no test made is mounted on $tmpfs"
+            return
+        }
+        sudo umount "$tmpfs" || error "the tmpfs $tmpfs cannot be unmounted"
+        mounted
+        case $? in
+        1) ;;
+        0)
+            error "the tmpfs $tmpfs stays mounted. Find what holds it with: sudo fuser -vm $tmpfs"
+            return
+            ;;
+        *) return ;;
+        esac
+        ;;
+    1) ;;
+    *) return ;;
+    esac
+    if [ -d "$tmpfs" ]; then
+        sudo rmdir "$tmpfs" || {
+            error "$tmpfs is not empty, and no test made what is in it"
+            return
+        }
+    fi
+    sudo rmdir "$scratch" || error "$scratch holds a file that no test made"
+}
+
 recover() {
     out=$(
+        recover_scratch
         recover_docker
         recover_install
         left_docker
@@ -386,6 +561,41 @@ claim() {
     sudo touch "$marker" || fail "the marker $marker cannot be made"
 }
 
+# The record comes before the marker, so a job that is killed between the two leaves a record that
+# a recovery removes, and never a marker without a record. A marker that is already there is not
+# a test's: the recovery at the start of the job removed each marker that a test made.
+disposable() {
+    scratch_types || exit 1
+    [ ! -e "$disposable" ] || fail "$disposable is there, and no test made it"
+    sudo mkdir -p "$scratch" || fail "$scratch cannot be made"
+    sudo touch "$record" || fail "the record $record cannot be made"
+    sudo touch "$disposable" || fail "the marker $disposable cannot be made"
+}
+
+# The mount point is fixed, so a recovery finds a tmpfs that a killed job left. The tmpfs belongs
+# to the user of the job, so the tests run without root.
+tmpfs() {
+    [ $# -eq 1 ] || fail "usage: runner.sh tmpfs MB"
+    case "$1" in
+    '' | *[!0-9]*) fail "runner.sh tmpfs: '$1' is not a number of MB" ;;
+    esac
+    # A size of 0 is a tmpfs with no limit, which a test that fills it would fill to the end of the
+    # memory.
+    if ! [ "$1" -ge 1 ] 2>/dev/null || ! [ "$1" -le 1024 ] 2>/dev/null; then
+        fail "runner.sh tmpfs: '$1' is not from 1 to 1024 MB"
+    fi
+    scratch_types || exit 1
+    mounted
+    case $? in
+    0) fail "a tmpfs is mounted on $tmpfs, and the recovery at the start of the job left it" ;;
+    2) exit 1 ;;
+    esac
+    sudo mkdir -p "$tmpfs" || fail "$tmpfs cannot be made"
+    sudo mount -t tmpfs -o "size=${1}m" tadoru-test-tmpfs "$tmpfs" || fail "a tmpfs cannot be mounted on $tmpfs"
+    sudo chown "$(id -u):$(id -g)" "$tmpfs" || fail "$tmpfs cannot be given to the user of the job"
+    echo "$tmpfs"
+}
+
 emulation() {
     [ $# -eq 1 ] || fail "usage: runner.sh emulation IMAGE"
     setup="this runner cannot run arm64 programs. Set up QEMU user emulation as 'The self-hosted runner' in docs/18-ops-polish/01-packaging-final.md says"
@@ -458,7 +668,7 @@ builders() {
     [ "$status" = 0 ] || exit 1
 }
 
-[ $# -ge 1 ] || fail "usage: runner.sh tools|disk|recover|foreign|ports|host|claim|emulation|cargo-config|builders ..."
+[ $# -ge 1 ] || fail "usage: runner.sh tools|disk|recover|foreign|ports|host|claim|disposable|tmpfs|emulation|cargo-config|builders ..."
 command=$1
 shift
 case "$command" in
@@ -469,6 +679,8 @@ foreign) foreign ;;
 ports) ports "$@" ;;
 host) host ;;
 claim) claim ;;
+disposable) disposable ;;
+tmpfs) tmpfs "$@" ;;
 emulation) emulation "$@" ;;
 cargo-config) cargo_config "$@" ;;
 builders) builders "$@" ;;
