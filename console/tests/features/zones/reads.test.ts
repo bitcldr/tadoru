@@ -22,9 +22,11 @@ import {
 import type { Change } from "../../../lib/api/keys.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { withEdit } from "../../../features/zones/records-draft.ts"
+import { initialRecords, startSave, withShownRead } from "../../../features/zones/records-save.ts"
 import { type RecordLine, type ZoneRow, zonesQuery } from "../../../lib/api/zones.ts"
 import * as session from "../../../lib/session/store.ts"
-import { heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const ROW = { id: "home", name: "home.arpa.", kind: "primary", state: "loaded" } as unknown as ZoneRow
 
@@ -175,6 +177,50 @@ test("a save that asks for a read reads the zone and the first page of the recor
     "POST /api/zones/home/records",
   ])
   stop()
+})
+
+// 07.07 task 9 (UI-7): the page of a zone reads the records itself. In one render, it gives the
+// save the tag of the read that it shows and puts that read into the state (withShownRead). So a
+// save right after a new first page sends the tag of that page, not the tag of the page before.
+test("a save right after a new page of records sends the tag of that page in If-Match", async () => {
+  session.set(ADMIN)
+  const nas = { record: "nas.home.arpa. 300 IN A 192.168.1.20", off: false }
+  const answers = [
+    () => json({ records: [nas], version: "v1", zone: "home" }, 200, { etag: '"v1"' }),
+    () => json({ records: [nas], version: "v2", zone: "home" }, 200, { etag: '"v2"' }),
+    () => json({ revision: 8, command: "c" }),
+  ]
+  const { calls, send } = stubFetch(() => (answers.shift() ?? (() => problem(500, { type: "about:blank" })))())
+  const client = makeQueryClient()
+  const records = new InfiniteQueryObserver(client, recordsQuery("home", send))
+  const stop = records.subscribe(() => undefined)
+  // What one render of the page reads from the query: the tag, and the read of the draft.
+  const shown = () => {
+    const view = recordsView(records.getCurrentResult().data)
+    return { etag: view.etag, read: { lines: view.records, complete: !view.more } }
+  }
+  await pause()
+  const first = shown()
+  const draft = withEdit(initialRecords().draft, { kind: "remove", line: nas.record })
+  const before = withShownRead({ ...initialRecords(), draft }, first.read)
+  assert.equal(before.read, first.read)
+  // The same read again gives the same state, so the render that sets it ends.
+  assert.equal(withShownRead(before, first.read), before)
+  await client.resetQueries({ queryKey: ["zones", "records", "home"], exact: true })
+  await pause()
+  const next = shown()
+  assert.equal(next.etag, '"v2"')
+  const state = withShownRead(before, next.read)
+  assert.equal(state.read, next.read)
+  const start = startSave(state, next.etag)
+  assert.ok(start)
+  const { body, etag, key } = start.save
+  await new MutationObserver(client, recordsChange("home", send)).mutate({ body, etag, key, settle: () => false })
+  const post = calls.find((call) => call.init.method === "POST")
+  assert.equal(post?.url, "/api/zones/home/records")
+  assert.equal(headersOf(post).get("if-match"), '"v2"')
+  stop()
+  session.clear()
 })
 
 test("a save that asks for no read reads nothing, and so does one after the end of the session", async () => {

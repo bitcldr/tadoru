@@ -144,6 +144,14 @@ export function withRead(state: RecordsState, read: RecordsRead): RecordsState {
   return { ...state, read, draft, dropped: [...state.dropped, ...dropped] }
 }
 
+// The state for the read that the page shows, set in the render that shows
+// it. So a save never sends the tag of one read with a draft that the read
+// made stale. The read that the state holds already gives the same state,
+// so the render that sets it ends. So does no read, as for a stub zone.
+export function withShownRead(state: RecordsState, read: RecordsRead | null): RecordsState {
+  return read === null || read === state.read ? state : withRead(state, read)
+}
+
 // The draft after the Edit dialog of a row, with the off state of the latest
 // read, so a record that another change turned off gets no edit. `notes` are
 // the comment and the expiry time of the dialog, or null where it has none.
