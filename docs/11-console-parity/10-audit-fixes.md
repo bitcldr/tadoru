@@ -336,7 +336,7 @@ Group E, the manual Majors that the audit puts first:
       `manual/configuration.md` on what waits for a restart names `telemetry_storage` and `telemetry_memory_mib`, and
       says that a removal of a device from an entry applies at once. Tests: the help test, and the page test of
       `databases.md`. (DOC-2, DOC-3, `manual.md`) [about 100]
-- [ ] 25. `tadoru/tests/manual.rs`: a check of every relative link and anchor in `manual/` and `console/manual/`.
+- [x] 25. `tadoru/tests/manual.rs`: a check of every relative link and anchor in `manual/` and `console/manual/`.
       Tests: the check fails on a broken anchor and on a missing file, each in a temporary page. (DOC-25, `manual.md`)
       [about 150]
 - [ ] 26. `manual/troubleshooting.md`: an index by symptom at the top (nothing resolves, one name fails, a change is
