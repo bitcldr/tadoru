@@ -161,10 +161,12 @@ cannot come back without a failing test.
 
 ## Continuous integration
 
-CI runs the three commands above and a one-minute fuzz of each target on every pull request and on every push to
-`main`. One job runs nightly: it fetches seven published blocklists and holds the reader to them. One more job runs by
-hand from the Actions tab: it fuzzes each target for an hour. CI also builds the container image from source where a
-change touches its files.
+CI runs on every pull request and on every push to `main`. It runs the three commands above, the checks of the
+console and a lint of the workflows. A push to `main` also builds each fuzz target and runs its seeds and its past
+crashes once, and builds the container image from source where a change touches its files. A pull request runs no
+fuzz.
 
-CI does not run the checks of the console yet. For now, run them yourself, as
-[Building and Testing the Console from Its Source](../console/manual/building.md) says.
+The search of the fuzzers runs at night: a minute of each target every night, and 30 minutes of each target once a
+week. The same night run fetches seven published blocklists and holds the reader to them, and asks the public
+forwarders of the catalog. So a crash that only a long search finds shows up the next morning, not in the CI of your
+push.

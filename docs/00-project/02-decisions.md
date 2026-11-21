@@ -11200,6 +11200,10 @@ and UC-A-001 to UC-A-007, UC-C-001 to UC-C-003. The landing fixes the number.
 
 ## ADR-350: Four workflows separate checks, packaging, external checks and long fuzzing
 
+**The list of workflows and the daily run are amended by ADR-375**: `scheduled.yml` replaces
+`extended-checks.yml` and `nightly-fuzz.yml`, and runs on the self-hosted runner. Kept as written, because this
+log is append-only.
+
 **The list of workflows is amended by ADR-372**: `packaging.yml` goes, and the tests of a release are jobs of
 `release.yml`. Kept as written, because this log is append-only.
 
@@ -11511,6 +11515,9 @@ Decided 2026-11-13 by the maintainer, with `11-console-parity/09-update-check.md
   - The website keeps its own repository, which this decision does not name.
 
 ## ADR-358: One workflow publishes each release, built once and never replaced (amends ADR-350)
+
+**The consequence on the times of the fuzz is superseded by ADR-375**: a pull request runs no fuzz, and a
+push to main replays the seeds of each target. Kept as written, because this log is append-only.
 
 **Point 12 is superseded by ADR-372**: the tests of a release are jobs of `release.yml`, and `packaging.yml`
 goes. Kept as written, because this log is append-only.
@@ -12234,6 +12241,9 @@ the plan pass SB-P-001 to SB-P-005.
 
 ## ADR-372: The tests of a release are jobs of `release.yml`, and `packaging.yml` goes (amends ADR-350, supersedes point 12 of ADR-358)
 
+**Points 4 and 9 are amended by ADR-375**: `scheduled.yml` replaces two workflows, and runs the three root
+tests each night. Kept as written, because this log is append-only.
+
 Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`. The plan had one Codex pass
 (P-1 to P-14).
 
@@ -12348,3 +12358,72 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   - A release can wait for the CI of newer pushes. After 24 hours in the queue, GitHub cancels its job.
   - A late run can be refused by the rules of order, and the next push then makes a new version.
   - Attestations, once the repository is public, come from a self-hosted runner. Their design must say what that proves.
+
+## ADR-375: The gate replays the fuzz seeds, and the search and the slow checks run at night on the runner (supersedes a consequence of ADR-358, and amends ADR-350 and points 4 and 9 of ADR-372)
+
+Decided 2026-11-20 by the maintainer, with the proposal to reorganize the workflows.
+
+- **Context:**
+  - A push to main took about 55 minutes on the one runner: 22 minutes of tests, then 33 minutes of smoke fuzz.
+  - The runner runs one job at a time, so a release waited behind that run.
+  - A pull request fuzzed each target for 10 seconds on a hosted runner. Hosted minutes cost money.
+  - CI ran no check of the console. The three root tests of decision 831 ran nowhere (ADR-372 point 9).
+  - Two scheduled files ran on hosted runners, and the long fuzz ran only by hand.
+- **Decision:**
+  1. On a push to main, the gate builds each fuzz target. It replays the seeds and the regressions of each
+     target once (`-runs=0`), which takes seconds.
+  2. The smoke fuzz of 60 seconds for each target leaves the gate and runs at night.
+  3. A pull request runs on hosted runners: format, clippy, the Rust tests, the console checks and the
+     workflow lint. It runs no fuzz, not even a build, and it builds no image.
+  4. A push to main runs the same checks on the self-hosted runner. It adds the fuzz replay and `image-source`.
+  5. A new job `console` runs the lint, the type check, the format check, the tests and the build of the
+     console. `ci passed` needs it.
+  6. `ci passed` needs every job. A skipped job fails it. The one exception is a job that a pull request skips
+     on purpose.
+  7. One file, `scheduled.yml`, replaces `extended-checks.yml` and `nightly-fuzz.yml`. Each of its jobs runs on
+     the self-hosted runner.
+  8. Each night it reads the published lists, asks the public forwarders, runs the three root tests and runs
+     the smoke fuzz.
+  9. Each night, a seventh of the targets fuzz for 30 minutes each. So each target has its turn once a week.
+     The corpus stays on the runner. A part does not start while the corpora hold more than 4 GB, and it
+     fails where it ends above 4 GB. This is a threshold at the start, not a cap: a part can grow the
+     corpora past it, and then the maintainer clears the largest by hand.
+  10. Each Sunday it adds the benchmark harness, the comparison with BIND, the bound of a config root and the
+      lookups of a named forwarder.
+  11. The jobs of the night form one chain, so only one job of the night waits for the runner at a time. A
+      release that comes in the night still waits. A release has seven jobs, which run one at a time, and
+      before each of them a job of the night can take the runner first. So a release can wait for seven
+      jobs of the night. In the worst case it waits until the night ends. The night starts at 03:00 UTC.
+  12. `.github/workflows/README.md` lists each workflow, its trigger, its runner and its cost.
+- **What it changes of older rules:** the consequence of ADR-358 that a pull request fuzzes for 10 seconds
+  and a push for 60. The list of workflows and the daily run of ADR-350. Points 4 and 9 of ADR-372: two
+  workflows become one, and the three root tests run again.
+- **Accepted risk:**
+  - A crash that only a mutation finds shows up the next morning, not on the push. A release of that push
+    can go out first.
+  - A pull request does not build the fuzz targets or the image. A break there shows on the push to main,
+    and blocks the release of that push.
+  - The root tests install the service on the runner each night. The runner is a dedicated machine.
+  - The runner of the releases now runs more code that comes from outside, each night: cargo-fuzz built
+    from crates.io (an exact version), the newest nightly toolchain, the image of BIND built from Docker Hub
+    and Debian and run with the host network, and the published blocklists of the day. It keeps its state
+    between jobs, and `publish` later runs on it with a token that can write. A night job that leaves
+    something behind can reach a release.
+  - The condition `main` of each job of `scheduled.yml`, and the routing of `ci.yml`, are in the copy of
+    the file on each branch, so a branch can change them. They are not a security control. What keeps the
+    code of other people off the runner is one collaborator and no workflow for a pull request from a fork.
+    The repository belongs to a user, so GitHub offers no group of runners to limit it further.
+  - The night holds the runner for about 4 hours from 03:00 UTC, and for about 5 on Sunday. These are
+    estimates. Most nights the fuzz builds start cold, because nightly moves each day, so a night can take
+    longer. A release or a push that comes in the night can wait until the night ends.
+- **Rejected:**
+  - The smoke fuzz in the gate: it doubled the time of a push, and each release waited for it.
+  - The root tests in the gate: each push then builds a release binary and installs the service.
+  - The corpus in the cache of GitHub: it needs an upload and a download each night. It also shares 10 GB
+    with the Rust caches of the gate.
+  - The jobs of the night side by side: a release then waits for all of them.
+- **Consequences:**
+  - A push to main takes about 25 minutes, not 55. This is an estimate, which the first runs measure.
+  - A failed console check blocks the release of that push.
+  - A new fuzz target needs its name in the matrix of `ci.yml`, the matrix of `scheduled.yml` and the list
+    `ROTATION`. A test holds all three to the fuzz workspaces.
