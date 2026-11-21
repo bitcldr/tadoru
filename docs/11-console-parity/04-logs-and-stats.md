@@ -2563,8 +2563,9 @@ top. The estimate of each is in brackets.
       the test of the packaged service. The maintainer chose to run all three in CI (decision 831).
       The job `unit` of `packaging.yml` ran them as root, only where the workflow ran on its own
       and not in a release call (decision 835). Those runs stopped on 2026-10-21, and
-      `packaging.yml` went with ADR-372. So the three tests run nowhere until a scheduled workflow
-      takes them. The steps are kept in
+      `packaging.yml` went with ADR-372. Now the job `root-tests` of `.github/workflows/scheduled.yml`
+      runs the three tests each night on the self-hosted runner, outside `ci passed`. The
+      steps were kept in
       `.github/workflows/packaging.yml` at commit 5781bd295, lines 633-726. They remove the store
       on the disk first, make the marker file, and check that each run counted the tests that
       they name. The precondition of the service test had counted the bookkeeping row of
@@ -2645,8 +2646,10 @@ top. The estimate of each is in brackets.
       Tests: the parts and the rate, the held-back losses, a queued fold, and the open [about 450]
 - [ ] A scheduled workflow runs the three tests that need root on the self-hosted runner: the service test
       and the two tmpfs tests (decision 831). It reuses the steps of `.github/workflows/packaging.yml` at
-      commit 5781bd295, lines 633-726, with the guard and the recovery of `packaging/runner.sh`. It waits for
-      a decision of the maintainer on its schedule and on whether `ci passed` needs it.
+      commit 5781bd295, lines 633-726, with the guard and the recovery of `packaging/runner.sh`. The
+      maintainer chose on 2026-11-20 to run it each night, outside `ci passed`. The job
+      `root-tests` of `.github/workflows/scheduled.yml` holds it now. The task stays open until a run of the
+      job on runner01 passes and is recorded here with its commit.
 
 Notes for Zeus:
 

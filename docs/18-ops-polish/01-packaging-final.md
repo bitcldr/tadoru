@@ -250,15 +250,28 @@ of those jobs.
 - A test made a Docker object where the object carries the label key `org.tadoru.test`, or where it is a tag
   of the repository `tadoru-test`. Each job labels each container and volume that it makes with
   `org.tadoru.test=<run>.<attempt>.<job>`. A test made the install of the service where the marker
-  `/etc/tadoru-packaging-test` is there. `unit` makes it right before the install.
+  `/etc/tadoru-packaging-test` is there. `unit` makes it right before the install, and so does `root-tests` of
+  `scheduled.yml`, after a second check for an install that no test made. `differential` of `scheduled.yml`
+  labels its container of BIND too.
 - The script never removes an object by its name alone. A container `tadoru`, `tadoru-host`, `tadoru-53`,
   `tadoru-arm64` or `tadoru-source`, or a volume `tadoru-data`, `tadoru-arm64-data` or `tadoru-source-data`,
   with no label stops the job. So does an install of tadoru with no marker.
 - The marker `/etc/tadoru-disposable-test-host` of decision 822 allows destructive host tests. A release job
-  never makes or removes it.
+  never makes it. `root-tests` of `scheduled.yml` makes it with `runner.sh disposable` right before its
+  service test. That command first writes a record in `/var/lib/tadoru-root-tests`, a directory that only
+  `root-tests` uses. The small tmpfs of `root-tests` has a fixed mount point in that directory, from
+  `runner.sh tmpfs`, of 1 to 1024 MB. Each root test runs in the transient unit `tadoru-root-tests.scope`,
+  with every process that it starts. The recovery removes the marker only where its record is there. Then it
+  stops that unit, if it is loaded, and waits until it is gone. Then it unmounts the tmpfs. So a server that a
+  killed test left cannot keep the tmpfs busy. A tmpfs that stays mounted fails the recovery. A marker with no
+  record stays, and `runner.sh disposable` refuses it. A symbolic link or an object of another type at one of
+  these paths fails `disposable`, `tmpfs` and the recovery, and so does a directory `/etc` or `/var/lib` that
+  does not belong to root. So where a run is killed, the marker, the tests and the tmpfs stay until the
+  recovery at the start of the next job that tests on the runner, release jobs included.
 - The order in a test job: the tools and 20 GB of free disk, then the recovery, then the refusal of foreign
   objects and the check of the ports, and of sudo and systemd for `unit` or of the emulation for
-  `arm64-emulated`. Then the steps of the job. Last, with `if: always()`, the recovery again.
+  `arm64-emulated`. `root-tests` recovers before the tools. Then the steps of the job. Last, with
+  `if: always()`, the recovery again.
 - The recovery tries each removal, and counts an object that is gone as removed. It reads the label again right
   before each removal, and removes a container with its anonymous volumes. Then it lists what is left. Anything
   left fails the step and keeps its label for the next recovery. It removes the marker only after an
@@ -351,8 +364,24 @@ root. No job installs a package on the runner.
    only the inputs that add coverage. A part refuses to start while the directory holds more than 4 GB, and
    fails where it ends above 4 GB. So 4 GB is a threshold at the start of a part, not a cap. Then clear the
    largest corpus by hand with `rm -rf ~/.cache/tadoru-fuzz-corpus/<target>`. The next turn
-   of that target starts from its seeds. No other job writes outside its work directory and the caches of
-   cargo, rustup, mise, pnpm and Docker.
+   of that target starts from its seeds. `root-tests` installs the service and removes it, as `unit` does,
+   and uses `/var/lib/tadoru-root-tests` for its record and its tmpfs. No other job writes outside its work
+   directory and the caches of cargo, rustup, mise, pnpm and Docker.
+
+8. Where the recovery of the root tests fails, every test job fails, and no release goes out. Its error
+   names what stays. Clear it by hand, as root, in this order:
+
+   ```sh
+   systemctl kill --signal=KILL tadoru-root-tests.scope   # the tests and their servers
+   systemctl reset-failed tadoru-root-tests.scope
+   fuser -vm /var/lib/tadoru-root-tests/small-tmpfs       # what still holds the tmpfs
+   umount /var/lib/tadoru-root-tests/small-tmpfs
+   rm -f /etc/tadoru-disposable-test-host
+   rm -rf /var/lib/tadoru-root-tests
+   ```
+
+   A command that says the unit or the mount is not there is no error. The service test can leave
+   `/tmp/tadoru-service-memory-<pid>` behind as well. Remove it by hand too. Then run the job again.
 
 ### Publication
 

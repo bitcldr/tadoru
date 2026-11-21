@@ -1,9 +1,10 @@
 name: Scheduled checks
 
 # The checks that no push causes to fail, and the checks that take too long for the gate: the
-# published blocklists and the public forwarders, a minute of fuzz for each target, the long fuzz as
-# a rotation, and each Sunday the benchmark harness, the comparison with BIND, the test at the bound
-# of a config root and the test of the lookups of a named forwarder.
+# published blocklists and the public forwarders, the three tests that need root, a minute of fuzz
+# for each target, and the long fuzz as a rotation. Each Sunday adds the benchmark harness, the
+# comparison with BIND, the test at the bound of a config root and the test of the lookups of a
+# named forwarder.
 #
 # Every job runs on the self-hosted runner, so a night costs no hosted minute. The runner runs one
 # job at a time. So the jobs form one chain: each job needs the one before it, and only one job of
@@ -21,9 +22,11 @@ name: Scheduled checks
 # case, a release waits until the night ends. The night starts at 03:00 UTC, and the times below
 # say how long it takes.
 #
-# The times on runner01: the lists about 10 minutes, the forwarders 8, the smoke fuzz 14 jobs of 4
-# to 8 minutes, the rotation 3 jobs of about 45. On Sunday the harness 15, the comparison 20, the
-# bound 10 and the lookups 10. A night takes about 3 hours from 03:00 UTC, and Sunday about 4.
+# The times on runner01 are estimates: the lists about 10 minutes, the forwarders 8, the root tests
+# 45, the smoke fuzz 14 jobs of 4 to 8 minutes where the cache holds the build, the rotation 3 jobs
+# of 45 to 90 (not measured: each can build three fuzz workspaces cold). On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10. Most
+# nights the builds of the fuzz start cold, because nightly moves each day, so the smoke fuzz can
+# take longer. A night takes about 4 hours from 03:00 UTC, and Sunday about 5.
 on:
   schedule:
     # Monday to Saturday: the daily suites.
@@ -48,6 +51,7 @@ on:
           - lookups
           - smoke-fuzz
           - fuzz-rotation
+          - root-tests
       fuzz_slot:
         description: "fuzz-rotation: the night of the rotation, 0 (Sunday) to 6, or today"
         type: choice
@@ -184,8 +188,205 @@ jobs:
       - name: Ask the public forwarders
         run: cargo test -p tadoru --test catalog_forwarders_answer -- --ignored --nocapture
 
-  smoke-fuzz:
+  # The three tests of the query log in memory that need root (decision 831): the test of the
+  # packaged service and the two tests on a small tmpfs. The job builds the binary from the source
+  # of the commit, installs the service on the runner with packaging/install.sh, and moves its
+  # listener to port 53. The runner is a dedicated machine that the maintainer can rebuild (the
+  # maintainer, 2026-11-20). The steps of the tests are those of the job `unit` of packaging.yml at
+  # 5781bd295, lines 633-726, less the condition of a release call, and with python3 for jq, which
+  # the runner lacks.
+  #
+  # The recovery of packaging/runner.sh comes first, before any other check, and again last,
+  # whatever happened. The marker of a test install comes right before the installer, after a
+  # second check for an install that no test made. The service test needs the marker of a
+  # disposable host. `runner.sh disposable` records that a test made it, and makes it in the step of
+  # that test. The small tmpfs has a fixed mount point. So where the runner is killed, the recovery
+  # at the start of the next job that tests on the runner removes the marker and the tmpfs. Until
+  # then they stay. No job of a release makes the marker.
+  #
+  # Each test runs in the transient unit tadoru-root-tests.scope, with every process that it starts.
+  # A cancel or a timeout can kill a test before it stops its servers, and a server on the tmpfs
+  # keeps the tmpfs busy. The recovery stops that unit by its name before it unmounts the tmpfs, so
+  # it stops those servers too, and no other process. `--scope`, not a service with `--wait
+  # --pipe`: in a scope, systemd-run runs the test itself, in the process of the step. So its
+  # output, its exit status, its directory and its environment are those of the step, and a cancel
+  # reaches it through sudo, as before. A service runs under PID 1 and goes on where the step is
+  # cancelled. `--collect` frees the name of a unit that failed, so the next test can use it.
+  root-tests:
     needs: forwarders
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'root-tests') }}
+    name: the query log in memory, as root
+    runs-on: [self-hosted, Linux, X64]
+    # The release build about 15 minutes, the build of the tests 10, the service test 10 and the
+    # tmpfs tests 8.
+    timeout-minutes: 75
+    env:
+      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.root-tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The recovery first: a killed run of this job can leave the marker of a disposable host.
+      - name: Check the runner
+        run: |
+          set -euo pipefail
+          packaging/runner.sh recover
+          packaging/runner.sh tools docker systemctl systemd-analyze journalctl install getent stat
+          packaging/runner.sh tools dig ss awk python3 rustup timeout mount umount systemd-run
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          packaging/runner.sh foreign
+          packaging/runner.sh host
+          packaging/runner.sh ports 53 5300
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      # The commit time gives the binary its clock floor, and the hash names the build, the same as
+      # the image of `image-source`.
+      - name: Build the binary
+        run: |
+          TADORU_COMMIT="$(git rev-parse --short HEAD)" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            cargo build --release --bin tadoru
+
+      # The marker comes first, so a recovery knows that a test made the install. The check for an
+      # install that no test made runs again right before it, because the build took minutes.
+      - name: Install it
+        run: |
+          set -euo pipefail
+          packaging/runner.sh foreign
+          packaging/runner.sh claim
+          sudo packaging/install.sh --binary target/release/tadoru
+
+      - name: Start the service
+        run: |
+          sudo systemctl start tadoru
+          for _ in $(seq 1 30); do
+            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the service did not answer its socket in 30 seconds" >&2
+          sudo systemctl status tadoru --no-pager || true
+          sudo journalctl -u tadoru --no-pager -n 50
+          exit 1
+
+      # The service test asks the service on 127.0.0.1:53, as the job `unit` of a release sets it.
+      - name: It binds port 53
+        run: |
+          # `sudo` for the read as well as the write: the config root is mode 0750 and belongs to
+          # the service account, so the runner's own user cannot read in it.
+          sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' /etc/tadoru/node.toml
+          sudo grep -q '^listen = \["127.0.0.1:53"\]$' /etc/tadoru/node.toml || {
+            echo "node.toml no longer has a commented listen, so this test changed nothing" >&2
+            exit 1
+          }
+          sudo systemctl restart tadoru
+          for _ in $(seq 1 30); do
+            if [ "$(dig +short @127.0.0.1 -p 53 localhost A)" = "127.0.0.1" ]; then
+              echo "answered on port 53 with no root"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the service did not answer on port 53" >&2
+          sudo journalctl -u tadoru --no-pager -n 30
+          exit 1
+
+      # An ignored test that cannot run fails with a panic, so a refused precondition fails the
+      # step. What the steps also check is that the run counted the tests that they name: a
+      # filter that matches nothing ends with "0 passed" and a zero status.
+      - name: Build the root tests
+        timeout-minutes: 25
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: |
+          set -euo pipefail
+          cargo test -p tadoru --test service_memory --test telemetry_memory --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
+          for name in service_memory telemetry_memory; do
+            binary=$(python3 -I -c 'import json, sys; name = sys.argv[1]; print("\n".join(m["executable"] for m in map(json.loads, sys.stdin) if m.get("profile", {}).get("test") and m.get("target", {}).get("name") == name and m.get("executable")))' \
+              "$name" < "$RUNNER_TEMP/tests.json")
+            [ -x "$binary" ] || {
+              echo "no test binary for $name: '$binary'" >&2
+              exit 1
+            }
+            echo "TEST_BIN_$name=$binary" >> "$GITHUB_ENV"
+          done
+
+      # The service runs with the listener that the port 53 step set. The test stops it, changes
+      # its files, and puts them back, and it starts the service again. It needs the marker.
+      #
+      # The test refuses a store on the disk that holds counts, and the queries of the steps above
+      # wrote some. So the step first stops the service and removes the store (the state root of
+      # install.sh is /var/lib/tadoru), starts it again, and sends no query before the test.
+      - name: The packaged service keeps the query log in memory
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo systemctl stop tadoru
+          sudo rm -f /var/lib/tadoru/telemetry.sqlite /var/lib/tadoru/telemetry.sqlite-wal \
+            /var/lib/tadoru/telemetry.sqlite-shm
+          sudo systemctl start tadoru
+          for _ in $(seq 1 30); do
+            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          sudo /usr/bin/tadoru health >/dev/null || {
+            echo "the service did not answer its socket in 30 seconds" >&2
+            sudo journalctl -u tadoru --no-pager -n 50
+            exit 1
+          }
+          packaging/runner.sh disposable
+          sudo TADORU_TEST_SYSTEMD=127.0.0.1:53 systemd-run --scope --unit=tadoru-root-tests --collect \
+            -- timeout 540 "$TEST_BIN_service_memory" --ignored \
+            2>&1 | tee "$RUNNER_TEMP/service_memory.log"
+          grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/service_memory.log" || {
+            echo "the service test did not run and pass as one test" >&2
+            exit 1
+          }
+
+      # Two tests that fill or refuse a small tmpfs. They need root only for the mount: the
+      # directory is the runner's, and the tests run as the runner, as the head of the test says.
+      # sudo starts the unit, and `--uid` and `--gid` run the tests as the user of the job.
+      # `!cancelled()`, so a failure of the service test does not hide these two.
+      - name: The query log in memory on a small tmpfs
+        if: ${{ !cancelled() && env.TEST_BIN_telemetry_memory != '' }}
+        timeout-minutes: 8
+        working-directory: tadoru
+        run: |
+          set -euo pipefail
+          small=$("$GITHUB_WORKSPACE/packaging/runner.sh" tmpfs 96)
+          sudo TADORU_TEST_SMALL_TMPFS="$small" systemd-run --scope --unit=tadoru-root-tests --collect \
+            --uid="$(id -u)" --gid="$(id -g)" \
+            -- timeout 420 "$TEST_BIN_telemetry_memory" --ignored --test-threads=1 \
+            a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers \
+            dns_answers_while_the_store_in_memory_is_full \
+            2>&1 | tee "$RUNNER_TEMP/telemetry_memory.log"
+          grep -qE '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/telemetry_memory.log" || {
+            echo "the two tmpfs tests did not both run and pass" >&2
+            exit 1
+          }
+
+      # After a failure, a cancel or a timeout of a step too. It also removes the marker of a
+      # disposable host, stops the unit of the tests, and unmounts the tmpfs. It fails where the
+      # tmpfs stays mounted. A lost runner skips it, and the first step of the next test job
+      # recovers instead. The runner cannot end a process of root, so this recovery stops the tests
+      # that still run as root.
+      - name: Remove what the test made
+        if: always()
+        run: packaging/runner.sh recover
+
+  smoke-fuzz:
+    needs: root-tests
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'smoke-fuzz') }}
     name: smoke fuzz ${{ matrix.crate }}
     runs-on: [self-hosted, Linux, X64]
