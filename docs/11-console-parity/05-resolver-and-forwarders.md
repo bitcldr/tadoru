@@ -1131,7 +1131,7 @@ table records the evidence of each profile in a comment above it:
 
 The review of that task reads each page. A test `catalog_forwarders_answer` in `tadoru`, kept out of
 `cargo test` by `#[ignore]`, asks each entry one question over its transport. The nightly job
-`extended-checks.yml` runs it beside `catalog_lists_answer` of feature 02. That shows that an
+`scheduled.yml` runs it beside `catalog_lists_answer` of feature 02. That shows that an
 entry answers, and nothing about its policy.
 
 #### The rules that a test holds
@@ -1209,7 +1209,7 @@ file.
   `example.com` of each address of each entry through the DNS client of feature 03 (`Gate::Local`),
   and each address is a result of its own: every IPv4 address must answer, and every IPv6 address
   must answer where any IPv6 address of the run did, or else the IPv6 addresses are listed as
-  skipped in the output. `extended-checks.yml` runs it as the job `forwarders`, on the daily
+  skipped in the output. `scheduled.yml` runs it as the job `forwarders`, on the daily
   schedule and in the suite `forwarders` of a manual run, with its own 30 minutes. The test needs
   the network, and it has not run in the build of this task.
 

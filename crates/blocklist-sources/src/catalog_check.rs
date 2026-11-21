@@ -4,7 +4,7 @@
 //! `config::catalog::BLOCKLISTS` is a table built into the server, and a test of `config` holds
 //! its rules without the network. This one reads each address with the fetcher of this crate, then
 //! reads the body with the reader and the gates of the entry, as a pass does. It needs the network
-//! and the trust store of the machine, so `cargo test` skips it, and `extended-checks.yml` runs it:
+//! and the trust store of the machine, so `cargo test` skips it, and `scheduled.yml` runs it:
 //!
 //! ```text
 //! cargo test -p blocklist-sources -- --ignored catalog_lists_answer
@@ -189,7 +189,7 @@ async fn run(fetcher: &Fetcher, lists: &'static [KnownList]) -> (Vec<String>, Ve
 }
 
 #[tokio::test]
-#[ignore = "reads the lists of the catalog over the network; extended-checks.yml runs it"]
+#[ignore = "reads the lists of the catalog over the network; scheduled.yml runs it"]
 async fn catalog_lists_answer() {
     let fetcher = Fetcher::new(env!("CARGO_PKG_VERSION")).expect("the trust store of this machine");
     let (passed, failed) = run(&fetcher, BLOCKLISTS).await;

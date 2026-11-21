@@ -961,8 +961,7 @@ writes the table records the evidence for each entry in a comment above it: the 
 and the date it was read, and the date and the count of the read of the list. The review of that
 task reads the evidence.
 
-The addresses (review AB-A-026). `extended-checks.yml` fetches addresses that it writes itself
-today. A new test `catalog_lists_answer` in `blocklist-sources` reads each address of
+The addresses (review AB-A-026). `scheduled.yml` fetches addresses that it writes itself. A new test `catalog_lists_answer` in `blocklist-sources` reads each address of
 `config::catalog::BLOCKLISTS` with the fetcher of the crate. It compiles each body with the reading
 and the limits of the entry. `#[ignore]` keeps it out of `cargo test`. The nightly job runs it
 with `cargo test -p blocklist-sources -- --ignored catalog_lists_answer`, and an operator of the

@@ -822,8 +822,8 @@ What task 9 built (`acme/src/client.rs`, plan review AR-P-001 to AR-P-006):
   proves that the fake sees it. A named DoT and DoH query, and a refusal of the proxy, then make no
   query to it (review PF-P-001). The inner run writes a marker, and the outer run checks it, so a
   run of no test fails (review PF-A-001). It needs `unshare`, `ip` and unprivileged user
-  namespaces, so `cargo test` leaves it out. The job `lookups` of `extended-checks.yml` runs it, on
-  a manual run of that workflow: `cargo test -p resolver --lib named::a_named_upstream --
+  namespaces, so `cargo test` leaves it out. The job `lookups` of `scheduled.yml` runs it, each
+  Sunday and on a manual run of that workflow: `cargo test -p resolver --lib named::a_named_upstream --
   --ignored`.
 - **The fakes for other crates.** The fake SOCKS5 and HTTP proxies are `resolver::testing::proxy`,
   under the feature `test-signing`. The certificate of `resolver::testing::Peer` also holds

@@ -700,7 +700,8 @@ judged as itself.
 - `Clients::of_identity` with a claimed client address and a peer that two clients select picks
   the client of the claimed address.
 
-**Fuzzing.** The `proxy_header` target runs in the CI smoke fuzz and the nightly job.
+**Fuzzing.** The `proxy_header` target replays its seeds in CI, and runs in the smoke fuzz and the rotation of
+`scheduled.yml`.
 
 ```bash
 cd crates/server

@@ -1,17 +1,17 @@
-//! Every fuzz target of the workspace runs in CI, in the smoke fuzz of the night, in the long fuzz of
-//! the rotation and in the nightly fuzz job.
+//! Every fuzz target of the workspace runs in CI, in the smoke fuzz of the night and in the long fuzz of
+//! the rotation.
 //!
 //! A target that no workflow names is never fuzzed after its first local run, and nothing says so.
-//! The matrices of `.github/workflows/ci.yml`, `.github/workflows/scheduled.yml` and
-//! `.github/workflows/nightly-fuzz.yml`, and the list `ROTATION` of `scheduled.yml`, name each
-//! target by hand, so this test holds them to the binaries of each `crates/*/fuzz/Cargo.toml`.
-//! It lives in `dns-proto` because that crate has the most targets, but it reads every crate.
+//! The matrices of `.github/workflows/ci.yml` and `.github/workflows/scheduled.yml`, and the list
+//! `ROTATION` of `scheduled.yml`, name each target by hand, so this test holds them to the binaries
+//! of each `crates/*/fuzz/Cargo.toml`. It lives in `dns-proto` because that crate has the most
+//! targets, but it reads every crate.
 //!
 //! `ci.yml` and the smoke fuzz of `scheduled.yml` have one row per crate, with its targets in a
 //! folded `targets: >-` value, because one job builds a crate once and runs all its targets.
-//! `nightly-fuzz.yml` has one row per target, `- { crate: <crate>, target: <target> }`. `ROTATION`
-//! holds one word per target, `<directory>:<target>`. The binary has its own workspace,
-//! `tadoru/fuzz/`, which the files name as the crate `tadoru`.
+//! `ROTATION` holds one word per target, `<directory>:<target>`. The binary has its own workspace,
+//! `tadoru/fuzz/`, which the files name as the crate `tadoru`. `nightly-fuzz.yml` is gone
+//! (ADR-375), and the test makes sure that it does not come back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -93,45 +93,6 @@ fn ci_rows(text: &str) -> Rows {
             rows.insert(name.to_owned(), (dir, targets)).is_none(),
             "ci.yml has two rows for {name}"
         );
-    }
-    rows
-}
-
-/// The rows of the matrix of `nightly-fuzz.yml`, by crate: each whole line
-/// `- { crate: <crate>, target: <target> }`, with any spacing that YAML allows inside the braces.
-/// A flow entry that names a crate but no target is an error, so a row the scan cannot read
-/// fails the test rather than going unseen.
-fn nightly_rows(text: &str) -> Rows {
-    let mut rows: Rows = BTreeMap::new();
-    for line in text.lines().map(str::trim) {
-        let Some(entry) = line
-            .strip_prefix('-')
-            .map(str::trim_start)
-            .and_then(|rest| rest.strip_prefix('{'))
-            .and_then(|rest| rest.strip_suffix('}'))
-        else {
-            continue;
-        };
-        let field = |key: &str| {
-            entry.split(',').find_map(|pair| {
-                let (name, value) = pair.split_once(':')?;
-                (name.trim() == key).then(|| value.trim().to_owned())
-            })
-        };
-        let Some(name) = field("crate") else {
-            continue;
-        };
-        let target = field("target").unwrap_or_else(|| {
-            panic!("nightly-fuzz.yml has a row of {name} with no target: {line}")
-        });
-        let dir = field("dir");
-        let row = rows.entry(name.clone()).or_default();
-        assert!(
-            row.0.is_none() || dir.is_none() || row.0 == dir,
-            "nightly-fuzz.yml gives {name} two dirs"
-        );
-        row.0 = row.0.take().or(dir);
-        row.1.insert(target);
     }
     rows
 }
@@ -239,12 +200,12 @@ fn every_fuzz_target_is_in_each_workflow_list() {
         "the smoke fuzz rows of scheduled.yml must name each crate with a fuzz workspace, and each \
          of its targets in `targets: >-`"
     );
-    let nightly = nightly_rows(&workflow("nightly-fuzz.yml"));
-    assert_eq!(
-        resolve(nightly),
-        expected,
-        "nightly-fuzz.yml must have `- {{ crate: <crate>, target: <target> }}` for each fuzz target"
-    );
+    for gone in ["nightly-fuzz.yml", "extended-checks.yml"] {
+        assert!(
+            !root().join(".github/workflows").join(gone).exists(),
+            "{gone} is back, and scheduled.yml holds its suites (ADR-375)"
+        );
+    }
 
     // The rotation names each target once, in the directory of its workspace. A target name is
     // the name of its corpus on the runner, so no two workspaces share one.
@@ -619,28 +580,4 @@ fn the_rows_of_ci_read_a_folded_list_and_stop_at_the_next_row() {
     assert_eq!(rows["one"], (None, set(&["a", "b", "c"])));
     assert_eq!(rows["two"], (None, set(&["d"])));
     assert_eq!(rows["three"], (Some("elsewhere".to_owned()), set(&["e"])));
-}
-
-#[test]
-fn the_rows_of_nightly_read_any_spacing_inside_the_braces() {
-    let text = "\
-          - { crate: api, target: settings_body }
-          -   {crate: api,target:   extra}
-          # - { crate: api, target: gone }
-          - { crate: other, dir: elsewhere, target: one }
-          - { os: linux }
-";
-    let rows = nightly_rows(text);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(
-        rows["api"],
-        (
-            None,
-            ["settings_body", "extra"]
-                .iter()
-                .map(|w| (*w).to_owned())
-                .collect::<BTreeSet<_>>()
-        )
-    );
-    assert_eq!(rows["other"].0.as_deref(), Some("elsewhere"));
 }

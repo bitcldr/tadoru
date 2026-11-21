@@ -5,7 +5,7 @@
 //!
 //! The test asks each profile one question over each transport that it lists, and it needs the
 //! network and the trust store of the machine. So `cargo test` skips it, and the nightly job
-//! `extended-checks.yml` runs it with `cargo test -p tadoru --test catalog_forwarders_answer --
+//! `scheduled.yml` runs it with `cargo test -p tadoru --test catalog_forwarders_answer --
 //! --ignored`. It shows that an entry answers, and nothing about its policy: a filtering service
 //! answers `example.com` like any other, and the test reads no response code.
 //!
@@ -57,7 +57,7 @@ fn queries_of(entry: &str) -> Vec<(SocketAddr, ClientQuery)> {
 }
 
 #[tokio::test]
-#[ignore = "asks the public forwarders over the network; extended-checks.yml runs it"]
+#[ignore = "asks the public forwarders over the network; scheduled.yml runs it"]
 async fn catalog_forwarders_answer() {
     let (certificates, _) = config::trust_store::read().into_parts();
     let mut roots = rustls::RootCertStore::empty();
