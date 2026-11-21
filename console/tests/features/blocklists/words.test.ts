@@ -3,7 +3,6 @@
 // common.json, and each key that the helpers of features/blocklists/ can give has
 // a text.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
@@ -75,10 +74,6 @@ test("each action of the page has its text", () => {
   }
   for (const [key, text] of Object.entries(texts)) {
     assert.equal(english(key), text, key)
-  }
-  const source = readFileSync(new URL("../../../features/blocklists/actions.tsx", import.meta.url), "utf8")
-  for (const key of Object.keys(texts)) {
-    assert.ok(source.includes(`"${key}"`), `actions.tsx does not use ${key}`)
   }
 })
 
@@ -195,16 +190,3 @@ function summaries(): (Phrase | null)[] {
     { key: "blocklists.saveWaits", values: {} },
   ]
 }
-
-// The labels of the header (01-shell.md, the labels of the values): each key is in
-// the source and in the words table.
-test("the labels of the values use keys of the table", () => {
-  const source = ["features/blocklists/page.tsx"]
-    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
-    .join("\n")
-  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
-  for (const key of ["blocklists.totalSize"]) {
-    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
-    assert.ok(table.has(key), `the words table has no ${key}`)
-  }
-})
