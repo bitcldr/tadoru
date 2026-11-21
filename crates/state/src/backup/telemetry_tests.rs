@@ -2,7 +2,7 @@
 //! `11-console-parity/04-logs-and-stats.md`, decision 720), and the names of the query log that no
 //! archive holds (ADR-340 point 8, review LG-A-006).
 
-use super::tests::{a_server, placed, rewrite_with, with_unlisted};
+use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
 use super::*;
 use crate::telemetry::place_file::{self, Recorded};
 use crate::telemetry::{Place, Root, StoreId};
@@ -239,19 +239,7 @@ fn an_archive_that_names_a_file_of_the_query_log_of_the_node_is_refused() {
             "{name}, unlisted: {error}"
         );
 
-        with_unlisted(&archive, &crafted, |writing: &mut tar::Builder<Vec<u8>>| {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(1);
-            header.set_mode(0o600);
-            header.set_cksum();
-            writing
-                .append_data(
-                    &mut header,
-                    format!("state/generations/1/{name}"),
-                    &b"x"[..],
-                )
-                .unwrap();
-        });
+        with_listed(&archive, &crafted, &format!("generations/1/{name}"), b"x");
         stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
     }
 

@@ -1,4 +1,4 @@
-//! The keys that a passphrase makes for an archive, and the MAC over its manifest (ADR-375).
+//! The keys that a passphrase makes for an archive, and the MAC over its manifest (ADR-380).
 //!
 //! With a passphrase, a backup runs Argon2id once and records its settings in the manifest.
 //! HKDF-SHA256 splits the output into the key that seals each secret and the key of an HMAC-SHA256
@@ -56,7 +56,7 @@ pub(super) type Key = Zeroizing<[u8; 32]>;
 const MAC_TEXT: usize = 64;
 
 /// How the key of an archive was made: the settings of Argon2id, and the names of the split and
-/// of the MAC (ADR-375). Absent in an archive written before them.
+/// of the MAC (ADR-380). Absent in an archive written before them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Keys {
     pub kdf: String,
@@ -125,7 +125,7 @@ impl Keys {
     }
 }
 
-/// What a restore checked of an archive (ADR-375).
+/// What a restore checked of an archive (ADR-380).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checked {
     /// The MAC, with the passphrase.
@@ -137,7 +137,7 @@ pub enum Checked {
 }
 
 /// What a restore with a passphrase does with an archive that has no MAC: an archive written
-/// before ADR-375, or one whose MAC somebody removed with every sealed file.
+/// before ADR-380, or one whose MAC somebody removed with every sealed file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WithoutMac {
     Refuse,

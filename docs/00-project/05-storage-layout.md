@@ -247,7 +247,9 @@ Rules:
 - It is marked secret and it is not a file of keys: what it holds is password
   verifiers and token hashes. A backup carries it either way, because a backup nobody
   can take is a backup nobody has. It is encrypted where the operator gives a passphrase
-  (`03-config-store-and-api/14-backup-restore.md`).
+  (`03-config-store-and-api/14-backup-restore.md`). With a passphrase, a MAC over the
+  manifest also stops a restore that would take a changed archive, and with it a planted
+  `auth.sqlite` in the clear (ADR-375).
 - A restore without the passphrase therefore leaves the accounts that are already on
   the machine. That is coherent rather than a mixture: an account is one object, so
   the machine keeps all of every account it had, and the archive's accounts stay in
@@ -410,6 +412,8 @@ A backup is a manifest, not a recursive copy (review finding):
 3. Use SQLite's online backup API for `control`, `auth`, and `leases`.
 4. Copy secrets (encrypted at rest in the archive).
 5. Emit checksums and the revision number into a manifest.
+6. With a passphrase, write a MAC over the bytes of the manifest, from a key that the passphrase
+   makes, right after it (ADR-375).
 
 An archive is the state root and nothing else: in memory mode it holds no query log (ADR-365). The config root is a checkout of the
 generation (ADR-013), so a restore writes it from the generation it put back rather than
@@ -429,8 +433,9 @@ whose primary is gone therefore restores a zone this server cannot answer for un
 primary is back. Phase 12 decides whether the archive carries the secondary data for
 that reason, and this is the note that asks the question (ADR-022).
 
-Restore unpacks into a staging directory, validates everything against the manifest,
-then activates. Restoring onto a cluster node additionally requires a new cluster
+A restore with the passphrase checks the MAC before it unpacks anything. A restore without the
+passphrase checks none, and says so (ADR-375). Restore unpacks into a staging directory, validates
+everything against the manifest, then activates. Restoring onto a cluster node additionally requires a new cluster
 epoch (fencing) so a restored stale node cannot act as primary.
 
 The archive's accounts are stale authority for the same reason. A restored node joins

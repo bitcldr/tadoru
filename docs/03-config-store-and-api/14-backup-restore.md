@@ -108,10 +108,13 @@ through `tar`, which checks its own names. The manifest is a **second** mapping 
 a name to a place on disk, and it does not. Review found a crafted manifest writing
 outside both roots, and it was the worst defect in this file.
 
-The checksums protect an archive against damage rather than against an attacker.
-Somebody who can rewrite an archive can rewrite the manifest with it, and the
-secrets are the only part that carries its own authentication. That is stated here
-rather than implied: an archive is kept somewhere the operator controls.
+The checksums alone protect an archive against damage rather than against an attacker.
+Somebody who can rewrite an archive can rewrite the manifest with it. So an archive with a
+passphrase carries a MAC over its manifest, which a restore with the passphrase checks before it
+unpacks anything ("Encryption" below, ADR-380). An archive without a passphrase has no MAC, and
+nothing in it proves that it is as it was written: it is kept somewhere the operator controls. A
+restore also refuses an entry of the archive that the manifest does not list, because a check of
+the staged files reads them by the directory.
 
 ### Secrets are encrypted in the archive
 
@@ -292,9 +295,17 @@ pub struct Manifest {
     pub version: String,
     pub revision: u64,
     pub created: i64,
-    /// How the secrets were encrypted, when there were any.
+    /// How the secrets were encrypted, and how the keys were made, with a passphrase.
     pub encryption: Option<Encryption>,
     pub entries: Vec<Entry>,
+}
+
+pub struct Encryption {
+    pub cipher: String,
+    pub salt: String,
+    /// The settings of Argon2id and the names of the split and the MAC (ADR-380). None in an
+    /// archive written before them.
+    pub keys: Option<Keys>,
 }
 
 pub struct Entry {
@@ -476,9 +487,49 @@ certificate.
 
 ### Encryption
 
-XChaCha20-Poly1305 with a key derived from the passphrase by argon2id, the same
-parameters as `10-auth-tokens.md`. Per-file nonces, and the manifest records
-which files are encrypted so a restore does not have to guess.
+XChaCha20-Poly1305, with per-file nonces, and the manifest records which files are encrypted so a
+restore does not have to guess.
+
+The keys come from one run of Argon2id (version 0x13) over the passphrase and the ASCII of the
+hexadecimal salt: 64 MiB, 3 passes, 1 lane and 32 bytes out, which `encryption.keys` records. The
+cost is for an attack on a stolen archive, not for a login: 113 ms on one server core, and an
+estimated 0.5 to 3 seconds on a small board. HKDF-SHA256, with an empty salt, splits the output into
+two keys of 32 bytes, by the labels `tadoru backup v2 seal` and `tadoru backup v2 mac`. The first
+seals the secrets. The second is the key of an HMAC-SHA256 over the bytes of `manifest.json`, which
+goes into the next entry, `manifest.mac`, as 64 lowercase hexadecimal digits. Since the manifest holds
+the blake3 of each file, the MAC covers every file that the archive lists, sealed or plain. A backup
+with a passphrase writes both also where it seals nothing.
+
+A restore reads the head of an archive, the manifest first and then the entry after it, within a
+bound of its decompressed bytes, before `tar` reads anything else. A manifest with `keys` and no
+MAC after it, or a MAC with no `keys`, is refused. With a passphrase, it checks the names and the
+settings, up to the cost that this build writes, so a crafted archive cannot make it run a dearer
+one. It then runs Argon2id once and checks the MAC in constant time, before the staging directory
+is made. A wrong passphrase and a changed archive get one refusal, because a changed salt or
+setting looks like a wrong passphrase.
+
+An archive written before ADR-380 has no `keys`: its key is the output of Argon2id at the frozen
+settings of 19,456 KiB, 2 passes and 1 lane, and it has no MAC. With a passphrase, a restore refuses
+it, and an archive written without a passphrase, before it unpacks anything, unless the operator
+passes `--without-mac`. The refusal names the three causes. Somebody who drops the MAC of a new archive drops its sealed files with it, since
+the old key does not open them. They can then add a plain `auth.sqlite`, which is why the default
+refuses. `--without-mac` never passes a MAC that is there. Without a passphrase a restore checks no
+MAC, as it never did, and it says so.
+
+The MAC authenticates the bytes of the manifest and, through the size and the checksum of each
+entry, the content of each listed file as the archive unpacks. A restore checks the size of a staged
+file before it reads it for its checksum, and refuses an entry of a kind that no backup writes, such
+as a sparse file, before `tar` writes it. A sparse entry stores a few bytes, which the bound of the
+unpack counts, and unpacks to as many as its header says (review AM-X-001). A backup writes plain
+files alone, so a symbolic link and a hard link are refused there too: a hard link in place of one of
+two equal listed files passes their sizes and checksums, and a link that a later entry overwrites
+leaves no trace for the walk after the unpack (review AM-Y-001). The framing is outside
+the MAC: the order of the files after the head, the end of the `tar` stream, and an earlier entry
+under a listed name that a later one overwrites. A file cut short fails its size.
+
+The output of Argon2id and the two keys of the split are wiped when they drop, and so is the copy of
+the key that the cipher holds, with the `zeroize` feature of `chacha20poly1305`. The key of the MAC
+lives in a `ring::hmac::Key`, which ring gives no way to wipe.
 
 The file's path is the associated data, so a ciphertext moved to another name inside
 the archive does not open. Without it, an attacker exchanges two encrypted files,
@@ -566,6 +617,10 @@ Review was right that the layout and the first version of this file disagreed.
       something to enforce it against.
 - [x] The passphrase comes from a file, not from an argument: an argument is in the
       process list and in the shell's history.
+- [x] With a passphrase, a MAC over the manifest from a key that HKDF splits out of Argon2id at
+      64 MiB and 3 passes, with the settings in the manifest, checked before anything is unpacked.
+      An archive with no MAC needs `--without-mac`, and an entry that the manifest does not list is
+      refused (ADR-380, audit SEC-2).
 
 ## Testing
 
@@ -579,7 +634,15 @@ Review was right that the layout and the first version of this file disagreed.
 - **Restoring without the passphrase** restores the configuration and says how
   many secrets stayed in the archive. A secret that nothing opened is not written
   back as ciphertext. Ciphertext in that place looks like a key and is not one.
-- **A wrong passphrase is refused** before anything is put in place.
+- **A wrong passphrase is refused** before anything is put in place, and for an archive with a
+  MAC before any entry past the head is read.
+- **A changed file and its checksum are refused** with the passphrase, plain or sealed, by the
+  MAC. So is each changed byte of the manifest or of the MAC.
+- **The settings of the archive are the ones read back**, and a setting past the cost that this
+  build writes is refused with no run of Argon2id.
+- **An archive of b924d293d**, a fixture that the build before ADR-380 wrote, is refused with its
+  passphrase and restores with `--without-mac`, through a stop and a run again.
+- **An entry that the manifest does not list is refused**, and so is a head of another shape.
 - **A state root with secrets and no passphrase is refused**, rather than written
   into an archive in the clear.
 - **The secret is not in the archive in the clear**, checked against the archive's
@@ -644,3 +707,8 @@ Review was right that the layout and the first version of this file disagreed.
 - `03-generations.md` - what a restore becomes.
 - [SQLite online backup](https://www.sqlite.org/backup.html) - why a file copy
   is not this.
+- [RFC 9106](https://datatracker.ietf.org/doc/html/rfc9106) - Argon2, the key function of an archive
+  with a passphrase.
+- [RFC 5869](https://datatracker.ietf.org/doc/html/rfc5869) - HKDF, which splits its output into the
+  key that seals and the key of the MAC.
+- [RFC 2104](https://datatracker.ietf.org/doc/html/rfc2104) - HMAC, the MAC over the manifest.

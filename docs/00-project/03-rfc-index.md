@@ -143,6 +143,9 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | Spec                                                                          | Title                                               | Phase  | Status  |
 | ----------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ------- |
 | [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339)                     | Date and Time on the Internet: Timestamps           | 09     | partial |
+| [RFC 2104](https://datatracker.ietf.org/doc/html/rfc2104)                     | HMAC: Keyed-Hashing for Message Authentication      | 11     | done    |
+| [RFC 5869](https://datatracker.ietf.org/doc/html/rfc5869)                     | HMAC-based Extract-and-Expand Key Derivation Function (HKDF) | 11 | done |
+| [RFC 9106](https://datatracker.ietf.org/doc/html/rfc9106)                     | Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications | 11 | done |
 | [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648)                     | The Base16, Base32, and Base64 Data Encodings       | 07, 08 | partial |
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | partial |
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |

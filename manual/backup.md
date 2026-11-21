@@ -288,13 +288,46 @@ The credentials database is the one exception. Without a passphrase it travels i
 because a backup nobody can take is a backup nobody has. It holds password verifiers and
 token hashes, not keys.
 
+A passphrase also signs the archive. The backup writes a MAC over the bytes of its manifest, which
+holds the size and the checksum of every file, plain or sealed. A restore with the passphrase checks
+the MAC before it unpacks anything. Then it checks each file that it unpacked against its size and
+its checksum in the manifest. So nobody without the passphrase can change a configuration file, a
+database or a secret in a way that the restore takes. Every restore, with a passphrase or without
+one, also refuses a file or a directory that the manifest does not list, and an entry of a kind
+that no backup writes, such as a link or a sparse file.
+
+Where the MAC does not match, the refusal says `the passphrase is wrong, or the archive changed
+after it was written`, because the check cannot tell the two apart. Other changes get a refusal of
+their own, such as a file whose checksum does not match.
+
+What the MAC does not cover:
+
+- An archive without a passphrase has no MAC. Somebody who can write where it is kept can change
+  it, and a restore takes the change. Give a passphrase, or keep the archive where only you write.
+- A restore without the passphrase checks no MAC, and says so.
+- An older archive of the same passphrase passes in place of a newer one. The restore names the
+  revision and the version of the archive first, so read them.
+- The MAC does not cover how the archive is packed: the order of the files, the end of the stream,
+  or a second entry under the name of a listed file. A later entry under the same name replaces
+  the earlier one as the restore unpacks, and the file that is left must still match its checksum.
+
+The key costs 64 MiB of memory and three passes of Argon2id, once for each backup and once for each
+restore: about a tenth of a second on a server, and up to a few seconds on a small board such as a
+Raspberry Pi. The archive records these settings.
+
+A version before the MAC wrote archives with no MAC. A restore with the passphrase refuses such an
+archive until you add `--without-mac`, because somebody who removed the MAC of a newer archive would
+make it look the same. Use the flag only for an archive whose origin you know. It never passes a MAC
+that an archive carries.
+
 A passphrase comes from a file rather than an argument. An argument is in the process list
 and in the shell's history.
 
 ## What a restore does
 
-A restore stages the archive and checks every checksum. It reads the configuration inside
-the archive's generations with the server's own reader, and it opens the control database and
+A restore checks the MAC of the archive first, where it has the passphrase. It then stages the
+archive and checks every checksum. It reads the configuration inside the archive's generations
+with the server's own reader, and it opens the control database and
 the credentials database. So a configuration or a schema this build cannot read is refused
 before anything is replaced.
 

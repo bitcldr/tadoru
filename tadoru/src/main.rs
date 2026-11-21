@@ -367,6 +367,11 @@ enum Command {
         passphrase_file: Option<PathBuf>,
         #[arg(long)]
         yes: bool,
+        /// With a passphrase, restore an archive that carries no MAC, such as one that an older
+        /// version wrote. Use it only for an archive whose origin you know. A MAC that the archive
+        /// carries is checked all the same.
+        #[arg(long)]
+        without_mac: bool,
     },
     /// Rewrite each state store whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
@@ -755,10 +760,12 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             archive,
             passphrase_file,
             yes,
+            without_mac,
         } => Some(cli::ArchiveCommand::Restore {
             archive,
             passphrase_file,
             yes,
+            without_mac,
         }),
     }
 }

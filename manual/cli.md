@@ -1798,7 +1798,7 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data \
 | Command             | Argument   | Options                                                          |
 | ------------------- | ---------- | ---------------------------------------------------------------- |
 | `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH` |
-| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`                                |
+| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`               |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. Such an archive carries the revisions it
@@ -1811,6 +1811,12 @@ server could not open them.
 `backup` carries a copy of the serial witness, `serials.sqlite`, and `restore` merges it into the
 witness of the node, as [Backup and restore](backup.md#the-serial-witness) says. A restore of an
 archive with no copy, from an older build, keeps the witness of the node as it is.
+
+`restore --passphrase-file` refuses an archive that carries no MAC, before it unpacks anything: one
+written without a passphrase, one that a version before the MAC wrote, or one whose MAC somebody
+removed. `--without-mac` restores such an archive. Use it only for
+an archive whose origin you know. A MAC that the archive carries is checked all the same, and
+[Backup and restore](backup.md#the-passphrase) says what the MAC proves.
 
 `restore` without `--yes` lists the files it replaces and the files it deletes, and
 replaces nothing. That is the preview, and reading it is the point of having one. It does

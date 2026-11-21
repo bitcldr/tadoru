@@ -405,7 +405,7 @@ The Minor findings:
       for what it needs, and `pipeline` builds without `net`, `fs` and `process`. `cargo deny check advisories` runs
       in `ci.yml` on each push and by hand, with a `deny.toml` (decision 859). (ARCH-19, SEC-6,
       `rust-architecture.md`, `rust-security.md`) [about 160]
-- [ ] 44. Docs and `state`: the ADR of the archive (decision 855) and its Codex plan pass, then the code: with a
+- [x] 44. Docs and `state`: the ADR of the archive (decision 855) and its Codex plan pass, then the code: with a
       passphrase, a MAC over the manifest from a key that HKDF derives from the Argon2id output, the KDF settings in
       `Encryption`, and a cost of 64 MiB and 3 passes. `03-config-store-and-api/14-backup-restore.md`,
       `05-storage-layout.md` and `manual/backup.md`. Tests: a restore with the right passphrase refuses an archive in

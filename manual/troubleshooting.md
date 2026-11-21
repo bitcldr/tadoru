@@ -3342,6 +3342,8 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `holds a part outside ASCII outside generations/` | The archive is not one that `tadoru backup` wrote: outside `generations/`, every name that a backup writes is ASCII, and a volume that folds Unicode reads some other names as those names. Use an archive that it wrote |
 | `is beside the state root in the archive, where a backup writes nothing but its manifest` | The archive is not one that `tadoru backup` wrote. Use one that it wrote |
 | `is a link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes no link. Use one that it wrote |
+| `is a hard link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes plain files alone. Use one that it wrote |
+| `is in the archive and not in its manifest, which no backup writes` | The archive holds a file or a directory that its manifest does not list. A backup lists every file it writes, so somebody added it. Use another archive |
 | `the restore cannot delete ...-journal, because it is no file` | A directory, or another entry that is no file, stands at the name of a side file of a database that the restore puts in place, such as `control.sqlite-journal`. Remove it by hand, and run the same archive again |
 | `names `.` or an empty part in its path`                        | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
 | `spells a name that a backup writes in another case`            | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A volume that ignores case, as on macOS, would take the name as the file of the backup |
@@ -3535,6 +3537,30 @@ again, so the file stops growing rather than shrinks.
 - `dns_ledger_rows_capped_total` grows after a start. An earlier run of the server, or the archive
   of a restore, left stamps ahead of the clock of this run, for example from a clock that was
   ahead. Each batch brings such a stamp back to the clock of this run, and no command goes early.
+
+## The MAC of an archive
+
+With a passphrase, a backup writes a MAC over the manifest of the archive, and a restore with the
+passphrase checks it before it unpacks anything ([Backup and restore](backup.md#the-passphrase)).
+These refusals come from that check:
+
+| The refusal says | What to change |
+| ---------------- | -------------- |
+| `the passphrase is wrong, or the archive changed after it was written` | Check that the passphrase file holds the passphrase of this backup, with nothing else changed. Where it does, the archive changed after the backup wrote it: do not restore it, and use another copy |
+| `this archive carries no MAC` | The archive was written without a passphrase, a version before the MAC wrote it, or somebody removed the MAC. Where you know where the archive came from, run the restore again with `--without-mac`, or without the passphrase file for an archive written without one. Otherwise use another archive |
+| `its manifest names keys and no manifest.mac follows it` | The MAC is missing or is not right after the manifest. The archive is damaged or changed. Use another copy |
+| `it holds manifest.mac and its manifest names no keys` | The archive is not one that `tadoru backup` wrote. Use one that it wrote |
+| `manifest.mac is not 64 lowercase hexadecimal digits` | The MAC of the archive is damaged or changed. Use another copy |
+| `manifest.mac is not a plain file` | The entry after the manifest has the name of the MAC and is a link, a directory or another kind. The archive is not one that `tadoru backup` wrote. Use one that it wrote |
+| `is an entry of the kind ...`, `which no backup writes` | The archive holds an entry that is no plain file, directory or link, such as a sparse file. The archive is not one that `tadoru backup` wrote. Use one that it wrote |
+| `... is ... bytes, and the manifest says ...` | A file in the archive has another size than its manifest says. The archive is damaged or changed. Use another copy |
+| `its first entry is not manifest.json as a plain file` | A backup writes its manifest first. The archive is not one that `tadoru backup` wrote, or it is damaged. Use another copy |
+| `the archive asks for memory_kib ...`, `passes ...` or `lanes ...`, and `this build takes ...` | The archive asks for a cost of its key that this version does not take. A later version wrote it, or it was changed. Restore it with the version that wrote it |
+| `the archive names the key function ...`, `the split ...`, `the MAC ...` or `the cipher ...`, `which this build cannot read` | A later version wrote the archive, or it was changed. Restore it with the version that wrote it |
+| `the salt of the archive is ... bytes long` | The archive is not one that `tadoru backup` wrote. Use one that it wrote |
+
+A restore without the passphrase checks no MAC. It says `no passphrase was given, so nothing checked
+the MAC of this archive`, and it takes the plain files of the archive as they are.
 
 ## A restore that did not finish
 

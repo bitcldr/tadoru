@@ -2,7 +2,7 @@
 //! entries that `tar` unpacks, and the unpacked entries meet the reserved names of a node too
 //! (task 18a of `11-console-parity/04-logs-and-stats.md`, reviews PB-P-008 and PB-P-009).
 
-use super::tests::{a_server, placed, rewrite_with, with_unlisted};
+use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
 use super::*;
 
 /// The write-ahead log of a real store whose committed frames hold a row that its main file lacks:
@@ -155,6 +155,7 @@ fn an_unpacked_side_file_is_refused() {
                 b"pages",
             )),
         ),
+        // A link is refused as a link, before it is unpacked (AM-Y-001).
         ("a link", "telemetry.sqlite-wal", Box::new(link)),
         (
             "a directory",
@@ -166,11 +167,15 @@ fn an_unpacked_side_file_is_refused() {
     for (case, name, extra) in cases {
         with_unlisted(&archive, &crafted, extra);
         let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(case);
+        let what = match case {
+            "a link" => "a link",
+            _ => "a side file of a database",
+        };
         assert_eq!(
             refusal(&error),
             format!(
-                "checking the archive: {name} is a side file of a database, which no backup \
-                 writes, so this archive is not one to unpack"
+                "checking the archive: {name} is {what}, which no backup writes, so this archive \
+                 is not one to unpack"
             ),
             "{case}"
         );
@@ -199,7 +204,7 @@ fn an_unpacked_side_file_is_refused() {
 }
 
 /// A name that only looks like a side file stages: a list file named `x-wal.txt` below
-/// `generations/`, unpacked and unlisted, and as a path of the manifest. The control of the two
+/// `generations/`, unpacked and listed, and as a path of the manifest. The control of the two
 /// tests above.
 #[test]
 fn a_name_that_only_looks_like_a_side_file_is_taken() {
@@ -207,10 +212,11 @@ fn a_name_that_only_looks_like_a_side_file_is_taken() {
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
     let crafted = dir.path().join("crafted.tar.gz");
-    with_unlisted(
+    with_listed(
         &archive,
         &crafted,
-        a_file("state/generations/1/blocklists/x-wal.txt", b"example.com\n"),
+        "generations/1/blocklists/x-wal.txt",
+        b"example.com\n",
     );
     stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
     check_path(Path::new("generations/1/blocklists/x-wal.txt")).unwrap();
@@ -253,11 +259,7 @@ fn an_unpacked_reserved_name_is_refused() {
             refusal(&error).starts_with(&format!("checking the archive: {first} {words}")),
             "{name}: {error}"
         );
-        with_unlisted(
-            &archive,
-            &crafted,
-            a_file(&format!("state/generations/1/{name}"), b"x"),
-        );
+        with_listed(&archive, &crafted, &format!("generations/1/{name}"), b"x");
         stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
     }
 }
@@ -375,7 +377,7 @@ fn a_linked_state_root_is_refused() {
     let left_out = rebuilt(
         &archive,
         &crafted,
-        |path| path == Path::new(MANIFEST),
+        |path| path == Path::new(MANIFEST) || path == Path::new(MANIFEST_MAC),
         a_link("state", &outside),
     );
     for (path, bytes) in &left_out {
@@ -388,7 +390,7 @@ fn a_linked_state_root_is_refused() {
     let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("a linked root");
     assert_eq!(
         refusal(&error),
-        "checking the archive: state is no directory, or is a link, so this archive is not one \
+        "checking the archive: state is a link, which no backup writes, so this archive is not one \
          to unpack"
     );
     assert_eq!(std::fs::read(&ledger).unwrap(), before);
@@ -426,8 +428,8 @@ fn a_link_on_the_way_to_a_listed_file_is_refused() {
 
 /// A name outside ASCII where a database opens is refused, unlisted at the root and below it, and
 /// as a path of the manifest: a volume that folds Unicode takes `control.ſqlite-wal` (long s) as
-/// the log of the ledger (review PB-X-001). The control: a file of the config root outside ASCII
-/// below `generations/` stages. Break: check ASCII at the first part of the manifest alone, as
+/// the log of the ledger (review PB-X-001). The control: a listed file of the config root outside
+/// ASCII below `generations/` stages. Break: check ASCII at the first part of the manifest alone, as
 /// before.
 #[test]
 fn a_name_outside_ascii_where_a_database_opens_is_refused() {
@@ -455,10 +457,11 @@ fn a_name_outside_ascii_where_a_database_opens_is_refused() {
         refusal(&error).contains("holds a part outside ASCII"),
         "{error}"
     );
-    with_unlisted(
+    with_listed(
         &archive,
         &crafted,
-        a_file("state/generations/1/caf\u{e9}.toml", b"# a note\n"),
+        "generations/1/caf\u{e9}.toml",
+        b"# a note\n",
     );
     stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
     check_path(Path::new("generations/1/caf\u{e9}.toml")).unwrap();

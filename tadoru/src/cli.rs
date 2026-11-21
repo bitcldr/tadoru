@@ -2481,6 +2481,11 @@ pub enum ArchiveCommand {
         /// nothing is written.
         #[arg(long)]
         yes: bool,
+        /// With a passphrase, restore an archive that carries no MAC, such as one that an older
+        /// version wrote. Use it only for an archive whose origin you know. A MAC that the
+        /// archive carries is checked all the same.
+        #[arg(long)]
+        without_mac: bool,
     },
 }
 
@@ -2527,7 +2532,20 @@ pub fn archive(
             archive,
             passphrase_file,
             yes,
-        } => restore(roots, &archive, passphrase_file.as_deref(), yes, version).into(),
+            without_mac,
+        } => restore_checking(
+            roots,
+            &archive,
+            passphrase_file.as_deref(),
+            yes,
+            version,
+            match without_mac {
+                true => state::backup::WithoutMac::Accept,
+                false => state::backup::WithoutMac::Refuse,
+            },
+            &mut std::io::stdout(),
+        )
+        .into(),
     };
 
     match outcome {
@@ -2827,9 +2845,9 @@ fn backup_reporting(
     }
     if backed.manifest.encryption.is_some() {
         say(String::from(
-            "the secrets are encrypted with the passphrase you gave. It is not stored, \
-             and an archive whose passphrase is lost is a backup of the configuration \
-             and not of the secrets",
+            "the secrets are encrypted with the passphrase you gave, and a restore with it \
+             refuses the archive where it changed. It is not stored, and an archive whose \
+             passphrase is lost is a backup of the configuration and not of the secrets",
         ))?;
     }
     Ok(())
@@ -2854,6 +2872,8 @@ fn archived_revisions(manifest: &state::backup::Manifest) -> std::collections::B
 /// It stages, checks every file against the manifest, says what it is about to
 /// replace, and only then writes. A restore replaces rather than merges: two
 /// configurations mixed together is a third that nobody chose.
+// The tests call it. `tadoru restore` calls [`restore_checking`], with its flag.
+#[cfg(test)]
 fn restore(
     roots: &Roots,
     archive: &Path,
@@ -3376,12 +3396,36 @@ fn frozen_at_restore(
 }
 
 /// [`restore`], with what it says of the records of DNS-01 challenges written to `report`.
+#[cfg(test)]
 fn restore_reporting(
     roots: &Roots,
     archive: &Path,
     passphrase_file: Option<&Path>,
     yes: bool,
     version: &str,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let refuse = state::backup::WithoutMac::Refuse;
+    restore_checking(
+        roots,
+        archive,
+        passphrase_file,
+        yes,
+        version,
+        refuse,
+        report,
+    )
+}
+
+/// [`restore_reporting`], where `without_mac` says whether a passphrase takes an archive that
+/// carries no MAC: `tadoru restore --without-mac` (ADR-380).
+fn restore_checking(
+    roots: &Roots,
+    archive: &Path,
+    passphrase_file: Option<&Path>,
+    yes: bool,
+    version: &str,
+    without_mac: state::backup::WithoutMac,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     // A state root that is there is opened first, with no link followed, before a root is made or
@@ -3421,7 +3465,7 @@ fn restore_reporting(
     };
 
     let passphrase = read_passphrase(passphrase_file)?;
-    let mut staged = state::backup::stage(archive, version, passphrase.as_ref())
+    let mut staged = state::backup::stage_with(archive, version, passphrase.as_ref(), without_mac)
         .map_err(|error| error.to_string())?;
 
     println!(
@@ -3430,6 +3474,20 @@ fn restore_reporting(
         staged.manifest.revision,
         staged.manifest.version
     );
+    let unchecked = match staged.checked {
+        state::backup::Checked::Mac => None,
+        state::backup::Checked::NoPassphrase => Some(
+            "no passphrase was given, so nothing checked the MAC of this archive, and its files \
+             are taken as they are",
+        ),
+        state::backup::Checked::NoMac => Some(
+            "this archive carries no MAC, so nothing checked that its files are as they were \
+             written",
+        ),
+    };
+    if let Some(line) = unchecked {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
+    }
 
     // A mark from another archive means a restore of something else started here and
     // did not finish. Finishing it with this archive would leave the files of this
@@ -11083,6 +11141,8 @@ mod tests {
     /// The frozen journals here held to the rows of the serial witness after a restore (18b).
     mod restore_frozen;
     mod restore_ledger;
+    /// A restore and the MAC of its archive (ADR-380).
+    mod restore_mac;
     /// The notes of records and the zone clock over a backup and a restore (11.01 task 25).
     mod restore_notes;
     /// The restore of an archive with a forwarder under onion that an older build took (11.08
