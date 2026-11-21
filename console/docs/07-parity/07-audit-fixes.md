@@ -166,7 +166,45 @@ The Major findings:
       decision 909) [about 40]
 - [ ] 5. Tests: the other source-text tests go, each replaced by a test that runs the code. The scans of hard rules
       stay. (UI-1, `console.md`)
-  - [ ] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]
+  - [x] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]
+    - As built: the rendered tests are `page-screen.test.tsx` in each of the three folders and
+      `tests/features/blocklists/upload-form.test.tsx`. They mount the page on the stand-ins of
+      `tests/page-mocks.tsx`: the address of the router, the links, the session of a role and a stub of fetch.
+      Each test failed against a break of the line that it holds.
+    - As built: devices. The texts of the screen, the row "Every other device", the form of a device with its
+      addresses and subnets, and the form of a group with each answer, the two addresses of the answer
+      "Address" and each choice replace the scans of `tables.tsx`, `device-form.tsx` and `group-form.tsx`. The
+      link of an address to its queries and one PATCH of `clients.toml` after an add, an edit and a removal
+      replace the scan of the edits. A group that a device is in cannot be removed and sends nothing, and a
+      removed device whose group is removed too has no "Undo". The scan of about 75 keys of the page goes. The
+      rendered tests hold the keys of the states that they reach: the screen, the forms, the pager of 60
+      devices with the line of a change on another page, and the page of a viewer. `words.test.ts` holds
+      every key to its text and to the table of words. A key of a rarer state, such as the line of a conflict,
+      has no test of its use now.
+    - As built: the scan that the page never names PUT goes (ADR-008). The rendered save sends one PATCH and no
+      PUT. The page reaches the server only through `lib/api/devices.ts`, which has no function for the PUT
+      of `clients.toml`, and the scan of `tests/lib/api/gen.test.ts` keeps the generated client out of the
+      pages.
+    - As built: rules. A refusal under a row that the filter hides shows once, above the rows, and above the
+      empty state where the filter keeps no row. "Export" shows for every role and "Import from a file" for a
+      writer. The import waits while the draft holds a change, sends the text of the file with the tag of the
+      read, opens the tab of its list, and shows a refusal with its line, its file and its setting.
+    - As built: blocklists. The totals of the header, "Refresh" on each row of a report, "Accept this copy"
+      and its question, "Refresh all", the line of a copy with no checksum, the line of the setting off with
+      its link, and a viewer with no known lists and "Download the file" alone in a menu. The form of a known
+      list offers only a web address, and its back asks first and keeps the drawer open. Enter in the search of
+      the picker sends nothing, picks nothing and opens no form. A delete with an unknown outcome sends its key
+      again, and a read with a new tag gives a new key. For the upload: a move to the place of an upload gives
+      the focus to the new box of the place, the help of a path names the upload only where the form offers
+      one, the line of a wait comes first, a refusal of the name moves under its field with the focus, "Upload
+      it anyway" sends the file again with `accept`, a resend after it keeps its accept and its key, the page
+      keeps the key of an upload after the drawer closes, and "Upload a new version" shows the name of its row
+      as text. A 409 stale-revision reads again and says so, and the next send carries the new tag, and where
+      the new read holds a list of the same name, nothing more goes. A 202 gives the info toast, which the test
+      reads from a stand-in of `lib/feedback/toast.ts`. A file with a byte order mark goes as its text alone.
+    - As built: three lines that the scans held have no test now: a saved upload stops the check of its name
+      while the drawer closes, the review of a new version names its change against the newest read, and a
+      new version of a list that the read lost is never sent.
   - [ ] 5b. The rest. [about 600]
 - [x] 6. Core: `ConflictLine` in `components/forms/list-parts.tsx` with the words `lists.keepMine` and
       `lists.takeTheirs`, used by the three pages. The pairs `keepMine` and `takeTheirs` of `devices`, `rules` and

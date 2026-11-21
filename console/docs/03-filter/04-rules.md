@@ -293,8 +293,12 @@ task.
   `patternEdited`: no change after a switch to allow and back, or a group checked off and on. The
   groups compare as a set, both ways, so a group named twice counts once.
 - `tests/features/rules/entries.test.ts` also holds `hiddenRefusal`: a row that the filter hides
-  gives the refusal, and a row that it keeps, a row of another list and no row give none. A scan
-  of `features/rules/page.tsx` holds `ListOf` to the helper.
+  gives the refusal, and a row that it keeps, a row of another list and no row give none.
+- `tests/features/rules/page-screen.test.tsx`, rendered: a refusal of a save under a row that the
+  filter hides shows once, above the rows, and above the empty state where no row is left. "Export" shows for every role, and "Import from a file"
+  for a writer alone. The import waits while the draft holds a change, sends the text of the file
+  with the tag of the read, and opens the tab of its list. A refusal of the import shows its line,
+  its file and its setting in the review.
 - `tests/features/rules/edits.test.ts`: `ruleDone` adds or edits only in the open form of its
   kind, and does nothing with no open form, as while a drawer slides out.
 - `tests/lib/blocking/names.test.ts`: a name taken in its list, a name struck out, and a name in

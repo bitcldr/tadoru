@@ -642,6 +642,23 @@ the words table of that file now.
   focus back to the menu. An add gives the focus back to "Add a list", and an edit to the menu of its
   row. The delete of an uploaded list gives the focus to "Add a list", also while its row still
   shows, and a review of the delete that closes with no delete gives it back to the menu of its row.
+- `tests/features/blocklists/page-screen.test.tsx`, rendered: the totals of the header, "Refresh"
+  on each row of a report, "Accept this copy" and its question, "Refresh all", and the line of a copy
+  with no checksum. The line of the setting off links to the setting, and shows only while the
+  setting is off. A viewer gets no known lists, and "Download the file" alone in a menu. The form of
+  a known list offers only a web address, goes back to the picker and asks first where it holds a
+  change. Enter in the search of the picker sends nothing, picks nothing and opens no form. A delete
+  with an unknown outcome sends its key again, and a read with a new tag gives a new key.
+- `tests/features/blocklists/upload-form.test.tsx`, rendered: a move to the place of an upload gives
+  the focus to the box of the place. The help of a path names the upload only where the form offers
+  one. The line of a wait comes first, and the review waits while the draft holds a change. A refusal
+  of the name moves under its field after "Back", with the focus. A 409 list-shrinks gives "Upload it
+  anyway", which sends the file again with `accept`, and a resend after it keeps its accept and its
+  key. The page keeps the key of an upload with an unknown outcome after the drawer closes. "Upload a
+  new version" shows the name of its row as text and sends the file under that name. A 409
+  stale-revision reads again and says so, the next send carries the new tag, and a new read that
+  holds a list of the same name stops the send. A 202 gives the info toast. A file with a byte order
+  mark goes as its text alone.
 - `tests/lib/drafts/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
   `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.

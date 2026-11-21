@@ -707,7 +707,14 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
 - `tests/lib/leave-guard.test.ts`: a move that changes only `q`, `group`, `page` or `size` does not
   ask.
 - `tests/features/devices/words.test.ts`: holds `common.json` to the table above, and the keys of
-  the page, of `parts.tsx` and of the helpers of the tabs and the search to their texts.
+  `parts.tsx` and of the helpers of the tabs and the search to their texts.
+- `tests/features/devices/page-screen.test.tsx`, rendered: the texts of the screen and the row
+  "Every other device", the link of an address that the server names to its queries of the last
+  hour, the form of a device with its name, its group, its addresses and its subnets, and the form
+  of a group with each answer, the addresses of the answer "Address" and each choice. An add, an edit
+  and a removal go to the server as one PATCH of the list of devices, and never as a PUT. A group that
+  a device is in cannot be removed and sends nothing. A removed device whose group is removed too has
+  no "Undo". The pager of 60 devices, the line of a change on another page, and the page of a viewer.
 - `tests/features/devices/page-focus.test.tsx`, rendered: the "Undo" of a removed device and of a
   removed group takes the focus, and after "Undo" the menu of its row. A question that closes with no
   removal gives the focus back to the menu. A new device opens the page that holds it, and its menu

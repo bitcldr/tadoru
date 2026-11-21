@@ -1,6 +1,5 @@
 // The rules of "Add a known list" (docs/07-parity/03-blocklists.md, "Add a known list", ADR-070).
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { KnownList } from "../../../lib/api/blocklists.ts"
@@ -17,7 +16,7 @@ import {
   topicWord,
 } from "../../../features/blocklists/catalog.ts"
 import { placesOf, sourceInputs, sourceOf } from "../../../features/blocklists/sources.ts"
-import { english, ROOT } from "../../helpers.ts"
+import { english } from "../../helpers.ts"
 
 const ADS: KnownList = {
   id: "hagezi-pro",
@@ -189,30 +188,4 @@ test("the armed back has its own words", () => {
   assert.deepEqual(BACK_WORDS, { word: "blocklists.known.backArmed", line: "blocklists.known.backAgain" })
   assert.equal(english(BACK_WORDS.word), "Discard and go back")
   assert.equal(english(BACK_WORDS.line), "Click again to go back without your changes.")
-})
-
-// The tests run no browser, so they read the source of the drawer: the form of a known list goes
-// back to the picker, and loses its inputs on the back, so it gives backLoses with BACK_WORDS.
-test("the form of a known list gives onBack and backLoses with BACK_WORDS", () => {
-  const drawer = readFileSync(`${ROOT}/features/blocklists/catalog-drawer.tsx`, "utf8")
-  const form = readFileSync(`${ROOT}/features/blocklists/source-dialog.tsx`, "utf8")
-  assert.match(drawer, /back=\{\{ onBack: \(\) => (go|move)\("back"\) \}\}/)
-  assert.match(form, /<FormDrawerFooter[^>]*onBack=\{back\.onBack\} backLoses armed=\{BACK_WORDS\}/s)
-  assert.match(form, /<FormDrawerCancel word="back" \/>/)
-  assert.match(drawer, /places=\{placesOf\(true\)\}/)
-  // The picker has no <form> element, so Enter in the search sends nothing.
-  const picker = drawer.slice(drawer.indexOf("function Picker("))
-  assert.doesNotMatch(picker, /<form/)
-})
-
-// The page shows "Add a known list" and its drawer only to a writer.
-test("the button and the drawer of the known lists sit under writer", () => {
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(
-    page,
-    /\{writer && state\.loaded \? \(\s*<Button[^>]*onClick=\{\(\) => setKnownOpen\(true\)\}>\s*\{t\("blocklists\.known\.open"\)\}/,
-  )
-  assert.match(page, /\{writer \? \(\s*<CatalogDrawer\s+open=\{knownOpen\}/)
-  assert.equal(page.match(/<CatalogDrawer/g)?.length, 1)
-  assert.equal(page.match(/setKnownOpen\(true\)/g)?.length, 1)
 })

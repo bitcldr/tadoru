@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
@@ -224,18 +223,6 @@ test("a refusal of a row of another list, or of no row, does not show above the 
   assert.equal(aboveBlock(refusedAt(null), "ads"), null, "the page shows it above the tabs")
   assert.equal(aboveBlock(refusedAt("gone"), "ads"), null, "the page shows it above the tabs")
   assert.equal(aboveBlock({ ...refusedAt(null), refusal: null }, "ads"), null)
-})
-
-// The page draws the refusal of a hidden row through hiddenRefusal, with the
-// rows before and after the filter, and above the empty state too.
-test("the list of the Rules page shows the refusal of a hidden row above its rows", () => {
-  const page = readFileSync(new URL("../../../features/rules/page.tsx", import.meta.url), "utf8")
-  const list = page.slice(page.indexOf("function ListOf("))
-  assert.match(list, /const all = useMemo\(\(\) => rowsOf\(state, list\)/)
-  assert.match(list, /const rows = useMemo\(\(\) => filterRows\(all, list, filter\)/)
-  assert.match(list, /hiddenRefusal\(state\.refusal, all, rows\)/)
-  assert.match(list, /<RefusalLines problem=\{hidden\.problem\} live=\{false\} \/>/)
-  assert.equal(list.match(/\{above\}/g)?.length, 2, "above the empty state and above the rows")
 })
 
 test("the groups of the dialog are those of the read, then those that only the entry names", () => {

@@ -3,8 +3,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { readFileSync } from "node:fs"
-
 import {
   EXPORTS,
   IMPORT_LIMIT,
@@ -25,7 +23,7 @@ import { type Entry, keyMaker } from "../../../lib/drafts/list-changes.ts"
 import { initialLists, type ListsState, withListsRead } from "../../../lib/drafts/lists-draft.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, readFixture, ROOT } from "../../helpers.ts"
+import { english, readFixture } from "../../helpers.ts"
 
 // A stub of t that gives the English text, as the page does. A key with no
 // text fails the test, so each key that a helper gives has its words.
@@ -327,35 +325,6 @@ test("the menu Export saves each list of names under its file, and has no item f
   )
   assert.equal(t("rules.export.saved"), "The file holds the saved lists, not your changes.")
   assert.equal(t("rules.export.failed"), "The list did not download.")
-})
-
-// The tests run no browser, so they read the source of the page and of the
-// drawer for the rules that wire them.
-test("the page shows the import to a writer alone and the export to every role", () => {
-  const page = readFileSync(`${ROOT}/features/rules/page.tsx`, "utf8")
-  assert.ok(page.includes("<ExportMenu edited={edit.count > 0} />\n            {writer ? ("), "import and export")
-  assert.ok(page.includes("waits: importWaits(edit.count > 0, edit.saving, state.etag !== undefined)"), "waits")
-  assert.ok(page.includes("const imports = useImport(state.etag)"), "the tag of the read")
-  assert.ok(page.includes("<ExportMenu edited={edit.count > 0} />"), "the line of the saved lists")
-  assert.ok(page.includes("onImported={openTab}"), "the tab of the list")
-})
-
-// The decoder drops a byte order mark, and the server would read it as a
-// part of the first line, so the drawer sends the decoded text.
-test("the drawer sends the decoded text of the file, never the file", () => {
-  const drawer = readFileSync(`${ROOT}/features/rules/import-drawer.tsx`, "utf8")
-  assert.ok(drawer.includes("const text = await fileText(file, IMPORT_LIMIT)"))
-  assert.ok(drawer.includes("request: { into, text: text.text }"))
-  assert.ok(!/link\.send\([^)]*file/.test(drawer))
-})
-
-// The review shows the line of a refusal as a label and a value, before the
-// file and the setting that the problem names.
-test("the review shows the line of a refusal with the file and the setting", () => {
-  const drawer = readFileSync(`${ROOT}/features/rules/import-drawer.tsx`, "utf8")
-  assert.ok(drawer.includes("{ ...refusal, places: [place] }"))
-  const review = readFileSync(`${ROOT}/components/forms/write-review.tsx`, "utf8")
-  assert.ok(review.includes("const places = [...(refusal.places ?? []), ...placeOfProblem(problem)]"))
 })
 
 test("the decoded text of a file has no byte order mark", async () => {

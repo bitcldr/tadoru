@@ -3,8 +3,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { readFileSync } from "node:fs"
-
 import { placesOf } from "../../../features/blocklists/sources.ts"
 import {
   acceptAfter,
@@ -25,7 +23,7 @@ import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { nextPending, nextSend, type PendingWrite, writeKey, writeOutcome } from "../../../lib/drafts/write.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
-import { english, ROOT } from "../../helpers.ts"
+import { english } from "../../helpers.ts"
 
 // A stub of t that gives the English text, as the page does.
 const t = (key: string, values?: Record<string, unknown>) =>
@@ -511,85 +509,9 @@ test("writeOutcome takes a 500 as an unknown outcome and keeps every other outco
   assert.deepEqual(writeOutcome(UNKNOWN), UNKNOWN)
 })
 
-// The tests run no browser, so they read the source: the page keeps the
-// pending key (use-upload.ts), not the drawer, so a close of the drawer keeps
-// it. The form reads it from the page.
-test("the pending key stays on the page after a close of the drawer", () => {
-  const hook = readFileSync(`${ROOT}/features/blocklists/use-upload.ts`, "utf8")
-  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(hook, /useState<PendingUpload \| null>\(null\)/)
-  assert.match(page, /const uploads = useUpload\(state\.etag\)/)
-  assert.doesNotMatch(form, /useState<Pending/)
-  assert.match(form, /uploadCheck\([^)]*link\.pending\)/)
-})
-
-// The tests run no browser, so they read the source of the form: the line of a wait comes first,
-// a refusal moves the focus to its field after "Back", a saved upload stops the check of the name,
-// the help of a path names the upload only where the form offers it, and a move of the place keeps
-// the focus on it (UP-A-003 to 007).
-test("the form of the upload puts the wait first, and moves the focus after Back", () => {
-  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
-  const body = form.slice(form.indexOf("<FormDrawerBody>"))
-  assert.ok(body.indexOf("link.waits ?") < body.indexOf("<Row"), "the wait comes before the name")
-  assert.match(form, /focusAfter\.current = sent\.field/)
-  assert.match(form, /const blocked = done \? null : \(link\.waits \?\? taken \?\? gone\)/)
-  assert.match(form, /blocked=\{blocked\}/)
-  const dialog = readFileSync(`${ROOT}/features/blocklists/source-dialog.tsx`, "utf8")
-  assert.match(dialog, /where === "path" && places\.includes\("upload"\) \? "Upload" : ""/)
-  // A move of the place puts the focus on the new choice box of the place (UP-A-004).
-  assert.match(dialog, /if \(key === "where"\) placeMoved\.current = true/)
-  assert.match(dialog, /document\.getElementById\(`\$\{id\}-where`\)\?\.focus\(\)/)
+test("the help of a path says what the config root is", () => {
   assert.equal(
     english("blocklists.dialog.help.path"),
     "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already.",
   )
-})
-
-// The tests run no browser, so they read the source of the form: a refusal with the checksum of a
-// 409 list-shrinks gives "Upload it anyway" as its action. Its click keeps the checksum for the
-// review and sends the check with accept. A 202 of the pass gives the info toast (task 6).
-test("a 409 list-shrinks gives Upload it anyway, which sends the file again with accept", () => {
-  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
-  assert.match(form, /const \{ field, phrase, lines, accept \} = uploadProblem\(problem, request\.id, kind\)/)
-  assert.match(form, /const anyway = sent\?\.kind === "refused" \? \(sent\.accept \?\? null\) : null/)
-  const button = form.slice(form.indexOf("action: ("), form.indexOf('{t("blocklists.upload.anyway")}'))
-  assert.match(button, /disabled=\{link\.sending \|\| blocked !== null\}/)
-  assert.match(button, /setAccept\(anyway\)\s+sendOf\(check\(anyway\)\)/)
-  // Each send of the review carries the accepted checksum, and a new review starts without one.
-  assert.match(form, /const again = check\(accept\)/)
-  assert.match(form, /onSend=\{\(\) => sendOf\(again\)\}/)
-  // A new review takes the accept of a pending upload of the same file (UA6-A-001), and a refusal
-  // drops it where acceptAfter says so (UA6-A-002).
-  assert.match(
-    form,
-    /const kept = text\.ok \? acceptOf\(link\.pending, \{ id: name\.trim\(\), action: chosen, text: text\.text \}\) : null/,
-  )
-  assert.match(form, /setSent\(null\)\s+setAccept\(kept\)/)
-  assert.match(form, /setAccept\(\(current\) => acceptAfter\(current, outcome\.problem\)\)/)
-  const hook = readFileSync(`${ROOT}/features/blocklists/use-upload.ts`, "utf8")
-  assert.match(hook, /if \(words\.toast === "info"\) info\(t\(words\.key, words\.values\)\)/)
-})
-
-// The tests run no browser, so they read the source: "Upload a new version" of a row opens the
-// form of the upload with the kind `version`, the name of the row as text and the entry of the
-// read. Its review names what it changes against the newest read, and a list that the read lost
-// is never sent (task 7a).
-test("Upload a new version opens the form of the upload with the fixed name of its row", () => {
-  const dialog = readFileSync(`${ROOT}/features/blocklists/source-dialog.tsx`, "utf8")
-  assert.match(dialog, /places = version \? \["upload"\] :/)
-  assert.match(dialog, /return version \? \{ \.\.\.first, where: "upload" \} : first/)
-  assert.match(dialog, /kind=\{version \? "version" : "add"\}/)
-  // The edit of an uploaded list shows its place and its path as text.
-  assert.match(dialog, /const fixed = inputs\.fixedOrigin === true && !version/)
-  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
-  assert.match(form, /\{kind === "version" \? \(/)
-  assert.match(form, /const gone = !done && again\.kind === "gone" \? again\.line : null/)
-  assert.match(form, /const summary = uploadReview\(request, reviewed\.file, read, i18n\.language, t\)/)
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(
-    page,
-    /uploadNew: \(\) => forms\.openForm\(\{ list: "source", key: row\.key, entry: row\.entry, version: true \}\)/,
-  )
-  assert.match(page, /shown\.item\.version \? uploadOf\("row"\)/)
 })

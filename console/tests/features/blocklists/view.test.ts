@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
@@ -34,7 +33,7 @@ import {
 import { nextSend } from "../../../lib/drafts/write.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
-import { laterWord, ROOT, withZone } from "../../helpers.ts"
+import { laterWord, withZone } from "../../helpers.ts"
 
 type Unread = NonNullable<SourceReport["serving"]>["counts"]["unread"]
 type Counts = NonNullable<SourceReport["serving"]>["counts"]
@@ -704,15 +703,6 @@ test("deleteKept drops the key of a delete once a read holds no uploaded list of
   const next = nextSend(after, { id: "ours" }, '"r4"')
   assert.notEqual(next.key, "key-1")
   assert.equal(next.etag, '"r4"')
-  // The hook sends with the kept key, and the page gives it the entries and the tag of the read.
-  const hook = readFileSync(`${ROOT}/features/blocklists/use-delete.ts`, "utf8")
-  assert.match(hook, /const kept = deleteKept\(pending, read\)/)
-  assert.match(hook, /const sent = nextSend\(kept, \{ id \}, etag\)/)
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(
-    page,
-    /state\.loaded \? \{ entries: draft\.base\.map\(\(item\) => item\.entry\), etag: state\.etag \} : null/,
-  )
 })
 
 // UL-A-001R: another session can upload a new ours between the delete that landed and the next read
