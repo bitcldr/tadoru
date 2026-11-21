@@ -6,6 +6,7 @@
 // the row of every other device follows the last one, because it is not one
 // device. The design is in docs/03-filter/03-devices.md. The component calls
 // `t`, so this file gives keys of common.json and no English.
+import { type PagePlace, pagePlace } from "../../lib/pages.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { DeviceRow } from "./view.ts"
 
@@ -57,20 +58,9 @@ export function hasChange(row: DeviceRow): boolean {
   return row.kind === "named" && (row.mark !== null || row.refused !== null)
 }
 
-// The page that the table shows, over `total` named devices. `start` is the
-// index of its first device, and `end` is one past its last. A page past the
-// end, such as ?page=9 of a list of three pages, is the last page.
-export type PagePlace = { index: number; pages: number; start: number; end: number; total: number }
-
-export function pagePlace(index: number, total: number, size: number): PagePlace {
-  const pages = Math.max(1, Math.ceil(total / size))
-  const shown = Math.min(Math.max(index, 0), pages - 1)
-  const start = shown * size
-  return { index: shown, pages, start, end: Math.min(total, start + size), total }
-}
-
 // The rows of the page `index`: its named devices, and on the last page the
-// row of every other device where the search keeps it.
+// row of every other device where the search keeps it. The place counts the
+// named devices alone (pagePlace).
 export function pageRows(
   rows: readonly DeviceRow[],
   index: number,
@@ -90,25 +80,10 @@ export function pagerShows(total: number): boolean {
   return total > PAGE_SIZES[0]
 }
 
-// The page that "Previous" and "Next" go to, or null where the button cannot
-// go.
-export function pageMoves(place: PagePlace): { previous: number | null; next: number | null } {
-  return {
-    previous: place.index > 0 ? place.index - 1 : null,
-    next: place.index < place.pages - 1 ? place.index + 1 : null,
-  }
-}
-
 // "51–100 of 128".
 export function placePhrase(place: PagePlace): Phrase {
   const first = place.total === 0 ? 0 : place.start + 1
   return { key: "devices.pages.place", values: { first, last: place.end, total: place.total } }
-}
-
-// The page that holds the first device of the page that showed, after the
-// user picks `size` rows a page. So that device stays on screen.
-export function pageOfStart(start: number, size: number): number {
-  return Math.floor(start / size)
 }
 
 // The index of the page of the rows that holds the named device of the key,

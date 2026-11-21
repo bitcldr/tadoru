@@ -76,7 +76,7 @@ test("a value that the page does not know gives the default", () => {
   for (const size of ["10", "50.0", "abc", ""]) assert.equal(viewOf({ size }).size, 50, size)
 })
 
-// pagePlace of search.ts shows the last page for a page past the end.
+// pagePlace of lib/pages.ts shows the last page for a page past the end.
 test("any whole number from 1 is a page, however large", () => {
   assert.equal(viewOf({ page: "9999999" }).page, 9999998)
   assert.equal(viewOf({ page: "9".repeat(400) }).page, Number.MAX_SAFE_INTEGER - 1)

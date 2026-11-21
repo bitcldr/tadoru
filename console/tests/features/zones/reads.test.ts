@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstack/query-core"
 
 import { recordsMoved } from "../../../features/zones/paging.ts"
-import { PAGE_SIZES, pagePlace, pagerShows, placePhrase } from "../../../features/zones/record-pages.ts"
+import { PAGE_SIZES, pagerShows, placePhrase } from "../../../features/zones/record-pages.ts"
 import {
   askRemoval,
   changeOf,
@@ -22,6 +22,7 @@ import {
 import type { Change } from "../../../lib/api/keys.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { pagePlace } from "../../../lib/pages.ts"
 import { withEdit } from "../../../features/zones/records-draft.ts"
 import { initialRecords, startSave, withShownRead } from "../../../features/zones/records-save.ts"
 import { type RecordLine, type ZoneRow, zonesQuery } from "../../../lib/api/zones.ts"
