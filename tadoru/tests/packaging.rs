@@ -3491,6 +3491,7 @@ ps) fails ps && down
     if [ "$filtered" = no ] || [ -f "$c/label" ] || [ -f "$c/stale" ]; then echo "${c##*/}"; fi
   done; exit 0 ;;
 container) fails inspect && down
+  [ -n "${FAKE_DOCKER_WARN:-}" ] && echo "WARNING: Error loading config file: $FAKE_DOCKER_WARN" >&2
   c=$(find_container "$last") || { echo "Error: No such container: $last" >&2; exit 1; }
   cat "$c/label" 2>/dev/null; echo ;;
 rm) fails container && exit 1
@@ -3506,6 +3507,7 @@ volume) case "$2" in
       if [ "$filtered" = no ] || [ -f "$v/label" ]; then echo "${v##*/}"; fi
     done; exit 0 ;;
   inspect) fails inspect && down
+    [ -n "${FAKE_DOCKER_WARN:-}" ] && echo "WARNING: Error loading config file: $FAKE_DOCKER_WARN" >&2
     [ -d "$d/volumes/$last" ] || { echo "Error: No such volume: $last" >&2; exit 1; }
     cat "$d/volumes/$last/label" 2>/dev/null; echo ;;
   rm) fails volume && exit 1; [ -d "$d/volumes/$last" ] || exit 1; rm -rf "$d/volumes/$last" ;;
@@ -4018,6 +4020,41 @@ exit 0
             runner.refuses("recover", message);
             let still = std::fs::read_to_string(runner.fake("docker").join(left)).expect("left");
             assert!(!still.is_empty(), "{fail}");
+        }
+    }
+
+    /// F-1: Docker that prints a warning on its error output and still answers gives the label
+    /// of its standard output alone. A container or a volume with an empty label, or one that
+    /// reads `<no value>`, is still refused, and `recover` leaves it.
+    #[test]
+    fn a_warning_of_docker_is_no_label() {
+        for label in [None, Some("<no value>")] {
+            let mut runner = Runner::new();
+            runner.container("c1", "tadoru", false, "");
+            runner.volume("tadoru-data", false);
+            if let Some(label) = label {
+                write(&runner.fake("docker/containers/c1/label"), label, 0o644);
+                write(
+                    &runner.fake("docker/volumes/tadoru-data/label"),
+                    label,
+                    0o644,
+                );
+            }
+            runner.set("FAKE_DOCKER_WARN", "/home/runner/.docker/config.json");
+            runner.refuses(
+                "foreign",
+                "a container named tadoru is there, and no test made it",
+            );
+            runner.refuses(
+                "foreign",
+                "a volume named tadoru-data is there, and no test made it",
+            );
+            let _ = runner.run("recover");
+            assert!(runner.fake("docker/containers/c1").exists(), "{label:?}");
+            assert!(
+                runner.fake("docker/volumes/tadoru-data").exists(),
+                "{label:?}"
+            );
         }
     }
 
