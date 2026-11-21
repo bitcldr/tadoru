@@ -12320,7 +12320,9 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   2. `publish` still checks out nothing and compiles nothing. It runs the helper only after the check of its digest.
   3. `plan` and `publish` download gh 2.104.0 in each job, checked by its digest.
   4. `publish` runs skopeo 1.13.3 from the one-time setup, after a check of its owner and its version line.
-  5. gh and skopeo run with a new home directory in the temporary directory of the job.
+  5. gh, skopeo and the helper run with a new home directory in the temporary directory of the job, with
+     `GH_HOST` set to `github.com`. The steps unset the variables of the runner that name another
+     configuration, login or host of gh or of the containers.
   6. The registry login is a file in that directory. The last step removes these files. This is best effort.
   7. `plan` builds the helper with a short list of variables and the target of the host.
   8. `plan` refuses a cargo configuration outside the checkout.

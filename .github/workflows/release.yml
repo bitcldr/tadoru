@@ -183,8 +183,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
+          GH_HOST: github.com
         run: |
           set -euo pipefail
+          # The variables of the runner that name another configuration, login or host of gh or of
+          # the containers go, so only the new home and the explicit login count.
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DOCKER_CONFIG CONTAINERS_CONF \
+            CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
+            GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           rm -rf "$RUNNER_TEMP/release-plan"
           "$HELPER_BUILT" release plan --out "$RUNNER_TEMP/release-plan/plan.json" \
             | tee "$RUNNER_TEMP/plan.out"
@@ -1322,10 +1328,16 @@ jobs:
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
+          GH_HOST: github.com
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The variables of the runner that name another configuration, login or host of gh or of
+          # the containers go, so only the new home and the explicit login count.
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DOCKER_CONFIG CONTAINERS_CONF \
+            CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
+            GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           umask 077
           printf '%s' "$REGISTRY_PASSWORD" | timeout 120 skopeo login --authfile "$REGISTRY_AUTH_FILE" \
             --username "$REGISTRY_USER" --password-stdin ghcr.io
@@ -1346,12 +1358,18 @@ jobs:
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
+          GH_HOST: github.com
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
           STOP_AFTER_UPLOAD: ${{ inputs.stop_after_upload == true }}
         run: |
           set -euo pipefail
+          # The variables of the runner that name another configuration, login or host of gh or of
+          # the containers go, so only the new home and the explicit login count.
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DOCKER_CONFIG CONTAINERS_CONF \
+            CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
+            GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           stop=()
           if [ "$STOP_AFTER_UPLOAD" = true ]; then
             stop=(--stop-after-upload)
@@ -1372,11 +1390,17 @@ jobs:
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
+          GH_HOST: github.com
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
         run: |
           set -euo pipefail
+          # The variables of the runner that name another configuration, login or host of gh or of
+          # the containers go, so only the new home and the explicit login count.
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DOCKER_CONFIG CONTAINERS_CONF \
+            CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
+            GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           out="$RUNNER_TEMP/final.out"
           # A failure of pruning comes after the check: the summary still names the release and
           # what pruning deleted before it failed, then the step fails.

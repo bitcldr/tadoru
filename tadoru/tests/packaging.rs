@@ -2679,7 +2679,7 @@ mod publish_job {
     const FAKE_TIMEOUT: &str = "#!/bin/sh\nshift\n[ -n \"$FAKE_HANG\" ] && [ \"$(command -v \"$1\")\" = \"$FAKE_HANG\" ] && exit 124\nexec \"$@\"\n";
     /// What a program of the job sees: its home, its configuration of gh, its login, the files
     /// in its home, and the gh and the skopeo of its path.
-    const SEES: &str = "home=$HOME gh=$GH_CONFIG_DIR auth=$REGISTRY_AUTH_FILE files=$(find \"$HOME\" -type f 2>/dev/null | wc -l | tr -d ' ') path-gh=$(command -v gh) path-skopeo=$(command -v skopeo)";
+    const SEES: &str = "home=$HOME gh=$GH_CONFIG_DIR auth=$REGISTRY_AUTH_FILE files=$(find \"$HOME\" -type f 2>/dev/null | wc -l | tr -d ' ') path-gh=$(command -v gh) path-skopeo=$(command -v skopeo) inherited=$(env | grep -cE '^(XDG_|DOCKER_CONFIG|CONTAINERS_|REGISTRIES_CONFIG_PATH|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_REPO)') host=$GH_HOST";
     const FAKE_SKOPEO: &str = r#"#!/bin/sh
 echo "skopeo $*" >> "$FAKE/log"
 [ "$1" = login ] && echo "sees-skopeo SEES" >> "$FAKE/log"
@@ -2885,6 +2885,12 @@ esac
                 .env("GITHUB_ENV", temp.join("env"))
                 .env("GITHUB_PATH", temp.join("path"))
                 .env("GITHUB_STEP_SUMMARY", temp.join("summary"));
+            // What the environment of the runner gives every step, before the step's own env.
+            for (name, value) in &self.vars {
+                if let Some(name) = name.strip_prefix("INHERIT_") {
+                    command.env(name, value);
+                }
+            }
             for line in self.lines("env") {
                 let (name, value) = line.split_once('=').expect("NAME=value");
                 command.env(name, value);
@@ -3182,6 +3188,51 @@ esac
         assert!(runner.helper().is_empty());
     }
 
+    /// The plan and each step of publication that runs gh, skopeo or the helper unset the same
+    /// variables of the runner, and name the host of gh.
+    #[test]
+    fn plan_and_publish_clear_the_same_variables_of_the_runner() {
+        let (_, plan) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "plan")
+            .expect("release.yml has a job plan");
+        let publish = job();
+        let steps = [
+            step(&plan, "Plan the release"),
+            step(&publish, "Log in to the registry"),
+            step(&publish, "Publish the draft"),
+            step(&publish, "Publish the release"),
+        ];
+        let unset = |step: &str| {
+            let script = script(step);
+            let mut words = Vec::new();
+            let mut inside = false;
+            for line in script.lines().map(str::trim) {
+                inside = inside || line.starts_with("unset ");
+                if inside {
+                    words.extend(line.split_whitespace().filter(|word| *word != "\\"));
+                    if !line.ends_with('\\') {
+                        break;
+                    }
+                }
+            }
+            assert!(!words.is_empty(), "the step unsets no variable");
+            words.join(" ")
+        };
+        for step in &steps {
+            assert_eq!(unset(step), unset(&steps[0]));
+            assert!(step_env(step).contains(&("GH_HOST".to_owned(), "github.com".to_owned())));
+        }
+        for name in [
+            "XDG_CONFIG_HOME",
+            "DOCKER_CONFIG",
+            "CONTAINERS_REGISTRIES_CONF",
+            "GH_ENTERPRISE_TOKEN",
+        ] {
+            assert!(unset(&steps[0]).contains(name), "{name}");
+        }
+    }
+
     /// T-P4: `plan` and `publish` take gh in one way.
     #[test]
     fn plan_and_publish_check_gh_the_same_way() {
@@ -3240,7 +3291,27 @@ esac
     /// of them.
     #[test]
     fn publish_reads_no_configuration_of_the_runner_home() {
-        let Some(runner) = Runner::new() else { return };
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        // The environment of the runner names another place, login and host for each of them.
+        let elsewhere = runner.path(".config").display().to_string();
+        for name in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
+            "DOCKER_CONFIG",
+            "CONTAINERS_CONF",
+            "CONTAINERS_REGISTRIES_CONF",
+            "CONTAINERS_STORAGE_CONF",
+            "REGISTRIES_CONFIG_PATH",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_REPO",
+        ] {
+            runner.set(&format!("INHERIT_{name}"), &elsewhere);
+        }
+        runner.set("INHERIT_GH_HOST", "github.example.invalid");
         for (name, text) in [
             (
                 ".config/containers/policy.json",
@@ -3260,7 +3331,8 @@ esac
         let temp = runner.temp().display().to_string();
         let want = format!(
             "home={temp}/release-home gh={temp}/release-home/gh auth={temp}/registry-auth.json \
-             files=0 path-gh={temp}/release-bin/gh path-skopeo={temp}/release-bin/skopeo"
+             files=0 path-gh={temp}/release-bin/gh path-skopeo={temp}/release-bin/skopeo \
+             inherited=0 host=github.com"
         );
         let seen: Vec<String> = runner
             .log()

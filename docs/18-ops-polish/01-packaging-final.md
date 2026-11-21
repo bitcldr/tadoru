@@ -357,8 +357,12 @@ that release's checksums file, and links it into `release-bin`, first on the pat
 one-time setup at `/usr/local/bin/skopeo`: a regular file of root with no write bit for its group or others,
 with `/etc/containers/policy.json` beside it. Each program must answer with its version, or the job stops before
 any read. gh, skopeo and the helper run with a new home in the temporary directory of the job, with
-`GH_CONFIG_DIR` under it. They have a `TMPDIR` of their own, and the login in `REGISTRY_AUTH_FILE`. So they read no configuration that an
-earlier job left in the home of the runner. The last step removes these files. This is best effort: a lost
+`GH_CONFIG_DIR` under it and `GH_HOST` set to `github.com`. They have a `TMPDIR` of their own, and the login in
+`REGISTRY_AUTH_FILE`. Each such step first unsets the variables of the runner that name another configuration,
+login or host: `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, `DOCKER_CONFIG`, `CONTAINERS_CONF`,
+`CONTAINERS_REGISTRIES_CONF`, `CONTAINERS_STORAGE_CONF`, `REGISTRIES_CONFIG_PATH`, `GH_ENTERPRISE_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN` and `GH_REPO`. So they read no configuration that an earlier job left in the home or
+the environment of the runner. The proxy variables stay, because the runner can need them. The last step removes these files. This is best effort: a lost
 runner leaves them until the runner tries to empty its temporary directory at its next job. The token in them
 ended with the job. Every action of `release.yml` is pinned by its commit.
 
