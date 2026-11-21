@@ -233,7 +233,7 @@ Group A, the reflector:
 
 Group B, the hot path:
 
-- [ ] 7. `pipeline` and `cache`: a Criterion bench of `DnsService::handle` on a warm cache, and of `Cache::get` with
+- [x] 7. `pipeline` and `cache`: a Criterion bench of `DnsService::handle` on a warm cache, and of `Cache::get` with
       `assemble`. A row in `docs/99-reference/benchmarks.md` with the commit hash, and the field
       `dns_querylog_dropped_total` in the record of a run. (PERF-6, `rust-performance.md`) [about 300]
 - [x] 8. `pipeline`: an allocation budget test of a cached A answer over UDP, at the count of the time it lands.

@@ -2564,3 +2564,28 @@ What the figures say:
   a budget of 2 s, which it checks after each row, and past it counts every hour of the log, as past
   its bound of rows (decision 228), so the cold case of the long paths is within it. Where that
   figure does not fit, the exact measure runs too, for up to 5 s more.
+
+## The cached path in the process: `handle`, `Cache::get` and `assemble`
+
+Measured 2026-11-20 in release mode, on the code of `7f054d6a5` (the benches) and `55faa2b70` (the allocation
+budget), on a shared build host under load from other builds. These are Criterion benches in the process, not
+the load test of the two targets above: they time one call, with no socket and no second machine. Each
+bench checks every answer it times, so the figures carry a few comparisons of names. Run them with
+`cargo bench -p pipeline --bench cached_path`, `cargo bench -p cache` and
+`cargo bench -p resolver --bench assemble`, with `--warm-up-time 1` and `--measurement-time 3`
+(5 for the pipeline).
+
+| Bench                 | What it times                                                    | Time     |
+| --------------------- | ---------------------------------------------------------------- | -------- |
+| `handle/cached-a-udp` | `DnsService::handle` of an A query over UDP, from a warm cache | 4.62 µs  |
+| `get/hit`             | `Cache::get` of a name in the cache                            | 437 ns   |
+| `get/hit-records`     | `Cache::get` of a name in the cache, with its records read     | 474 ns   |
+| `get/miss`            | `Cache::get` of a name not in the cache                        | 285 ns   |
+| `assemble/a-hit`      | `resolver::assemble` of an A answer from the cache             | 780 ns   |
+| `assemble/alias-hit`  | `resolver::assemble` of an alias chain and its end A record    | 2.73 µs  |
+
+The pipeline bench and the budget test run with prefetch at the default of `server.toml` and with a metrics
+recorder installed, as the server does. The allocation budget test, `crates/pipeline/tests/allocations.rs`,
+counts 25 blocks (1,603 bytes) for one cached A answer over UDP. Each later task of PERF-6 lowers the budget
+and gives the new number. `bench/run.sh` now writes the rows that the query log dropped over the window
+(`dns_querylog_dropped_total`) under the title of each record.
