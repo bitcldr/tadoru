@@ -52,21 +52,35 @@ export function callsTo(calls: readonly Call[], method: string, path: string): C
   return calls.filter((call) => call.init.method === method && call.url.split("?")[0] === path)
 }
 
-// The two reads of the OpenAPI document that a page meets: the document of the fixture, and a read
-// that failed, as on a server whose contract the console cannot read.
-export type DocumentRead = "loaded" | "failed"
-export const DOCUMENT_READS: readonly DocumentRead[] = ["loaded", "failed"]
+// The three states of the read of the OpenAPI document that a page meets: the document of the
+// fixture, a read that never answers, and a read that failed, as on a server whose contract the
+// console cannot read.
+export type DocumentRead = "loaded" | "loading" | "failed"
+export const DOCUMENT_READS: readonly DocumentRead[] = ["loaded", "loading", "failed"]
 
-// The answer of GET /api/openapi.json for the read.
-export function documentAnswer(read: DocumentRead): Response {
+// The words of a test name for each read.
+export const DOCUMENT_WORDS: Record<DocumentRead, string> = {
+  loaded: "with the document",
+  loading: "while the document loads",
+  failed: "after the read of the document failed",
+}
+
+// The answer of GET /api/openapi.json for the read. The read that loads holds its answer until the
+// test ends. The query of the document passes no signal, so nothing waits for an abort.
+export function documentAnswer(read: DocumentRead): Response | Promise<Response> {
+  if (read === "loading") return new Promise<Response>(() => undefined)
   return read === "loaded" ? json(readFixture()) : problem(500, { type: "about:blank", title: "Internal Server Error" })
 }
 
-// Waits until the read of the document has its outcome in the cache, so a test reads the page
-// with the document, or after its read failed, and not while it loads.
+// Waits until the read of the document is in the state of the test in the cache: its outcome, or
+// a read that runs. So a test reads the page with the document, after its read failed, or while
+// it loads, and never in between.
 export async function documentSettled(client: QueryClient, read: DocumentRead): Promise<void> {
-  const status = read === "loaded" ? "success" : "error"
-  await waitFor(() => assert.equal(client.getQueryState(keys.openapi)?.status, status))
+  await waitFor(() => {
+    const state = client.getQueryState(keys.openapi)
+    if (read === "loading") assert.equal(`${state?.status} ${state?.fetchStatus}`, "pending fetching")
+    else assert.equal(state?.status, read === "loaded" ? "success" : "error")
+  })
 }
 
 // The session of an admin, so each page shows its controls of a writer.

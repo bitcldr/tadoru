@@ -1,8 +1,10 @@
-// The focus of the settings form of features/settings/form.tsx (docs/04-server/01-forms.md). A
-// refusal of a field opens the tab of the field and gives it the focus, a merge gives the focus to
-// the first choice of its first conflict, and a later click on another tab stays there. The rule of
-// the target is focusTarget of features/settings/focus.ts, with its own tests. These tests hold the
-// one effect of the form that runs it: the tab, the focus, and the ask that took the focus last.
+// The settings form of features/settings/form.tsx, on the DNS page (docs/04-server/01-forms.md).
+// The focus: a refusal of a field opens the tab of the field and gives it the focus, a merge gives
+// the focus to the first choice of its first conflict, and a later click on another tab stays there.
+// The rule of the target is focusTarget of features/settings/focus.ts, with its own tests. These
+// tests hold the one effect of the form that runs it: the tab, the focus, and the ask that took the
+// focus last. Then the picker of the public forwarders, which no probe of the OpenAPI document holds
+// back (ADR-089).
 import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
@@ -12,7 +14,16 @@ import { test } from "vitest"
 import { SettingsForm } from "@/features/settings/form"
 
 import { english, json, problem, serverTag } from "../../helpers.ts"
-import { callsTo, documentAnswer, documentSettled, renderPage, serve } from "../../render-page.tsx"
+import {
+  callsTo,
+  DOCUMENT_READS,
+  DOCUMENT_WORDS,
+  type DocumentRead,
+  documentAnswer,
+  documentSettled,
+  renderPage,
+  serve,
+} from "../../render-page.tsx"
 
 // Each assert compares a text, never an element (06-typescript-style.md, "Tests").
 
@@ -22,11 +33,11 @@ const tabName = (id: string) => words(`settingsTabs.server.${id}`)
 
 // server.toml as the server holds it. GET /api/server gives the settings with the tag of the
 // revision. PATCH /api/server gives `refusal` where a test sets one. POST /api/server/check finds
-// nothing wrong.
-function playServer(start: Record<string, unknown>) {
+// nothing wrong. The document is the fixture, unless a test asks for a read that failed.
+function playServer(start: Record<string, unknown>, document: DocumentRead = "loaded") {
   const server = { settings: start, revision: 41, refusal: null as Response | null }
   const { calls } = serve((request, path) => {
-    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/openapi.json") return documentAnswer(document)
     if (path === "/api/server" && request.method === "GET") {
       return json(server.settings, 200, { etag: serverTag(server.revision) })
     }
@@ -41,13 +52,13 @@ function playServer(start: Record<string, unknown>) {
 
 // The DNS settings page, as the route /settings/dns/ draws it, after its first read and the read of
 // the document.
-async function opened(start: Record<string, unknown>) {
-  const played = playServer(start)
+async function opened(start: Record<string, unknown>, document: DocumentRead = "loaded") {
+  const played = playServer(start, document)
   const { queryClient, router } = renderPage(() => <SettingsForm file="server" />, {
     route: "settings/dns",
     at: "/settings/dns/",
   })
-  await documentSettled(queryClient, "loaded")
+  await documentSettled(queryClient, document)
   await screen.findByRole("textbox", { name: label("max_retries") })
   return { ...played, router }
 }
@@ -128,3 +139,19 @@ test("after the focus, a click on another tab stays on that tab", async () => {
   assert.equal(router.state.location.searchStr, "?tab=resolving")
   assert.equal(activeTab(), tabName("resolving"))
 })
+
+// The row of a setting, named by its label and the marks after it.
+const row = (key: string) =>
+  screen.getByRole("group", { name: (name) => name === label(key) || name.startsWith(`${label(key)} ,`) })
+
+for (const document of DOCUMENT_READS) {
+  test(`"Add a public forwarder" shows under Forwarders, ${DOCUMENT_WORDS[document]}`, async () => {
+    await opened({ resolution: "forward", forwarders: ["192.0.2.53"] }, document)
+    // A document that failed gives the form no rules, and the line says so once the form has the
+    // outcome of the read.
+    await waitFor(() => assert.equal(screen.queryByText(words("settings.noRules")) !== null, document === "failed"))
+    assert.equal(activeTab(), tabName("resolving"))
+    const picker = within(row("forwarders")).queryAllByRole("button", { name: words("settings.catalog.open") })
+    assert.equal(picker.length, 1)
+  })
+}
