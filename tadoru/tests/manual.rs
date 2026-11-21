@@ -10,6 +10,8 @@
 //! `tadoru/src/main.rs`, and the generated `manual/api.md` in
 //! `crates/api/src/reference.rs`. `manual/observability.md` names every metric, and the
 //! names live in six crates, so its test is here and reads their `telemetry.rs` files.
+//! `manual/crates.md` names every crate of `crates/`, and its test is here too, because the
+//! list is the directory and no one crate owns it.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the
 // message says which step of the setup failed.
@@ -296,6 +298,72 @@ fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
         rows("| [draft-")
     );
     assert!(readme.contains(&claim), "README.md does not say {claim:?}");
+}
+
+/// The crates of `crates/` that `manual/crates.md` must name: each directory there with a
+/// `Cargo.toml`, sorted.
+fn workspace_crates() -> Vec<String> {
+    let crates = repository().join("crates");
+    let mut names: Vec<String> = std::fs::read_dir(&crates)
+        .expect("crates/ reads")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .map(|path| {
+            path.file_name()
+                .expect("a crate directory has a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The crates that the table of `crates.md` names, as `| \`crates/<name>\`` in the first cell.
+fn crates_in_table(page: &str) -> Vec<String> {
+    let mut names: Vec<String> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `crates/"))
+        .filter_map(|rest| rest.split_once('`'))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `manual/crates.md` has a row for each crate of `crates/` and no other, and it says how many there
+/// are in the words "The Tadoru workspace has N crates and one binary". A new crate that arrives without its row fails here, and so does a row of a crate
+/// that went away. Break: drop the row of `crates/http3-quic`, or set the count to 15.
+#[test]
+fn the_page_of_crates_names_every_crate() {
+    let page = std::fs::read_to_string(manual().join("crates.md")).expect("crates.md reads");
+    let crates = workspace_crates();
+    assert!(
+        crates.len() > 10,
+        "found {} crates, so the scan is wrong",
+        crates.len()
+    );
+    assert_eq!(
+        crates_in_table(&page),
+        crates,
+        "the rows of manual/crates.md"
+    );
+    let claim = format!(
+        "The Tadoru workspace has {} crates and one binary",
+        crates.len()
+    );
+    assert!(
+        page.contains(&claim),
+        "manual/crates.md does not say {claim:?}"
+    );
+}
+
+/// The reader of the table takes the name of each row, and no other line.
+#[test]
+fn the_table_of_crates_reads_each_row_by_its_first_cell() {
+    let page = "| Crate | Holds |\n| `crates/zone` | The engine |\n| `crates/api` | Routes |\n\
+                | `tadoru` | The binary |\nSee `crates/state` for more.\n";
+    assert_eq!(crates_in_table(page), vec!["api", "zone"]);
 }
 
 // ---- Links and anchors -------------------------------------------------------------------

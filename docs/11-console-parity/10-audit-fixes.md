@@ -538,7 +538,7 @@ The Minor findings:
   - [ ] 53h. `state` and the telemetry crate, after task 15.
   - [ ] 53i. `config`, after the moves of task 22, in as many commits as it needs.
   - [ ] 53j. `tadoru` and the `tasks` crate, after the moves of task 28, in as many commits as it needs.
-- [ ] 54. `manual/crates.md`, `manual/cli.md` and `manual/README.md`: the row of `http3-quic` and the count, with a
+- [x] 54. `manual/crates.md`, `manual/cli.md` and `manual/README.md`: the row of `http3-quic` and the count, with a
       test that `crates.md` names every crate of `crates/`; the synopsis of `cli.md` names `acme` and `secret`, its
       list of commands that need a running server holds `blocking` and `secret list`, its table of stopped commands
       covers `blocking`, and its prose explains all eleven; the README lists the pages that a test holds and what each

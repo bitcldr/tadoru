@@ -27,11 +27,16 @@ neither one pretends to be the other.
 | [Logs and metrics](observability.md)            | Read the log, choose what it holds, and every metric            |
 | [Backup and restore](backup.md)                 | Backup, restore, and what a restore replaces                    |
 | [The databases](databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
-| [Measure how fast it answers](benchmarks.md)    | Measure how fast your own hardware answers                      |
 | [When something is refused](troubleshooting.md) | What a refusal means, and what to do                            |
-| [Supported RFCs](rfcs.md)                       | Every RFC that the server follows, and how much of it           |
-| [Build and test from source](building.md)       | Build from source, tests, lints and fuzzing                     |
-| [The crates](crates.md)                         | What each crate of the workspace holds                          |
+
+These pages are for whoever builds, measures or changes the server:
+
+| Page                                         | Read it for                                           |
+| -------------------------------------------- | ----------------------------------------------------- |
+| [Build and test from source](building.md)    | Build from source, tests, lints and fuzzing           |
+| [The crates](crates.md)                      | What each crate of the workspace holds                |
+| [Measure how fast it answers](benchmarks.md) | Measure how fast your own hardware answers            |
+| [Supported RFCs](rfcs.md)                    | Every RFC that the server follows, and how much of it |
 
 Start at [Install and run](install.md). It ends where [Configuration](configuration.md) begins.
 
@@ -52,10 +57,26 @@ and found 54 answers that were missing.
 A generated page says so at the top. Do not edit it by hand, and do not let a formatter touch it. A plain test run fails
 on an edit rather than undoing it, and the fix belongs in the code the page comes from.
 
-Two written pages are held to the code by a test of their own. What the test does and does not do is worth knowing.
-`configuration.md` has to name every setting the two configuration files carry, and the default in each row has to be
-the default the code uses. `cli.md` has to name every command, and every flag under the command it belongs to. A setting
-or a command that arrives without its page entry fails the build.
+Some written pages are held to the code by tests. Each test holds a part of a page, and no test holds a whole page:
+
+| Page                 | What a test holds                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| `configuration.md`   | Every setting of the configuration files, with the default that the code uses              |
+| `cli.md`             | Every command, every flag under its command, and each example of `tadoru dig`              |
+| `crates.md`          | A row for each crate of `crates/`, and the count of the crates                             |
+| `databases.md`       | Every store and every table, and the journal, the sync and the delete of each store        |
+| `observability.md`   | Every metric that the server records                                                       |
+| `zones.md`           | The record types, directives and limits, the layout, and each `tadoru zone` command it names |
+| `backup.md`          | The backup boundary, a downgrade, a pending change in an archive, and a frozen journal     |
+| `benchmarks.md`      | Each command and flag of `bench/run.sh` that an operator runs                              |
+| `troubleshooting.md` | The words of some refusals, where a test makes the refusal and compares them               |
+| `rfcs.md`            | The count of its rows, which the `README.md` of the repository says                        |
+| `query-log.md`       | Every source label that a row of the query log can hold                                    |
+
+A setting, a command or a crate that arrives without its row fails the build. Tests read every page too: no page links
+into the design tree or names a decision, and every relative link and anchor of both manuals leads somewhere. No test
+holds the rest of `install.md`, `accounts.md`, `console.md`, `blocking.md`, `clients.md`, `dns-client.md`,
+`dnssec.md`, `encrypted-dns.md` or `building.md`.
 
 What no test checks is the prose: a range, a unit, or a sentence about what a setting changes is as true as somebody
 made it. The list is the code's, and the words are ours.
