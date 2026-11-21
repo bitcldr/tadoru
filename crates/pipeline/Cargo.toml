@@ -35,6 +35,8 @@ serde_json.workspace = true
 [dev-dependencies]
 # The bench of the cached path (`benches/cached_path.rs`), which `harness = false` runs itself.
 criterion.workspace = true
+# The count of allocations of the budget test (`tests/allocations.rs`, decision 869).
+dhat.workspace = true
 # The recorder of the metrics that the bench and the budget test install, so a counter costs what
 # it costs in a server.
 metrics-exporter-prometheus.workspace = true

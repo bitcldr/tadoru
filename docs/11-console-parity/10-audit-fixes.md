@@ -236,7 +236,7 @@ Group B, the hot path:
 - [ ] 7. `pipeline` and `cache`: a Criterion bench of `DnsService::handle` on a warm cache, and of `Cache::get` with
       `assemble`. A row in `docs/99-reference/benchmarks.md` with the commit hash, and the field
       `dns_querylog_dropped_total` in the record of a run. (PERF-6, `rust-performance.md`) [about 300]
-- [ ] 8. `pipeline`: an allocation budget test of a cached A answer over UDP, at the count of the time it lands.
+- [x] 8. `pipeline`: an allocation budget test of a cached A answer over UDP, at the count of the time it lands.
       Each later task of this group lowers the budget and gives the new number in its body. Tests: the budget test
       fails with one more clone of the answer, and passes without it. (decision 869: `dhat` as a dev dependency) (PERF-6,
       `rust-performance.md`) [about 200]

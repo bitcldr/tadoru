@@ -126,6 +126,11 @@ criterion = { version = "0.8", default-features = false, features = [
   "cargo_bench_support",
 ] }
 
+# The count of allocations in a test, which a counting global allocator of our own would need
+# `unsafe` for, and the workspace denies it (decision 869). Development only, in heap-testing mode:
+# the test reads the totals of one profiler and nothing is written to a file.
+dhat = "0.3"
+
 # TLS for fetching a blocklist over HTTPS (ADR-001 names rustls). `ring` rather than the
 # default provider, because ADR-001 names ring for crypto primitives. `tokio-rustls` is the
 # stream, and the platform's own trust store is what a homelab with a private root needs
