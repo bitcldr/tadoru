@@ -81,19 +81,28 @@ export function renderPage(page: FunctionComponent, { route, at }: { route: stri
   const root = createRootRoute({
     component: () => (
       <Providers>
-        <UnsavedProvider>
-          <BlockingProvider>
-            <CrumbProvider>
-              <Outlet />
-            </CrumbProvider>
-          </BlockingProvider>
-        </UnsavedProvider>
+        <Outlet />
       </Providers>
     ),
   })
-  const shown = createRoute({ getParentRoute: () => root, path: route, component: page })
+  // The layout route has the id of the frame of app/router.tsx, so a page that names its route,
+  // such as useParams({ from: "/dashboard/zones/$id" }), finds it.
+  const dashboard = createRoute({
+    getParentRoute: () => root,
+    id: "dashboard",
+    component: () => (
+      <UnsavedProvider>
+        <BlockingProvider>
+          <CrumbProvider>
+            <Outlet />
+          </CrumbProvider>
+        </BlockingProvider>
+      </UnsavedProvider>
+    ),
+  })
+  const shown = createRoute({ getParentRoute: () => dashboard, path: route, component: page })
   const router = createRouter({
-    routeTree: root.addChildren([shown]),
+    routeTree: root.addChildren([dashboard.addChildren([shown])]),
     history: createMemoryHistory({ initialEntries: [at] }),
     trailingSlash: "always",
     parseSearch,

@@ -121,10 +121,18 @@ The Major findings:
       task 3 bring `react-is` 17.0.2, and the lock file moved the peer of `recharts` from 16.13.1 to it. Tests: the
       build passes, and the chart pages of the Overview show their charts in both themes. After task 3.
       (UI-1, `console.md`) [about 20]
-- [ ] 9a. Tests: `ZoneBody` of `features/zones/zone-page.tsx` (task 9) runs under the runner. The page gets a new
+- [x] 9a. Tests: `ZoneBody` of `features/zones/zone-page.tsx` (task 9) runs under the runner. The page gets a new
       first page of records, and a save right after it sends the new tag in `If-Match`. A break check gives
       `useRecordsSave` the tag of the render before, and the test fails. After task 3. (UI-1, UI-7, `console.md`,
       decision 898) [about 150]
+  - As built: `tests/features/zones/zone-page.test.tsx` renders `ZonePage` at `/zones/home/` through
+    `tests/render-page.tsx`, whose layout route has the id `dashboard`, as `useParams` of the page asks. The user
+    removes a record and opens the review, once the read of the OpenAPI document is in. Then the records key is
+    marked stale, as `afterChange` of another change marks it, and the page reads a new first page with a new
+    tag. From that read to the click on "Save changes", nothing else reads or changes: the document, the zone and
+    the draft are in, and the open review takes no other input. So no render comes between, and a tag that lags
+    one render behind is still the old one at the click. The save sends the new tag in `If-Match`. With the tag of
+    the render before, kept in a ref that an effect updates, the test fails on each of five runs.
 - [x] 4a. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
       read again with edits, a save). Each test fails against a deliberate break of the hook. (UI-1, `console.md`)
       [about 330]

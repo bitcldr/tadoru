@@ -1069,6 +1069,9 @@ The panel "NS records" and its drawer use these words, and also `settings.notSet
   `tests/components/labels.test.ts` finds `LabeledRecord` with its labels in "New records", "New
   TTLs", the review and the record dialog.
 - `tests/features/zones/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/zones/zone-page.test.tsx` renders the page of a zone under Vitest (ADR-088). A
+  new first page of the records lands while the review is open, and "Save changes" right after it
+  sends the tag of that page in `If-Match`.
 - By hand: add a zone with and without a name server, add one with an id in use, remove one, and
   remove a frozen one. Turn a zone off and on, freeze it, edit its file on the server, and thaw it
   with and without "Move the serial forward". Load a zone of more than 1000 records, and change it
