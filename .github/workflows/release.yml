@@ -269,8 +269,8 @@ jobs:
           packaging/runner.sh disk 30 /var/lib/docker "$RUNNER_TEMP"
           packaging/runner.sh builders tadoru-release- "tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-      # The files of this job go in the temporary directory of the runner. The runner empties it
-      # at the start and the end of each job, and this step makes that explicit.
+      # The files of this job go in the temporary directory of the runner. The runner tries to empty
+      # it at the start of each job, and this step does it again.
       - name: Name the files
         run: |
           set -euo pipefail
@@ -1054,7 +1054,7 @@ jobs:
   # The arm64 payload under QEMU user emulation on the x86-64 runner (ADR-373). It proves the
   # archive and its sum, the ELF machine of the binary, the exact version on glibc 2.31, that the
   # image holds the archive binary, and that the image starts and answers. It does not prove the
-  # behaviour of a native arm64 machine, the unit, the installer, port 53 with the capability, or
+  # behavior of a native arm64 machine, the unit, the installer, port 53 with the capability, or
   # the restart. check-payload and publication hold the image digest.
   arm64-emulated:
     name: the arm64 payload runs under emulation

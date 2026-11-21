@@ -2568,8 +2568,8 @@ top. The estimate of each is in brackets.
       `.github/workflows/packaging.yml` at commit 5781bd295, lines 633-726. They remove the store
       on the disk first, make the marker file, and check that each run counted the tests that
       they name. The precondition of the service test had counted the bookkeeping row of
-      `stats_lists_pages`, so it refused every store. It now leaves out that table and `stats_watermark`, and a test without
-      root holds it (decision 837). The task stays open until a run of those tests passes and is
+      `stats_lists_pages`, so it refused every store. It now leaves out that table and
+      `stats_watermark`, and a test without root holds it (decision 837). The task stays open until a run of those tests passes and is
       recorded here with its commit.
 - [x] 21. `state`, `api` and `tadoru`: `name_contains` on `GET /api/queries`, a match of part of the
       name (decision 620, plan pass NC-P, decision 627). `state::NamePart` holds 1 to 255 bytes from `!`
