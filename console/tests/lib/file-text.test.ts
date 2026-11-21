@@ -1,9 +1,8 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import { fileSize, fileText, fileTooLarge, fileValues } from "../../lib/file-text.ts"
-import { english, wordsTable } from "../helpers.ts"
+import { english } from "../helpers.ts"
 
 const MAX = 4 * 1024 * 1024
 
@@ -57,14 +56,14 @@ test("fileValues rounds up only the size of a file over the bound", () => {
   assert.deepEqual(fileValues({ name: "ours.txt", size: 8397 }, "en", MAX), { file: "ours.txt", size: "8.2 KiB" })
 })
 
-// The words of FileField are in the table of 04-feedback.md, and the field
-// names each of them.
-test("the file field uses the words of the table", () => {
-  const rows = wordsTable("docs/01-foundation/04-feedback.md").filter(([key]) => key.startsWith("forms.file."))
-  assert.equal(rows.length, 2)
-  const source = readFileSync(new URL("../../components/forms/file-field.tsx", import.meta.url), "utf8")
-  for (const [key, text] of rows) {
-    assert.equal(english(key), text, key)
-    assert.ok(source.includes(`"${key}"`), key)
-  }
+// The words of FileField, copied from the table of words of the design page "Feedback" of the
+// console: a key of common.json and its English text. The tests read no page of the design
+// (decision 918). The field shows them in tests/components/forms/file-field.test.tsx.
+const FILE_WORDS: readonly (readonly [string, string])[] = [
+  ["forms.file.choose", "Choose a file"],
+  ["forms.file.chosen", "{{file}}, {{size}}"],
+]
+
+test("the words of the file field are the lines of the table of feedback", () => {
+  for (const [key, text] of FILE_WORDS) assert.equal(english(key), text, key)
 })

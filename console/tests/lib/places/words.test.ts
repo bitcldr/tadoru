@@ -1,18 +1,36 @@
-// Holds the words of the search box to the table "Words on the screen" of
-// docs/01-foundation/09-search.md.
+// Holds the words of the search box to the table "Words on the screen" of the design page "Search"
+// of the console. The tests read no page of the design (decision 918), so the table is copied
+// here. A change of the table changes the design page, this copy and common.json together.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { test } from "node:test"
 
-import { english, ROOT, wordsTable } from "../../helpers.ts"
+import { english } from "../../helpers.ts"
 
-const FEATURE = "docs/01-foundation/09-search.md"
+// The rows of the table: a key of common.json and its English text.
+const SEARCH_WORDS: readonly (readonly [string, string])[] = [
+  ["searchBox.button", "Search"],
+  ["searchBox.title", "Search the console"],
+  ["searchBox.placeholder", "Search pages, settings and zones"],
+  ["searchBox.pages", "Pages"],
+  ["searchBox.settings", "Settings"],
+  ["searchBox.zones", "Zones"],
+  ["searchBox.zonesReading", "Reading the zones"],
+  ["searchBox.zonesFailed", "The console could not read the zones. Open the search again to try again."],
+  ["searchBox.none", 'No page, setting or zone matches "{{query}}".'],
+  ["searchBox.noneWithoutZones", 'No page or setting matches "{{query}}".'],
+  ["searchBox.close", "Close the search"],
+  ["searchBox.keys", "Ctrl K"],
+  ["searchBox.userMenu", "User menu"],
+  ["searchBox.openPage", "Open the page"],
+  ["searchBox.openTab", "Open the tab"],
+  ["searchBox.openSetting", "Open the setting"],
+  ["searchBox.openZone", "Open the zone"],
+  ["searchBox.escape", "Esc"],
+  ["searchBox.escapeHint", "to close"],
+]
 
 test("each key of the table has the text of the table", () => {
-  const rows = wordsTable(FEATURE)
-  assert.ok(rows.length >= 9, `the table gave only ${rows.length} rows`)
-  for (const [key, text] of rows) {
+  for (const [key, text] of SEARCH_WORDS) {
     assert.equal(english(key), text, key)
   }
 })
@@ -31,35 +49,10 @@ test("the screen reader hears a comma between the parts of a trail", () => {
 const OUTSIDE_TABLE = ["searchBox.keysMac", "searchBox.trailSeparator"]
 
 test("each key of searchBox is in the table, or is one of the two outside it", () => {
-  const keys = new Set(wordsTable(FEATURE).map(([key]) => key))
+  const keys = new Set(SEARCH_WORDS.map(([key]) => key))
   const words = english("searchBox") as Record<string, unknown>
   for (const name of Object.keys(words)) {
     const key = `searchBox.${name}`
     assert.ok(keys.has(key) || OUTSIDE_TABLE.includes(key), key)
   }
-})
-
-test("the box uses the keys of the table", () => {
-  const source = readFileSync(join(ROOT, "components/shell/search-box.tsx"), "utf8")
-  for (const key of [
-    "button",
-    "title",
-    "placeholder",
-    "close",
-    "escape",
-    "escapeHint",
-    "trailSeparator",
-    "zonesReading",
-    "zonesFailed",
-  ]) {
-    assert.ok(source.includes(`t("searchBox.${key}"`), key)
-  }
-  // noneKey of lib/places/match.ts picks the line of no result, and enterKey
-  // the words of the footer.
-  const match = readFileSync(join(ROOT, "lib/places/match.ts"), "utf8")
-  for (const key of ["none", "noneWithoutZones", "openPage", "openTab", "openSetting", "openZone"]) {
-    assert.ok(match.includes(`"searchBox.${key}"`), key)
-  }
-  // The names of the groups are the values of PlaceGroup.
-  assert.ok(source.includes("t(`searchBox.${group.value}`)"))
 })

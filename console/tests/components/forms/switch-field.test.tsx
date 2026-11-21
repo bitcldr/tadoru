@@ -1,5 +1,5 @@
 // SwitchField of components/forms/switch-field.tsx: a switch with its label and its help beside it
-// (ADR-086). The look of the box is in tests/components/switch-field.test.ts.
+// (ADR-086), with the look of its box. The forms that use it are in switch-field-forms.test.tsx.
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"
@@ -61,4 +61,21 @@ test("Space on the focused switch turns it on", async () => {
   assert.equal(document.activeElement?.getAttribute("aria-checked"), "false")
   await user.keyboard(" ")
   assert.equal(screen.getByRole("switch", { name: "Blocking" }).getAttribute("aria-checked"), "true")
+})
+
+// The switch sits in the middle of a box as high as the first line of its label: the box and the
+// line are both 1.25rem high, so their middles meet. The label and the help stand after the
+// switch, in one column, so the help starts under the label (03-design-system.md, "Layout").
+test("the switch sits in a box as high as the first line of its label, and the help starts under the label", () => {
+  render(<Form help="Blocks the names of the lists." />)
+  const toggle = screen.getByRole("switch", { name: "Blocking" })
+  const box = toggle.parentElement
+  const label = screen.getByText("Blocking")
+  const help = screen.getByText("Blocks the names of the lists.")
+  assert.equal(box?.className, "flex h-5 shrink-0 items-center")
+  assert.equal(label.classList.contains("leading-5"), true)
+  assert.equal(box?.closest('[data-slot="field"]')?.getAttribute("data-orientation"), "horizontal")
+  assert.equal(label.parentElement === help.parentElement, true, "the label and the help are not in one column")
+  assert.equal(label.parentElement?.getAttribute("data-slot"), "field-content")
+  assert.equal(box?.nextElementSibling === label.parentElement, true, "the label does not follow the switch")
 })

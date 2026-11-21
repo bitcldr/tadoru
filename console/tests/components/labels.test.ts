@@ -1,6 +1,8 @@
 // Every value on a page has a label or a heading that says what it is, and
 // every heading has the weight 600 (03-design-system.md, "Type" and "Words").
-// These tests read the source, because the tests run no browser.
+// The first test holds the rule of the weight over every file (ADR-090), and
+// stays. The others read the source of one page each, and go in tasks 5d, 5f
+// and 5g of docs/07-parity/07-audit-fixes.md.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"
@@ -41,21 +43,6 @@ test("the label of a number of a card is small gray text at 400", () => {
     assert.match(label, /\btext-sm\b/)
     assert.doesNotMatch(label, /\bfont-(semibold|medium|bold)\b/)
   }
-})
-
-// A record shown as a line of a zone file labels each part: the name, the
-// TTL, the type and the data (03-design-system.md, "Words"). The maintainer
-// chose this on 2026-11-04. LabeledRecord of the core draws a label for each
-// part that labeledParts gives (tests/lib/record-line.test.ts), and each list
-// of records draws it in place of the bare line. The page gives the
-// description of the TTL, because the TTL means another thing on each page:
-// in a zone, how long other servers keep the record, and in the cache, the
-// time that is left or the TTL of a stale answer.
-test("a record shown as a line labels its name, its TTL, its type and its data", () => {
-  const source = sourceOf("components/records/labeled-record.tsx")
-  assert.match(source, /\{labeledParts\(record\)\.map\(/)
-  assert.ok(source.includes("t(part.key)"), "LabeledRecord draws no label of a part")
-  assert.match(source, /<CodeTip info=\{ttlInfo\}>\{t\("recordLine\.ttl"\)\}<\/CodeTip>/)
 })
 
 // Each record of the cache is a line with its labels: the records of an
@@ -110,15 +97,6 @@ test("the new records, the new TTLs, the review and the line of the record dialo
   )
 })
 
-// The file and the setting of a refusal in the review of a list each have the
-// label of placeOfProblem, so the two values never show as a bare line.
-test("the file and the setting of a refusal in the review keep their labels", () => {
-  const source = sourceOf("components/forms/list-parts.tsx")
-  assert.ok(source.includes("{above ? <RefusalLines problem={above} /> : null}"), "the review draws no RefusalLines")
-  assert.match(source, /const places = placeOfProblem\(problem\)/)
-  assert.match(source, /<dt[^>]*>\{t\(place\.label\)\}<\/dt>\s*<dd[^>]*>\{place\.value\}<\/dd>/)
-})
-
 // A refusal that names no row shows above the table of Blocklists and above
 // the tabs of Rules, with the file and the setting of RefusalLines. A refusal
 // that names a row shows under the row alone, so refusalAbove picks it.
@@ -136,27 +114,6 @@ test("the Blocklists and Rules pages show a refusal that names no row with its f
     blocklists,
     /<RefusalLines problem=\{above\.problem\} \/>\s*\{aboutDevices\(above\) \? \(\s*<NavLink to="\/devices\/"/,
   )
-})
-
-// Under 640 px the blocking switch hides its words, so "on" and every other
-// state differ in the icon, not in the color alone (03-design-system.md,
-// "Color").
-test("the blocking switch draws another icon for off than for on", () => {
-  const source = sourceOf("components/shell/blocking-switch.tsx")
-  const on = source.slice(source.indexOf("function SwitchOn("), source.indexOf("function SwitchOff("))
-  const off = source.slice(source.indexOf("function SwitchOff("), source.indexOf("function EndTime("))
-  assert.match(on, /<RiShieldLine aria-hidden="true" className="text-pine/)
-  assert.match(off, /<RiShieldCrossLine aria-hidden="true" className="text-ochre/)
-  assert.doesNotMatch(off, /<RiShieldLine\b/)
-  assert.match(on, /max-sm:sr-only/)
-  assert.match(off, /max-sm:sr-only/)
-  // The setting off of blocking.toml draws the shield with a cross too, and
-  // hides its two words under 640 px.
-  const setting = sourceOf("components/shell/blocking-setting.tsx")
-  assert.match(setting, /<RiShieldCrossLine aria-hidden="true" className="text-ochre/)
-  assert.doesNotMatch(setting, /<RiShieldLine\b/)
-  assert.match(setting, /\{t\("blocking\.off"\)\}/)
-  assert.match(setting, /max-sm:sr-only">\{t\("blocking\.settingOff"\)\}/)
 })
 
 // The token that the server shows once has a label on the screen, as each

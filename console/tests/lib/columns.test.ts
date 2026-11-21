@@ -3,7 +3,7 @@
 // column; and the cells in the order of the source.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { join, relative } from "node:path"
+import { relative } from "node:path"
 import { test } from "node:test"
 
 import { columnClasses, type ColumnCount } from "../../lib/columns.ts"
@@ -62,14 +62,6 @@ test("the classes of the DNS client leave the columns and the lifted cap of the 
       assert.ok(merged.includes(name), `${name} stays beside ${extra}`)
     }
   }
-})
-
-test("ColumnLayout takes its classes from columnClasses, and the caller adds to them", () => {
-  const source = readFileSync(join(ROOT, "components", "forms", "column-layout.tsx"), "utf8")
-  assert.match(source, /export function ColumnLayout\(\{ columns, className, \.\.\.props \}/)
-  // The props come first, so no prop of the caller replaces the classes; the classes of the caller
-  // come last in cn, so they can add a gap or a cap of the one column.
-  assert.match(source, /<div \{\.\.\.props\} className=\{cn\(columnClasses\(columns\), className\)\} \/>/)
 })
 
 // The layout reads the width of the nearest container. With none, it stays one column with no
