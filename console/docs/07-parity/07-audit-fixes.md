@@ -108,6 +108,10 @@ The Major findings:
       field on another tab opens that tab and focuses the field. A merge focuses the first choice of its first
       conflict. After the focus, a click on another tab stays there. A break check moves `served.current = now`
       above the branch of `openTab`, and the test fails. After task 3. (UI-1, UI-10, `console.md`) [about 150]
+- [ ] 3b. `package.json`: `react-is` as a direct dependency at the version of React (19.3.x). The test packages of
+      task 3 bring `react-is` 17.0.2, and the lock file moved the peer of `recharts` from 16.13.1 to it. Tests: the
+      build passes, and the chart pages of the Overview show their charts in both themes. After task 3.
+      (UI-1, `console.md`) [about 20]
 - [ ] 4. Tests: `features/settings/use-settings-form.ts` runs under the runner (a draft, a refusal under its field, a
       read again with edits, a save), and the focus return of the devices, rules and blocklists pages is rendered:
       after an add, an edit, a delete and an undo, the focus lands where the design says. The source tests of those
