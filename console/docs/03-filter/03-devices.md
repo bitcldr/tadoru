@@ -157,7 +157,8 @@ long list of devices does not push the groups out of sight (decision 487).
   other device" follows the last device of the last page, and does not count. The pager says
   "51–100 of 128", with "Rows per page", "Previous" and "Next", as the records table of a zone
   does. It shows only when more than 25 devices show after the search (`pagerShows`). A new size
-  keeps the first device of the page on the screen (`pageOfStart`).
+  keeps the first device of the page on the screen (`pageOfStart`). `pagePlace`, `pageMoves` and
+  `pageOfStart` are in `lib/pages.ts`, which the records table of a zone uses too.
 - After "Previous", "Next", a page of the line of changes and a new size, the top of the table
   comes into view where the page had scrolled past it, and the box of the table takes the focus,
   because the button that moved can be disabled or gone. The records of a zone do the same.

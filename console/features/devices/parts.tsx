@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next"
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { PAGE_SIZES, type PagePlace, type PageSize, pageMoves, placePhrase } from "@/features/devices/search"
+import { PAGE_SIZES, type PageSize, placePhrase } from "@/features/devices/search"
+import { type PagePlace, pageMoves } from "@/lib/pages"
 import { textOf } from "@/lib/phrase"
 
 type SearchProps = {

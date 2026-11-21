@@ -33,7 +33,7 @@ export type DevicesView = { tab: DevicesTab; q: string; group: string; page: num
 // The view of the address. A value that the page does not know gives the
 // default: the tab "Devices", no search, every group, the first page and 50
 // rows a page. Any whole number from 1 is a page, and a page past the end
-// shows the last page (pagePlace).
+// shows the last page (pagePlace of lib/pages.ts).
 export function viewOf(search: ReturnType<typeof devicesSearch>): DevicesView {
   const tab = DEVICE_TABS.find((each) => each.id === search.tab)?.id ?? "devices"
   const page = /^[1-9][0-9]*$/.test(search.page ?? "") ? Math.min(Number(search.page), Number.MAX_SAFE_INTEGER) - 1 : 0

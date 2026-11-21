@@ -169,8 +169,15 @@ The Minor findings:
 - [ ] 10. `hooks/`: `useKept`, used in each place that updates state during render to keep a value while a drawer
       closes. Tests: the hook; a drawer that closes keeps its form until its animation ends. (UI-8, `console.md`)
       [about 400]
-- [ ] 11. `lib/pages.ts`: `pagePlace`, `pageMoves` and `pageOfStart` from the devices and zones features, with their
-      tests, and both pagers use `components/tables/pager.tsx`. (UI-3, `console.md`) [about 250]
+- [x] 11. `lib/pages.ts`: `pagePlace`, `pageMoves` and `pageOfStart` from the devices and zones features, with their
+      tests. (UI-3, `console.md`) [about 250]
+  - As built: `lib/pages.ts` holds `PagePlace`, `pagePlace`, `pageMoves` and `pageOfStart`, and
+    `tests/lib/pages.test.ts` holds their tests from both features. `pageOfRecord` of the zones was the same
+    function, so the records table calls `pageOfStart`. `features/devices/search.ts` and
+    `features/zones/record-pages.ts` keep what differs: the sizes, the rows of a page, `pagerShows`,
+    `placePhrase` and `changedPages`. The shared pager went to task 11b (decision 890).
+- [ ] 11b. The pagers of the devices and of the records of a zone use `components/tables/pager.tsx`, or an extension
+      of it. The screen changes, so the commit carries screenshots. (UI-3, `console.md`, decision 890)
 - [ ] 12. `components/tables/`: `DataTable`, used by the ten tables of the report. Tests: rendered, header, rows, the
       phone layout. Two commits if it passes 600 lines. (UI-4, `console.md`) [about 600]
 - [ ] 13. The four tables of UI-5 move to `DataTable`, the shared TanStack table, with no exception in the style

@@ -9,10 +9,7 @@ import {
   matches,
   noMatchPhrase,
   PAGE_SIZE,
-  pageMoves,
   pageOfKey,
-  pageOfStart,
-  pagePlace,
   pageRows,
   pagerShows,
   placeOfKey,
@@ -29,6 +26,7 @@ import {
   withListsRead,
 } from "../../../lib/drafts/lists-draft.ts"
 import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
+import { pagePlace } from "../../../lib/pages.ts"
 
 const EVERY_OTHER = "Every other device"
 
@@ -124,10 +122,8 @@ test("a page holds 50 devices by default, and every other device follows the las
   assert.equal(pageRows(rows, 1, 100).rows.length, 29)
 })
 
-test("a page past the end is the last page, and one before the start is the first", () => {
-  assert.deepEqual(pagePlace(9, 128, 50), { index: 2, pages: 3, start: 100, end: 128, total: 128 })
-  assert.deepEqual(pagePlace(-1, 128, 50), { index: 0, pages: 3, start: 0, end: 50, total: 128 })
-  assert.deepEqual(pagePlace(0, 0, 50), { index: 0, pages: 1, start: 0, end: 0, total: 0 })
+test("a page past the end is the last page, with the row of every other device", () => {
+  assert.deepEqual(pageRows(rowsOf(128), 9, 50).place, { index: 2, pages: 3, start: 100, end: 128, total: 128 })
   assert.deepEqual(names(pageRows(rowsOf(3), 5, 50).rows), ["laptop-1", "laptop-2", "laptop-3", "every-other"])
 })
 
@@ -139,16 +135,6 @@ test("the pager shows over more devices than the smallest page, and says where t
     values: { first: 51, last: 100, total: 128 },
   })
   assert.deepEqual(placePhrase(pagePlace(0, 0, 50)).values, { first: 0, last: 0, total: 0 })
-  assert.deepEqual(pageMoves(pagePlace(0, 128, 50)), { previous: null, next: 1 })
-  assert.deepEqual(pageMoves(pagePlace(1, 128, 50)), { previous: 0, next: 2 })
-  assert.deepEqual(pageMoves(pagePlace(2, 128, 50)), { previous: 1, next: null })
-  assert.deepEqual(pageMoves(pagePlace(0, 10, 50)), { previous: null, next: null })
-})
-
-test("a new size keeps the first device of the page on screen", () => {
-  assert.equal(pageOfStart(50, 25), 2)
-  assert.equal(pageOfStart(50, 100), 0)
-  assert.equal(pageOfStart(100, 50), 2)
 })
 
 test("the search hides a device with a change or a refusal, and the line counts it", () => {

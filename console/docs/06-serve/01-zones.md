@@ -301,7 +301,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
   20, 50 or 100 (`PAGE_SIZES`). The choice stays in the state of the page of the zone, through "Read
   again" and a save, and goes when the user leaves the page: web storage holds only the theme
   (`01-architecture.md`). After a new size, the page that holds the first record of the old page
-  shows (`pageOfRecord`), so that record stays on the page that shows. The table pages over the
+  shows (`pageOfStart`), so that record stays on the page that shows. The table pages over the
   records that the page loaded, as the next section says. The maintainer asked for pages in place of
   one long table that scrolls in its own box, on 2026-10-31, and for 10 records a page and the
   choice of the size on 2026-11-01.
@@ -403,7 +403,8 @@ The table shows the loaded records 10 at a time, or the size that the user picke
 table is a slice of the loaded lines, not a read of the route. The draft needs every loaded line.
 With them, it drops a stale edit and finds a set that no record keeps (`RecordsRead`). So the route
 keeps its pages of 1000, and one page of the route fills 100 pages of 10 records.
-`features/zones/record-pages.ts` holds the rules:
+`features/zones/record-pages.ts` holds the rules, with `pagePlace`, `pageMoves` and `pageOfStart` of
+`lib/pages.ts`, which the devices table uses too:
 
 - `pagePlace(index, total, size)` gives the first and the last record of the page and the count of
   pages. A page past the end is the last page. This is only a defence. The table goes back to the

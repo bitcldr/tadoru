@@ -11,13 +11,13 @@ import {
   changedPages,
   hiddenChanges,
   noMatchPhrase,
-  pageOfStart,
   pageRows,
   pagerShows,
   placeOfKey,
   searchRows,
 } from "@/features/devices/search"
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
+import { pageOfStart } from "@/lib/pages"
 import {
   DEVICE_TABS,
   devicesHref,

@@ -12,15 +12,8 @@ import { RecordActions } from "@/features/zones/record-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
-import {
-  changedPages,
-  PAGE_SIZES,
-  pageMoves,
-  pageOfRecord,
-  pagePlace,
-  pagerShows,
-  placePhrase,
-} from "@/features/zones/record-pages"
+import { pageMoves, pageOfStart, pagePlace } from "@/lib/pages"
+import { changedPages, PAGE_SIZES, pagerShows, placePhrase } from "@/features/zones/record-pages"
 import { editedData, editOnto, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
 import { rowMark } from "@/features/zones/row-marks"
 import { noteLines, notesOfLine } from "@/features/zones/notes"
@@ -134,7 +127,7 @@ export function RecordsTable({
               onValueChange={(word) => {
                 const next = Number(word)
                 // The first record of the page stays on screen.
-                setPage(pageOfRecord(place.start, next))
+                setPage(pageOfStart(place.start, next))
                 onSize(next)
               }}
             />
