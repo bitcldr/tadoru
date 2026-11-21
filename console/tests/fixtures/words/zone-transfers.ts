@@ -1,0 +1,97 @@
+// A copy of the tables "Words on the screen" of the design page "Zone Transfers and NOTIFY" of the
+// console. The design leaves this repository (decision 918), so the tests read no page of it and
+// share this copy. A change of the table changes the design page, this copy and common.json
+// together. Each row is a key of common.json and its English text.
+export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
+  ["settingsSections.server.transfers", "Transfers and NOTIFY"],
+  ["settingsFields.server.zones.transfer.allow.label", "Who can transfer the zones"],
+  [
+    "settingsFields.server.zones.transfer.allow.help",
+    "The zones that name no rules of their own use these rules. A rule lists the networks of a secondary server. No rule means nobody, this server included.",
+  ],
+  [
+    "settingsFields.server.zones.notify.help",
+    "At each change of its serial, a zone tells these secondary servers. One on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53. A zone that has its own list uses that list. Empty means nobody.",
+  ],
+  ["settingsTableMembers.zones.transfer.allow.from.label", "Networks"],
+  [
+    "settingsTableMembers.zones.transfer.allow.from.help",
+    "The addresses or networks of a secondary, one on each line, such as 192.0.2.53 or 198.51.100.0/28.",
+  ],
+  ["settings.table.add.zones.transfer.allow", "Add a rule"],
+  ["settings.table.editTitle.zones.transfer.allow", "Edit the rule from {{suffix}}"],
+  ["settings.table.about.zones.transfer.allow", "A secondary server at one of these networks can transfer the zones."],
+  ["settings.table.emptyOf.zones.transfer.allow", "Nobody can transfer a zone."],
+  ["settings.table.ruleFrom", "From <networks>{{networks}}</networks>"],
+  ["settings.table.theRule", "The rule from <networks>{{networks}}</networks>"],
+  ["zones.transfers.title", "Transfers and NOTIFY"],
+  ["zones.transfers.titleOf", "Transfers and NOTIFY of {{name}}"],
+  [
+    "zones.transfers.titleInfo",
+    "A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY tells a secondary server that the zone changed, so it asks for the new version at once.",
+  ],
+  ["zones.transfers.who", "Who can transfer"],
+  ["zones.transfers.whoThisZone", "Who can transfer this zone"],
+  ["zones.transfers.notify", "Servers to notify"],
+  ["zones.transfers.fromDns", "The rules of the DNS settings"],
+  ["zones.transfers.listFromDns", "The list of the DNS settings"],
+  ["zones.transfers.nobody", "Nobody"],
+  ["zones.transfers.theseRules", "Only these rules"],
+  ["zones.transfers.theseServers", "Only these servers"],
+  ["zones.transfers.rule", "Rule {{number}}"],
+  ["zones.transfers.networks", "Networks"],
+  ["zones.transfers.networksHelp", "One address or network on each line, such as 192.0.2.53 or 198.51.100.0/28."],
+  ["zones.transfers.servers", "Servers"],
+  [
+    "zones.transfers.serversHelp",
+    "One server on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53.",
+  ],
+  ["zones.transfers.addRule", "Add a rule"],
+  ["zones.transfers.removeRule", "Remove rule"],
+  ["zones.transfers.moreConditions", "This rule has more conditions, which the console does not show."],
+  ["zones.transfers.dnsSettings", "DNS settings"],
+  ["zones.transfers.dnsFailed", "The DNS settings did not load."],
+  ["zones.transfers.servedSerial", "Last serial served"],
+  ["zones.transfers.firstSerial", "First serial"],
+  ["zones.transfers.off", "The zone is off. It transfers to nobody and sends no NOTIFY."],
+  [
+    "zones.transfers.stopped",
+    "The zone is stopped. A transfer gets SERVFAIL, the answer that says that the server failed, and the zone sends no NOTIFY.",
+  ],
+  [
+    "zones.transfers.aname",
+    "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer of it and sends no NOTIFY.",
+  ],
+  ["zones.transfers.noNetwork", "Add a network, or remove the rule."],
+  ["zones.transfers.noRule", "Add a rule, or pick Nobody."],
+  ["zones.transfers.noServer", "Add a server, or pick Nobody."],
+  ["zones.transfers.tooManyRules_one", "A zone holds {{count, number}} rule at most. Remove a rule."],
+  ["zones.transfers.tooManyRules", "A zone holds {{count, number}} rules at most. Remove a rule."],
+  [
+    "zones.transfers.tooManyNetworks_one",
+    "A rule holds {{count, number}} network at most. Remove a network, or add a rule.",
+  ],
+  [
+    "zones.transfers.tooManyNetworks",
+    "A rule holds {{count, number}} networks at most. Remove a network, or add a rule.",
+  ],
+  ["zones.transfers.tooManyServers_one", "A zone notifies {{count, number}} server at most. Remove a server."],
+  ["zones.transfers.tooManyServers", "A zone notifies {{count, number}} servers at most. Remove a server."],
+  ["zones.transfers.review", "Review"],
+  ["zones.transfers.saved", "Transfers of {{name}} saved as revision {{revision}}"],
+  [
+    "zones.transfers.moved",
+    "Another change came first. The review now compares your values with revision {{revision}}.",
+  ],
+  ["revisions.origin.witness", "Serial witness"],
+  ["revisions.origin.dynamic-update", "Dynamic update"],
+  ["revisions.origin.acme", "Certificate order (ACME)"],
+  [
+    "zones.transfers.servedSerialInfo",
+    "The last serial that a zone of this name served, also an earlier zone of the same name. The server keeps it so that a serial never goes back, because a secondary server takes a new copy only when the serial is higher. It can be ahead of the serial at the top of this page while a change goes out, or while the zone is stopped. A secondary that holds the serial at the top of this page is up to date.",
+  ],
+  [
+    "zones.transfers.firstSerialInfo",
+    "The serial that the history of this name starts from, also for an earlier zone of the same name. Each serial of the zone must stay less than 2^31, about 2.1 billion, ahead of it, because a secondary server cannot compare two serials further apart. Few zones ever reach it: with the unixtime scheme from the first serial on, it takes about 68 years. Then the zone stops until a command on the server starts a new history.",
+  ],
+]
