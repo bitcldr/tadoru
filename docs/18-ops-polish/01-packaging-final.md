@@ -346,6 +346,14 @@ root. No job installs a package on the runner.
    Before the first publication, a proof by hand runs the real binary: the line of C7 for a missing tag, a
    refused login, and the digest of a push to a throwaway tag.
 
+7. The long fuzz of `scheduled.yml` keeps the corpus of each target on the runner, in
+   `~/.cache/tadoru-fuzz-corpus/<target>` of the user of the runner. Each run merges the corpus, so it keeps
+   only the inputs that add coverage. A part refuses to start while the directory holds more than 4 GB, and
+   fails where it ends above 4 GB. So 4 GB is a threshold at the start of a part, not a cap. Then clear the
+   largest corpus by hand with `rm -rf ~/.cache/tadoru-fuzz-corpus/<target>`. The next turn
+   of that target starts from its seeds. No other job writes outside its work directory and the caches of
+   cargo, rustup, mise, pnpm and Docker.
+
 ### Publication
 
 `publish` logs in with `skopeo` before any registry read. Then: the draft and its missing assets, the image,
