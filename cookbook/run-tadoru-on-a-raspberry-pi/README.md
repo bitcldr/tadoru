@@ -226,6 +226,93 @@ sudo tadoru health                   # one line, and exit zero when the server a
 ls -lt /var/backups/tadoru           # the backups, newest first
 ```
 
+### If nothing updates
+
+Ask these questions in this order. The first answer that looks wrong is the cause.
+
+1. Is the timer on? The command must list one timer with a next run:
+
+   ```bash
+   systemctl list-timers tadoru-update.timer
+   ```
+
+   If it prints `0 timers listed`, the timer is not enabled. Do step 7 again:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now tadoru-update.timer
+   ```
+
+2. Did systemd read your edit? After each edit of a unit file, run `daemon-reload` and restart the timer. The command
+   `systemctl cat` shows the files that systemd reads, drop-in files included:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart tadoru-update.timer
+   systemctl cat tadoru-update.timer
+   ```
+
+   A schedule of every 10 minutes also needs `RandomizedDelaySec=1min` (step 8). The nightly value delays each run by
+   up to 30 minutes.
+
+3. What did the last run say?
+
+   ```bash
+   journalctl -u tadoru-update -n 60 --no-pager
+   ```
+
+   - `... is missing` names the configuration file, the token file or the passphrase file. A step of the setup is not
+     finished.
+   - `nothing to do` means that the Pi runs the newest release of its channel.
+   - `is listed in /var/lib/tadoru-update/skip` means that you went back from that version. The script never installs
+     it. Delete the line to allow it.
+   - A `curl` error, or `no release found`, means that the GitHub token expired or cannot read the repository. Put a
+     new token in `/etc/tadoru-update/github-token`.
+   - `another run holds ... lock` means that a run is still busy. Wait for it.
+   - `the SHA-256 ... does not match` means that the download is damaged. Nothing was installed. Run it again.
+   - `the backup failed` is usually a file owner in `/var/lib/tadoru` or the group of the passphrase file. The next
+     section says how to fix both.
+   - `does not answer after ... seconds` means that the new build does not start. Read the next section but one.
+
+4. Which version does it install?
+
+   ```bash
+   sudo tadoru-update --check
+   sudo cat /var/lib/tadoru-update/installed
+   ```
+
+   The first command prints the installed version and the newest version of the channel. `CHANNEL=dev` takes the
+   newest build of `main`. `CHANNEL=stable` takes a stable release alone, so a Pi on `stable` ignores each
+   pre-release.
+
+5. Is the script current? A copy from before 20 November 2026 fails on a Raspberry Pi with `jq: parse error` or with
+   `no properly formatted checksum lines found`. Install the current script again, as step 4 says.
+
+### If the server does not start after you copied files from another server
+
+Move a server with `tadoru backup` on the old machine and `tadoru restore` on the Pi, as
+[Backup and restore](../../manual/backup.md) says. A plain copy brings three faults:
+
+- The files belong to another account. The server runs as `tadoru`, so it cannot open files that belong to your own
+  account. It says `unable to open database file` or `Permission denied`. Give the files to the server. The file
+  `bootstrap.toml`, where it exists, stays with root:
+
+  ```bash
+  sudo systemctl stop tadoru
+  sudo chown -R tadoru:tadoru /var/lib/tadoru
+  sudo find /var/lib/tadoru /etc/tadoru ! -user tadoru ! -name bootstrap.toml
+  sudo systemctl reset-failed tadoru && sudo systemctl start tadoru
+  ```
+
+  The `find` command must print nothing. Do not delete the files that end in `-wal`. They hold data that is not yet in
+  the main file, and SQLite reads them at the next start. Run a `tadoru` command on these files only with
+  `sudo -u tadoru`.
+
+- A database that was copied while the old server ran says `file is not a database`. Stop the old server before the
+  copy, or use `tadoru backup`, which works while the server runs.
+- A path of the old machine, such as `/data/tls/cert.pem` of a container, stays in `node.toml`. The server then
+  stops with `does not open: No such file or directory`. Name the paths of the Pi.
+
 ### If a new build does not start
 
 The script does not go back on its own. A new build can bring the databases to a newer schema, and an older build
