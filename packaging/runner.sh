@@ -17,7 +17,8 @@
 # A test made a Docker object where the object carries the label key `org.tadoru.test`, or where
 # it is a tag of the repository `tadoru-test`. A test made the install of the service where the
 # marker /etc/tadoru-packaging-test is there. The script removes nothing else, and never removes
-# an object by its name alone. A refusal prints `::error::` lines and exits 1.
+# an object by its name alone. A refusal prints `::error::` lines and exits 1. A query of Docker,
+# systemd, ss or df that fails is a refusal too, never an empty answer.
 #
 # TEST_LABEL is the label of the job, `org.tadoru.test=<run>.<attempt>.<job>`. TADORU_RUNNER_ROOT
 # goes in front of each path of the file system. It is empty on the runner, and only the tests of
@@ -31,7 +32,7 @@ repository=tadoru-test
 marker="$root/etc/tadoru-packaging-test"
 # The paths that the install of the job `unit` writes, and the file that its change through the
 # socket writes.
-paths="/etc/systemd/system/tadoru.service /usr/bin/tadoru /usr/bin/tadoru.new /etc/tadoru /var/lib/tadoru /run/tadoru /tmp/server.toml"
+paths="/etc/systemd/system/tadoru.service /etc/systemd/system/multi-user.target.wants/tadoru.service /usr/bin/tadoru /usr/bin/tadoru.new /etc/tadoru /var/lib/tadoru /run/tadoru /tmp/server.toml"
 # The names that the test jobs give their containers and their volumes.
 containers="tadoru tadoru-host tadoru-53 tadoru-arm64 tadoru-source"
 volumes="tadoru-data tadoru-arm64-data tadoru-source-data"
@@ -50,24 +51,86 @@ labelled() {
     [ -n "$1" ] && [ "$1" != "<no value>" ]
 }
 
-container_label() {
-    docker container inspect --format "{{ index .Config.Labels \"$key\" }}" "$1" 2>/dev/null
+# Reads the label of the container or volume ($1) named $2 into `label`. The status is 0 where
+# Docker read it, 1 where the object is not there, and 2 where Docker failed, which it reports.
+read_label() {
+    if [ "$1" = container ]; then
+        said=$(docker container inspect --format "{{ index .Config.Labels \"$key\" }}" "$2" 2>&1)
+    else
+        said=$(docker volume inspect --format "{{ index .Labels \"$key\" }}" "$2" 2>&1)
+    fi
+    read=$?
+    label=
+    if [ "$read" = 0 ]; then
+        label=$said
+        return 0
+    fi
+    case "$said" in
+    *[Nn]"o such"*) return 1 ;;
+    esac
+    error "docker cannot inspect the $1 $2: $said"
+    return 2
 }
 
-volume_label() {
-    docker volume inspect --format "{{ index .Labels \"$key\" }}" "$1" 2>/dev/null
+# The labelled containers, the labelled volumes and the tags of the tests, into `listed`. The
+# status is 1 where Docker failed, which it reports.
+list_containers() {
+    listed=$(docker ps -aq --filter "label=$key") || {
+        error "docker cannot list the containers of the tests"
+        return 1
+    }
 }
 
-labelled_containers() {
-    docker ps -aq --filter "label=$key"
+list_volumes() {
+    listed=$(docker volume ls -q --filter "label=$key") || {
+        error "docker cannot list the volumes of the tests"
+        return 1
+    }
 }
 
-labelled_volumes() {
-    docker volume ls -q --filter "label=$key"
+list_tags() {
+    said=$(docker image ls --format '{{.Repository}}:{{.Tag}}' "$repository") || {
+        error "docker cannot list the images of the tests"
+        return 1
+    }
+    listed=
+    for tag in $said; do
+        case "$tag" in
+        *:"<none>") ;;
+        *) listed="$listed $tag" ;;
+        esac
+    done
 }
 
-test_tags() {
-    docker image ls --format '{{.Repository}}:{{.Tag}}' "$repository" | grep -v ':<none>$'
+# The state of the unit tadoru.service: `load` (`not-found` where no unit is there), `enablement`
+# and `activity`. The status is 1 where systemctl failed, which it reports.
+unit_state() {
+    said=$(systemctl show tadoru.service --property=LoadState --property=UnitFileState \
+        --property=ActiveState 2>&1) || {
+        error "systemctl cannot show tadoru.service: $said"
+        return 1
+    }
+    load=$(printf '%s\n' "$said" | sed -n 's/^LoadState=//p')
+    enablement=$(printf '%s\n' "$said" | sed -n 's/^UnitFileState=//p')
+    activity=$(printf '%s\n' "$said" | sed -n 's/^ActiveState=//p')
+    [ -n "$load" ] || {
+        error "systemctl gives no state of tadoru.service"
+        return 1
+    }
+}
+
+# Whether the name $1 is in the database $2 of getent. The status is 0 where it is, 1 where it is
+# not, and 2 where getent failed, which it reports.
+known() {
+    getent "$2" "$1" >/dev/null 2>&1
+    case $? in
+    0) return 0 ;;
+    2) return 1 ;;
+    *)
+        error "getent cannot read the $2 database"
+        return 2
+        ;;
+    esac
 }
 
 tools() {
@@ -90,7 +153,8 @@ disk() {
     esac
     low=0
     for dir in "$@"; do
-        free=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')
+        said=$(df -Pk "$dir") || fail "runner.sh disk: df cannot read $dir"
+        free=$(printf '%s\n' "$said" | awk 'NR == 2 { print $4 }')
         case "$free" in
         '' | *[!0-9]*) fail "runner.sh disk: no free space for $dir" ;;
         esac
@@ -108,44 +172,57 @@ disk() {
 # The Docker objects of the tests. Each removal is tried, and an object that is gone counts as
 # removed. The label is read again right before each removal.
 recover_docker() {
-    for id in $(labelled_containers); do
-        label=$(container_label "$id") || continue
-        labelled "$label" || continue
-        if ! docker rm -f -v "$id" >/dev/null && container_label "$id" >/dev/null; then
-            error "the container $id of a test ($label) cannot be removed"
-        fi
-    done
-    for volume in $(labelled_volumes); do
-        label=$(volume_label "$volume") || continue
-        labelled "$label" || continue
-        if ! docker volume rm -f "$volume" >/dev/null && volume_label "$volume" >/dev/null; then
-            error "the volume $volume of a test ($label) cannot be removed"
-        fi
-    done
-    for tag in $(test_tags); do
-        docker image rm "$tag" >/dev/null || error "the image $tag of a test cannot be removed"
-    done
+    if list_containers; then
+        for id in $listed; do
+            read_label container "$id" || continue
+            labelled "$label" || continue
+            if ! docker rm -f -v "$id" >/dev/null; then
+                if read_label container "$id"; then
+                    error "the container $id of a test ($label) cannot be removed"
+                fi
+            fi
+        done
+    fi
+    if list_volumes; then
+        for volume in $listed; do
+            read_label volume "$volume" || continue
+            labelled "$label" || continue
+            if ! docker volume rm -f "$volume" >/dev/null; then
+                if read_label volume "$volume"; then
+                    error "the volume $volume of a test ($label) cannot be removed"
+                fi
+            fi
+        done
+    fi
+    if list_tags; then
+        for tag in $listed; do
+            docker image rm "$tag" >/dev/null || error "the image $tag of a test cannot be removed"
+        done
+    fi
 }
 
-# What a test left in Docker. Each object is named, and the status is 1 where one is left.
+# What a test left in Docker. Each object is named. A listing that fails counts as left.
 left_docker() {
-    status=0
-    for id in $(labelled_containers); do
-        error "a container of a test is left: $id"
-        status=1
-    done
-    for volume in $(labelled_volumes); do
-        error "a volume of a test is left: $volume"
-        status=1
-    done
-    for tag in $(test_tags); do
-        error "an image of a test is left: $tag"
-        status=1
-    done
-    return "$status"
+    if list_containers; then
+        for id in $listed; do
+            error "a container of a test is left: $id"
+        done
+    fi
+    if list_volumes; then
+        for volume in $listed; do
+            error "a volume of a test is left: $volume"
+        done
+    fi
+    if list_tags; then
+        for tag in $listed; do
+            error "an image of a test is left: $tag"
+        done
+    fi
 }
 
-# What is left of an install of the service: the paths, the account, the group and the unit.
+# What is left of an install of the service: the paths, the account, the group and a unit
+# tadoru.service of any place, loaded, enabled or running. Each part is named, and the status is
+# 1 where one is there or where a query failed.
 left_install() {
     status=0
     for path in $paths; do
@@ -154,16 +231,22 @@ left_install() {
             status=1
         fi
     done
-    if getent passwd tadoru >/dev/null 2>&1; then
-        error "the account tadoru is there"
-        status=1
-    fi
-    if getent group tadoru >/dev/null 2>&1; then
-        error "the group tadoru is there"
-        status=1
-    fi
-    if systemctl is-active --quiet tadoru; then
-        error "the service tadoru runs"
+    for database in passwd group; do
+        known tadoru "$database"
+        case $? in
+        0)
+            error "the $database entry tadoru is there"
+            status=1
+            ;;
+        2) status=1 ;;
+        esac
+    done
+    if unit_state; then
+        if [ "$load" != not-found ] || [ -n "$enablement" ] || [ "$activity" = active ]; then
+            error "the unit tadoru.service is there: $load, ${enablement:-no file state}, $activity"
+            status=1
+        fi
+    else
         status=1
     fi
     return "$status"
@@ -190,12 +273,14 @@ recover_install() {
     for path in /etc/tadoru /var/lib/tadoru /run/tadoru /tmp/server.toml; do
         sudo rm -rf "$root$path" || error "$path cannot be removed"
     done
-    if getent passwd tadoru >/dev/null 2>&1; then
-        sudo userdel tadoru || error "the account tadoru cannot be removed"
-    fi
-    if getent group tadoru >/dev/null 2>&1; then
-        sudo groupdel tadoru || error "the group tadoru cannot be removed"
-    fi
+    known tadoru passwd
+    case $? in
+    0) sudo userdel tadoru || error "the account tadoru cannot be removed" ;;
+    esac
+    known tadoru group
+    case $? in
+    0) sudo groupdel tadoru || error "the group tadoru cannot be removed" ;;
+    esac
 }
 
 recover() {
@@ -222,16 +307,28 @@ recover() {
 foreign() {
     refused=0
     for name in $containers; do
-        if label=$(container_label "$name") && ! labelled "$label"; then
-            error "a container named $name is there, and no test made it"
-            refused=1
-        fi
+        read_label container "$name"
+        case $? in
+        0)
+            if ! labelled "$label"; then
+                error "a container named $name is there, and no test made it"
+                refused=1
+            fi
+            ;;
+        2) refused=1 ;;
+        esac
     done
     for name in $volumes; do
-        if label=$(volume_label "$name") && ! labelled "$label"; then
-            error "a volume named $name is there, and no test made it"
-            refused=1
-        fi
+        read_label volume "$name"
+        case $? in
+        0)
+            if ! labelled "$label"; then
+                error "a volume named $name is there, and no test made it"
+                refused=1
+            fi
+            ;;
+        2) refused=1 ;;
+        esac
     done
     if [ ! -e "$marker" ] && ! left_install; then
         error "an install of tadoru is there, and no test made it"
@@ -240,9 +337,10 @@ foreign() {
     [ "$refused" = 0 ] || exit 1
 }
 
-# Each listener of the protocol (u or t), as its local address and port.
+# Each listener of the protocol (u or t), as its local address and port, into `listed`.
 listeners() {
-    ss -Hln"$1" | awk '{ print $4 }'
+    said=$(ss -Hln"$1") || fail "ss cannot list the listeners"
+    listed=$(printf '%s\n' "$said" | awk '{ print $4 }')
 }
 
 ports() {
@@ -250,7 +348,8 @@ ports() {
     held=0
     for port in "$@"; do
         for protocol in u t; do
-            for address in $(listeners "$protocol"); do
+            listeners "$protocol"
+            for address in $listed; do
                 # A listener bound to one device reads `address%device:port`.
                 host=$(printf '%s' "${address%:*}" | sed 's/%.*//')
                 case "$host" in
@@ -331,14 +430,22 @@ cargo_config() {
 builders() {
     [ $# -eq 2 ] || fail "usage: runner.sh builders PREFIX CURRENT"
     status=0
-    for name in $(docker buildx ls --format '{{.Name}}' | sed 's/^[\\_ ]*//; s/[ *]*$//'); do
+    said=$(docker buildx ls --format '{{.Name}}') || fail "docker cannot list its builders"
+    for name in $(printf '%s\n' "$said" | sed 's/^[\\_ ]*//; s/[ *]*$//'); do
         case "$name" in
         "$1"*) ;;
         *) continue ;;
         esac
         [ "$name" != "$2" ] || continue
         # A node of a builder is listed too, and its name is no builder.
-        docker buildx inspect "$name" >/dev/null 2>&1 || continue
+        if ! found=$(docker buildx inspect "$name" 2>&1); then
+            case "$found" in
+            *"no builder"*) continue ;;
+            esac
+            error "docker cannot inspect the builder $name: $found"
+            status=1
+            continue
+        fi
         if docker buildx rm --force "$name"; then
             echo "removed the builder $name"
         else
