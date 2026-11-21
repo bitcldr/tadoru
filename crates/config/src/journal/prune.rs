@@ -11,7 +11,16 @@ use std::time::{Duration, Instant};
 use zone::journal::Header;
 
 use super::chain::{Recorded, Standing, chain};
-use crate::command::{CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS};
+
+/// More transactions than this after the base of a zone make it due for a checkpoint (ADR-070).
+pub const CHECKPOINT_TRANSACTIONS: u64 = 1_000;
+
+/// More bytes of transactions than this after the base of a zone make it due for a checkpoint
+/// (ADR-070).
+pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A due zone gives way to waiting updates for at most this many seconds.
+pub const CHECKPOINT_WAIT_SECONDS: u64 = 600;
 
 /// More dropped frames than this make a zone due: the number of ADR-070, which the checkpoint
 /// holds.

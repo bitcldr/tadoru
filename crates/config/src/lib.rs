@@ -17,6 +17,7 @@ pub mod command;
 pub mod cross_file;
 pub mod defaults;
 pub mod error;
+pub mod file_error;
 pub mod generation;
 pub mod journal;
 pub mod learned_stubs;

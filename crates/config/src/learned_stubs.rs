@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ConfigError;
+use crate::file_error::FileError;
 
 /// The name of the file in the directory of its zone under the state root.
 pub const FILE: &str = "stub.zone";
@@ -37,17 +37,17 @@ pub fn read(
     id: &zone::ZoneId,
     apex: &dns_proto::Name<'_>,
     primaries: &[std::net::SocketAddr],
-) -> Result<Option<zone::LearnedStub>, ConfigError> {
+) -> Result<Option<zone::LearnedStub>, FileError> {
     let path = path(state_root, id);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ConfigError::unreadable(&path, &error)),
+        Err(error) => return Err(FileError::unreadable(&path, &error)),
     };
     let learned = zone::LearnedStub::read(apex, &text)
-        .map_err(|error| ConfigError::invalid(&path, "stub.zone", error.to_string()))?;
+        .map_err(|error| FileError::invalid(&path, "stub.zone", error.to_string()))?;
     if !learned.from_primaries(primaries) {
-        return Err(ConfigError::invalid(
+        return Err(FileError::invalid(
             &path,
             "primaries",
             "holds the servers that other primaries gave, so the stub asks its own",
@@ -64,23 +64,30 @@ pub fn write(
     state_root: &Path,
     id: &zone::ZoneId,
     stub: &zone::LearnedStub,
-) -> Result<(), ConfigError> {
+) -> Result<(), FileError> {
     let path = path(state_root, id);
     if let Some(directory) = path.parent() {
         make_directory(directory)?;
     }
-    crate::atomic::write(&path, &stub.to_text(), 0o644)
+    // The write of `atomic` still names the error of the configuration, which is the same file and
+    // problem. It gives this error itself once it moves to the crate of file helpers.
+    crate::atomic::write(&path, &stub.to_text(), 0o644).map_err(|error| FileError {
+        file: error.file,
+        setting: error.setting,
+        line: error.line,
+        problem: error.problem,
+    })
 }
 
 /// Delete the file of `id`, where the stub left the revision or its primaries changed, and sync
 /// its directory, so a crash after the delete does not bring the file back. A file that is gone
 /// already is no error. The caller forgets the servers only after this succeeded.
-pub fn remove(state_root: &Path, id: &zone::ZoneId) -> Result<(), ConfigError> {
+pub fn remove(state_root: &Path, id: &zone::ZoneId) -> Result<(), FileError> {
     let path = path(state_root, id);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(ConfigError::unwritable(&path, &error)),
+        Err(error) => return Err(FileError::unwritable(&path, &error)),
     }
     if let Some(directory) = path.parent() {
         crate::atomic::sync_directory(directory);
@@ -95,16 +102,16 @@ pub fn remove(state_root: &Path, id: &zone::ZoneId) -> Result<(), ConfigError> {
 pub fn remove_all_but(
     state_root: &Path,
     kept: &std::collections::BTreeSet<zone::ZoneId>,
-) -> Result<Vec<zone::ZoneId>, ConfigError> {
+) -> Result<Vec<zone::ZoneId>, FileError> {
     let zones = state_root.join(crate::zones::DIR);
     let entries = match std::fs::read_dir(&zones) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(ConfigError::unreadable(&zones, &error)),
+        Err(error) => return Err(FileError::unreadable(&zones, &error)),
     };
     let mut removed = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| ConfigError::unreadable(&zones, &error))?;
+        let entry = entry.map_err(|error| FileError::unreadable(&zones, &error))?;
         let Some(id) = entry
             .file_name()
             .to_str()
@@ -124,7 +131,7 @@ pub fn remove_all_but(
 
 /// Make `directory` and each missing directory above it, one at a time, each with a sync of the
 /// directory that holds it.
-fn make_directory(directory: &Path) -> Result<(), ConfigError> {
+fn make_directory(directory: &Path) -> Result<(), FileError> {
     if directory.is_dir() {
         return Ok(());
     }
@@ -134,7 +141,7 @@ fn make_directory(directory: &Path) -> Result<(), ConfigError> {
     match std::fs::create_dir(directory) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(error) => return Err(ConfigError::unwritable(directory, &error)),
+        Err(error) => return Err(FileError::unwritable(directory, &error)),
     }
     if let Some(parent) = directory.parent() {
         crate::atomic::sync_directory(parent);
