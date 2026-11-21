@@ -1,8 +1,9 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { type ReactNode, useEffect, useRef } from "react"
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useDomHeight } from "@/hooks/use-dom-height"
+import { type FocusTarget, MENU, UNDO } from "@/hooks/use-focus-target"
 import { entryText, type RuleList } from "@/features/rules/entries"
 import { summaryText } from "@/features/rules/summary"
 import type { Problem } from "@/lib/api/problem"
@@ -26,11 +27,8 @@ const MARK_CLASS: Readonly<Record<Mark, string>> = {
 // button, once. `seq` tells two asks for the same row apart.
 export type RowTarget = { key: string; seq: number }
 
-// The frames that the list waits for the row of a target to be drawn.
-const TARGET_FRAMES = 30
-
-// How a target ended: its row took the focus, its row did not come, or the
-// wait stopped with no focus.
+// How a target ended: its row took the focus, its row did not come or has no
+// control, or the wait stopped with no focus.
 export type TargetOutcome = "focused" | "missing" | "stopped"
 
 // One list of the Rules page. Only the rows near the view are drawn, and a
@@ -41,7 +39,9 @@ export type TargetOutcome = "focused" | "missing" | "stopped"
 // changed row has a mark at its left edge with its word, and a removed row is
 // struck out. The row that `refusal` names shows the words of the server
 // under it (ADR-040.6). `actions` gives the buttons of a row, for an operator
-// and an admin only.
+// and an admin only. The box of the buttons of each row gives its element to
+// `focus` (useFocusTarget), so the page and the list find the controls of a
+// row by its key.
 export function RuleRows({
   list,
   rows,
@@ -49,6 +49,7 @@ export function RuleRows({
   filter,
   refusal = null,
   target = null,
+  focus,
   onTarget,
   actions,
 }: {
@@ -58,6 +59,7 @@ export function RuleRows({
   filter: string
   refusal?: { problem: Problem; key: string | null } | null
   target?: RowTarget | null
+  focus?: FocusTarget
   onTarget?: (outcome: TargetOutcome) => void
   actions?: (row: Row) => ReactNode
 }) {
@@ -79,48 +81,39 @@ export function RuleRows({
   useEffect(() => {
     if (box.current !== null) box.current.scrollTop = 0
   }, [filter])
-  // A row far down the list is drawn only after the scroll, so the focus
-  // waits for it, for a few frames at most. The target ends in every case:
-  // the row took the focus, the row did not come, or the wait stopped
-  // because the list went or a filter hid the row. A stopped wait moves no
-  // focus.
+  const items = virtualizer.getVirtualItems()
+  // A row far down the list is drawn only after the scroll. The target ends
+  // in every case: the row took the focus, the row did not come or has no
+  // control, or the wait stopped because the list went or a filter hid the
+  // row. A stopped wait moves no focus. `ended` is the last target that ended.
+  const ended = useRef<RowTarget | null>(null)
+  const index = target === null ? -1 : rows.findIndex((row) => row.key === target.key)
   useEffect(() => {
     if (target === null) return
-    let done = false
-    const finish = (outcome: TargetOutcome) => {
-      done = true
-      onTarget?.(outcome)
-    }
-    const index = rows.findIndex((row) => row.key === target.key)
     if (index === -1) {
-      finish("missing")
+      ended.current = target
+      onTarget?.("missing")
       return
     }
     virtualizer.scrollToIndex(index, { align: "center" })
-    let tries = 0
-    let frame = 0
-    const step = () => {
-      const row = box.current?.querySelector(`[data-row="${target.key}"]`)
-      const control = row?.querySelector<HTMLElement>('[data-focus="menu"], [data-focus="undo"]')
-      if (control) {
-        control.focus()
-        finish("focused")
-      } else if (tries >= TARGET_FRAMES) {
-        finish("missing")
-      } else {
-        tries += 1
-        frame = requestAnimationFrame(step)
-      }
-    }
-    frame = requestAnimationFrame(step)
     return () => {
-      cancelAnimationFrame(frame)
-      if (!done) finish("stopped")
+      if (ended.current === target) return
+      ended.current = target
+      onTarget?.("stopped")
     }
     // Only a new target scrolls, not each new row.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target])
-  const items = virtualizer.getVirtualItems()
+  // The render that draws the row moves the focus to its control, with no
+  // wait of frames.
+  const drawn = index !== -1 && items.some((item) => item.index === index)
+  useLayoutEffect(() => {
+    if (target === null || !drawn || ended.current === target) return
+    ended.current = target
+    const control = focus?.control(target.key, [MENU, UNDO]) ?? null
+    control?.focus()
+    onTarget?.(control === null ? "missing" : "focused")
+  }, [target, drawn, focus, onTarget])
   const { above, below } = spacerHeights(items, virtualizer.getTotalSize())
   const aboveRef = useDomHeight(above)
   const belowRef = useDomHeight(below)
@@ -150,7 +143,6 @@ export function RuleRows({
               key={item.key}
               ref={virtualizer.measureElement}
               data-index={item.index}
-              data-row={row.key}
               aria-setsize={rows.length}
               aria-posinset={item.index + 1}
               className={`flex min-h-10 items-start gap-3 border-l-2 px-3 py-2 ${edge} ${item.index > 0 ? "border-t" : ""}`}
@@ -179,7 +171,11 @@ export function RuleRows({
                 </div>
                 {refused ? <p className="text-crimson text-xs break-words">{problemText(refused, t)}</p> : null}
               </div>
-              {actions ? <div className="flex shrink-0 items-center">{actions(row)}</div> : null}
+              {actions ? (
+                <div ref={focus?.rowRef(row.key)} className="flex shrink-0 items-center">
+                  {actions(row)}
+                </div>
+              ) : null}
             </li>
           )
         })}
