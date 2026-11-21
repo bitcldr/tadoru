@@ -26,6 +26,10 @@ use super::{
     PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_buckets, prune_within, wal_bytes,
 };
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::prune";
+
 /// The write-ahead log that the snapshot of a fold holds (ADR-325, decision 141): its smallest
 /// size in the pass, and how much of its growth from there the prune by size does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,7 +202,7 @@ pub(super) fn pass(
         // and rows waited in the queue meanwhile (review R-RET2-003). A log that a reader holds
         // counts as it is, as in the prune of the rows.
         Ok(_) => checkpoint_without_waiting(connection, path),
-        Err(error) => tracing::warn!(%error, "could not prune the hourly buckets"),
+        Err(error) => tracing::warn!(target: TARGET, %error, "could not prune the hourly buckets"),
     }
 
     let share = retention.share();
@@ -227,7 +231,7 @@ pub(super) fn pass(
             // the writer (reviews R-RET-003 and R-RET2-001). The rows still give way by size,
             // because the size protects the machine.
             Err(error) => {
-                tracing::warn!(%error, "could not hold the lists of the hours to their share");
+                tracing::warn!(target: TARGET, %error, "could not hold the lists of the hours to their share");
                 lists_failed = true;
                 (Known::Unmeasured, true)
             }
@@ -475,14 +479,14 @@ impl Pruning {
         match pruned {
             Some(Pruned::Spent) if !self.spent => {
                 self.spent = true;
-                tracing::warn!(
+                tracing::warn!(target: TARGET,
                     "the query log is over its size limit and has no row left to remove, so its \
                      hourly counts and their lists take the room"
                 );
             }
             Some(Pruned::Under | Pruned::Over) if self.spent => {
                 self.spent = false;
-                tracing::info!("the query log has room for its rows again");
+                tracing::info!(target: TARGET, "the query log has room for its rows again");
             }
             _ => {}
         }
@@ -547,12 +551,12 @@ impl WalSaid {
             return;
         }
         match cause {
-            WalCause::Held => tracing::warn!(
+            WalCause::Held => tracing::warn!(target: TARGET,
                 wal_bytes,
                 "another connection holds the query log's write-ahead log, so its space stays \
                  until it lets go"
             ),
-            WalCause::Unfolded => tracing::warn!(
+            WalCause::Unfolded => tracing::warn!(target: TARGET,
                 wal_bytes,
                 "could not fold the query log's write-ahead log into its file, so its space stays"
             ),
@@ -562,7 +566,7 @@ impl WalSaid {
 
     fn back_under(&mut self, wal_bytes: u64) {
         if self.warned.take().is_some() {
-            tracing::info!(
+            tracing::info!(target: TARGET,
                 wal_bytes,
                 "the query log's write-ahead log is back to a size that needs no warning"
             );

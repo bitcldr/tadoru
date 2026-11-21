@@ -19,6 +19,10 @@ use rusqlite::{Connection, params};
 
 use super::StoreError;
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::pages";
+
 /// The offset of the byte of the header of a database that says how many bytes at the end of
 /// each page SQLite leaves to an extension (the "reserved space", sqlite.org/fileformat.html).
 const RESERVE_AT: usize = 20;
@@ -174,7 +178,7 @@ impl ListPages {
         }
         let count = Count::read(connection)?;
         if count.known && count.pages.saturating_add(self.change) < 0 {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 pages = count.pages,
                 change = self.change,
                 "the count of the pages of the hourly lists of the query log fell below zero, so \

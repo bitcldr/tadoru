@@ -48,8 +48,10 @@ impl Drop for Roots {
 }
 
 impl Roots {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("tadoru-log-route-{}", std::process::id()));
+    /// Roots of their own for the test `name`, since the tests of this file run at once.
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("tadoru-log-route-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let runtime = dir.join("run");
         std::fs::create_dir_all(dir.join("config")).expect("the config root can be made");
@@ -76,25 +78,41 @@ impl Roots {
         std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default()
     }
 
+    /// The state root, which `--data-dir` puts under the directory of the test.
+    fn state(&self) -> PathBuf {
+        self.dir.join("state")
+    }
+
     /// Start the server and wait for its socket.
     fn start(&self) -> Server {
+        self.start_with(None)
+    }
+
+    /// Start the server with `TADORU_LOG` set to `log`, or with none, and wait for its socket.
+    fn start_with(&self, log: Option<&str>) -> Server {
         let listen = format!("127.0.0.1:{}", port());
         std::fs::write(
             self.dir.join("config").join("node.toml"),
             format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
         )
         .expect("node.toml can be written");
-        let log = std::fs::File::create(self.dir.join("server.log")).expect("the log can be made");
+        let file = std::fs::File::create(self.dir.join("server.log")).expect("the log can be made");
+        let mut command = Command::new(BINARY);
+        command
+            .arg("--data-dir")
+            .arg(&self.dir)
+            .arg("--runtime-dir")
+            .arg(&self.runtime)
+            .env_remove("TADORU_LOG")
+            .env_remove("TADORU_LOG_FORMAT")
+            .env_remove("RUST_LOG");
+        if let Some(log) = log {
+            command.env("TADORU_LOG", log);
+        }
         let mut server = Server {
-            process: Command::new(BINARY)
-                .arg("--data-dir")
-                .arg(&self.dir)
-                .arg("--runtime-dir")
-                .arg(&self.runtime)
-                .env_remove("TADORU_LOG")
-                .env_remove("TADORU_LOG_FORMAT")
-                .stdout(Stdio::from(log.try_clone().expect("the log twice")))
-                .stderr(log)
+            process: command
+                .stdout(Stdio::from(file.try_clone().expect("the log twice")))
+                .stderr(file)
                 .spawn()
                 .expect("the server starts"),
         };
@@ -209,7 +227,7 @@ fn levels(page: &serde_json::Value) -> Vec<String> {
 /// answers `503`.
 #[test]
 fn an_operator_reads_the_recent_lines_of_the_server() {
-    let roots = Roots::new();
+    let roots = Roots::new("route");
     let _server = roots.start();
     let operator = roots.log_in("olga");
 
@@ -258,4 +276,93 @@ fn an_operator_reads_the_recent_lines_of_the_server() {
     let (status, _, body) = roots.request("GET /api/logs", &viewer, "");
     assert_eq!(status, 403, "{body}");
     assert!(body.contains("this needs admin or operator"), "{body}");
+}
+
+/// The lines of the ring at `info` and above, oldest first, with each `target` and `line`, once a
+/// line of each `wanted` pair is there: a line whose target is the first and whose text holds the
+/// second.
+fn ring_holds(roots: &Roots, operator: &str, wanted: &[(&str, &str)]) -> Vec<(String, String)> {
+    let began = Instant::now();
+    loop {
+        let (status, _, body) = roots.request("GET /api/logs?level=info&limit=1000", operator, "");
+        assert_eq!(status, 200, "{body}\n{}", roots.log());
+        let page: serde_json::Value = serde_json::from_str(&body).expect("a page of JSON");
+        let lines: Vec<(String, String)> = page["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .map(|line| {
+                (
+                    line["target"].as_str().expect("a target").to_owned(),
+                    line["line"].as_str().expect("a line").to_owned(),
+                )
+            })
+            .collect();
+        let found = wanted.iter().all(|(target, text)| {
+            lines
+                .iter()
+                .any(|(each, line)| each == target && line.contains(text))
+        });
+        if found {
+            return lines;
+        }
+        assert!(
+            began.elapsed() < LIMIT,
+            "the ring holds no line of {wanted:?}:\n{lines:#?}\n{}",
+            roots.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The text of the line that the start of the query log writes where a stop left
+/// `telemetry.place.new` behind.
+const LEFTOVER: &str = "removed telemetry.place.new, which a stop left half written";
+
+/// The lines of the query log and of the open of a store reach the ring with the targets that
+/// `manual/observability.md` names under `state`: the line of the place of the store, from the
+/// writer thread, as `state::telemetry::placing`, and the line of a migration, from the open of each
+/// store, as `state::open`. Break: give either event a target under `query_log` or `sqlite_base`,
+/// and the ring has no such line.
+#[test]
+fn the_lines_of_the_query_log_reach_the_ring_under_state() {
+    let roots = Roots::new("targets");
+    std::fs::create_dir_all(roots.state()).expect("the state root");
+    std::fs::write(roots.state().join("telemetry.place.new"), b"half").expect("the leftover");
+    let _server = roots.start();
+    let operator = roots.log_in("olga");
+    ring_holds(
+        &roots,
+        &operator,
+        &[
+            ("state::telemetry::placing", LEFTOVER),
+            ("state::open", "migrating"),
+        ],
+    );
+}
+
+/// The directive `state=info` of `TADORU_LOG` keeps both lines where every other part of the server
+/// logs warnings alone, so the filter that the manual teaches covers the query log. Control: the
+/// same start keeps no other line at `info`. Break: a target outside `state`, and the directive no
+/// longer lets the two lines through.
+#[test]
+fn the_filter_of_state_covers_the_lines_of_the_query_log() {
+    let roots = Roots::new("filter");
+    std::fs::create_dir_all(roots.state()).expect("the state root");
+    std::fs::write(roots.state().join("telemetry.place.new"), b"half").expect("the leftover");
+    let _server = roots.start_with(Some("warn,state=info"));
+    let operator = roots.log_in("olga");
+    let lines = ring_holds(
+        &roots,
+        &operator,
+        &[
+            ("state::telemetry::placing", LEFTOVER),
+            ("state::open", "migrating"),
+        ],
+    );
+    let others: Vec<_> = lines
+        .iter()
+        .filter(|(target, line)| !target.starts_with("state::") && line.contains(" INFO "))
+        .collect();
+    assert!(others.is_empty(), "{others:#?}");
 }

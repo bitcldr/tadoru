@@ -27,6 +27,10 @@ use rusqlite::Connection;
 use super::room::{self, Checkpointed};
 use super::{StoreError, gate, names};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::scrub";
+
 /// The pages that one chunk of the scrub gives back: 4 MiB at the page of 4 KiB, the chunk of the
 /// prune.
 pub(super) const SCRUB_PAGES: u64 = 1024;
@@ -192,7 +196,7 @@ impl Scrub {
             Ok(Stepped::Held) => {
                 if !self.told_held {
                     self.told_held = true;
-                    tracing::info!(
+                    tracing::info!(target: TARGET,
                         "a reader holds the query log's write-ahead log, so the bytes that a \
                          redaction cleared can stay in its files until that reader ends"
                     );
@@ -202,7 +206,7 @@ impl Scrub {
             Ok(stepped) => stepped,
             Err(error) => {
                 self.retry_at = Some(Instant::now() + RETRY_AFTER);
-                tracing::warn!(
+                tracing::warn!(target: TARGET,
                     %error,
                     stays_bytes = stays_bytes(connection),
                     "could not scrub the query log, so the bytes that its deletions left stay in \
@@ -267,11 +271,11 @@ impl Scrub {
         self.publish();
         metrics::counter!(names::SCRUBS, names::OUTCOME => ended.label()).increment(1);
         match ended {
-            Ended::Complete => tracing::info!(
+            Ended::Complete => tracing::info!(target: TARGET,
                 "the query log gave back its free pages and cut its write-ahead log, so no free \
                  page and no older copy in the log keeps what a redaction cleared"
             ),
-            Ended::Limited => tracing::warn!(
+            Ended::Limited => tracing::warn!(target: TARGET,
                 stays_bytes = stays_bytes(connection),
                 "the query log was made without auto-vacuum, so its free pages keep what earlier \
                  deletions left. Only a rewrite of the file clears them"
@@ -371,7 +375,7 @@ impl Drop for Redacting<'_> {
             .pragma_update(None, "synchronous", synchronous);
         // Left at `ON` or `FULL`, the writer zeroes and syncs more than it needs: safe, and slower.
         if zeroed.is_err() || synced.is_err() {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 "could not set the query log back to its settings after a redaction, so its \
                  writes zero and sync more than they need until it opens again"
             );

@@ -31,6 +31,10 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, Recorded};
 use super::{Place, Root};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::old_copy";
+
 /// The names of a store in the state root, which a look there counts with the leftovers of a
 /// rewrite of it ([`is_store_name`]).
 const STORE_FILES: [&str; 4] = [
@@ -580,7 +584,7 @@ impl Watch {
             return match std::fs::File::open(&self.state_root).and_then(|root| root.sync_all()) {
                 Ok(()) => true,
                 Err(error) => {
-                    tracing::warn!(%error, "the state root could not be synced, so the end of the record of the old copy is tried again");
+                    tracing::warn!(target: TARGET, %error, "the state root could not be synced, so the end of the record of the old copy is tried again");
                     false
                 }
             };
@@ -592,7 +596,7 @@ impl Watch {
         match place_file::write(&self.state_root, &ended) {
             Ok(()) => true,
             Err(unwritten) => {
-                tracing::warn!(
+                tracing::warn!(target: TARGET,
                     error = %unwritten.problem,
                     renamed = unwritten.renamed,
                     "telemetry.place could not be written, so the end of the record of the old \
@@ -683,7 +687,7 @@ pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
                     None => format!("{} (no regular file)", file.name),
                 })
                 .collect();
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 directory = %left.directory.display(),
                 files = %files.join(", "),
                 bytes = left.bytes,
@@ -696,12 +700,12 @@ pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
             directory, problem, ..
         } if !matches!(before, Some(OldCopy::Unread { problem: told, .. }) if told == problem) => {
             match directory {
-                Some(directory) => tracing::warn!(
+                Some(directory) => tracing::warn!(target: TARGET,
                     directory = %directory.display(),
                     reason = %problem,
                     "{UNREAD}"
                 ),
-                None => tracing::warn!(reason = %problem, "{UNREAD}"),
+                None => tracing::warn!(target: TARGET, reason = %problem, "{UNREAD}"),
             }
         }
         Looked::Left(_) | Looked::Unread { .. } => {}
@@ -712,17 +716,17 @@ pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
                     directory: Some(directory),
                     ..
                 },
-            ) => tracing::info!(
+            ) => tracing::info!(target: TARGET,
                 directory = %directory.display(),
                 reason = %gone,
                 "{GONE}"
             ),
             Some(OldCopy::Unread {
                 directory: None, ..
-            }) => tracing::info!(reason = %gone, "{GONE}"),
+            }) => tracing::info!(target: TARGET, reason = %gone, "{GONE}"),
             Some(OldCopy::Unknown { .. }) | None => {}
         },
-        Looked::Overlaps => tracing::warn!(
+        Looked::Overlaps => tracing::warn!(target: TARGET,
             "the old place of the query log is, holds or sits inside the state root or the \
              directory of the store that runs, so the server reports nothing there, and the record \
              of an old copy ends"

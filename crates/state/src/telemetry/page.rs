@@ -10,6 +10,10 @@ use super::filter::{Filter, Sql};
 use super::{QueryRow, Reader, read_query_row};
 use crate::error::StoreError;
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::page";
+
 /// The most rows that one page holds. A larger `limit` reads as this.
 pub const MAX_PAGE: usize = 1000;
 
@@ -372,7 +376,7 @@ impl Reader {
             match row {
                 Ok(row) => rows.push(Logged { id, row }),
                 Err(error) => {
-                    tracing::debug!(id, %error, "passed over a query log row");
+                    tracing::debug!(target: TARGET, id, %error, "passed over a query log row");
                     unreadable += 1;
                 }
             }

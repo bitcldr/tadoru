@@ -25,6 +25,10 @@ use std::time::Duration;
 use super::Room;
 use crate::error::StoreError;
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::guard";
+
 /// The steps of the machine of SQLite between two calls of the handler of the guard.
 pub(crate) const STEPS: i32 = 100_000;
 
@@ -91,7 +95,7 @@ impl Watch {
     /// with a warning: the guard fails safe, and only telemetry pays (review SR-A-008).
     pub(crate) fn passed(&self) -> bool {
         let Some(now) = resident() else {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 "the guard of the memory of the query log in memory cannot read the resident size \
                  of the process, so it stops the statement"
             );
@@ -106,7 +110,7 @@ impl Watch {
         let passed = grown > self.limit;
         if passed {
             self.fired.store(true, Ordering::Relaxed);
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 grown,
                 limit = self.limit,
                 "a statement of the query log in memory passed its guard of memory, and is stopped"

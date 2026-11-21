@@ -43,6 +43,10 @@ use super::{
     pending, prune, read_hour, wal_bytes, watermark_of, write_folds,
 };
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::folding";
+
 /// How often the progress handler of the thread reads the cancel: every this many steps of the
 /// machine of SQLite, a few microseconds of work.
 const CHECK_EVERY: i32 = 10_000;
@@ -401,22 +405,24 @@ impl Folding {
         }
         let held_ms = u64::try_from(running.pass.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match why {
-            Cancel::Growth(grown) => tracing::info!(
+            Cancel::Growth(grown) => tracing::info!(target: TARGET,
                 wal_grown_bytes = grown,
                 held_ms,
                 "cancelled a fold of the query log, because its snapshot held a write-ahead log \
                  past its allowance; the next pass waits its interval"
             ),
-            Cancel::Time => tracing::info!(
+            Cancel::Time => tracing::info!(target: TARGET,
                 held_ms,
                 "cancelled a fold of the query log, because its snapshot passed its time; the next \
                  pass waits its interval"
             ),
-            Cancel::Redaction | Cancel::Fold | Cancel::Stop | Cancel::Room => tracing::info!(
-                held_ms,
-                why = ?why,
-                "cancelled a fold of the query log"
-            ),
+            Cancel::Redaction | Cancel::Fold | Cancel::Stop | Cancel::Room => {
+                tracing::info!(target: TARGET,
+                    held_ms,
+                    why = ?why,
+                    "cancelled a fold of the query log"
+                )
+            }
         }
         if why != Cancel::Stop {
             self.quiet.get_or_insert_with(Instant::now);
@@ -461,7 +467,7 @@ impl Folding {
         if running.thread.is_finished() {
             let _ = running.thread.join();
         } else {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 "the thread of a fold of the query log did not end at the stop; it holds a read \
                  connection alone, and writes nothing"
             );
@@ -476,7 +482,7 @@ impl Folding {
                 .is_some_and(|since| since.elapsed() >= self.bounds.2)
         {
             self.told_quiet = true;
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 "no fold of the query log was written for 30 minutes while rows wait, so the \
                  hourly counts fall behind; redactions, purges or a write-ahead log at its \
                  allowance cancel the passes"
@@ -495,7 +501,7 @@ impl Folding {
         self.cancelled = Some((watermark, times));
         if times >= CANCELLED_IN_A_ROW && !self.told_cancelled {
             self.told_cancelled = true;
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 watermark,
                 times,
                 allowance_bytes = self.allowance(),
@@ -513,7 +519,7 @@ impl Folding {
         self.cancelled = None;
         let told = std::mem::take(&mut self.told_cancelled);
         if std::mem::take(&mut self.told_quiet) || told {
-            tracing::info!("a fold of the query log was written again");
+            tracing::info!(target: TARGET, "a fold of the query log was written again");
         }
     }
 
@@ -550,7 +556,7 @@ impl Folding {
             Err(error) => {
                 self.said("failed");
                 self.quiet.get_or_insert_with(Instant::now);
-                tracing::warn!(%error, "could not fold the query log on a snapshot");
+                tracing::warn!(target: TARGET, %error, "could not fold the query log on a snapshot");
                 false
             }
         };
@@ -581,7 +587,7 @@ impl Folding {
                 self.said("written");
                 self.went_on();
                 self.more = read.more;
-                tracing::info!(
+                tracing::info!(target: TARGET,
                     hours,
                     from_id = read.watermark.saturating_add(1),
                     to_id = read.newest,
@@ -597,7 +603,7 @@ impl Folding {
                 self.quiet.get_or_insert_with(Instant::now);
                 self.more = false;
                 self.last = Instant::now();
-                tracing::info!(
+                tracing::info!(target: TARGET,
                     hours,
                     next_hours = self.hours,
                     took_ms,
@@ -611,7 +617,7 @@ impl Folding {
                 self.said(why);
                 self.quiet.get_or_insert_with(Instant::now);
                 self.more = true;
-                tracing::info!(
+                tracing::info!(target: TARGET,
                     hours,
                     took_ms,
                     why,
@@ -622,7 +628,7 @@ impl Folding {
             Err(error) => {
                 self.said("failed");
                 self.quiet.get_or_insert_with(Instant::now);
-                tracing::warn!(%error, "could not write a fold of the query log");
+                tracing::warn!(target: TARGET, %error, "could not write a fold of the query log");
                 false
             }
         }
@@ -763,7 +769,7 @@ impl Folding {
             }
             Err(error) => {
                 self.quiet.get_or_insert_with(Instant::now);
-                tracing::warn!(
+                tracing::warn!(target: TARGET,
                     %error,
                     "could not start the thread of the fold of the query log, so the next pass \
                      tries again"
@@ -907,7 +913,7 @@ fn read_hours(
     if hours.is_empty() {
         return Ok(None);
     }
-    tracing::info!(
+    tracing::info!(target: TARGET,
         watermark,
         hours = hours.len(),
         "folding the query log on a snapshot of its own"

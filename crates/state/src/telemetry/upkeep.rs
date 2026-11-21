@@ -18,6 +18,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::upkeep";
+
 /// The most time that one pass of the writer spends on its upkeep: the prune and the give-back.
 pub(super) const UPKEEP_BUDGET: Duration = Duration::from_millis(100);
 
@@ -495,7 +499,7 @@ impl SlowTurns {
         let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
         let parts = line.parts_text();
         if line.lost > 0 {
-            tracing::warn!(
+            tracing::warn!(target: TARGET,
                 took_ms,
                 parts,
                 lost = line.lost,
@@ -506,7 +510,7 @@ impl SlowTurns {
                 "a turn of the query log writer took {took_ms} ms, so rows waited in its queue"
             );
         } else {
-            tracing::info!(
+            tracing::info!(target: TARGET,
                 took_ms,
                 parts,
                 lost = line.lost,

@@ -20,6 +20,10 @@ use super::pages::{self, Count};
 use super::share::{lists_bytes, lists_bytes_until};
 use super::{StoreError, pragma_number};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps the target that
+/// `manual/observability.md` names.
+const TARGET: &str = "state::telemetry::recount";
+
 /// The most live data a file holds for its lists to be measured on the writer: the lists are part
 /// of it. `dbstat` read 552 MiB in 0.6 s from the cache of the system and in 6.2 s from the disk,
 /// so 128 MiB takes about 0.1 s from the cache and about 1.5 s from the disk, once.
@@ -169,7 +173,7 @@ impl Recount {
         let measured = bytes / page_size.max(1);
         pages::settle(connection, count, measured)?;
         if started.elapsed().as_secs() >= 1 {
-            tracing::info!(
+            tracing::info!(target: TARGET,
                 started_ms = millis(started_at),
                 took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 bytes,
@@ -218,7 +222,7 @@ impl Recount {
                 StoreError::failed("starting the measure of the hourly lists", &error)
             })?;
         let started_at = SystemTime::now();
-        tracing::info!(
+        tracing::info!(target: TARGET,
             started_ms = millis(started_at),
             "measuring the pages of the hourly lists of the query log on a snapshot of their own; \
              until it ends, rows give way by age and not by size"
@@ -291,7 +295,7 @@ fn measure(
 
 /// The end of a recount, with what it took and found.
 fn said(running: &Running, bytes: u64) {
-    tracing::info!(
+    tracing::info!(target: TARGET,
         started_ms = millis(running.started_at),
         took_ms = u64::try_from(running.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         bytes,
