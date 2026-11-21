@@ -1336,6 +1336,42 @@ fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
     assert_eq!(chosen, wanted, "each suite selects one job");
 }
 
+/// `.github/workflows/README.md` is the map: it has a row for each workflow file, and names no file
+/// that is gone. The two scheduled files that `scheduled.yml` replaced stay gone (ADR-375).
+#[test]
+fn the_map_of_the_workflows_names_each_file() {
+    let dir = root().join(".github/workflows");
+    let map = std::fs::read_to_string(dir.join("README.md")).expect("the map of the workflows");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the workflows")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .collect();
+    files.sort_unstable();
+    let rows: Vec<String> = map
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|rest| rest.split_once('`'))
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    let mut sorted = rows.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted, files,
+        "the map has a row for each workflow and for no other file"
+    );
+    for gone in ["extended-checks.yml", "nightly-fuzz.yml", "packaging.yml"] {
+        assert!(!files.contains(&gone.to_owned()), "{gone} is back");
+        assert!(!map.contains(gone), "the map names {gone}");
+    }
+}
+
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
 /// jactionlint uses it too, whatever the runner carries. It runs on every script of
 /// `packaging/release/` and on `packaging/runner.sh`, which jactionlint does not read.

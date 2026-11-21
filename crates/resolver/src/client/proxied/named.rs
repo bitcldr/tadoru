@@ -166,7 +166,7 @@ const PASSED: &str = "passed";
 /// ran no test fails (review PF-A-001).
 ///
 /// It needs unprivileged user namespaces, `unshare` and `ip`, so `cargo test` leaves it out. The
-/// job `lookups` of `extended-checks.yml` runs it with
+/// job `lookups` of `scheduled.yml` runs it on Sunday, with
 /// `cargo test -p resolver --lib named::a_named_upstream -- --ignored`. Break: look up the name of
 /// a named peer in `connections::open_stream` and ignore the result (the count is not 0).
 #[test]

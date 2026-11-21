@@ -160,7 +160,7 @@ pub const BLOCKLISTS: &[KnownList] = &[
     // - The list: the header of `crates/blocklist/tests/lists/hagezi-pro-onlydomains.txt`, the
     //   publisher's own bytes, gives the title, the home page, the license page and
     //   "Syntax: Domains (without subdomains)". `01-blocklist-engine.md` names this address, and the
-    //   nightly job `extended-checks.yml` reads the whole file with the reader of this server.
+    //   nightly job `scheduled.yml` reads the whole file with the reader of this server.
     // - The publisher: "HaGeZi", as the title ("HaGeZi's Multi PRO") and the home page
     //   (github.com/hagezi) write it, and as `crates/blocklist/tests/lists/README.md` names it.
     // - The read: version 2026.0915.0823.41 of 2026-09-15 declares 224,572 entries, and the whole
@@ -193,7 +193,7 @@ pub const BLOCKLISTS: &[KnownList] = &[
     // - The list: the header of `crates/blocklist/tests/lists/oisd-domainswild2.txt`, the
     //   publisher's own bytes, gives the title, the maintainer, the home page, the license page and
     //   "All domains and their subdomains should be blocked". `01-blocklist-engine.md` names this
-    //   address, and the nightly job `extended-checks.yml` reads the whole file with the reader
+    //   address, and the nightly job `scheduled.yml` reads the whole file with the reader
     //   of this server.
     // - The read: version 202609151217 of 2026-09-15 declares 56,071 entries, and the whole file
     //   read with nothing invalid that day (`crates/blocklist/tests/lists/README.md`, commit

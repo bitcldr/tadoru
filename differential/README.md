@@ -5,8 +5,8 @@ answer must agree in its response code, its AA, TC and RA bits, and the records 
 in any order. The test holds the zone lookup of
 `docs/09-authoritative-zones/01-zone-lookup.md`: cuts, glue, DS at a cut, wildcards and DNAME.
 
-BIND runs in a container, so the test runs by hand. In Actions, select the `differential` or
-`all` suite of `extended-checks.yml`. `tadoru/tests/differential.rs` holds the fixture under `cargo test`: every file
+BIND runs in a container, so `cargo test` does not run it. `scheduled.yml` runs it each Sunday, and a run by hand
+selects the `differential` or `all` suite. `tadoru/tests/differential.rs` holds the fixture under `cargo test`: every file
 validates, the zones read as one set, and every question reads.
 
 ## Run it
