@@ -15,5 +15,13 @@ dns-proto.workspace = true
 metrics.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+
+# `harness = false` because criterion runs the cases itself.
+[[bench]]
+name = "lookup"
+harness = false
+
 [lints]
 workspace = true

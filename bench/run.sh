@@ -489,6 +489,56 @@ metric() {
 	' <<<"$response"
 }
 
+# What one scrape says about one series: `failed` where the endpoint did not answer, `absent` where
+# it answered with no such series, and the sum over its labels otherwise. The three are different
+# facts, and `metric` folds the first two into an empty string.
+metric_reading() {
+	local name="$1" response
+	if ! response=$(curl -fsS --max-time 2 "$METRICS" 2>/dev/null); then
+		echo failed
+		return 0
+	fi
+	awk -v want="$name" '
+		$1 == want || index($1, want "{") == 1 { sum += $NF; found = 1 }
+		END { print (found ? sum : "absent") }
+	' <<<"$response"
+}
+
+# The line of a record about the query log rows that were dropped, from the reading of
+# `dns_querylog_dropped_total` as the window opened and as it closed (`metric_reading`).
+#
+# A window delta is printed only where both readings are numbers and the counter did not go down.
+# Anything else says what is known and that the delta is not. A counter that has not moved may be
+# absent from the endpoint, so an absent series after the window means the log was off or dropped
+# no row since the server started, and nothing more.
+dropped_text() {
+	local before="$1" after="$2"
+	case "$after" in
+	failed)
+		echo "unknown, because the scrape at the end of the window failed"
+		return 0
+		;;
+	absent)
+		echo "no series reported at the end, so the log was off or has dropped no row since the server started"
+		return 0
+		;;
+	esac
+	case "$before" in
+	failed | absent)
+		echo "$after since the server started, and the window delta is unknown, because the counter was $before at the start of the window"
+		;;
+	*)
+		if ! [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ ]]; then
+			echo "unknown, because a reading is not a whole number (from '$before' to '$after')"
+		elif [ "$after" -ge "$before" ]; then
+			echo "$((after - before))"
+		else
+			echo "$after since the last reset, and the window delta is unknown, because the window crossed a reset (the counter went from $before to $after)"
+		fi
+		;;
+	esac
+}
+
 # The value after a label in a `dnsperf` summary, whatever is on the rest of the line.
 #
 # By label rather than by field number. `Queries lost: 0 (0.00%)` puts the count in field 3 and
@@ -511,7 +561,8 @@ record_block() {
 	local blocked="$4"
 	local hits_before="$5"
 	local misses_before="$6"
-	local commit dirty hits misses ratio rss entries
+	local dropped_before="$7"
+	local commit dirty hits misses ratio rss entries dropped
 
 	commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo unknown)
 	# `--porcelain` rather than `diff`, because an untracked file is a change too. The harness itself
@@ -546,6 +597,10 @@ record_block() {
 	entries=$(metric dns_cache_entries)
 	entries=${entries:-not read}
 
+	# The query log rows that the log dropped over the window, which are a cost the rate hides: a
+	# server that drops rows answers faster than one that keeps them.
+	dropped=$(dropped_text "$dropped_before" "$(metric_reading dns_querylog_dropped_total)")
+
 	# Memory is the one number that cannot cross the network: the metrics endpoint exposes no
 	# process memory, so this reads `ps` and only a local server has a pid here.
 	rss="read it on the server machine, which this is not"
@@ -564,6 +619,7 @@ record_block() {
 	echo "Build: \`--release\`. Worker threads: not pinned. Offered rate: $RATE queries a second,"
 	echo "$OUTSTANDING outstanding, $CLIENTS clients over $THREADS threads."
 	echo "Answer size measured with \`dig\`: $size bytes. Blocked check: $blocked."
+	echo "Query log rows dropped over the window (\`dns_querylog_dropped_total\`): $dropped."
 	echo
 	echo "| Number | Value |"
 	echo "| ------ | ----- |"
@@ -630,15 +686,16 @@ one_load() {
 		-Q "$RATE" -q "$OUTSTANDING" -l "$WARMUP" -e "${BIND[@]}" >/dev/null 2>&1 || true
 
 	# The cache counters as the window opens, so the ratio in the block is the window's own.
-	local hits_before misses_before
+	local hits_before misses_before dropped_before
 	hits_before=$(metric dns_cache_hits_total)
 	misses_before=$(metric dns_cache_misses_total)
+	dropped_before=$(metric_reading dns_querylog_dropped_total)
 
 	say "measure: $LENGTH seconds at $RATE a second"
 	output=$(dnsperf -s "$host" -p "$port" -d "$file" -c "$CLIENTS" -T "$THREADS" \
 		-Q "$RATE" -q "$OUTSTANDING" -l "$LENGTH" -S 1 -e "${BIND[@]}" 2>&1)
 
-	record_block "$load" "$output" "$size" "$blocked" "$hits_before" "$misses_before"
+	record_block "$load" "$output" "$size" "$blocked" "$hits_before" "$misses_before" "$dropped_before"
 }
 
 case "$MODE" in
