@@ -28,7 +28,7 @@
   "setup": {
     "title": "Set up Tadoru",
     "token": "Setup token",
-    "tokenHelp": "The server writes this token to a file in its state folder",
+    "tokenHelp": "The server writes this token to a file in its state root, the directory that holds the revisions, the databases and the secrets of the server",
     "user": "User name",
     "userHelp": "Use lower case letters, digits, and the characters - _ and . (64 characters at most)",
     "password": "Password",
@@ -37,7 +37,7 @@
     "done": "Administrator made. Log in with the new name and password.",
     "loginLink": "Have an account? Log in",
     "exists": "This server has an administrator. Log in with an account that it has.",
-    "newToken": "The setup token in the state folder no longer works. Restart the server, and it writes a new one."
+    "newToken": "The setup token in the state root no longer works. Restart the server, and it writes a new one."
   },
   "feedback": {
     "cancel": "Cancel",
@@ -1028,7 +1028,7 @@
       "http_socket": {
         "label": "HTTP on a Unix socket",
         "short": "Answer plain HTTP from a reverse proxy on the Unix socket doh.sock.",
-        "help": "Answer plain HTTP from a reverse proxy on the Unix socket doh.sock in the runtime directory. The file mode of the socket decides who can connect. Off by default."
+        "help": "Answer plain HTTP from a reverse proxy on the Unix socket doh.sock in the runtime root. The file mode of the socket decides who can connect. Off by default."
       },
       "http_trust": {
         "label": "Trusted proxies",
@@ -1361,7 +1361,7 @@
       "min_rules": {
         "label": "Fewest rules",
         "short": "The fewest rules that a copy can give.",
-        "help": "The fewest rules that a copy can give. Default: 100. A list in a file of the configuration folder needs 1, where it names no number of its own."
+        "help": "The fewest rules that a copy can give. Default: 100. A list in a file of the config root needs 1, where it names no number of its own."
       },
       "min_share_percent": {
         "label": "Least share of the old copy",
@@ -2625,7 +2625,7 @@
       "sharedPath": "Change the path of {{other}} first.",
       "sharedPathPlain": "Change the path of the other list first.",
       "unknown": "The server did not say whether the upload landed. Read the list again before you upload again.",
-      "conflictAdds": "Revision {{revision}} adds the uploaded list {{id}}. \"Keep your list\" removes it, and its file stays in the configuration folder.",
+      "conflictAdds": "Revision {{revision}} adds the uploaded list {{id}}. \"Keep your list\" removes it, and its file stays in the config root.",
       "busy": "The server takes one large file at a time. Try again in a moment.",
       "shrinks": "This file keeps fewer of the rules of the list before it than the list asks for, and the server asks before it serves it.",
       "anyway": "Upload it anyway",
@@ -2652,7 +2652,7 @@
       "id": "Name",
       "where": "Where the list is",
       "url": "A web address",
-      "path": "A file in the configuration folder",
+      "path": "A file in the config root",
       "urlLabel": "Web address",
       "pathLabel": "File",
       "action": "What the list does",
@@ -2697,8 +2697,8 @@
       "help": {
         "id": "Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.",
         "url": "The address of the list. It must start with https://, so that nobody on the way can change the list. For example, https://example.com/lists/ads.txt.",
-        "path": "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already.",
-        "pathUpload": "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. \"A file from this computer\" uploads one.",
+        "path": "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already.",
+        "pathUpload": "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already. \"A file from this computer\" uploads one.",
         "action": "\"Block these names\" blocks each name of the list. \"Allow these names\" answers each name of the list as usual, for each group that uses the list. Another list and your own blocked names do not change that. For example, a list of the names of shops that ads lists break.",
         "format": "How the server reads the lines of the list. \"Find the format of each line\" reads plain names, hosts lines such as 0.0.0.0 ads.example.com, and Adblock Plus rules such as ||ads.example.com^. \"Adblock Plus\" reads only Adblock Plus rules and counts the other lines, so a list that changed its format shows in the counts of \"Details\". Most lists work with the first choice.",
         "exceptions": "An allow rule of a list is a line such as @@||good.example.com^. With \"Blocks of this list only\", it cancels only the blocks of this list. With \"Blocks of every list\", it cancels the blocks of all lists, so pick it only for a list that you trust. For example, an ads list can then allow a name that a malware list blocks.",
@@ -2712,7 +2712,7 @@
         "max_compiled_bytes": "The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes \"Largest compiled set\" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.",
         "max_count_drift_percent": "How far a copy can fall short of the count of rules that its own header gives. Empty takes \"Most rules short of the count\" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.",
         "min_rules_path": "The fewest rules of its action that a copy must hold. Empty means 1 for a file.",
-        "upload": "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its configuration folder as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself."
+        "upload": "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself."
       }
     }
   },

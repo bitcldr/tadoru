@@ -410,7 +410,7 @@ of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
 | Add a list                                          [x]  |
 | Where the list is                                        |
 | ( ) A web address                                        |
-| ( ) A file in the configuration folder                   |
+| ( ) A file in the config root                            |
 | (o) A file from this computer                            |
 | Name        [ours                    ]                   |
 | File        [Choose a file]  ours.txt, 8.2 KiB           |
@@ -868,7 +868,7 @@ list while this page holds a change.
   shows the conflict of the list.
 - Where the newer list holds an uploaded source that the read before it and the draft do not hold
   as uploaded sources, the conflict adds the line "Revision 12 adds the uploaded list ours. "Keep
-  your list" removes it, and its file stays in the configuration folder." (ADR-069.5).
+  your list" removes it, and its file stays in the config root." (ADR-069.5).
   `addedUploads(theirs, base, draft)` of `features/blocklists/edits.ts` gives the ids. A list of
   the read before that the draft removed is no list that the revision adds.
 - A file that no source reads blocks nothing. `DELETE /api/blocking/sources/{id}/list` removes it,
@@ -963,7 +963,7 @@ list while this page holds a change.
 | `blocklists.upload.sharedPath`      | Change the path of {{other}} first.                                                                                                                                       | 5b   |
 | `blocklists.upload.sharedPathPlain` | Change the path of the other list first.                                                                                                                                  | 5b   |
 | `blocklists.upload.unknown`         | The server did not say whether the upload landed. Read the list again before you upload again.                                                                            | 5b   |
-| `blocklists.upload.conflictAdds`    | Revision {{revision}} adds the uploaded list {{id}}. "Keep your list" removes it, and its file stays in the configuration folder.                                         | 5b   |
+| `blocklists.upload.conflictAdds`    | Revision {{revision}} adds the uploaded list {{id}}. "Keep your list" removes it, and its file stays in the config root.                                                  | 5b   |
 | `blocklists.upload.busy`            | The server takes one large file at a time. Try again in a moment.                                                                                                         | 5b   |
 | `blocklists.upload.shrinks`         | This file keeps fewer of the rules of the list before it than the list asks for, and the server asks before it serves it.                                                 | 6    |
 | `blocklists.upload.anyway`          | Upload it anyway                                                                                                                                                          | 6    |
@@ -1062,8 +1062,8 @@ ends with an example where that helps (decision 241).
 | `blocklists.dialog.help.action`       | "Block these names" blocks each name of the list. "Allow these names" answers each name of the list as usual, for each group that uses the list. Another list and your own blocked names do not change that. For example, a list of the names of shops that ads lists break.                                      | 1    |
 | `blocklists.dialog.help.subtreeAllow` | A rule for example.com also allows ads.example.com and every other name under it. For example, a fix for a shop allows its image servers too.                                                                                                                                                                     | 1    |
 | `blocklists.stateInfo.refusedAllow`   | The list allows nothing now, so other lists can block its names. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails "Fewest rules", which asks for 100 by default. | 1    |
-| `blocklists.dialog.help.upload`       | A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its configuration folder as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself.                                                                                             | 5b   |
-| `blocklists.dialog.help.pathUpload`   | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. "A file from this computer" uploads one.                                                                                                                                                                | 5c   |
+| `blocklists.dialog.help.upload`       | A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself.                                                                                                      | 5b   |
+| `blocklists.dialog.help.pathUpload`   | A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already. "A file from this computer" uploads one.                                                                                           | 5c   |
 
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `blocklists.totalBlockRules_one`: "{{count, number}} block rule".

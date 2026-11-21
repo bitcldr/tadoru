@@ -257,39 +257,39 @@ inputs and its button are 44 px high, and the button takes the width of the form
 
 ### Words on the screen
 
-| Key                              | Text                                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `login.title`                    | Log in to Tadoru                                                                                  |
-| `login.description`              | Use your account on this server.                                                                  |
-| `login.welcomeTitle`             | Follow every answer.                                                                              |
-| `login.welcomeDescription`       | Understand the DNS activity on your network.                                                      |
-| `login.queryActivity`            | Query activity                                                                                    |
-| `login.queryActivityDescription` | See what devices ask for and how the server answers.                                              |
-| `login.blockingRules`            | Blocking rules                                                                                    |
-| `login.blockingRulesDescription` | Allow or block names across your network.                                                         |
-| `login.dnsZones`                 | DNS zones                                                                                         |
-| `login.dnsZonesDescription`      | Manage the DNS records served by this node.                                                       |
-| `login.user`                     | User name                                                                                         |
-| `login.password`                 | Password                                                                                          |
-| `login.showPassword`             | Show password                                                                                     |
-| `login.hidePassword`             | Hide password                                                                                     |
-| `login.capsLock`                 | Caps Lock is on.                                                                                  |
-| `login.submit`                   | Log in                                                                                            |
-| `login.setupLink`                | First time here? Set up the first administrator                                                   |
-| `login.noAdmin`                  | This server has no administrator yet. Make one with the setup token first.                        |
-| `login.setUpNow`                 | Set up Tadoru                                                                                     |
-| `setup.title`                    | Set up Tadoru                                                                                     |
-| `setup.token`                    | Setup token                                                                                       |
-| `setup.tokenHelp`                | The server writes this token to a file in its state folder                                        |
-| `setup.user`                     | User name                                                                                         |
-| `setup.password`                 | Password                                                                                          |
-| `setup.passwordHelp`             | At least 12 characters                                                                            |
-| `setup.submit`                   | Make the administrator                                                                            |
-| `setup.userHelp`                 | Use lower case letters, digits, and the characters - _ and . (64 characters at most)              |
-| `setup.done`                     | Administrator made. Log in with the new name and password.                                        |
-| `setup.loginLink`                | Have an account? Log in                                                                           |
-| `setup.exists`                   | This server has an administrator. Log in with an account that it has.                             |
-| `setup.newToken`                 | The setup token in the state folder no longer works. Restart the server, and it writes a new one. |
+| Key                              | Text                                                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `login.title`                    | Log in to Tadoru                                                                                                                              |
+| `login.description`              | Use your account on this server.                                                                                                              |
+| `login.welcomeTitle`             | Follow every answer.                                                                                                                          |
+| `login.welcomeDescription`       | Understand the DNS activity on your network.                                                                                                  |
+| `login.queryActivity`            | Query activity                                                                                                                                |
+| `login.queryActivityDescription` | See what devices ask for and how the server answers.                                                                                          |
+| `login.blockingRules`            | Blocking rules                                                                                                                                |
+| `login.blockingRulesDescription` | Allow or block names across your network.                                                                                                     |
+| `login.dnsZones`                 | DNS zones                                                                                                                                     |
+| `login.dnsZonesDescription`      | Manage the DNS records served by this node.                                                                                                   |
+| `login.user`                     | User name                                                                                                                                     |
+| `login.password`                 | Password                                                                                                                                      |
+| `login.showPassword`             | Show password                                                                                                                                 |
+| `login.hidePassword`             | Hide password                                                                                                                                 |
+| `login.capsLock`                 | Caps Lock is on.                                                                                                                              |
+| `login.submit`                   | Log in                                                                                                                                        |
+| `login.setupLink`                | First time here? Set up the first administrator                                                                                               |
+| `login.noAdmin`                  | This server has no administrator yet. Make one with the setup token first.                                                                    |
+| `login.setUpNow`                 | Set up Tadoru                                                                                                                                 |
+| `setup.title`                    | Set up Tadoru                                                                                                                                 |
+| `setup.token`                    | Setup token                                                                                                                                   |
+| `setup.tokenHelp`                | The server writes this token to a file in its state root, the directory that holds the revisions, the databases and the secrets of the server |
+| `setup.user`                     | User name                                                                                                                                     |
+| `setup.password`                 | Password                                                                                                                                      |
+| `setup.passwordHelp`             | At least 12 characters                                                                                                                        |
+| `setup.submit`                   | Make the administrator                                                                                                                        |
+| `setup.userHelp`                 | Use lower case letters, digits, and the characters - _ and . (64 characters at most)                                                          |
+| `setup.done`                     | Administrator made. Log in with the new name and password.                                                                                    |
+| `setup.loginLink`                | Have an account? Log in                                                                                                                       |
+| `setup.exists`                   | This server has an administrator. Log in with an account that it has.                                                                         |
+| `setup.newToken`                 | The setup token in the state root no longer works. Restart the server, and it writes a new one.                                               |
 
 ## Tasks
 

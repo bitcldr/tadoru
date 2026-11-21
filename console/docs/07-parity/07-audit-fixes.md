@@ -229,10 +229,21 @@ The manual and the README of the console:
     folder" in `setup.tokenHelp` and `setup.newToken`. Task 18a changes those words. Until then, `blocklists.md` names
     the choice by its words on the screen, "A file in the configuration folder", and `setup.md` quotes the message as
     the screen shows it. No link goes to the glossary of the server yet.
+- [x] 18a. `i18n/locales/en/common.json`: the words of decision 876 on the screen: "config root" for "configuration
+      folder" in `blocklists.dialog.path`, `dialog.help.path`, `dialog.help.pathUpload`, `dialog.help.upload`,
+      `upload.conflictAdds` and the help of `min_rules`, and "state root" for "state folder" in `setup.tokenHelp` and
+      `setup.newToken`, with the manual lines that quote them and the words tests. (DOC-12, `manual.md`) [about 60]
+  - As built: eight texts change: `setup.tokenHelp` and `setup.newToken`, the help of "Fewest rules"
+    (`settingsFields.blocking.min_rules.help`), and `blocklists.dialog.path`, `dialog.help.path`,
+    `dialog.help.pathUpload`, `dialog.help.upload` and `upload.conflictAdds`. The help of the token and the two
+    helps of the place of a file also say what the root is. The words tables of `01-foundation/03-session.md`,
+    `03-filter/02-blocklists.md` and `07-parity/03-blocklists.md` follow, with the quotes of the label and of the
+    conflict line in their designs. The help of "HTTP on a Unix socket" (`settingsFields.node.http_socket.help`)
+    says "runtime root" in place of "runtime directory". A test of `tests/features/settings/words.test.ts` finds the
+    old words, "runtime directory" with them, in no text of `common.json`.
 
 Suggestions:
 
-- [ ] 18a. `i18n/locales/en/common.json`: the words of decision 876 on the screen: "config root" for "configuration folder" in `blocklists.dialog.path`, `dialog.help.path`, `dialog.help.pathUpload`, `dialog.help.upload`, `upload.conflictAdds` and the help of `min_rules`, and "state root" for "state folder" in `setup.tokenHelp` and `setup.newToken`, with the manual lines that quote them and the words tests. (DOC-12, `manual.md`) [about 60]
 - [ ] 19. `features/settings/use-settings-form.ts` and `hooks/use-lists-edit.ts`: `useReducer` over the step
       functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4. Tests: the tests of tasks 3
       and 4 pass unchanged. (UI-11, `console.md`) [about 300]

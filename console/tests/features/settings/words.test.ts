@@ -812,3 +812,31 @@ test("the help of each setting of the outbound proxy holds the facts of its row"
     for (const part of parts) assert.ok(help(key).includes(part), `${key} holds ${part}`)
   }
 })
+
+// Decision 876: the screen uses the terms of the server, "config root" and
+// "state root", as the manual does. The help of "Fewest rules" names the
+// config root, and no text of common.json says "configuration folder" or
+// "state folder" (07.07 task 18a).
+test("the screen says config root and state root, never configuration folder or state folder", () => {
+  assert.ok(String(english("settingsFields.blocking.min_rules.help")).includes("a file of the config root"))
+  const texts: string[] = []
+  const walk = (value: unknown) => {
+    if (typeof value === "string") texts.push(value)
+    else if (value !== null && typeof value === "object") Object.values(value).forEach(walk)
+  }
+  walk(JSON.parse(readFileSync(new URL("../../../i18n/locales/en/common.json", import.meta.url), "utf8")))
+  assert.ok(texts.length > 1000, `common.json gave only ${texts.length} texts`)
+  for (const old of [
+    "configuration folder",
+    "configuration directory",
+    "config folder",
+    "state folder",
+    "runtime directory",
+  ]) {
+    assert.deepEqual(
+      texts.filter((text) => text.includes(old)),
+      [],
+      old,
+    )
+  }
+})

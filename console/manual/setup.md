@@ -46,7 +46,7 @@ The form shows the words of the server above the fields, or under the field that
 - If the token is wrong, spent or expired, the server refuses it. Get a new token, then try again.
 - If the server has an administrator, the "Set up Tadoru" page shows no form. It says "This server
   has an administrator". Log in with an account of the server instead.
-- If the page says "The setup token in the state folder no longer works", restart the server. Then
+- If the page says "The setup token in the state root no longer works", restart the server. Then
   read the new token from the file.
 - If an account with that name exists, the server refuses the name. Choose another name.
 - If the name or the password does not follow the rules above, the server refuses it. Change the

@@ -549,7 +549,7 @@ test("the form of the upload puts the wait first, and moves the focus after Back
   assert.match(dialog, /document\.getElementById\(`\$\{id\}-where`\)\?\.focus\(\)/)
   assert.equal(
     english("blocklists.dialog.help.path"),
-    "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already.",
+    "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already.",
   )
 })
 

@@ -185,10 +185,9 @@ it, so you can make several changes and save them together.
 
 - "Add a list": opens a panel for a new list at the right side of the page, beside the table. On a
   phone, it rises from the bottom. Give the list a name, and say where the list is: a web address
-  that starts with `https://`, or "A file in the configuration folder", which is a file in the
-  config root of the server. The file must be there already. Click "Done", and the list goes to the
-  end of the table. The third place, "A file from this computer", sends a file of your computer to
-  the server and saves it at once, as
+  that starts with `https://`, or "A file in the config root". The file must be there already.
+  Click "Done", and the list goes to the end of the table. The third place, "A file from this
+  computer", sends a file of your computer to the server and saves it at once, as
   [Upload a list from this computer](#upload-a-list-from-this-computer) says.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
   A list in a file also has "Download the file". An uploaded list has "Upload a new version" and
