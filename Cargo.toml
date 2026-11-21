@@ -241,3 +241,11 @@ codegen-units = 1
 # the code under test keeps its debug checks.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# A debug build runs the Argon2id of an archive, 64 MiB and 3 passes, in about 2 seconds without
+# these, and in about 0.12 seconds with them, and each test of a backup with a passphrase runs it.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
