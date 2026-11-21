@@ -139,9 +139,11 @@ export function SearchBox() {
         className="dark:bg-muted top-4 max-w-[calc(100%-2rem)] translate-y-0 gap-0 rounded-2xl bg-[color-mix(in_oklch,var(--border),var(--foreground)_8%)] p-1.5 shadow-2xl sm:top-[12vh] sm:max-w-xl"
       >
         <DialogTitle className="sr-only font-semibold">{t("searchBox.title")}</DialogTitle>
+        {/* The frame has no role: its press only keeps the focus in the input. */}
         <div
           onMouseDown={keepFocusOnSelf}
           className="bg-popover ring-foreground/10 flex min-h-0 flex-col overflow-hidden rounded-xl ring-1"
+          role="presentation"
         >
           <SearchPanel open={open} role={role} query={query} onQuery={setQuery} onChoose={choose} onClose={change} />
         </div>
@@ -246,6 +248,8 @@ function SearchPanel({ open, role, query, onQuery, onChoose, onClose }: PanelPro
           </ComboboxGroup>
         )}
       </ComboboxList>
+      {/* The press only keeps the focus in the input, so it is no action of its own. */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <p
         role="status"
         onMouseDown={keepFocus}

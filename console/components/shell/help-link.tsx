@@ -24,6 +24,8 @@ export function HelpLink() {
               </>
             ),
           }}
+          // SidebarMenuButton puts its children, the name of the link, into the <a>.
+          // eslint-disable-next-line jsx-a11y/anchor-has-content
           render={<a href={HELP_URL} target="_blank" rel="noopener noreferrer" />}
         >
           <RiQuestionLine aria-hidden="true" />

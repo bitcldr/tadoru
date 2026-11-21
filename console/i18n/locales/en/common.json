@@ -1985,6 +1985,8 @@
     "time": "Time",
     "elapsed": "Time taken",
     "hidden": "Hidden by privacy settings",
+    "openPath": "Show the path of the answer to {{name}}",
+    "openPathHidden": "Show the path of this answer",
     "dropped": "The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.",
     "dropped_one": "The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.",
     "empty": "No queries in this time range.",

@@ -56,6 +56,9 @@ export function Pager<Size extends number>({
           size="sm"
           className="tabular-nums"
           value={String(size)}
+          // The focus comes back to the choice that the user just made, after the panel
+          // mounted again. It never moves on the first load of a page.
+          // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus={focus}
           onFocus={onFocused}
           choices={sizes.map((each) => ({ value: String(each), label: String(each) }))}

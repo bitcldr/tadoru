@@ -84,7 +84,8 @@ export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onRe
           <AlertDialogTitle className="font-semibold">{t(question.title.key, question.title.values)}</AlertDialogTitle>
           <AlertDialogDescription>{t(question.description.key, question.description.values)}</AlertDialogDescription>
         </AlertDialogHeader>
-        <section
+        <div
+          role="region"
           aria-labelledby={headingId}
           aria-busy={preview.kind === "reading"}
           tabIndex={0}
@@ -102,7 +103,7 @@ export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onRe
             onRetry={readFirst}
             onMore={readMore}
           />
-        </section>
+        </div>
         <AlertDialogFooter>
           <AlertDialogCancel ref={cancelRef}>{t("feedback.cancel")}</AlertDialogCancel>
           <Button

@@ -40,8 +40,8 @@ type PathPanelProps = {
   // The sort of the page, which "Show queries of this device" keeps.
   sort: Pick<LogFilters, "sort" | "order">
   onClose: () => void
-  // The row that opened the panel. Focus goes back to it when the panel
-  // closes.
+  // The button of the row that opened the panel. Focus goes back to it when
+  // the panel closes.
   opener: RefObject<HTMLElement | null>
 }
 
