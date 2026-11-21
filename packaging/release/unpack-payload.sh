@@ -31,8 +31,8 @@ arch=$3
 out=$4
 emulated=false
 if [ $# -eq 5 ]; then
-    [ "$5" = --emulated ] || fail "$usage"
-    emulated=true
+	[ "$5" = --emulated ] || fail "$usage"
+	emulated=true
 fi
 
 # The name of the machine as `uname -m` gives it, and the field `e_machine` of the ELF header as
@@ -45,9 +45,9 @@ esac
 
 runner=$(uname -m)
 if [ "$emulated" = true ]; then
-    [ "$runner" != "$machine" ] || fail "this runner is $runner, and an emulated job tests $arch on another machine"
+	[ "$runner" != "$machine" ] || fail "this runner is $runner, and an emulated job tests $arch on another machine"
 else
-    [ "$runner" = "$machine" ] || fail "this runner is $runner, and the job tests $arch"
+	[ "$runner" = "$machine" ] || fail "this runner is $runner, and the job tests $arch"
 fi
 
 head=$(git rev-parse HEAD)
