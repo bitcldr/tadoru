@@ -75,6 +75,15 @@ export default defineConfig([
   reactHooks.configs.flat.recommended,
   router.configs["flat/recommended"],
   query.configs["flat/recommended"],
+  // A read takes the fetch, the clock and the deadline of a test as its last parameters: `send`,
+  // `now` and `deadline`. They do not change what the read means, so they stay out of its key. The
+  // rule skips these three names and still checks every other value of each query function, so a
+  // key that misses a real part of the read fails the lint (decision 891).
+  {
+    rules: {
+      "@tanstack/query/exhaustive-deps": ["error", { allowlist: { variables: ["send", "now", "deadline"] } }],
+    },
+  },
   {
     plugins: { "jsx-a11y": jsxA11y, import: importPlugin },
     settings: { react: { version: "detect" } },

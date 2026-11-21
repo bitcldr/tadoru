@@ -38,7 +38,6 @@ import { type AfterZoneRead, afterZoneRead } from "./remove.ts"
 
 // One zone, with the tag of its read, which a change of the zone sends in If-Match.
 export function zoneQuery(id: string, send?: typeof fetch, now: () => number = Date.now) {
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.zone(id),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<ReadZone> => {
@@ -80,7 +79,6 @@ export type RecordsRead = { page: RecordsPage; etag: string | undefined }
 // The records of one zone, page by page, with `{ from, version }` as the page parameter. A page
 // after the first that gets a 409 makes the page reset the query (recordsMoved).
 export function recordsQuery(id: string, send?: typeof fetch) {
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.records(id),
     queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, RecordsCursor>): Promise<RecordsRead> => {

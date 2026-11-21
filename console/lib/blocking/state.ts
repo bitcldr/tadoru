@@ -28,8 +28,6 @@ export function takeRead(
 // of the data. So a read that sees a new count of updates after its answer knows that a change
 // landed while it ran. The read of this query itself counts only after its function returns.
 export function switchQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.blockingState,
     queryFn: async ({ client, signal }: QueryFunctionContext): Promise<Switch> => {

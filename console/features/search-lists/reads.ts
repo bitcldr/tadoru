@@ -39,7 +39,8 @@ export function searchFailure(problem: Problem): SearchFailure {
 // for in Retry-After.
 export function searchQuery(ask: SearchAsk, send?: typeof fetch) {
   const [by, device] = ask.device === undefined ? (["name", ask.client] as const) : (["address", ask.device] as const)
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // The key holds each part of ask: its name, its type, and its device or client as by and device.
+  // The rule cannot follow by and device back to ask, so it asks for ask whole.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.blockingSearch(ask.name, by, device, ask.type ?? null),

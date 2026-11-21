@@ -135,6 +135,43 @@ test("the config of the repository refuses an import of app/ in lib/", async () 
   assert.deepEqual(layers?.map(zoneMessage), [APP_ERROR])
 })
 
+// The rule of query keys checks every value of a query function except the
+// fetch, the clock and the deadline of a test (decision 891). The text imports
+// from @tanstack/query-core, as a read of the console does.
+const QUERY_HEAD = 'import type { QueryFunctionContext } from "@tanstack/query-core"\n\n'
+
+async function keyErrors(body: string): Promise<string[]> {
+  const [result] = await repository.lintText(`${QUERY_HEAD}${body}\n`, { filePath: join(ROOT, "lib", "probe.ts") })
+  assert.ok(result, "ESLint gave no result")
+  return result.messages
+    .filter((message) => message.ruleId === "@tanstack/query/exhaustive-deps")
+    .map((message) => message.message)
+}
+
+test("the rule of query keys finds a value of the read that the key lacks", async () => {
+  const errors = await keyErrors(`export function hourly(range: string, send?: typeof fetch) {
+  return {
+    queryKey: ["stats", "hourly"],
+    queryFn: async ({ signal }: QueryFunctionContext) => (send ?? fetch)(\`/api/stats/\${range}\`, { signal }),
+  }
+}`)
+  assert.deepEqual(errors, ["The following dependencies are missing in your queryKey: range"])
+})
+
+test("the rule of query keys skips send, now and deadline", async () => {
+  const errors =
+    await keyErrors(`export function hourly(range: string, send?: typeof fetch, now = Date.now, deadline = 1000) {
+  return {
+    queryKey: ["stats", "hourly", range],
+    queryFn: async ({ signal }: QueryFunctionContext) => {
+      const at = now() + deadline
+      return (send ?? fetch)(\`/api/stats/\${range}?at=\${at}\`, { signal })
+    },
+  }
+}`)
+  assert.deepEqual(errors, [])
+})
+
 test("the folders of features/ are the features of FEATURES", () => {
   const entries = readdirSync(join(ROOT, "features"), { withFileTypes: true })
   assert.deepEqual(

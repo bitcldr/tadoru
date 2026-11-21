@@ -50,8 +50,6 @@ export function shownProblem(problem: Problem, t: Translate): Problem {
 // busy of any page gets one more read after a second (busyRetryMs), the second that the server
 // asks for in Retry-After. busyRetryMs reads any 429, so the type is checked first.
 export function pageQuery(filters: LogFilters, before: string | null, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: pageKey(filters, before),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LogPage> =>
@@ -69,8 +67,6 @@ const OFFERED_DEVICES = 10
 // offer, so a failed read leaves it empty and the user can still type an address. The overview
 // reads its own top list of devices under another key, because its ranges have the same names.
 export function offeredQuery(range: LogRange, send?: typeof fetch, now: () => number = Date.now) {
-  // send and now are the fetch and the clock of a test. They stay out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.logDevices(range),
     // A new range keeps the offer of the range before until its own read comes.

@@ -29,7 +29,6 @@ import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
 // send is the fetch of a test. It does not change what a read means, so it stays out of each key.
 
 export function accountsQuery(send?: typeof fetch) {
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.accounts,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readAccounts(signal, send)),
@@ -38,7 +37,6 @@ export function accountsQuery(send?: typeof fetch) {
 
 // An admin gets the tokens of every account, and Your account keeps those of the user.
 export function tokensQuery(send?: typeof fetch) {
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.tokens,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readTokens(signal, send)),
@@ -49,7 +47,6 @@ export const seqOf = (change: AccountChangeRow) => change.seq
 
 // The pages of the history. A server that sends no `seq` gives no pages.
 export function accountHistoryQuery(send?: typeof fetch) {
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.accountHistory,
     queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, number | undefined>) => {

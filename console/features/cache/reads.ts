@@ -14,8 +14,6 @@ import { viewOf } from "./view.ts"
 // `after`, and each next page reads after the `more` of the page before. A browse that the page
 // stopped still runs on the server, so a 429 gets one more read after a second (busyRetryMs).
 export function cacheQuery(name: string, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.cacheName(name),
     queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, string | undefined>) =>

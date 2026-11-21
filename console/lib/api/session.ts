@@ -102,7 +102,6 @@ export async function readSession(
   // send and deadline are the fetch and the deadline of a test. They do not
   // change what the read means, so they stay out of the key.
   await client
-    // eslint-disable-next-line @tanstack/query/exhaustive-deps
     .query({
       queryKey: keys.session,
       // The query keeps what the read found, and never the session itself: the

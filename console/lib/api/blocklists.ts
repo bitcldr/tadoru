@@ -42,8 +42,6 @@ export function readBlocklists(signal?: AbortSignal, send?: typeof fetch): Promi
 
 // The query of the sources. A 503 of a server that keeps no lists is its error, as any failure.
 export function sourcesQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.blockingSources,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readBlocklists(signal, send)),

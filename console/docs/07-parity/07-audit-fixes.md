@@ -249,9 +249,18 @@ Suggestions:
       the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pages render with the
       fixture document; a probe that stays still shows its waiting line when its route is absent. (UI-14,
       `console.md`) [about 300]
-- [ ] 21. `lib/api/`: a helper `queryOf(key, run)` that holds the one lint suppression for the test parameter
-      `send`, used by the `reads.ts` files. `docs/05-cluster/` gets a task line that adds the node to each per-node
-      key when the node selector lands. (UI-17, UI-16, `console.md`) [about 260]
+- [x] 21. `eslint.config.mjs`: the option `allowlist` of the rule `@tanstack/query/exhaustive-deps` skips the test
+      parameters `send`, `now` and `deadline`, and the comments that turned the rule off for them go (decision
+      891). `docs/05-cluster/` gets a task line that adds the node to each per-node key when the node selector
+      lands. (UI-17, UI-16, `console.md`) [about 260]
+  - As built: the plan was a helper `queryOf(key, run)`. The rule reads only an object whose `queryFn` is a
+    function written in place, so the helper would have hidden every read from the rule, and a key that misses a
+    real part of its read would pass the lint. The option of the rule keeps the check, so Zeus chose it in place
+    of the helper (decision 891). 27 of the 28 comments go, from 18 files. `now` and `deadline` join `send`
+    because they are the clock and the deadline of a test in the same way. The search of the lists keeps one comment with its own
+    reason: its key holds each part of the ask as `by` and `device`, which the rule cannot follow back to `ask`. A
+    key of the overview without its range fails the lint, so the rule still checks. `07-server-state.md` says the
+    same in "Versions".
 
 UI-15 (`gcTime: 0`) is closed with no task. The maintainer keeps `gcTime: 0`, as ADR-046 point 8 says, so a page
 opened again shows its loading state until its new read lands (decision 882).

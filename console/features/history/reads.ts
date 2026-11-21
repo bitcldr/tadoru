@@ -30,8 +30,6 @@ const number = (revision: Revision) => revision.revision
 
 // The pages of the list. A server that does not mark the running row gives no pages (ADR-034).
 export function revisionsQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.revisions,
     queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, number | undefined>) => {
@@ -50,8 +48,6 @@ export type RevisionPages = InfiniteData<Revision[], number | undefined>
 // as the page parameter of the next one, under `["revisions", "difference", revision]`. The key
 // holds the revision as text, and the route takes it as a number.
 export function differenceQuery(revision: number, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.difference(String(revision)),
     queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, string | undefined>) => {

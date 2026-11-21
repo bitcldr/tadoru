@@ -67,8 +67,6 @@ export function pageKey(filters: ServerLogFilters, before: string | null) {
 // (busyRetryMs), the second that the server asks for in Retry-After. busyRetryMs reads any 429,
 // so the type is checked first.
 export function pageQuery(filters: ServerLogFilters, before: string | null, send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: pageKey(filters, before),
     queryFn: async ({ signal }: QueryFunctionContext): Promise<LogPage> =>

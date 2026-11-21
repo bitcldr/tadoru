@@ -19,3 +19,11 @@ page waits for the routes of membership (`14-clustering/01-cluster-membership.md
 ## Features
 
 Written at the start of the phase.
+
+## Tasks known now
+
+- [ ] With the node selector, each key of a per-node read in `lib/api/keys.ts` names the node: the statistics
+      (`hourly`, `latency`, `top`, `topBlocked`, `logDevices`), the query log (`queryPage`), the server log
+      (`logPage`), the cache (`cacheName`), `health`, `info`, the settings of `node.toml` and `nodeSecrets`. A
+      read without the node in its key can show the data of one node under another for one render. Tests: a
+      read of each family for two nodes gives two keys. (Console audit of 2026-11-20, UI-16)

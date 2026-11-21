@@ -14,8 +14,6 @@ export function readInfo(signal?: AbortSignal, send?: typeof fetch): Promise<Res
 }
 
 export function infoQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.info,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readInfo(signal, send)),

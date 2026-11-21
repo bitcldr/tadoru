@@ -41,9 +41,12 @@ The server has no 412 answer. A stale `If-Match` gives 409 `stale-revision` on a
 | `@tanstack/eslint-plugin-query` | 5.105                 | Lint rules: a stable query key, no rest spread of a query, every value of a query function in its key  |
 
 The rule `exhaustive-deps` of the lint plugin holds for the code of the console. A test builds
-its queries around a stub of `fetch` and its own counters, so the rule is off in `tests/`. The
-read of the session takes the `fetch` and the deadline of a test. They do not change what the
-read means, so one comment turns the rule off for that call.
+its queries around a stub of `fetch` and its own counters, so the rule is off in `tests/`. A read
+takes the `fetch`, the clock and the deadline of a test as `send`, `now` and `deadline`. They do
+not change what the read means, so the option `allowlist` of the rule in `eslint.config.mjs` skips
+these three names, and the rule checks every other value (decision 891). The search of the lists
+keeps one comment that turns the rule off: its key holds each part of the ask, through names that
+the rule cannot follow back.
 
 Hey API is not at version 1 yet, and a minor version can change its output. So `package.json`
 pins the exact version, and a change of the version is a task of its own. The devtools of

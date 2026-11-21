@@ -30,8 +30,6 @@ import { afterPass } from "./view.ts"
 // not poll. A save of blocking.toml marks them stale (keys.blocking), so `source` of each row
 // follows the running lists.
 export function catalogQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.blockingCatalog,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readCatalog(signal, send)),

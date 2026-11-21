@@ -17,8 +17,6 @@ export function readHealth(signal?: AbortSignal, send?: typeof fetch): Promise<R
 }
 
 export function healthQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.health,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readHealth(signal, send)),

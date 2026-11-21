@@ -45,8 +45,6 @@ export async function readSetup(
 
 // The setup state under `["setup"]`. The login and setup pages each watch it, so each open reads it.
 export function setupQuery(send?: typeof fetch) {
-  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.setup,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readSetup(signal, send)),

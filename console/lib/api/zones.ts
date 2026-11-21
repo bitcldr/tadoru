@@ -79,7 +79,6 @@ export type ZonesRead = { data: ZoneRow[]; at: number }
 // core, so both read one answer of one shape under one key (ADR-048). send and now are the fetch
 // and the clock of a test. They do not change what the read means, so they stay out of the key.
 export function zonesQuery(send?: typeof fetch, now: () => number = Date.now) {
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return {
     queryKey: keys.zones,
     queryFn: async ({ signal }: QueryFunctionContext): Promise<ZonesRead> => ({
