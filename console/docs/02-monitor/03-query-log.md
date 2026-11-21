@@ -101,7 +101,7 @@ not scroll to the side at 360 px.
 +---------------------------------------------------------------------------------------+
 | Query log                                                                     [Clear] |
 | [Last hour] [Last 24 hours] [Last 7 days] [Last 30 days] [Everything]                 |
-|                                                Read at 21:40:12 [Pause] [Read now]    |
+|                         (Read now) Next read in 12 s  Read at 21:40:12  [Pause]       |
 | Blocking       Group                                                                  |
 | [Any       v]  [Any group v]                                                          |
 | 3 new queries. Show the newest                                                        |

@@ -112,16 +112,22 @@ as "3 new lines. Show the newest". Click it to go to the top of the newest page.
 at the size of a page. When more lines wait than that, the button says "More than 200 new
 lines. Show the newest".
 
-The poll bar shows the time of the last read, for example "Read at 21:40:12".
+The poll bar counts down to the next read, for example "Next read in 12 s". The ring around the
+arrows of the button at its left empties as the time goes. If a read takes more than a moment,
+the arrows turn, and the bar says "Reading". Beside the countdown, the bar shows the time of the
+last read, for example "Read at 21:40:12".
 
-- To stop the lines from changing while you read them, click "Pause". The bar then says "Paused".
-  The pause ends after one of these: a click on "Resume", another range, level or size, or a
-  reload of the page.
+When the time of the last read changes, only the digits that changed roll up to their new digits.
+If your system asks for less motion, the new time shows at once.
+
+- To stop the lines from changing while you read them, click "Pause". The bar then says
+  "Paused", and the ring is empty. The pause ends after one of these: a click on "Resume",
+  another range, level or size, or a reload of the page.
 - To start the reads again, click "Resume". The page reads at once.
-- To read at once, click "Read now".
+- To read at once, click the button with the arrows, "Read now".
 
 If a later read fails, the page keeps the last lines. The poll bar then says "The last read
-failed:" and names the problem.
+failed:" and names the problem. It counts down to the next try, for example "Next try in 12 s".
 
 ## When the server starts again
 

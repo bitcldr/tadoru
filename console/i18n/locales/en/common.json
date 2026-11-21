@@ -1577,11 +1577,14 @@
     "viewer": "Viewer"
   },
   "poll": {
-    "readAt": "Read at {{time}}",
+    "readAt": "Read at <time/>",
     "pause": "Pause",
     "resume": "Resume",
     "paused": "Paused",
     "now": "Read now",
+    "reading": "Reading",
+    "nextRead": "Next read in {{seconds}} s",
+    "nextTry": "Next try in {{seconds}} s",
     "failed": "The last read failed: {{message}}"
   },
   "pages": {
