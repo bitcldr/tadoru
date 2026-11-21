@@ -459,9 +459,8 @@ succeeded.
    runner01 had this inventory, with Debian 13, rustup 1.29.3, mise 2026.11.9, buildx 0.38.1 and no cargo
    config, so it was not rebuilt. That date covers this inventory alone.
 2. Every job of a release now runs on runner01, so it also needs the one-time setup of "The self-hosted
-   runner": sudo without a password, arm64 emulation with the flag F, and skopeo 1.13.3 with its policy. None
-   of it has evidence yet. "The first real run" below gives the steps that bring that evidence. Publication
-   stays off until they pass.
+   runner": sudo without a password, arm64 emulation with the flag F, and skopeo 1.13.3 with its policy. It has
+   evidence since 2026-11-21: tasks 24 to 30 below hold the run numbers. Publication runs again since that day.
 3. A run by hand with `publish` false passes. The maintainer sets `RELEASES_ENABLED`.
 4. A run by hand with `publish` and `stop_after_upload` publishes `0.1.0-dev.N` to `bitcldr/tadoru` up to the
    uploads, then fails. "Re-run failed jobs" finishes it with the same artifacts. A re-run of `publish` alone
@@ -613,19 +612,36 @@ Each task is one commit of about 400 changed lines or less. The estimate is in b
       - The two platform manifests of a deleted index stay as untagged versions. A second index that shares
         them still pulls with both platforms.
       - No version of a private package reaches 5000 downloads, so that refusal stays unproven.
-- [ ] 24. The one-time setup of "The self-hosted runner" on runner01: the packages, sudo without a password,
+- [x] 24. The one-time setup of "The self-hosted runner" on runner01: the packages, sudo without a password,
       arm64 emulation with the flag F kept over a reboot, and the reserved names. Step 2 of "The first real
       run". Tests: `sudo -n true` as the runner user, the entry of `qemu-aarch64` with `F`, and `uname -m` of
-      an arm64 container.
-- [ ] 25. skopeo 1.13.3 of the setup, and its proof by hand (step 4 of "The first real run"). Record the
-      source commit, the digest of the Go image and the digest of the binary here.
-- [ ] 26. The merge and the push CI of the merge commit on the runner, with the first build of `image-source`
-      where it builds (step 3).
-- [ ] 27. A run by hand with `publish` false, and the check of the runner after it (step 5).
-- [ ] 28. The interruption drills D1 to D3, each recovered by a job other than the one that made it (step 6).
-- [ ] 29. The rehearsal of the stop after the uploads, its re-run, and a re-run of `publish` alone, each
-      followed by the check of the login and of `release-home` (step 7).
-- [ ] 30. `RELEASES_ENABLED` back to `true` (step 8), with the run numbers of tasks 26 to 29 recorded here.
+      an arm64 container. Done on 2026-11-21. All three tests pass, and the flags of `qemu-aarch64` are `POCF`.
+      The guards of `packaging/runner.sh` pass on the runner, called as the jobs call them. The image of
+      binfmt is `tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0`.
+- [x] 25. skopeo 1.13.3 of the setup, and its proof by hand (step 4 of "The first real run"). Record the
+      source commit, the digest of the Go image and the digest of the binary here. The source commit is
+      `9e29e4cede9bdaa4a54aa5b0af86efedb823bde4`, the Go image is
+      `golang@sha256:c6a5b9308b3f3095e8fde83c8bf4d68bd101fce606c1a0a1394522542509dda9`, and the SHA-256 of the
+      binary is `8564e1cfd931ad036de0edfdb89c19d8ddf62c1dc0e2daec75f550b8e6ba05cd`. The version line is
+      `skopeo version 1.13.3`. The proof by hand did not run as a separate step. The first publication
+      (run 44911166094) is the proof: the real binary read the missing tag, logged in, and pushed the image,
+      and the digest of the push equals `image_digest`.
+- [x] 26. The merge and the push CI of the merge commit on the runner, with the first build of `image-source`
+      where it builds (step 3). Run 44851153735 is the push CI of the merge commit `6c50bdb55`. It passed on
+      the runner, and `image-source` built the image from source there in 4 minutes.
+- [x] 27. A run by hand with `publish` false, and the check of the runner after it (step 5). Run 44873668608
+      passed in 10 minutes. The runner held no labelled object, marker, account or listener afterward.
+- [x] 28. The interruption drills D1 to D3, each recovered by a job other than the one that made it (step 6).
+      Run 44876174024 holds them. D1: `unit` recovered a marker made by hand at its start. D2: the runner
+      was killed in `unit` with the service running, and `image` recovered the service, the marker and the
+      account. D3: the runner was killed while the container `tadoru-53` held port 53, and `arm64` recovered it. The run
+      after the drills, 44885798910, passed on every job, and the runner was clean.
+- [x] 29. The rehearsal of the stop after the uploads, its re-run, and a re-run of `publish` alone, each
+      followed by the check of the login and of `release-home` (step 7). Run 44911166094: attempt 1 stopped
+      after the uploads on purpose, attempt 2 finished `0.1.0-dev.67`, and attempt 3 re-ran `publish` alone
+      and changed nothing. After each attempt the login file and `release-home` were gone.
+- [x] 30. `RELEASES_ENABLED` back to `true` (step 8), with the run numbers of tasks 26 to 29 recorded here.
+      Set to `true` on 2026-11-21. The run numbers are in tasks 26 to 29.
 - [ ] An install script that downloads and checks a release (not designed yet).
 - [ ] A Homebrew formula (postponed by the maintainer on 2026-11-19). It goes to the tap
       `bitcldr/homebrew-tap`. It waits for a public repository, because Homebrew cannot download
