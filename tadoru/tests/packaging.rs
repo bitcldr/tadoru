@@ -945,12 +945,78 @@ fn each_test_job_recovers_first_and_last() {
             }
         }
     }
+    // The copy containers of `image` and `arm64-emulated` go with their anonymous `/data`.
+    let removals: Vec<String> = all
+        .iter()
+        .flat_map(|(_, job)| steps(job))
+        .flat_map(|step| {
+            step.lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("docker rm ") && line.contains("\"$id\""))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        removals, ["docker rm -v \"$id\""; 2],
+        "a copy container keeps its volume"
+    );
     let workflows = std::fs::read_dir(root().join(".github/workflows")).expect("the workflows");
     for entry in workflows {
         let path = entry.expect("an entry").path();
         let text = std::fs::read_to_string(&path).expect("a workflow");
         assert!(!text.contains("TADORU_RUNNER_ROOT"), "{}", path.display());
     }
+}
+
+/// A-6: in the first step of each job that tests on the runner, `recover` comes before `foreign`,
+/// and `foreign` before the check of the ports. `unit` makes its marker right before the
+/// installer runs, and runs no installer before.
+#[test]
+fn each_prelude_recovers_then_refuses_then_checks_ports() {
+    let ci = workflow("ci.yml");
+    let source = jobs(&ci)
+        .into_iter()
+        .find(|(name, _)| name == "image-source")
+        .expect("ci.yml has a job image-source");
+    let mut all = test_jobs();
+    all.push(source);
+    for (name, job) in &all {
+        let prelude = steps(job)
+            .into_iter()
+            .find(|step| step.starts_with("name: Check the runner"))
+            .unwrap_or_else(|| panic!("{name} has no step Check the runner"));
+        let lines: Vec<&str> = prelude.lines().map(str::trim).collect();
+        let at = |text: &str| lines.iter().position(|line| line.starts_with(text));
+        let recover = at("packaging/runner.sh recover").expect("recover");
+        let foreign = at("packaging/runner.sh foreign")
+            .unwrap_or_else(|| panic!("{name} does not refuse foreign objects"));
+        assert!(recover < foreign, "{name} refuses before it recovers");
+        if let Some(ports) = at("packaging/runner.sh ports") {
+            assert!(foreign < ports, "{name} checks the ports before it refuses");
+        }
+    }
+    let (_, unit) = test_jobs()
+        .into_iter()
+        .find(|(name, _)| name == "unit")
+        .expect("release.yml has a job unit");
+    let lines: Vec<String> = steps(&unit)
+        .iter()
+        .flat_map(|step| {
+            step.lines()
+                .map(|line| line.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let claim = lines
+        .iter()
+        .position(|line| line == "packaging/runner.sh claim")
+        .expect("unit makes its marker");
+    let first = lines
+        .iter()
+        .position(|line| line.contains("install.sh\" --binary"))
+        .expect("unit runs the installer");
+    assert_eq!(first, claim + 1, "unit installs before its marker");
 }
 
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
@@ -2431,7 +2497,17 @@ mod publish_job {
         assert!(!script(&step(&job, "Publish the release")).contains("--stop-after-upload"));
         let skopeo = std::fs::read_to_string(root().join("xtask/src/registry.rs"))
             .expect("the registry module of xtask");
-        let line = step_env(&step(&job, "Check skopeo"))
+        let env = step_env(&step(&job, "Check skopeo"));
+        for (name, value) in [
+            ("SKOPEO", "/usr/local/bin/skopeo"),
+            ("POLICY", "/etc/containers/policy.json"),
+        ] {
+            assert!(
+                env.contains(&(name.to_owned(), value.to_owned())),
+                "Check skopeo does not hold {name} at {value}"
+            );
+        }
+        let line = env
             .into_iter()
             .find(|(name, _)| name == "SKOPEO_LINE")
             .expect("the step names the version line")
@@ -3276,11 +3352,19 @@ mod runner_script {
         "rm", "sed", "touch", "tr", "true", "wc",
     ];
 
+    /// A fake docker. `ps` and `volume ls` list every object, and apply `--filter label=` only
+    /// where it is given. `rm` drops the anonymous volumes only with `-v`. `FAKE_DOCKER_FAIL` names
+    /// the calls that fail as a Docker that does not answer: `ps`, `volume-ls`, `image-ls`,
+    /// `inspect`, `buildx-ls`, `buildx-inspect`, and the removals `container`, `volume`, `image`,
+    /// `builder`. A container with a file `stale` is listed by the filter but reads no label.
     const FAKE_DOCKER: &str = r#"#!/bin/sh
 d="$FAKE/docker"
 echo "docker $*" >> "$FAKE/log"
 eval "last=\${$#}"
 fails() { case " ${FAKE_DOCKER_FAIL:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+down() { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+filtered=no
+case " $* " in *" --filter label=org.tadoru.test "*) filtered=yes ;; esac
 find_container() {
   for c in "$d"/containers/*; do
     [ -d "$c" ] || continue
@@ -3290,31 +3374,48 @@ find_container() {
 }
 drop() { { grep -vxF "$1" "$2" || true; } > "$2.new"; mv "$2.new" "$2"; }
 case "$1" in
-ps) for c in "$d"/containers/*; do [ -f "$c/label" ] && echo "${c##*/}"; done; exit 0 ;;
-container) c=$(find_container "$last") || { echo "No such container: $last" >&2; exit 1; }
+ps) fails ps && down
+  for c in "$d"/containers/*; do
+    [ -d "$c" ] || continue
+    if [ "$filtered" = no ] || [ -f "$c/label" ] || [ -f "$c/stale" ]; then echo "${c##*/}"; fi
+  done; exit 0 ;;
+container) fails inspect && down
+  c=$(find_container "$last") || { echo "Error: No such container: $last" >&2; exit 1; }
   cat "$c/label" 2>/dev/null; echo ;;
 rm) fails container && exit 1
   c=$(find_container "$last") || exit 1
-  for v in $(cat "$c/anonymous" 2>/dev/null); do rm -rf "$d/volumes/$v"; done
+  case " $* " in *" -v "*|*" --volumes "*)
+    for v in $(cat "$c/anonymous" 2>/dev/null); do rm -rf "$d/volumes/$v"; done ;;
+  esac
   rm -rf "$c" ;;
 volume) case "$2" in
-  ls) for v in "$d"/volumes/*; do [ -f "$v/label" ] && echo "${v##*/}"; done; exit 0 ;;
-  inspect) [ -d "$d/volumes/$last" ] || exit 1; cat "$d/volumes/$last/label" 2>/dev/null; echo ;;
+  ls) fails volume-ls && down
+    for v in "$d"/volumes/*; do
+      [ -d "$v" ] || continue
+      if [ "$filtered" = no ] || [ -f "$v/label" ]; then echo "${v##*/}"; fi
+    done; exit 0 ;;
+  inspect) fails inspect && down
+    [ -d "$d/volumes/$last" ] || { echo "Error: No such volume: $last" >&2; exit 1; }
+    cat "$d/volumes/$last/label" 2>/dev/null; echo ;;
   rm) fails volume && exit 1; [ -d "$d/volumes/$last" ] || exit 1; rm -rf "$d/volumes/$last" ;;
   esac ;;
 image) case "$2" in
-  ls) grep "^$last:" "$d/images"; exit 0 ;;
+  ls) fails image-ls && down; grep "^$last:" "$d/images"; exit 0 ;;
   rm) fails image && exit 1; grep -qxF "$last" "$d/images" || exit 1; drop "$last" "$d/images" ;;
   esac ;;
 buildx) case "$2" in
-  ls) cat "$d/builders" "$d/nodes" ;;
-  inspect) grep -qxF "$last" "$d/builders" ;;
+  ls) fails buildx-ls && down; cat "$d/builders" "$d/nodes" ;;
+  inspect) fails buildx-inspect && down
+    grep -qxF "$last" "$d/builders" || { echo "ERROR: no builder \"$last\" found" >&2; exit 1; } ;;
   rm) fails builder && exit 1; drop "$last" "$d/builders" ;;
   esac ;;
 run) echo "$FAKE_UNAME" ;;
 *) exit 9 ;;
 esac
 "#;
+    /// A fake systemctl. `show` reads a unit file of /etc, /usr/lib or /run, and the flags
+    /// `enabled`, `active` and `failed`. `FAKE_FAIL` names the calls that fail, as
+    /// `systemctl-show`.
     const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "systemctl $*" >> "$FAKE/log"
 case " ${FAKE_FAIL:-} " in *" systemctl-$1 "*) exit 1 ;; esac
@@ -3329,10 +3430,24 @@ is-active) [ -f "$FAKE/active" ] ;;
 is-enabled) [ -f "$FAKE/enabled" ] ;;
 is-failed) [ -f "$FAKE/failed" ] ;;
 is-system-running) cat "$FAKE/system"; [ "$(cat "$FAKE/system")" = running ] ;;
+show)
+  load=not-found
+  for dir in etc/systemd/system usr/lib/systemd/system run/systemd/system; do
+    [ -f "$TADORU_RUNNER_ROOT/$dir/tadoru.service" ] && load=loaded
+  done
+  if [ -f "$FAKE/active" ] || [ -f "$FAKE/failed" ]; then load=loaded; fi
+  file=""
+  [ "$load" = loaded ] && file=disabled
+  [ -f "$FAKE/enabled" ] && file=enabled
+  active=inactive
+  [ -f "$FAKE/failed" ] && active=failed
+  [ -f "$FAKE/active" ] && active=active
+  printf 'LoadState=%s\nUnitFileState=%s\nActiveState=%s\n' "$load" "$file" "$active" ;;
 *) exit 1 ;;
 esac
 "#;
     const FAKE_SS: &str = r#"#!/bin/sh
+case " ${FAKE_FAIL:-} " in *" ss "*) exit 1 ;; esac
 case "$1" in *u) cat "$FAKE/ss-udp" 2>/dev/null ;; *) cat "$FAKE/ss-tcp" 2>/dev/null ;; esac
 for c in "$FAKE"/docker/containers/*; do
   [ -f "$c/port" ] && echo "UNCONN 0 0 $(cat "$c/port") 0.0.0.0:*"
@@ -3342,14 +3457,13 @@ exit 0
 "#;
     /// `getent DATABASE NAME`, and `userdel` and `groupdel` that drop the name from the files of
     /// the account and the group. `userdel` drops the group of the account too, as Debian does.
-    const FAKE_GETENT: &str =
-        "#!/bin/sh\ngrep -qxF \"$2\" \"$FAKE/$1\" 2>/dev/null || exit 2\necho \"$2:x:999:\"\n";
+    const FAKE_GETENT: &str = "#!/bin/sh\ncase \" ${FAKE_FAIL:-} \" in *\" getent \"*) exit 1 ;; esac\ngrep -qxF \"$2\" \"$FAKE/$1\" 2>/dev/null || exit 2\necho \"$2:x:999:\"\n";
     const FAKE_USERDEL: &str = "#!/bin/sh\necho \"userdel $*\" >> \"$FAKE/log\"\ncase \" ${FAKE_FAIL:-} \" in *\" userdel \"*) exit 1 ;; esac\nfor f in passwd group; do { grep -vxF \"$1\" \"$FAKE/$f\" || true; } > \"$FAKE/$f.new\"; mv \"$FAKE/$f.new\" \"$FAKE/$f\"; done\n";
     const FAKE_GROUPDEL: &str = "#!/bin/sh\necho \"groupdel $*\" >> \"$FAKE/log\"\n{ grep -vxF \"$1\" \"$FAKE/group\" || true; } > \"$FAKE/group.new\"\nmv \"$FAKE/group.new\" \"$FAKE/group\"\n";
     const FAKE_SUDO: &str =
         "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ -f \"$FAKE/nosudo\" ] && exit 1\nexec env \"$@\"\n";
     const FAKE_PS: &str = "#!/bin/sh\ncat \"$FAKE/pid1\"\n";
-    const FAKE_DF: &str = "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"/dev/x 1 1 $FAKE_DF_KB 1% /\"\n";
+    const FAKE_DF: &str = "#!/bin/sh\ncase \" ${FAKE_FAIL:-} \" in *\" df \"*) exit 1 ;; esac\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"/dev/x 1 1 $FAKE_DF_KB 1% /\"\n";
 
     fn write(path: &Path, text: &str, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
@@ -3565,6 +3679,15 @@ exit 0
         assert!(runner.fake("docker/containers/c1").exists());
         assert!(runner.fake("docker/volumes/tadoru-data").exists());
         assert!(!runner.log().contains("docker rm"), "{}", runner.log());
+
+        // The filter lists an object whose label, read again, is not there: it stays, and the
+        // recovery fails rather than say that nothing is left.
+        let runner = Runner::new();
+        runner.container("c3", "tadoru-stale", false, "");
+        write(&runner.fake("docker/containers/c3/stale"), "", 0o644);
+        runner.refuses("recover", "a container of a test is left: c3");
+        assert!(runner.fake("docker/containers/c3").exists());
+        assert!(!runner.log().contains("docker rm"), "{}", runner.log());
     }
 
     /// The leftovers of every test job at once: a labelled container on port 53, a labelled
@@ -3699,7 +3822,7 @@ exit 0
 
         let runner = Runner::new();
         write(&runner.fake("group"), "tadoru\n", 0o644);
-        runner.refuses("foreign", "the group tadoru is there");
+        runner.refuses("foreign", "the group entry tadoru is there");
         runner.refuses(
             "foreign",
             "an install of tadoru is there, and no test made it",
@@ -3740,6 +3863,19 @@ exit 0
         runner.passes("recover");
         assert!(!runner.fake("docker/containers/c2").exists());
         assert!(!runner.fake("docker/volumes/0123abcd").exists());
+
+        // The control: a removal without `-v` leaves the anonymous volume behind.
+        let runner = Runner::new();
+        runner.container("c2", "eager_copy", true, "");
+        runner.volume("0123abcd", false);
+        write(
+            &runner.fake("docker/containers/c2/anonymous"),
+            "0123abcd\n",
+            0o644,
+        );
+        assert!(runner.shell("docker rm -f c2").status.success());
+        assert!(!runner.fake("docker/containers/c2").exists());
+        assert!(runner.fake("docker/volumes/0123abcd").exists());
     }
 
     /// T-R5: a container, a volume or a tag that does not go fails the step by name, and its
@@ -3771,6 +3907,133 @@ exit 0
             runner.refuses("recover", message);
             let still = std::fs::read_to_string(runner.fake("docker").join(left)).expect("left");
             assert!(!still.is_empty(), "{fail}");
+        }
+    }
+
+    /// R-1: a unit tadoru.service that no test made stops the job, wherever it is: a vendor
+    /// unit that is enabled and stopped, or a unit of /run that is neither, with none of the
+    /// paths, accounts or groups of the install.
+    #[test]
+    fn a_unit_of_the_service_that_no_test_made_is_refused() {
+        for (place, enabled) in [
+            ("usr/lib/systemd/system", true),
+            ("run/systemd/system", false),
+        ] {
+            let runner = Runner::new();
+            write(
+                &runner.path("root").join(place).join("tadoru.service"),
+                "[Unit]\n",
+                0o644,
+            );
+            if enabled {
+                write(&runner.fake("enabled"), "", 0o644);
+            }
+            runner.refuses("foreign", "the unit tadoru.service is there");
+            runner.refuses(
+                "foreign",
+                "an install of tadoru is there, and no test made it",
+            );
+            runner.passes("recover");
+            assert!(!runner.log().contains("systemctl disable"), "{place}");
+        }
+        let runner = Runner::new();
+        runner.file("etc/systemd/system/multi-user.target.wants/tadoru.service");
+        runner.refuses("foreign", "multi-user.target.wants/tadoru.service is there");
+    }
+
+    /// R-2: a query that fails is a failure, never an empty answer. Docker that does not list or
+    /// inspect, systemctl, getent, ss, df and buildx that fail each stop the step, and a marked
+    /// install keeps its marker.
+    #[test]
+    fn a_failed_query_is_a_failure_never_an_empty_answer() {
+        for (variable, fail, message) in [
+            (
+                "FAKE_DOCKER_FAIL",
+                "ps",
+                "docker cannot list the containers of the tests",
+            ),
+            (
+                "FAKE_DOCKER_FAIL",
+                "volume-ls",
+                "docker cannot list the volumes of the tests",
+            ),
+            (
+                "FAKE_DOCKER_FAIL",
+                "image-ls",
+                "docker cannot list the images of the tests",
+            ),
+            (
+                "FAKE_DOCKER_FAIL",
+                "inspect",
+                "docker cannot inspect the container c53",
+            ),
+            (
+                "FAKE_FAIL",
+                "systemctl-show",
+                "systemctl cannot show tadoru.service",
+            ),
+            (
+                "FAKE_FAIL",
+                "getent",
+                "getent cannot read the passwd database",
+            ),
+        ] {
+            let mut runner = Runner::new();
+            runner.container("c53", "tadoru-53", true, "");
+            runner.passes("claim");
+            runner.set(variable, fail);
+            runner.refuses("recover", message);
+            assert!(runner.exists("etc/tadoru-packaging-test"), "{fail}");
+            assert!(!runner.log().contains("recover: nothing"), "{fail}");
+        }
+        for (variable, fail, args, message) in [
+            (
+                "FAKE_DOCKER_FAIL",
+                "inspect",
+                "foreign",
+                "docker cannot inspect the container tadoru",
+            ),
+            (
+                "FAKE_FAIL",
+                "systemctl-show",
+                "foreign",
+                "systemctl cannot show tadoru.service",
+            ),
+            (
+                "FAKE_FAIL",
+                "getent",
+                "foreign",
+                "getent cannot read the passwd database",
+            ),
+            (
+                "FAKE_FAIL",
+                "ss",
+                "ports 53",
+                "ss cannot list the listeners",
+            ),
+            ("FAKE_FAIL", "df", "disk 1 /tmp", "df cannot read /tmp"),
+            (
+                "FAKE_DOCKER_FAIL",
+                "buildx-ls",
+                "builders tadoru-release- x",
+                "docker cannot list its builders",
+            ),
+            (
+                "FAKE_DOCKER_FAIL",
+                "buildx-inspect",
+                "builders tadoru-release- x",
+                "docker cannot inspect the builder",
+            ),
+        ] {
+            let mut runner = Runner::new();
+            write(
+                &runner.fake("docker/builders"),
+                "tadoru-release-1-1\n",
+                0o644,
+            );
+            runner.set("FAKE_DF_KB", "100000000");
+            runner.set(variable, fail);
+            runner.refuses(args, message);
         }
     }
 
