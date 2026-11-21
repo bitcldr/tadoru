@@ -260,15 +260,16 @@ lists that the Blocklists and Rules pages change (ADR-040). The rules are in `li
   `pendingAfter` with the revision as the body, so it has the same rule of the key. `afterRollBack`
   in `features/history/view.ts` gives its pending key and its toasts.
 
-## Panels and filters that wait for the server
+## Routes and fields of the server
 
-A panel or a filter that needs a later server shows a waiting line (ADR-013, ADR-015). A probe
-says what it looks for in the OpenAPI document: a route, a field of a schema, or a parameter of
-a route. `probeState` in `lib/api/capabilities.ts` gives `waiting` or `ready`. `hasParameter`
-finds a parameter on the operation or on its path. The probes are data, in
-`features/overview/waiting.ts`. Each probe guesses the name that the server will use, so a wrong
-guess changes one line. The filters of the query log waited too, and their probes went when the
-server gave every filter.
+The server builds the console from `console/` (ADR-071), and no build feature of the server turns
+a route off. So every page counts on each route and field of the server that builds it, and no
+page probes the OpenAPI document for them (ADR-089). The console reads the document only for the
+line of the contract and for the rules of the forms: `rulesOf` in `lib/drafts/rules.ts`, and
+`nsTtlLimits` and `transfersLimits` of `features/zones/` for the drawers of the panels "NS records"
+and "Transfers and NOTIFY". Those two panels wait for the document, and do not show where its read
+failed. A route
+that a build feature can turn off would bring back a probe and a waiting line for its panel.
 
 ## The query log
 

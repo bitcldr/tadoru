@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { Applied, ServerSettings } from "../../../lib/api/settings.ts"
 import type { ReplicationRow, ZoneRow } from "../../../lib/api/zones.ts"
@@ -36,7 +35,7 @@ import {
   transfersRebase,
   transfersReview,
   transfersSaveBody,
-  transfersRows,
+  TRANSFERS_ROWS,
   transfersStep,
 } from "../../../features/zones/transfers.ts"
 import { english, readFixture, wordsTable } from "../../helpers.ts"
@@ -47,49 +46,8 @@ function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
   return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "static", ...parts }
 }
 
-// A copy of the fixture without one field of one schema: a server before it.
-function without(spec: OpenApiDocument, schema: string, field: string): OpenApiDocument {
-  const copy = structuredClone(spec)
-  const properties = copy.components?.schemas?.[schema]?.properties
-  assert.ok(properties && Object.hasOwn(properties, field), `${schema}.${field}`)
-  delete properties[field]
-  return copy
-}
-
-test("the fixture has replication, served_serial and first_serial in ZoneRow, and transfer and notify in ReplicationRow", () => {
-  assert.deepEqual(transfersRows(fixture), ["transfer", "notify", "servedSerial", "firstSerial"])
-})
-
-test("with no replication in ZoneRow, no row of the transfers and of NOTIFY shows", () => {
-  assert.deepEqual(transfersRows(without(fixture, "ZoneRow", "replication")), ["servedSerial", "firstSerial"])
-})
-
-test("with no transfer in ReplicationRow, that row does not show", () => {
-  assert.deepEqual(transfersRows(without(fixture, "ReplicationRow", "transfer")), [
-    "notify",
-    "servedSerial",
-    "firstSerial",
-  ])
-})
-
-test("with no notify in ReplicationRow, that row does not show", () => {
-  assert.deepEqual(transfersRows(without(fixture, "ReplicationRow", "notify")), [
-    "transfer",
-    "servedSerial",
-    "firstSerial",
-  ])
-})
-
-test("each serial row shows only where ZoneRow has its field", () => {
-  assert.deepEqual(transfersRows(without(fixture, "ZoneRow", "served_serial")), ["transfer", "notify", "firstSerial"])
-  assert.deepEqual(transfersRows(without(fixture, "ZoneRow", "first_serial")), ["transfer", "notify", "servedSerial"])
-  // A server before the serial witness gives neither serial row.
-  const before = without(without(fixture, "ZoneRow", "served_serial"), "ZoneRow", "first_serial")
-  assert.deepEqual(transfersRows(before), ["transfer", "notify"])
-})
-
-test("a document with no schemas gives no row", () => {
-  assert.deepEqual(transfersRows({}), [])
+test("the panel has its four rows in their order", () => {
+  assert.deepEqual(TRANSFERS_ROWS, ["transfer", "notify", "servedSerial", "firstSerial"])
 })
 
 test("transferChoice gives the rules of the DNS settings, nobody, or the rules of the zone", () => {
@@ -213,11 +171,12 @@ test("a read without its serials, such as a zone that never served, gives a dash
   ])
 })
 
-test("serialLines keeps only the serial rows that the schema gives", () => {
+test("serialLines keeps only the serial rows that it is given", () => {
   const read = zone({ served_serial: 9, first_serial: 7 })
   assert.deepEqual(serialLines(["transfer", "notify"], read), [])
   assert.deepEqual(serialLines(["transfer", "firstSerial"], read), [{ row: "firstSerial", serial: 7 }])
-  assert.deepEqual(serialLines(transfersRows(without(fixture, "ZoneRow", "served_serial")), read), [
+  assert.deepEqual(serialLines(TRANSFERS_ROWS, read), [
+    { row: "servedSerial", serial: 9 },
     { row: "firstSerial", serial: 7 },
   ])
 })

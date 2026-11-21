@@ -164,14 +164,11 @@ two settings of the secondaries stand together.
 A panel "Transfers and NOTIFY" shows under the header of a primary zone. A stub zone has no panel,
 because it takes neither key.
 
-The schema decides each row, not the read (ADR-013). `transfersRows(spec)` asks `hasField` of
-`lib/api/capabilities.ts`. The rows of the transfers and of NOTIFY need
-`hasField(spec, "ZoneRow", "replication")`, and then `hasField(spec, "ReplicationRow", "transfer")`
-or `hasField(spec, "ReplicationRow", "notify")` for each row. The two serial rows need
-`hasField(spec, "ZoneRow", "served_serial")` or `"first_serial"`. `transfersRows` gives the names
-of the rows that show, in the order of the panel: `transfer`, `notify`, `servedSerial` and
-`firstSerial`. The panel shows where it has one row at least. While the OpenAPI document loads, the panel shows gray rows. If the document fails,
-`probeView` gives `waiting`, and the panel does not show (ADR-007). A primary zone read by its id
+`TRANSFERS_ROWS` gives the rows of the panel in their order: `transfer`, `notify`, `servedSerial`
+and `firstSerial`. Every server that builds the console has their fields, so no probe asks for
+them (ADR-089). The panel shows where the read fills one row at least. The limits of the drawer
+come from the OpenAPI document, so while it loads the panel shows gray rows, and if it fails the
+panel does not show (ADR-007). A primary zone read by its id
 always carries `replication`, so the panel reads `replication.transfer` and `replication.notify` as
 they come. A read without `served_serial` or `first_serial` shows a dash in its row.
 `serialLines(rows, zone)` gives the two serial rows, and `showsPanel` gives no panel where the
@@ -576,11 +573,8 @@ then adds the panel with the two serial rows alone.
 - `tests/features/history/view.test.ts`: the origin `witness` gives its word, and an unknown origin
   still gives the word of the server.
 - `tests/features/zones/transfers.test.ts`:
-  - `transfersRows` of a copy of the fixture with `replication` in `ZoneRow` and `transfer` in
-    `ReplicationRow`: a read with `replication.transfer` set to `null` shows "The rules of the DNS
-    settings". Controls: with no `replication` in `ZoneRow`, no row of the transfers and of NOTIFY
-    shows. With no `transfer` in `ReplicationRow`, that row does not show. The same for `notify`,
-    and for the two serials in `ZoneRow`.
+  - `TRANSFERS_ROWS` gives the four rows in their order. A read with `replication.transfer` set to
+    `null` shows "The rules of the DNS settings".
   - `serialLines` gives each serial of the read, 0 included, and `null` for a read without it,
     which shows a dash. A served serial ahead of the serial of the zone shows as it comes.
     `showsPanel` gives no panel where only serial rows with a dash would show.

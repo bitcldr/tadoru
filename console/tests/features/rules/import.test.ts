@@ -15,8 +15,6 @@ import {
   importReview,
   importWaits,
   linesToRead,
-  offersExport,
-  offersImport,
   STALE_LINE,
   UNKNOWN_LINE,
 } from "../../../features/rules/import.ts"
@@ -319,18 +317,6 @@ test("an import that adds nothing gives the info toast, with a key and with none
   assert.deepEqual(toast({ revision: 9, added: 0, already: 4, unchanged: true }, "regex"), unchanged)
 })
 
-test("the import and the export show only where the server has their routes", () => {
-  const spec = readFixture()
-  assert.equal(offersImport(spec), true)
-  assert.equal(offersExport(spec), true)
-  const older = { ...spec, paths: {} }
-  assert.equal(offersImport(older), false)
-  assert.equal(offersExport(older), false)
-  // The export is a read, and the import a write.
-  assert.equal(offersImport({ ...spec, paths: { "/api/blocking/import": { get: {} } } }), false)
-  assert.equal(offersExport({ ...spec, paths: { "/api/blocking/export": { post: {} } } }), false)
-})
-
 test("the menu Export saves each list of names under its file, and has no item for patterns", () => {
   assert.deepEqual(
     EXPORTS.map((item) => [item.list, t(item.label), item.file]),
@@ -347,8 +333,7 @@ test("the menu Export saves each list of names under its file, and has no item f
 // drawer for the rules that wire them.
 test("the page shows the import to a writer alone and the export to every role", () => {
   const page = readFileSync(`${ROOT}/features/rules/page.tsx`, "utf8")
-  assert.ok(page.includes('const importing = writer && api.kind === "ready" && offersImport(api.spec)'), "import")
-  assert.ok(page.includes('const exporting = api.kind === "ready" && offersExport(api.spec)'), "export")
+  assert.ok(page.includes("<ExportMenu edited={edit.count > 0} />\n            {writer ? ("), "import and export")
   assert.ok(page.includes("waits: importWaits(edit.count > 0, edit.saving, state.etag !== undefined)"), "waits")
   assert.ok(page.includes("const imports = useImport(state.etag)"), "the tag of the read")
   assert.ok(page.includes("<ExportMenu edited={edit.count > 0} />"), "the line of the saved lists")

@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
-import { useApi } from "@/contexts/api"
 import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
@@ -32,7 +31,7 @@ import { exportEntries } from "@/lib/api/rules"
 import { downloadText } from "@/lib/download"
 import { stopped } from "@/lib/feedback/toast"
 import { ImportDrawer } from "@/features/rules/import-drawer"
-import { EXPORTS, importWaits, offersExport, offersImport } from "@/features/rules/import"
+import { EXPORTS, importWaits } from "@/features/rules/import"
 import { useImport } from "@/features/rules/use-import"
 import { entryText, filterRows, hiddenRefusal, type RuleList } from "@/features/rules/entries"
 import {
@@ -77,9 +76,6 @@ export function Rules() {
   const openTab = useOpenTab()
   const active = useAddressTab(ruleTab)
   const { state } = edit
-  const api = useApi()
-  const importing = writer && api.kind === "ready" && offersImport(api.spec)
-  const exporting = api.kind === "ready" && offersExport(api.spec)
   const imports = useImport(state.etag)
   // The drawer of "Import from a file" keeps its first list while it slides
   // out (nextShown).
@@ -214,10 +210,10 @@ export function Rules() {
             </p>
           ) : null}
         </div>
-        {(exporting || importing) && state.loaded ? (
+        {state.loaded ? (
           <div className="flex flex-wrap gap-2">
-            {exporting ? <ExportMenu edited={edit.count > 0} /> : null}
-            {importing ? (
+            <ExportMenu edited={edit.count > 0} />
+            {writer ? (
               <Button variant="outline" size="sm" onClick={() => setImportOpen(active)}>
                 {t("rules.import.open")}
               </Button>

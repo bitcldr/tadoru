@@ -9,7 +9,6 @@ import { placesOf } from "../../../features/blocklists/sources.ts"
 import {
   acceptAfter,
   acceptOf,
-  offersUpload,
   staleLine,
   UNKNOWN_LINE,
   UPLOAD_LIMIT,
@@ -26,8 +25,7 @@ import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { nextPending, nextSend, type PendingWrite, writeKey, writeOutcome } from "../../../lib/drafts/write.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
-import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
-import { english, readFixture, ROOT } from "../../helpers.ts"
+import { english, ROOT } from "../../helpers.ts"
 
 // A stub of t that gives the English text, as the page does.
 const t = (key: string, values?: Record<string, unknown>) =>
@@ -453,15 +451,10 @@ test("the line of an unknown outcome tells the user to read the list again", () 
 })
 
 // Task 5c: the third place of "Add a list", and the key on the page.
-test("Add a list offers a file from this computer only where the server has the route of the upload", () => {
-  const spec = readFixture()
-  assert.equal(offersUpload(spec), true)
-  const paths = { ...spec.paths }
-  delete paths["/api/blocking/sources/{id}/list"]
-  assert.equal(offersUpload({ ...spec, paths } as OpenApiDocument), false)
+test("Add a list offers a file from this computer to a writer", () => {
   assert.deepEqual(placesOf(false, true), ["url", "path", "upload"])
   assert.deepEqual(placesOf(false), ["url", "path"])
-  // The form of a known list offers a web address alone, also with the route.
+  // The form of a known list offers a web address alone, also for a writer.
   assert.deepEqual(placesOf(true, true), ["url"])
 })
 

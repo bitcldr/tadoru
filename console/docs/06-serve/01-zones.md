@@ -336,10 +336,10 @@ are.
 +----------------------------------------------------------------------------+
 ```
 
-- `nsTtlRow(spec, zone)` of `features/zones/ns-ttl.ts` gives the row where
-  `hasField(spec, "ZoneRow", "ns_ttl")` holds and the read carries `ns_ttl` (ADR-013). Else there
-  is no panel, so a stub never shows one. While the OpenAPI document loads, the panel shows a gray
-  row, and it does not show if the document fails (ADR-007).
+- `nsTtlRow(zone)` of `features/zones/ns-ttl.ts` gives the row where the read carries `ns_ttl`.
+  Else there is no panel, so a stub never shows one. The range of the field comes from the OpenAPI
+  document, so while it loads the panel shows a gray row, and it does not show if the document
+  fails (ADR-007).
 - The value is "3600 seconds", or "Not set" where `set` is `null` (`nsTtlValue`).
 - The line under it is `inForceLine`: "In force: 3600 seconds, from this zone", or "In force: 86400
   seconds, from the DNS settings or the default time to live of the zone". The read does not say
@@ -1005,7 +1005,7 @@ The panel "NS records" and its drawer use these words, and also `settings.notSet
   `serial` without one. `addZone` sends the scheme in the body.
 - `tests/features/zones/outcome.test.ts`: a 400 of an add shows above the fields.
 - `tests/features/zones/ns-ttl.test.ts`: `nsTtlRow` of a read with `set` and with `null`, and no
-  row for a stub or for a schema without `ns_ttl`. `inForceLine` of a zone that sets the value and
+  row for a stub. `inForceLine` of a zone that sets the value and
   of one that inherits it. `nsTtlError` of a text, of a decimal, of a number past 2^53 and of each
   end of the range. `nsTtlEdited` of `03600` over `3600` is no change. `nsTtlBody`: "Use the
   inherited value" sends `null`, and a value that stays sends no key. `nsTtlReview` gives no line

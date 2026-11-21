@@ -245,10 +245,10 @@ Suggestions:
 - [ ] 19. `features/settings/use-settings-form.ts` and `hooks/use-lists-edit.ts`: `useReducer` over the step
       functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4. Tests: the tests of tasks 3
       and 4 pass unchanged. (UI-11, `console.md`) [about 300]
-- [ ] 20. The capability probes: a probe stays only where a build feature of the server can turn its route off, and
-      the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pages render with the
-      fixture document; a probe that stays still shows its waiting line when its route is absent. (UI-14,
-      `console.md`) [about 300]
+- [x] 20. The capability probes: a probe stays only where a build feature of the server can turn its route off, and
+      the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pure rules hold
+      their cases without the document, and the rendered tests are task 20d (decision 898). (UI-14, `console.md`)
+      [about 300]
   - [x] 20a. The overview: its seven waiting panels, the probes of `features/overview/waiting.ts`, the words of
         the waiting line, and the console ADR of the rule. [about 450]
     - As built: no Cargo feature of the server turns a route of the API off. The feature `console` only adds the
@@ -259,8 +259,19 @@ Suggestions:
       names and of the response times start with the page. The pure rules keep their tests without the
       document. The design file, the manual page and `server-requests.md` drop the sentences about an older
       server.
-  - [ ] 20b. The other pages: the `offers*` gates, `showsNextRead`, the items of a list file, the rows of the two
+  - [x] 20b. The other pages: the `offers*` gates, `showsNextRead`, the items of a list file, the rows of the two
         panels of a zone, and `lib/api/capabilities.ts`. [about 480]
+    - As built: `offersCatalog`, `offersUpload`, `offersAction`, `offersImport`, `offersExport` and
+      `showsNextRead` go, and `offersPicker`, `rowMenu`, `nsTtlRow` and the rows of the transfers lose their
+      `spec`. `lib/api/capabilities.ts`, its test and the helper `withProbe` of `tests/helpers.ts` go. The panels
+      of a zone still wait for the document, because the limits of their drawers come from it, and so does
+      `rulesOf` of the settings forms. The rendered tests are task 20d, after the runner of task 3. No probe is
+      left whose waiting line a test could hold. A route that the generated SDK loses fails `pnpm type-check`. The
+      design files and the manual page of the blocklists drop the sentences about an older server.
+  - [ ] 20d. Tests, after task 3: the overview, the blocklists, the rules, the settings and the zones pages
+        render with the fixture document, and with a document whose read failed. Each panel, button and column that
+        a probe held shows in both, except the two panels of a zone, which wait for the limits of the document
+        (ADR-089 point 3). (decision 898) [tests only]
 - [x] 21. `eslint.config.mjs`: the option `allowlist` of the rule `@tanstack/query/exhaustive-deps` skips the test
       parameters `send`, `now` and `deadline`, and the comments that turned the rule off for them go (decision
       891). `docs/05-cluster/` gets a task line that adds the node to each per-node key when the node selector
@@ -285,8 +296,8 @@ Notes for Zeus:
   console workflow. Tasks 1 and 17 are low. Task 16 is a move, reviewed with `git diff --color-moved`.
 - The Majors and their tasks: UI-1 2 to 5; UI-2 6 and 7. Task 3 brings new dev dependencies and a change of
   `pnpm-lock.yaml`.
-- No line waits for a decision. Tasks 2, 8, 9, 11, 15, 17, 18, 20 and 21 can start now. Tasks 4 to 7, 10, 12 to 14
-  and 19 have rendered tests, so they start after task 3.
+- No line waits for a decision. Tasks 2, 8, 9, 11, 15, 17, 18, 20 and 21 can start now. Tasks 4 to 7, 10, 12 to 14,
+  19 and 20d have rendered tests, so they start after task 3.
 - Order: the runner before the shared parts, so tasks 6 and 7 land with tests that render them, and task 4 holds the
   focus return across the move of tasks 6 and 7.
 - Files that several tasks touch: the three list pages (tasks 4, 6, 7, 10), `features/zones/` (9, 12, 13, 16), and

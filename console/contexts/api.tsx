@@ -8,8 +8,8 @@ const ApiContext = createContext<ApiState>({ kind: "loading" })
 // Reads the OpenAPI document of the server at start, as the query ["openapi"]. The end of each
 // session reads it again (lib/api/end-session.ts). A session that becomes active with no
 // document, such as after a reload, reads it again too (followSession). So a server that was down
-// at start gets its contract checked. The contract check and the capability helper both use
-// this one read.
+// at start gets its contract checked. The contract check and the rules of the forms (rulesOf of
+// lib/drafts/rules.ts) both use this one read.
 export function ApiProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const client = useQueryClient()
   const { data, error } = useQuery(openApiQuery())

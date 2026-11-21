@@ -1,5 +1,5 @@
 // Reads the OpenAPI document of the server. The contract check and the
-// capability helper both use this one read.
+// rules of the forms (rulesOf of lib/drafts/rules.ts) both use this one read.
 import type { QueryClient } from "@tanstack/query-core"
 
 import * as session from "../session/store.ts"

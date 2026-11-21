@@ -7,9 +7,7 @@
 // seconds since the Unix epoch.
 import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { PassAnswer, SourceReport } from "../../lib/api/blocklists.ts"
-import { hasField, hasRoute } from "../../lib/api/capabilities.ts"
 import type { Result } from "../../lib/api/client.ts"
-import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Applied, BlockingSettings } from "../../lib/api/settings.ts"
 import { formatDayClock } from "../../lib/format.ts"
@@ -104,43 +102,29 @@ export function rowLabels(entry: Entry): Phrase[] {
 // An item of the menu of a row, in the order of the menu.
 export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" | "remove" | "delete"
 
-// The path of the routes of the list file of a source.
-const LIST_FILE = "/api/blocking/sources/{id}/list"
-
 // The items of the menu of a row. `read` is the entry of the read of
 // blocking.toml for the row, or null for a row that the draft added, which
 // has no file on the server yet. `place` gives the moves that the place of
-// the row allows. `spec` is the OpenAPI document, or null while it loads or
-// after its read failed: then no route of the list file counts, so a writer
-// keeps "Edit", the moves and "Remove", and an uploaded row gets neither
-// "Remove" nor an item of its file (decision 565). The rule needs no report
-// of the source.
+// the row allows. The rule needs no report of the source.
 // - "Download the file" reads the file of the running revision, so it needs
-//   a path in the read, and the route GET. Every role reads it, so a viewer
+//   a path in the read. Every role reads it, so a viewer
 //   sees a menu with this item alone (ADR-007).
-// - An uploaded list of the read takes "Upload a new version" and "Delete"
-//   where the document has the routes PUT and DELETE, and never "Remove"
+// - An uploaded list of the read takes "Upload a new version" and "Delete",
+//   and never "Remove"
 //   (ADR-069.6): a removal through the draft leaves its file in the
 //   configuration folder.
 // The design is in docs/07-parity/03-blocklists.md, "The row of an uploaded
 // list".
-export function rowMenu(
-  read: Entry | null,
-  place: { up: boolean; down: boolean },
-  role: Role,
-  spec: OpenApiDocument | null,
-): RowItem[] {
-  const has = (method: string) => spec !== null && hasRoute(spec, method, LIST_FILE)
-  const download = read !== null && typeof read.path === "string" && has("get")
+export function rowMenu(read: Entry | null, place: { up: boolean; down: boolean }, role: Role): RowItem[] {
+  const download = read !== null && typeof read.path === "string"
   if (!canWrite(role)) return download ? ["download"] : []
   const uploaded = read !== null && isUploaded(read)
   const items: RowItem[] = ["edit"]
   if (place.up) items.push("moveUp")
   if (place.down) items.push("moveDown")
   if (download) items.push("download")
-  if (uploaded && has("put")) items.push("uploadNew")
-  if (!uploaded) items.push("remove")
-  else if (has("delete")) items.push("delete")
+  if (uploaded) items.push("uploadNew", "delete")
+  else items.push("remove")
   return items
 }
 
@@ -258,14 +242,6 @@ export function attemptOf(last: LastAttempt | null | undefined): Phrase {
 // The time of the last pass, "10-18 21:40:12", in the zone of the browser.
 export function lastReadTime(last: LastAttempt | null | undefined): string | null {
   return last ? formatDayClock(last.at * SECOND_MS) : null
-}
-
-// The column "Next read" shows only where the server gives `next_at`, from
-// server 11.02 task 13 on. So an older server shows no column, and no row
-// reads "Soon". The design is in docs/07-parity/03-blocklists.md, "The
-// column Next read".
-export function showsNextRead(spec: OpenApiDocument): boolean {
-  return hasField(spec, "SourceReport", "next_at")
 }
 
 // The longest wait that setTimeout keeps, 2^31 - 1 ms, about 24.8 days. A

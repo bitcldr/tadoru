@@ -78,7 +78,7 @@ its `fetch` as options of the SDK, and the console option `ignoreUnauthorized` i
 
 A key generator for `Idempotency-Key` waits for its first user in phase 04.
 
-### The contract and the capabilities
+### The contract and the rules of the schema
 
 - `SUPPORTED_CONTRACT` is the string `"3"` in `lib/api/contract.ts`, because the server sends
   `info.version` as a string. Contract 2 gives each read of the configuration an entity tag that
@@ -86,9 +86,11 @@ A key generator for `Idempotency-Key` waits for its first user in phase 04.
   `GET /api/stats/top` an object, with the list in `ranks` (ADR-055).
 - `readContract(spec)` answers a match, or a mismatch with the number of the server. A missing
   `info.version` is a mismatch too.
-- `hasRoute(spec, method, path)` and `hasField(spec, schemaName, field)` in
-  `lib/api/capabilities.ts` read the schema. A page uses them to show a panel that waits for the
-  server (ADR-013, ADR-015).
+- No page asks the schema whether a route or a field is there, because the server that builds the
+  console has them all (ADR-089). The schema gives the rules of the forms: `rulesOf` in
+  `lib/drafts/rules.ts`, and `nsTtlLimits` and `transfersLimits` of `features/zones/`, which give
+  the limits of the drawers of the panels "NS records" and "Transfers and NOTIFY". Those two
+  panels wait for the schema, and do not show where its read failed.
 - `readOpenApi()` in `lib/api/openapi.ts` reads `GET /api/openapi.json`. A body that is not a
   JSON object gives a problem of the type `console/bad-body`.
 - `ApiProvider` in `contexts/api.tsx` calls `readOpenApi()` at start and after each login or
@@ -140,6 +142,3 @@ The client shows nothing on the screen. The contract line of `01-shell.md` shows
 - `tests/lib/api/openapi.test.ts`: a body that is not a JSON object gives a problem.
 - `tests/lib/api/contract.test.ts`: a matching `info.version` passes. A different one and a
   missing one each give a mismatch.
-- `tests/lib/api/capabilities.test.ts`: `hasRoute` and `hasField` answer true for a route and a
-  field of the fixture. They answer false for `/api/stats/top-blocked` and for a field that is not
-  there.

@@ -174,15 +174,15 @@ the part of the picked service scroll together.
 
 - "Add a public forwarder" is an outline button with the icon `RiAddLine`, under the input of
   "Forwarders", before "Use the default".
-- `offersPicker(target, place, writer, spec)` of `features/settings/catalog.ts` says whether it
+- `offersPicker(target, place, writer)` of `features/settings/catalog.ts` says whether it
   shows. `target` is `forwarders` for the field, and `forward` for the entry form. `place` is the
   field, or the table and the key of the member. It is true only where each of these holds:
   - The field is `forwarders` of `server.toml`, or the member `to` of the table `forward`.
   - The user is an `operator` or an `admin`. A `viewer` sees the value as text, as today
     (ADR-007).
   - The field is not read-only.
-  - The OpenAPI document has `GET /api/forwarders/catalog`. `hasRoute` of `lib/api/capabilities.ts`
-    tells. Against an older server, the field stays as it is, with no button.
+- Every server that builds the console has `GET /api/forwarders/catalog`, so no probe asks for it
+  (ADR-089).
 - The button opens the drawer, and the catalog loads then, not with the page.
 - The search box of the shell (ADR-064) finds "Forwarders" as today. The picker adds no setting.
 
@@ -346,7 +346,7 @@ not know gives the line "Needs {{value}}.". The profile still shows by the mark 
   The DNS entries of `features/zones/transfers-panel.tsx` show a failure the same way. `Failure`
   is not used, because it has no place for the line of the picker. A 429 shows the same way.
 - A 401 ends the session, as on every page.
-- A viewer and an older server get no button (ADR-007).
+- A viewer gets no button (ADR-007).
 - A refusal of the save shows in the review and under the field, as today.
 
 ### The code
@@ -551,8 +551,8 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
 - `tests/lib/api/keys.test.ts`: a save of `server.toml` and of `node.toml` invalidates
   `["forwarders", "catalog"]`, and a save of `blocking.toml` does not.
 - `tests/features/settings/catalog.test.ts`:
-  - `offersPicker`: a writer on a server with the route gets it for `forwarders` and for the `to`
-    of a forward. A viewer, an older server, a read-only field and another field do not.
+  - `offersPicker`: a writer gets it for `forwarders` and for the `to` of a forward. A viewer, a
+    read-only field and another field do not.
   - `shownProfiles`: an empty search, a match of the service and of the operator, a match with
     another case and with an accent, and no match. A search that hides the picked service clears
     the pick, and one that keeps it keeps the pick. The cases of the mark come with task 5.

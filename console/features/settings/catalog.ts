@@ -4,8 +4,6 @@
 // (forwarder-picker.tsx) draws them.
 
 import type { ForwarderProfile } from "../../lib/api/forwarders.ts"
-import { hasRoute } from "../../lib/api/capabilities.ts"
-import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { IdleWord } from "../../lib/form-close.ts"
 import type { Field } from "../../lib/drafts/fields.ts"
 import type { EntryInputs, TableKey } from "../../lib/drafts/tables.ts"
@@ -21,15 +19,10 @@ export type PickerTarget = "forwarders" | "forward"
 export type PickerPlace = Pick<Field, "file" | "key" | "readOnly"> | { table: TableKey; key: string }
 
 // The button shows for a writer, on Forwarders of server.toml that is not read-only, or on the
-// member `to` of a forward, where the server has the route. The entry form gets `writer` already
-// false for a read-only list of tables.
-export function offersPicker(
-  target: PickerTarget,
-  place: PickerPlace,
-  writer: boolean,
-  spec: OpenApiDocument,
-): boolean {
-  if (!writer || !hasRoute(spec, "get", "/api/forwarders/catalog")) return false
+// member `to` of a forward. The entry form gets `writer` already false for a read-only list of
+// tables.
+export function offersPicker(target: PickerTarget, place: PickerPlace, writer: boolean): boolean {
+  if (!writer) return false
   if (target === "forwarders") {
     return "file" in place && place.file === "server" && place.key === "forwarders" && !place.readOnly
   }

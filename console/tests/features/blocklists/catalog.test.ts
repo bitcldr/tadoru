@@ -12,13 +12,12 @@ import {
   knownEntry,
   knownFacts,
   knownView,
-  offersCatalog,
   safeLink,
   shownPick,
   topicWord,
 } from "../../../features/blocklists/catalog.ts"
 import { placesOf, sourceInputs, sourceOf } from "../../../features/blocklists/sources.ts"
-import { english, readFixture, ROOT } from "../../helpers.ts"
+import { english, ROOT } from "../../helpers.ts"
 
 const ADS: KnownList = {
   id: "hagezi-pro",
@@ -58,14 +57,6 @@ const SECURITY: KnownList = {
 // A stub of t that gives the English text, as the page does.
 const t = (key: string, values?: Record<string, unknown>) =>
   String(english(key) ?? key).replace(/\{\{(\w+)[^}]*\}\}/g, (_, name: string) => String(values?.[name] ?? ""))
-
-test("the page offers the picker only where the server has the route", () => {
-  const spec = readFixture()
-  assert.equal(offersCatalog(spec), true)
-  const paths = { ...spec.paths }
-  delete paths["/api/blocking/catalog"]
-  assert.equal(offersCatalog({ ...spec, paths }), false)
-})
 
 test("each topic of the schema has its word, and an unknown topic shows as the server writes it", () => {
   for (const topic of ["ads", "privacy", "security", "adult", "gambling", "social", "fixes"]) {
@@ -214,15 +205,14 @@ test("the form of a known list gives onBack and backLoses with BACK_WORDS", () =
   assert.doesNotMatch(picker, /<form/)
 })
 
-// The page shows "Add a known list" and its drawer only to a writer of a server with the route.
-test("the button and the drawer of the known lists sit under writer and offersCatalog", () => {
+// The page shows "Add a known list" and its drawer only to a writer.
+test("the button and the drawer of the known lists sit under writer", () => {
   const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.ok(page.includes('const known = writer && api.kind === "ready" && offersCatalog(api.spec)'), "the gate")
   assert.match(
     page,
-    /\{known && state\.loaded \? \(\s*<Button[^>]*onClick=\{\(\) => setKnownOpen\(true\)\}>\s*\{t\("blocklists\.known\.open"\)\}/,
+    /\{writer && state\.loaded \? \(\s*<Button[^>]*onClick=\{\(\) => setKnownOpen\(true\)\}>\s*\{t\("blocklists\.known\.open"\)\}/,
   )
-  assert.match(page, /\{known \? \(\s*<CatalogDrawer\s+open=\{knownOpen\}/)
+  assert.match(page, /\{writer \? \(\s*<CatalogDrawer\s+open=\{knownOpen\}/)
   assert.equal(page.match(/<CatalogDrawer/g)?.length, 1)
   assert.equal(page.match(/setKnownOpen\(true\)/g)?.length, 1)
 })

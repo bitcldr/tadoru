@@ -9,9 +9,7 @@
 import type { MutationFunctionContext } from "@tanstack/query-core"
 
 import type { WriteFact } from "../../components/forms/write-review.tsx"
-import { hasRoute } from "../../lib/api/capabilities.ts"
 import { startChange } from "../../lib/api/keys.ts"
-import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import { type ExportList, type ImportInto, importEntries, type ListImported } from "../../lib/api/rules.ts"
 import { draftOf, type ListsState } from "../../lib/drafts/lists-draft.ts"
@@ -26,19 +24,9 @@ import type { Phrase } from "../../lib/phrase.ts"
 // blocking.toml.
 export const IMPORT_LIMIT = 4 * 1024 * 1024
 
-// "Import from a file" and "Export" show only where the OpenAPI document has
-// their route, so an older server offers neither (ADR-007). Only an operator
-// and an admin import, and every role exports.
-export function offersImport(spec: OpenApiDocument): boolean {
-  return hasRoute(spec, "post", "/api/blocking/import")
-}
-
-export function offersExport(spec: OpenApiDocument): boolean {
-  return hasRoute(spec, "get", "/api/blocking/export")
-}
-
 // The items of the menu "Export", with the name of the file of each. The
-// server exports no patterns, so the menu has no item for them.
+// server exports no patterns, so the menu has no item for them. Every role
+// exports, and only an operator and an admin import (ADR-007).
 export const EXPORTS: readonly { list: ExportList; label: string; file: string }[] = [
   { list: "block", label: "rules.export.block", file: "blocked-names.txt" },
   { list: "allow", label: "rules.export.allow", file: "allowed-names.txt" },

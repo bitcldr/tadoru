@@ -4,19 +4,11 @@
 // (ADR-070). catalog-drawer.tsx draws the picker.
 
 import type { KnownList } from "../../lib/api/blocklists.ts"
-import { hasRoute } from "../../lib/api/capabilities.ts"
-import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import type { ArmedWords } from "../../lib/form-close.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { fold, wordsOf } from "../../lib/places/match.ts"
-
-// "Add a known list" shows only where the server has the route. An operator
-// and an admin see it, as "Add a list".
-export function offersCatalog(spec: OpenApiDocument): boolean {
-  return hasRoute(spec, "get", "/api/blocking/catalog")
-}
 
 // The topics of the schema CatalogTopic, in the order of the words table.
 const TOPICS: ReadonlySet<string> = new Set(["ads", "privacy", "security", "adult", "gambling", "social", "fixes"])

@@ -6,7 +6,6 @@
 // (transfersStep and transfersPendingAfter of transfers.ts). The component
 // calls `t`, so this file gives keys of common.json and no English. The
 // design is in docs/06-serve/01-zones.md, under "The NS records of a zone".
-import { hasField } from "../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Applied } from "../../lib/api/settings.ts"
@@ -16,11 +15,9 @@ import type { SentOutcome } from "../../lib/drafts/save.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { type TransfersStep, transfersStep } from "./transfers.ts"
 
-// The row of the panel. The schema decides it, not the read (ADR-013), and
-// a primary zone read by its id carries `ns_ttl`. A stub has none, so it
-// gets no panel.
-export function nsTtlRow(spec: OpenApiDocument, zone: Pick<ZoneRow, "ns_ttl">): NsTtlRow | null {
-  if (!hasField(spec, "ZoneRow", "ns_ttl")) return null
+// The row of the panel. A primary zone read by its id carries `ns_ttl`. A
+// stub has none, so it gets no panel.
+export function nsTtlRow(zone: Pick<ZoneRow, "ns_ttl">): NsTtlRow | null {
   return zone.ns_ttl ?? null
 }
 

@@ -5,12 +5,11 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RefreshAll, RowActions } from "@/features/blocklists/actions"
-import { offersCatalog } from "@/features/blocklists/catalog"
 import { CatalogDrawer } from "@/features/blocklists/catalog-drawer"
 import { DeleteReview, RemoveQuestion, SourceMenu } from "@/features/blocklists/edit-parts"
 import { SourceDialog } from "@/features/blocklists/source-dialog"
 import { BlocklistTable } from "@/features/blocklists/table"
-import { offersUpload, writeWaits } from "@/features/blocklists/upload"
+import { writeWaits } from "@/features/blocklists/upload"
 import type { UploadLink } from "@/features/blocklists/upload-form"
 import { useDelete } from "@/features/blocklists/use-delete"
 import { useUpload } from "@/features/blocklists/use-upload"
@@ -19,7 +18,6 @@ import { NavLink } from "@/components/nav/link"
 import { ListsReview, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
-import { useApi } from "@/contexts/api"
 import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { readListFile, type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
@@ -92,7 +90,6 @@ export function Blocklists() {
   const [deleting, setDeleting] = useState<string | null>(null)
   // "Add a known list" is open.
   const [knownOpen, setKnownOpen] = useState(false)
-  const api = useApi()
 
   // The server runs one pass at a time, and answers a second one with a 409.
   // So while "Refresh all" or the pass of one row runs, the other actions
@@ -127,16 +124,14 @@ export function Blocklists() {
   const deleteRow = useRef<string | null>(null)
 
   const writer = session !== null && canWrite(session.identity.role)
-  // "Add a known list" needs a writer and a server with the route of the catalog.
-  const known = writer && api.kind === "ready" && offersCatalog(api.spec)
   const { state } = edit
   const draft = draftOf(state, "source")
-  // "A file from this computer" of "Add a list" needs a writer and a server
-  // with the route of the upload. It waits for the draft, "Refresh all" and a
-  // save (ADR-069.4), and the page keeps its pending key (use-upload.ts).
+  // "A file from this computer" of "Add a list" needs a writer. It waits for
+  // the draft, "Refresh all" and a save (ADR-069.4), and the page keeps its
+  // pending key (use-upload.ts).
   const uploads = useUpload(state.etag)
   const uploadOf = (from: "add" | "row"): UploadLink | undefined =>
-    writer && api.kind === "ready" && offersUpload(api.spec)
+    writer
       ? {
           ...uploads,
           held: { read: draft.base.map((item) => item.entry), draft: draft.list.map((item) => item.entry) },
@@ -210,8 +205,6 @@ export function Blocklists() {
     const place = draft.list.findIndex((item) => item.key === row.key)
     const report = row.mark === "new" ? null : row.report
     const id = String(row.entry.id)
-    // While the OpenAPI document loads or after its read failed, the menu
-    // offers no item of a route of the list file (rowMenu).
     const items =
       session === null
         ? []
@@ -219,7 +212,6 @@ export function Blocklists() {
             readEntry(state, row.key) ?? null,
             { up: place > 0, down: place < draft.list.length - 1 },
             session.identity.role,
-            api.kind === "ready" ? api.spec : null,
           )
     if (!writer && items.length === 0) return null
     return (
@@ -304,7 +296,7 @@ export function Blocklists() {
               onRunning={setAllRunning}
             />
           ) : null}
-          {known && state.loaded ? (
+          {writer && state.loaded ? (
             <Button variant="outline" size="sm" onClick={() => setKnownOpen(true)}>
               {t("blocklists.known.open")}
             </Button>
@@ -402,7 +394,7 @@ export function Blocklists() {
           upload={shown.item.key === "new" ? uploadOf("add") : shown.item.version ? uploadOf("row") : undefined}
         />
       )}
-      {known ? (
+      {writer ? (
         <CatalogDrawer
           open={knownOpen}
           draft={draft.list.map((item) => item.entry)}

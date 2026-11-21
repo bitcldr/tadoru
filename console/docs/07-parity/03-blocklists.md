@@ -257,9 +257,8 @@ The design stays small, so a change after the review is cheap.
   (`block`) and "Allow these names" (`allow`). It comes after "Where the list is", and before "Read
   as". It shows for each place: a web address, a file in the configuration folder, and a file from
   this computer.
-- The field shows only where `hasField(spec, "BlockingSource", "action")` of
-  `lib/api/capabilities.ts` is true. An older server refuses a key that it does not know, so it gets
-  no field (ADR-007).
+- The field shows on every server, because the server that builds the console knows the key
+  (ADR-089).
 - `action` joins `SOURCE_MEMBERS` of `features/blocklists/sources.ts`, as a choice with the fallback
   `block`. The test of the members holds it to `BlockingSource` of the fixture. A new entry leaves
   it out at `block`, and an entry of the read keeps its `null`, as for `exceptions` today.
@@ -297,8 +296,7 @@ The design stays small, so a change after the review is cheap.
 
 - A column "Next read" after "Last read", with `next_at` in `formatDayClock`, as "Last read" shows
   its time.
-- The column shows only where `hasField(spec, "SourceReport", "next_at")` is true. So a server
-  before 11.02 task 13 shows no column, and no row reads "Soon".
+- The column shows on every server (ADR-089).
 - The header of the column has a `CodeTip`: "When the server reads this list next, by its interval.
   It is an estimate. A refresh that you ask for does not move it.".
 - An absent `next_at` shows "Soon", because the server then reads the list at its next chance. A
@@ -335,8 +333,7 @@ The design stays small, so a change after the review is cheap.
 The picker follows ADR-070, the form of a picker of a catalog of the server. The forwarders picker
 of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
 
-- "Add a known list" sits in the header, before "Add a list", for an `operator` and an `admin` of a
-  server whose OpenAPI document has the route (`hasRoute`). It opens the picker in the form drawer
+- "Add a known list" sits in the header, before "Add a list", for an `operator` and an `admin`. It opens the picker in the form drawer
   (ADR-049).
 - When the picker opens, it reads `GET /api/blocking/catalog`. `catalogQuery()` in
   `features/blocklists/reads.ts` holds the read under `keys.blockingCatalog`,
@@ -443,8 +440,7 @@ routes. A review in the drawer comes before each, as ADR-016 asks (decision 381)
 write" below gives it.
 
 - "Where the list is" gets the third choice "A file from this computer". It shows only for an
-  `operator` and an `admin` of a server whose OpenAPI document has the route, so an older server
-  shows two choices (ADR-007). `hasRoute` of `lib/api/capabilities.ts` tells it.
+  `operator` and an `admin` (ADR-007).
 - The choice shows three fields: "Name", "File" and "What the list does". The upload writes only
   `id`, `path` and `action`. The other members take their defaults, and "Edit" of the row changes
   them after the upload, through the draft.
@@ -661,16 +657,17 @@ Server task 20 adds the read and the delete of the file. Task 18 adds `uploaded`
     an `operator` and an `admin`.
   - "Delete" opens the review of the delete in the drawer, which names the list (decision 367,
     decision 381). For an `operator` and an `admin`.
-- Each item shows only where the document has its route: `GET`, `PUT` and `DELETE` of
-  `/api/blocking/sources/{id}/list` (`hasRoute`).
+- Each item uses its route of `/api/blocking/sources/{id}/list`: `GET`, `PUT` or `DELETE`. Every
+  server has the three (ADR-089).
 - An uploaded row has no "Remove" (ADR-069.6). A removal through the draft leaves the file in the
   configuration folder. "Edit" of an uploaded row keeps "Where the list is" and the path read-only.
   So an edit cannot move the list to a web address or to another file and leave its file.
   `sourceInputs` gives such an entry the flag `fixedOrigin`, and `sourceOf` keeps its `path`.
-- `rowMenu(read, place, role, spec)` of `features/blocklists/view.ts` gives the items of the menu
-  of each row, from the entry of the read. While the OpenAPI document loads or after its read
-  failed, `spec` is null and no route of the list file counts: a writer keeps "Edit", the moves and
-  "Remove", and an uploaded row gets neither "Remove" nor an item of its file (decision 565).
+- `rowMenu(read, place, role)` of `features/blocklists/view.ts` gives the items of the menu of
+  each row, from the entry of the read. A writer gets "Edit" and the moves. An uploaded row always
+  gets "Upload a new version" and "Delete", and never "Remove". Another row gets "Remove". A row
+  with a path in the read gets "Download the file", for every role. The menu does not wait for the
+  OpenAPI document (ADR-089).
 - The review of "Delete" opens the drawer with no form before it, as a review from a save bar does
   (ADR-069.2). It follows "The review of a write" above:
   - Its line is "Delete ours and its file" (`blocklists.review.deleteLine`), not the "Remove" of the
@@ -786,8 +783,7 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
 ```
 
 - The header of the Rules page gets "Import from a file", for an `operator` and an `admin`, and
-  "Export", for every role. Each shows only on a server whose OpenAPI document has its route
-  (`hasRoute`).
+  "Export", for every role (ADR-089).
 - "Import from a file" opens a form in the form drawer:
   - "Into": "Blocked names", "Allowed names" or "Patterns". It starts at the tab that shows.
   - "File": the file field of task 2, up to 4 MiB, with the errors of the upload and its own bound.
