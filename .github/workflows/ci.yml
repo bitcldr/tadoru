@@ -1,5 +1,10 @@
 name: CI
 
+# The gate. A pull request runs on hosted runners: format, clippy, the Rust tests, the console
+# checks and the workflow lint, and no fuzz (ADR-375). A push to main runs the same on the
+# self-hosted runner, and adds the build and replay of each fuzz target and the image from source.
+# `ci passed` is the one status that a release reads. The search of the fuzzers, a minute or 30 of
+# each target, runs at night in scheduled.yml.
 on:
   push:
     branches: [main]
@@ -42,13 +47,14 @@ jobs:
       # not control.
       RUSTFLAGS: -D warnings
       # Less debug info, because the disk of a hosted runner is small. It
-      # changes no behavior. Both runners set it, because the cache key hashes
-      # it, and a pull request can then restore the cache of `main`. Not
+      # changes no behavior. A pull request does not restore the cache of
+      # `main` all the same: rust-cache hashes each CARGO and RUST variable into
+      # its key, and CARGO_BUILD_JOBS is not the same on a push. Not
       # `line-tables-only`: it drops the path of a function, and the panic test
       # of tadoru/tests/log_stuck.rs reads `tadoru::start` in a backtrace.
       CARGO_PROFILE_DEV_DEBUG: limited
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -82,7 +88,7 @@ jobs:
 
       # Only a push saves the cache. A pull request restores it, and does not
       # fill the 10 GB of the repository with caches that `main` never reads.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' }}
 
@@ -155,27 +161,105 @@ jobs:
       - name: cargo bench --no-run
         run: cargo bench --workspace --no-run
 
-  smoke-fuzz:
-    name: smoke fuzz ${{ matrix.crate }}
+  # The checks of the console in console/, as console/manual/building.md lists them. mise itself is
+  # the release binary of its pinned version, checked against its published sha256, on both runners.
+  # It installs the Node and the pnpm of mise.toml. pnpm has an exact version there, but Node has
+  # only its major, so the two runners can run different releases of Node 26, and no checksum holds
+  # either one. mise reads the configuration of the checkout alone, as the build of a release does:
+  # it reads no file of mise above the checkout, and no global one. Each check runs even where the
+  # one before it failed, so one failure hides no other.
+  console:
+    name: console checks
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
-    # One job per fuzz workspace: it builds the crate once and runs its
-    # targets side by side. A job per target spent more time on the checkout,
-    # the toolchain and the build than on the fuzzing (the maintainer,
-    # 2026-11-13). `-max_total_time` bounds the search, not a single input,
-    # so `-timeout` below bounds an input that hangs. The time limit covers a
-    # cold cache: the install of cargo-fuzz and a sanitizer build of up to 17
-    # targets. A pull request fuzzes each target for 10 seconds, not 60, so the
-    # same limit holds there: the longest crate, `dns-proto`, has 18 targets and
-    # runs them one at a time on a hosted runner, which is 3 minutes of search
-    # at 10 seconds and 18 at 60.
-    timeout-minutes: 60
+    timeout-minutes: 30
+    env:
+      MISE_VERSION: 2026.11.9
+      MISE_SHA256: f13f3e5ec88807e0161669b3aa07a91d84478cdf1e95b5b92b63f85a25d42395
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mise
+        run: |
+          set -euo pipefail
+          for tool in curl sha256sum; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
+          done
+          home="$RUNNER_TEMP/console-mise"
+          rm -rf "$home"
+          # The configuration files of mise that the variables below name are missing on purpose.
+          mkdir -p "$home/bin" "$home/config"
+          curl -fsSL --max-time 300 -o "$home/bin/mise" \
+            "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64"
+          echo "$MISE_SHA256  $home/bin/mise" | sha256sum --check --strict
+          chmod 0755 "$home/bin/mise"
+          echo "$home/bin" >> "$GITHUB_PATH"
+          {
+            echo "MISE_GLOBAL_CONFIG_FILE=$home/global.toml"
+            echo "MISE_SYSTEM_CONFIG_FILE=$home/system.toml"
+            echo "MISE_CONFIG_DIR=$home/config"
+            echo "MISE_CEILING_PATHS=$(dirname "$GITHUB_WORKSPACE")"
+          } >> "$GITHUB_ENV"
+          "$home/bin/mise" --version
+
+      - name: Install Node and pnpm
+        run: |
+          set -euo pipefail
+          mise install node pnpm
+          mise exec -- node --version
+          mise exec -- pnpm --version
+
+      - name: Install the packages
+        id: packages
+        working-directory: console
+        run: mise exec -- pnpm install --frozen-lockfile
+
+      - name: pnpm lint
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: console
+        run: mise exec -- pnpm lint
+
+      - name: pnpm type-check
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: console
+        run: mise exec -- pnpm type-check
+
+      - name: pnpm format:check
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: console
+        run: mise exec -- pnpm format:check
+
+      - name: pnpm test:run
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: console
+        run: mise exec -- pnpm test:run
+
+      - name: pnpm build
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: console
+        run: mise exec -- pnpm build
+
+  # The fuzz targets of a push: each one builds, and replays its seeds and every input that ever
+  # crashed it, under the sanitizer of the fuzz build. libFuzzer runs each input once
+  # (`-runs=0`) and searches nothing, so a target takes seconds. The search, a minute and 30
+  # minutes of each target, runs at night in scheduled.yml (ADR-375). A pull request runs no fuzz.
+  # One job per fuzz workspace: it builds the crate once (the maintainer, 2026-11-13). The time
+  # limit covers a cold cache: the install of cargo-fuzz and a sanitizer build of up to 18 targets.
+  fuzz-replay:
+    name: fuzz replay ${{ matrix.crate }}
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
     strategy:
       # One crate failing is worth knowing about on its own, so let the rest
       # finish.
       fail-fast: false
-      # Two crates at a time, so the fuzzers of all jobs on one host stay
-      # within its memory, beside the `check` job.
-      max-parallel: 2
+      # No `max-parallel`: all 14 jobs queue at once. The self-hosted runner runs one job at a
+      # time anyway. A job of the night that comes in should then wait behind all of them, not
+      # between two of them. GitHub does not say in which order it gives waiting jobs to a runner,
+      # so this is not measured.
       matrix:
         include:
           - crate: dns-proto
@@ -228,7 +312,7 @@ jobs:
             targets: >-
               feed_page
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -240,13 +324,18 @@ jobs:
           rustup toolchain install nightly
           echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
 
-      - uses: Swatinem/rust-cache@v2
+      # The smoke fuzz of scheduled.yml reads this cache under the same key, and saves nothing. The
+      # key holds the version of nightly, which moves each day. So the night reads it only where no
+      # new nightly came out since the push, which is rare, and a push after a new nightly builds
+      # cold too.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz
+          shared-key: fuzz-${{ matrix.crate }}
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       # Every target of the crate, built once. The list of the matrix must name
       # each target of the crate, so a new target cannot be left out of CI.
@@ -265,72 +354,32 @@ jobs:
           fi
           cargo +nightly fuzz build
 
-      # Ten or sixty seconds is not a search. It checks that each target still builds,
-      # that the committed seeds and regressions still pass, and that nothing
-      # obvious broke. The search is the run in `nightly-fuzz.yml`. The targets
-      # run side by side: at most half as many at once as the host has cores,
-      # and at most one for each 2.5 GB of free memory, because libFuzzer lets
-      # each one grow to 2 GB. `FUZZ_JOBS` sets the number by hand.
-      - name: Fuzz each target for a minute
+      # Each target runs each input of its seeds and of its regressions once. The corpus
+      # directory comes first, because libFuzzer writes to the first directory it is given and
+      # treats the rest as read-only. It is gitignored, so the seeds stay as they are. `-timeout`
+      # bounds an input that hangs. A crash fails the job and leaves its input in
+      # `fuzz/artifacts/`.
+      - name: Replay the seeds and the regressions
         working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
         env:
           TARGETS: ${{ matrix.targets }}
-          # A push to `main` searches for 60 seconds a target. A pull request
-          # searches for 10: the repository is private, so hosted minutes are
-          # billed, and a pull request runs this job again on each push.
-          FUZZ_SECONDS: ${{ github.event_name == 'push' && '60' || '10' }}
         run: |
           set -euo pipefail
-          # Every word of the value, on any line, as the build step reads it.
-          # tr maps the two characters on purpose.
-          # shellcheck disable=SC2020
-          mapfile -t targets < <(tr -s ' \n' '\n\n' <<<"$TARGETS" | grep -v '^$')
-          by_cores=$(( $(nproc) / 2 ))
-          by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
-          limit=${FUZZ_JOBS:-$(( by_cores < by_memory ? by_cores : by_memory ))}
-          (( limit >= 1 )) || limit=1
-          echo "${#targets[@]} targets, $limit at a time"
-          # A log or an exit code of an earlier run must not stand in for this one.
           rm -rf fuzz/logs
           mkdir -p fuzz/logs
-          # One target: its own corpus, its seeds and its regressions. It
-          # records its exit code in a file and always returns 0, so a fuzzer
-          # that fails does not stop the others, and the report below reads
-          # every code.
-          # xargs calls it through bash -c below, which shellcheck cannot see.
-          # shellcheck disable=SC2317,SC2329
-          run_one() {
-            local target=$1
-            # The corpus directory comes first: libFuzzer writes to whichever
-            # it is given first and treats the rest as read-only. It is
-            # gitignored, so a fresh checkout has to create it.
+          failed=0
+          for target in $TARGETS; do
             mkdir -p "fuzz/corpus/$target"
-            local dirs=("fuzz/corpus/$target" "fuzz/seeds/$target")
-            # Not every target has crashed yet, so not every one has
-            # regressions.
+            dirs=("fuzz/corpus/$target" "fuzz/seeds/$target")
+            # Not every target has crashed yet, so not every one has regressions.
             if [ -d "fuzz/regressions/$target" ]; then
               dirs+=("fuzz/regressions/$target")
             fi
-            # `-timeout` is per input. Without it a single slow input can run
-            # for libFuzzer's default of 1200 seconds inside a 60 second budget.
-            local code=0
-            cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
-              -max_total_time="$FUZZ_SECONDS" -timeout=25 >"fuzz/logs/$target.log" 2>&1 || code=$?
-            echo "$code" >"fuzz/logs/$target.exit"
-          }
-          export -f run_one
-          # xargs keeps `limit` fuzzers running, and starts the next target
-          # as one ends.
-          # The single quotes keep $1 for the inner shell.
-          # shellcheck disable=SC2016
-          printf '%s\n' "${targets[@]}" | xargs -P "$limit" -I '{}' bash -c 'run_one "$1"' _ '{}'
-          failed=0
-          for target in "${targets[@]}"; do
-            code=$(cat "fuzz/logs/$target.exit")
-            if [ "$code" = 0 ]; then
+            if cargo +nightly fuzz run "$target" "${dirs[@]}" -- -runs=0 -timeout=25 \
+              >"fuzz/logs/$target.log" 2>&1; then
               echo "ok $target"
             else
-              echo "::error title=fuzz ${{ matrix.crate }}/$target::exit $code"
+              echo "::error title=fuzz replay ${{ matrix.crate }}/$target::the replay failed"
               tail -n 80 "fuzz/logs/$target.log"
               failed=1
             fi
@@ -341,9 +390,9 @@ jobs:
       # logs say which target was still running.
       - name: Keep whatever crashed
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: crash-${{ matrix.crate }}
+          name: replay-crash-${{ matrix.crate }}
           path: |
             ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/artifacts/
             ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/logs/
@@ -369,7 +418,7 @@ jobs:
       SHELLCHECK_VERSION: 0.10.0
       SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -455,12 +504,14 @@ jobs:
   # cannot remove fails this job, and so blocks the release too.
   image-source:
     name: the image builds from source and answers
+    # A push and a run by hand. A pull request builds no image (ADR-375).
+    if: github.event_name != 'pull_request'
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.image-source
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -569,22 +620,34 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: packaging/runner.sh recover
 
-  # The one status check that a branch rule needs. It runs when a job it needs
-  # fails or is skipped, and it fails then, because a skipped job is not a
-  # passed one. A matrix, or a rename of a job above, does not change the
-  # name that the rule waits for. It needs every other job.
+  # The one status check that a branch rule needs, and that a release reads. It runs when a job it
+  # needs fails or is skipped, and it fails then, because a skipped job is not a passed one. A
+  # pull request skips the jobs of PUSH_ONLY on purpose, so there and only there a skip of one of
+  # them passes. A matrix, or a rename of a job above, does not change the name that the rule
+  # waits for. It needs every other job, and names each in ALWAYS or in PUSH_ONLY.
   ci-passed:
     name: ci passed
-    needs: [check, smoke-fuzz, workflows, image-source]
+    needs: [check, console, fuzz-replay, workflows, image-source]
     if: always()
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     steps:
       # Plain shell, because the self-hosted runner has no jq.
       - name: Every job passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          ALWAYS: ${{ needs.check.result }} ${{ needs.console.result }} ${{ needs.workflows.result }}
+          PUSH_ONLY: ${{ needs.fuzz-replay.result }} ${{ needs.image-source.result }}
         run: |
-          echo "results: $RESULTS"
-          for result in $RESULTS; do
+          echo "every event: $ALWAYS"
+          echo "push and by hand: $PUSH_ONLY"
+          for result in $ALWAYS; do
             [ "$result" = success ] || { echo "::error::a job ended with $result"; exit 1; }
+          done
+          for result in $PUSH_ONLY; do
+            [ "$result" = success ] && continue
+            if [ "$EVENT" = pull_request ] && [ "$result" = skipped ]; then
+              continue
+            fi
+            echo "::error::a job ended with $result"
+            exit 1
           done
