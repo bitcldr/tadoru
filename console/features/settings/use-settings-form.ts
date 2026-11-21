@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useApi } from "@/contexts/api"
@@ -8,24 +8,14 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type Settings, settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import { type Panel, panelOf } from "@/lib/polling/panel"
-import { type Choice, type Conflict, editConflict, pickValue, waiting } from "@/lib/drafts/conflicts"
-import { editInDraft, hiddenKeys, settleDraft } from "@/features/settings/blocking"
+import { type Choice, type Conflict, waiting } from "@/lib/drafts/conflicts"
 import { changesOf, type Changes, type Draft, type Pending } from "@/lib/drafts/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
-import {
-  afterCheck,
-  afterReadRun,
-  type Check,
-  type CheckRun,
-  checkSignal,
-  checkStart,
-  closeCheck as closeRun,
-  dropCheck,
-  NO_CHECK,
-} from "@/lib/drafts/check"
-import { checkChange, saveChange, takeRead } from "@/features/settings/reads"
+import { type Check, checkSignal, checkStart } from "@/lib/drafts/check"
+import { checkChange, saveChange } from "@/features/settings/reads"
+import { type FormAction, type FormStep, formStep, nextForm, NO_FORM } from "@/features/settings/form-steps"
 import { changeCount } from "@/lib/drafts/form"
-import { afterSave, type Refusal, saveRequest } from "@/lib/drafts/outcome"
+import { type Refusal, saveRequest } from "@/lib/drafts/outcome"
 import { NO_RULES, rulesOf, withRules } from "@/lib/drafts/rules"
 import type { SaveOutcome } from "@/lib/drafts/save"
 import type { Answer, Input } from "@/lib/drafts/values"
@@ -91,71 +81,46 @@ const NO_CHANGES: Changes = { changes: [], errors: {} }
 // (ADR-040). With no scope, the form shows the whole file.
 export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): SettingsForm {
   const { t } = useTranslation()
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [conflicts, setConflicts] = useState<readonly Conflict[]>([])
-  const [merged, setMerged] = useState<readonly string[]>([])
-  const [refusal, setRefusal] = useState<Refusal | null>(null)
-  const [unknown, setUnknown] = useState(false)
-  const [run, setRun] = useState<CheckRun>(NO_CHECK)
+  const [form, dispatch] = useReducer(nextForm, NO_FORM)
+  const { draft, conflicts, merged, refusal, unknown, run } = form
+  // The state for a read, a check or a save that answers before the next
+  // render. Each step goes to this ref and to React. The step is pure, so
+  // both hold the same state.
+  const latest = useRef(form)
   // Stops the request of the check that runs, when its run ends.
   const checking = useRef<AbortController | null>(null)
-  const life = useUnmountSignal()
-  const { mutateAsync: sendCheck } = useMutation(checkChange(file))
-
-  // The read and the save read the draft, the conflicts and the words when
-  // their answer comes. Each write of the draft or the conflicts goes
-  // through put or putConflicts, which set this at once.
-  const latest = useRef({ draft, conflicts, unknown, run, t, fields: [] as readonly Field[] })
-  useEffect(() => {
-    latest.current = { ...latest.current, t }
-  }, [t])
-
-  // Sets the draft now, for a read or a save that comes before the next
-  // render.
-  const put = useCallback((next: Draft | null) => {
-    latest.current = { ...latest.current, draft: next }
-    setDraft(next)
-  }, [])
-
-  // Sets the conflicts now, for a pick that comes before the next render.
-  const putConflicts = useCallback((next: readonly Conflict[]) => {
-    latest.current = { ...latest.current, conflicts: next }
-    setConflicts(next)
-  }, [])
-
-  // Sets the run of the check now. A new token ends the check before it,
-  // so its request stops, and afterCheck drops its answer.
-  const putRun = useCallback((next: CheckRun) => {
-    if (next.token !== latest.current.run.token) {
+  // A new token of the run ends the check before it, so its request stops,
+  // and afterCheck drops its answer.
+  const step = useCallback((action: FormAction): FormStep => {
+    const before = latest.current
+    const done = formStep(before, action)
+    if (done.form.run.token !== before.run.token) {
       checking.current?.abort()
       checking.current = null
     }
-    latest.current = { ...latest.current, run: next }
-    setRun(next)
+    latest.current = done.form
+    dispatch(action)
+    return done
   }, [])
+  const life = useUnmountSignal()
+  const { mutateAsync: sendCheck } = useMutation(checkChange(file))
 
   // The dry run of the review (ADR-036), as it opens and after a read while
   // it is open. checkStart takes the key of the draft, as the save does, and
   // keeps it in checked, never in pending (ADR-023). The deadline of one try
   // of a save, or a network problem, gives unsettled.
   const runCheck = useCallback(async (): Promise<void> => {
-    const start = checkStart(latest.current.run, latest.current.draft, latest.current.conflicts)
-    putRun(start.run)
+    const now = latest.current
+    const start = checkStart(now.run, now.draft, now.conflicts)
+    step({ kind: "check", start })
     if (start.request === null) return
-    put(start.draft)
     const controller = new AbortController()
     checking.current = controller
     const { token, body, guard } = start.request
     const result = await sendCheck({ body, guard: { ...guard, signal: checkSignal([life(), controller.signal]) } })
     if (life().aborted) return
-    putRun(afterCheck(latest.current.run, token, file, result))
-  }, [file, life, put, putRun, sendCheck])
-
-  // Sets the line of a save with no answer now, for the next outcome.
-  const putUnknown = useCallback((next: boolean) => {
-    latest.current = { ...latest.current, unknown: next }
-    setUnknown(next)
-  }, [])
+    step({ kind: "checked", file, token, result })
+  }, [file, life, sendCheck, step])
 
   const query = useQuery(settingsQuery(file))
   const reading = query.isFetching
@@ -174,143 +139,68 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     const keys = scoped === undefined ? undefined : (JSON.parse(scoped) as string[])
     return fieldsOf(file, keys).map((field) => withRules(field, rules))
   }, [file, scoped, rules])
-  useEffect(() => {
-    latest.current = { ...latest.current, fields }
-  }, [fields])
 
   // Each new answer lands under the draft once: the first read, "Read
   // again", and a change that marks the key stale. The base and the tag of
   // the draft change in one step. The guard on dataUpdatedAt matters: the
-  // effect also runs again with the same answer, on a new identity of a
-  // callback or under StrictMode. A second merge of that answer gives no
-  // conflict, so it would clear the merged keys that open the tab of the
-  // first conflict, and it would run the check of an open review again.
+  // effect also runs again with the same answer, on new fields, new words,
+  // a new identity of a callback or under StrictMode. A second merge of that
+  // answer gives no conflict, so it would clear the merged keys that open the
+  // tab of the first conflict, and it would run the check of an open review
+  // again.
   const landed = useRef(0)
   useEffect(() => {
     if (read === undefined || landed.current === updatedAt) return
     landed.current = updatedAt
-    const now = latest.current
-    const next = takeRead(file, now, read, now.fields)
-    put(next.draft)
-    putConflicts(next.conflicts)
-    setMerged(next.merged)
-    // A check answers for the revision of its If-Match. While the review is
-    // open, the check runs again on the new read.
-    const after = afterReadRun(latest.current.run, latest.current.draft, latest.current.conflicts)
-    if (after.kind === "again") void runCheck()
-    else putRun(after.run)
-    notify(next.notices, now.t)
-  }, [file, read, updatedAt, put, putConflicts, putRun, runCheck])
+    const done = step({ kind: "read", file, read, fields })
+    if (done.again) void runCheck()
+    notify(done.notices, t)
+  }, [file, read, updatedAt, fields, t, step, runCheck])
 
   const changes = useMemo(() => (draft ? changesOf(draft, rules) : NO_CHANGES), [draft, rules])
   const count = draft ? changeCount(draft) : 0
   const waitingKeys = useMemo(() => waiting(conflicts), [conflicts])
   useUnsaved(count)
 
-  // An edit of the field that the server refused clears the refusal. An
-  // edit of a field in conflict is the value of the user, and counts as a
-  // pick of it.
   const edit = useCallback(
-    (key: string, input: Input) => {
-      const now = latest.current.draft
-      if (now === null) return
-      const next = editInDraft(file, now, key, input, fields)
-      put(next)
-      // The refusal goes with an edit of its field: by the user, by a rule,
-      // or a field that a rule now hides.
-      const hidden = hiddenKeys(file, fields, next)
-      setRefusal((old) => {
-        const field = old?.field
-        if (field === null || field === undefined) return old
-        const ruled = next.edits[field] !== now.edits[field]
-        return field === key || ruled || hidden.includes(field) ? null : old
-      })
-      putConflicts(editConflict(latest.current.conflicts, key, input))
-      // The check answered for the body before the edit.
-      putRun(dropCheck(latest.current.run, latest.current.run.open))
-    },
-    [put, putConflicts, putRun, file, fields],
+    (key: string, input: Input) => void step({ kind: "edit", file, fields, key, input }),
+    [file, fields, step],
   )
 
   // The pick of a value for a setting in conflict.
   const pick = useCallback(
-    (key: string, choice: Choice) => {
-      const now = latest.current.draft
-      if (now === null) return
-      const next = pickValue(now, latest.current.conflicts, key, choice)
-      put(settleDraft(file, next.draft, fields, key))
-      putConflicts(next.conflicts)
-    },
-    [put, putConflicts, file, fields],
+    (key: string, choice: Choice) => void step({ kind: "pick", file, fields, key, choice }),
+    [file, fields, step],
   )
 
-  // The form goes back to the values of the server. The pending save goes
-  // with the edits, and so do the refusal and the line of no answer.
-  const discard = useCallback(() => {
-    const now = latest.current.draft
-    put(now ? { ...now, edits: {}, pending: null, checked: null } : now)
-    putConflicts([])
-    setMerged([])
-    setRefusal(null)
-    putUnknown(false)
-    putRun(dropCheck(latest.current.run, false))
-  }, [put, putConflicts, putRun, putUnknown])
+  const discard = useCallback(() => void step({ kind: "discard" }), [step])
 
   // The review closed with no save. The refused field of the check becomes
   // the refusal of the form, so its tab opens and the field takes the focus.
-  // The check goes with the dialog.
-  const closeCheck = useCallback(() => {
-    const next = closeRun(latest.current.run, null)
-    putRun(next.run)
-    if (next.refusal !== null) setRefusal(next.refusal)
-  }, [putRun])
+  const closeCheck = useCallback(() => void step({ kind: "close" }), [step])
 
-  // The action of the toast after a save, which the page gives to save.
-  const shows = useRef<(revision: number) => ToastAction>(() => ({ label: "", onClick: () => undefined }))
-
-  // The state after the outcome of a save. The mutation runs it before it
-  // marks the file stale, so the read again lands on the draft of the save.
-  // afterSave of lib/drafts/outcome.ts holds the state after each outcome.
-  const settle = useCallback(
-    (outcome: SaveOutcome, sent: Pending) => {
-      if (outcome.kind === "aborted") return
-      const { draft: now, conflicts: picks, unknown: before, t: say } = latest.current
-      if (now === null) return
-      const after = afterSave(file, { draft: now, conflicts: picks, unknown: before }, sent, outcome, rules)
-      put(after.draft)
-      putConflicts(after.conflicts)
-      if (after.conflicts.length === 0) setMerged([])
-      putUnknown(after.unknown)
-      setRefusal(after.refusal)
-      notify(after.notices, say, shows.current)
-    },
-    [file, put, putConflicts, putUnknown, rules],
-  )
   const saver = useMutation(saveChange(file))
   const { mutateAsync: sendSave } = saver
 
   // The save of the form (ADR-023). The key stays on the draft until the
   // outcome is known or the body changes: a save after no answer sends the
-  // same key, so the change never applies twice.
+  // same key, so the change never applies twice. The mutation puts the
+  // outcome into the form before it marks the file stale, so the read again
+  // lands on the draft of the save. `show` is the action of the toast after a
+  // save, which the page gives.
   const save = useCallback(
     async (show: (revision: number) => ToastAction): Promise<void> => {
       const request = saveRequest(latest.current.draft, latest.current.conflicts)
-      if (request === null) {
-        // The dialog closes with no save, so the run closes too.
-        putRun(dropCheck(latest.current.run, false))
-        return
+      step({ kind: "save", request })
+      if (request === null) return
+      const settle = (outcome: SaveOutcome, sent: Pending) => {
+        const done = step({ kind: "settle", file, sent, outcome, rules })
+        notify(done.notices, t, show)
       }
-      const { pending: sent, etag } = request
-      put(request.draft)
-      setRefusal(null)
-      // The save gives its own answer, so the check goes, and the dialog
-      // closes after the save.
-      putRun(dropCheck(latest.current.run, false))
-      shows.current = show
       // The function of the save never throws: each problem is an outcome.
-      await sendSave({ sent, etag, signal: life(), settle })
+      await sendSave({ sent: request.pending, etag: request.etag, signal: life(), settle })
     },
-    [life, put, putRun, sendSave, settle],
+    [file, life, rules, sendSave, step, t],
   )
 
   return {
