@@ -219,8 +219,8 @@ impl Drop for Gate {
 
 /// Wait at `point` if a gate holds the query log at `path`, and go on at once otherwise.
 ///
-/// Called by the open of every database, so it looks at the name first: a gate holds the query
-/// log and nothing else.
+/// It looks at the name first: a gate holds the query log and nothing else, whatever path a caller
+/// gives.
 pub(crate) fn reach(point: Point, path: &Path) {
     if path.file_name() != Some(std::ffi::OsStr::new(super::FILE)) {
         return;

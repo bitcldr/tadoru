@@ -352,7 +352,7 @@ pub enum StoreError {
     NotRewritten {
         /// The name of the store under the state root.
         file: &'static str,
-        left: crate::rewrite::Left,
+        left: Left,
         problem: String,
     },
 }
@@ -418,6 +418,47 @@ fn moved_aside(moved: &[std::path::PathBuf]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// What a rewrite that refused or stopped left of its store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// It refused before it held the store: every byte of the store is as it was.
+    Unchanged,
+    /// It refused while it held the store, before the rename. The store is the old file. SQLite
+    /// folded its write-ahead log into it and put it in rollback-journal mode, which the next
+    /// open sets back.
+    SameRows,
+    /// The name of the store points at a file that the rewrite did not check. Only a writer of the
+    /// state root does this, between the check and the rename.
+    Unchecked,
+    /// The store is the new file, and the flush of the directory failed. A power cut can bring
+    /// back the old file, which holds the same rows.
+    Unflushed,
+    /// The rename ran, and the name could not be read after it, so the rewrite does not know
+    /// which file the name points at.
+    Unknown,
+}
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unchanged => "It is not replaced, and it is unchanged",
+            Self::SameRows => "It is not replaced, and it holds the same rows",
+            Self::Unchecked => {
+                "Its name now points at a file that this rewrite did not check. Stop, and restore \
+                 it from an archive"
+            }
+            Self::Unknown => {
+                "The rename ran, and its name could not be read after it. Run the rewrite again, \
+                 which reads the file again"
+            }
+            Self::Unflushed => {
+                "It was replaced, and a power cut can still bring back the old file, which holds \
+                 the same rows. Run the rewrite again"
+            }
+        })
     }
 }
 

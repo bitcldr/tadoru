@@ -61,8 +61,8 @@ mod tests;
 pub(crate) use hold::rewrite_spec;
 pub use stores::{LEFT, Store, asides, look, rewrite, sweep, sweep_all};
 
-/// What the name of a copy adds to the name of its store.
-pub const COPY_SUFFIX: &str = ".rewrite";
+pub use crate::error::Left;
+pub use crate::open::COPY_SUFFIX;
 
 /// The files of a copy that a rewrite which stopped can leave: the copy, and each side file that
 /// SQLite can make beside it.
@@ -74,47 +74,6 @@ const MARGIN: u64 = 16 * 1024 * 1024;
 
 /// The size of the header of a database file.
 const HEADER: usize = 100;
-
-/// What a rewrite that refused or stopped left of its store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Left {
-    /// It refused before it held the store: every byte of the store is as it was.
-    Unchanged,
-    /// It refused while it held the store, before the rename. The store is the old file. SQLite
-    /// folded its write-ahead log into it and put it in rollback-journal mode, which the next
-    /// open sets back.
-    SameRows,
-    /// The name of the store points at a file that the rewrite did not check. Only a writer of the
-    /// state root does this, between the check and the rename.
-    Unchecked,
-    /// The store is the new file, and the flush of the directory failed. A power cut can bring
-    /// back the old file, which holds the same rows.
-    Unflushed,
-    /// The rename ran, and the name could not be read after it, so the rewrite does not know
-    /// which file the name points at.
-    Unknown,
-}
-
-impl std::fmt::Display for Left {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Unchanged => "It is not replaced, and it is unchanged",
-            Self::SameRows => "It is not replaced, and it holds the same rows",
-            Self::Unchecked => {
-                "Its name now points at a file that this rewrite did not check. Stop, and restore \
-                 it from an archive"
-            }
-            Self::Unknown => {
-                "The rename ran, and its name could not be read after it. Run the rewrite again, \
-                 which reads the file again"
-            }
-            Self::Unflushed => {
-                "It was replaced, and a power cut can still bring back the old file, which holds \
-                 the same rows. Run the rewrite again"
-            }
-        })
-    }
-}
 
 /// How a store is checked after its copy (maintainer decision 152).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

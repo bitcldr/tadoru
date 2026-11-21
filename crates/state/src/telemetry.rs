@@ -173,6 +173,9 @@ mod state_root_binding_tests;
 mod tallies_tests;
 #[cfg(test)]
 mod target_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
+pub(crate) mod test_pages;
 #[cfg(all(test, target_os = "linux"))]
 mod unfit_tests;
 mod upkeep;
@@ -2516,7 +2519,12 @@ impl TelemetryStore {
                 prepare: &|connection, version| {
                     room::prepare(connection, &path, version, &|| false)
                 },
-                commit: &|commit| commit(),
+                commit: &|commit| {
+                    // A test can hold the query log here, inside the step, to show what a stop
+                    // while it opens leaves behind. Nothing outside a test holds it (`gate`).
+                    gate::reach(gate::Point::InStep, &path);
+                    commit()
+                },
             },
         )?;
         room::give_back(&connection, &path, &|| false);
@@ -3491,8 +3499,12 @@ fn open_in_thread(
         return None;
     }
     let began = Instant::now();
-    let commit_step =
-        |commit: &dyn Fn() -> rusqlite::Result<()>| stage.commit_unless_given_up(path, commit);
+    // A test can hold the query log inside a step, before its commit, to show what a stop while it
+    // opens leaves behind. Nothing outside a test holds it (`gate`).
+    let commit_step = |commit: &dyn Fn() -> rusqlite::Result<()>| {
+        gate::reach(gate::Point::InStep, path);
+        stage.commit_unless_given_up(path, commit)
+    };
     // In memory the writer's connection has its guard, from the open on: the migrations sort too.
     // It counts each step of a migration from the start of that step, not from the open, while
     // the rest of the server comes up (review SR-A-009).

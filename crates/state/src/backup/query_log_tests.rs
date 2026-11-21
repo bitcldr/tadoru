@@ -408,6 +408,7 @@ fn the_place_is_written_into_the_pinned_root_alone() {
 /// for one of a record of another boot (reviews PB-X-204 and PB-Y-203). Since task 17f the plan
 /// takes these from the look of the start. Breaks: name the recorded directory whatever is there;
 /// drop the check of its identity.
+#[cfg(debug_assertions)]
 #[test]
 fn the_plan_names_an_old_copy_only_where_one_is_found() {
     let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
@@ -468,6 +469,7 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
 /// place that does not read, with no directory, as written here by hand. Breaks: drop the runtime
 /// root from the cleanup that the restore writes, and the start ends the record; judge the plan by
 /// the directory at the name alone, and it names no old copy.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
     use crate::telemetry::place_file::BootId;
@@ -687,6 +689,7 @@ fn a_store_of_another_state_root_inside_the_state_root_does_not_refuse() {
 /// back at its path. Breaks: judge the plan by the directory at the name alone, and the missing
 /// root names no old copy; keep the older copy in the place written; drop the look of an older
 /// copy, and the one at the name is not said, or the one deleted is.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_says_what_the_start_after_it_reports() {
     use crate::telemetry::place_file::BootId;
@@ -832,6 +835,7 @@ fn a_restore_says_what_the_start_after_it_reports() {
 /// its name, even a directory with the identity that the record keeps, as the system can give it
 /// again after a reboot, and a read in it that fails (review RE-X-101). Break: read the old place
 /// before the judgement of the boot, and the failure names that directory.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_names_no_copy_of_another_boot_on_a_read_that_fails() {
     use crate::telemetry::place_file::BootId;

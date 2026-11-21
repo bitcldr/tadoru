@@ -30,6 +30,7 @@ use rustix::fs::{AtFlags, OFlags};
 use super::guard::{self, Guard};
 use super::{FILE, Retention, Room, Storage, StoreId, Unfit};
 use crate::error::StoreError;
+pub(crate) use crate::open::identity_of;
 
 #[cfg(target_os = "linux")]
 mod memory;
@@ -495,13 +496,4 @@ fn settle_memory(asked: &Asked) -> Result<Placed, Off> {
 
 fn is_directory(stat: &rustix::fs::Stat) -> bool {
     rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Directory
-}
-
-/// The device and the inode of a file.
-#[allow(
-    clippy::unnecessary_cast,
-    reason = "the types differ between platforms"
-)]
-pub(crate) fn identity_of(stat: &rustix::fs::Stat) -> (u64, u64) {
-    (stat.st_dev as u64, stat.st_ino as u64)
 }

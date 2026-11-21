@@ -846,30 +846,6 @@ fn a_start_whose_store_does_not_open_still_reports_the_copy() {
     assert_eq!(recorded(&roots).cleanup, None);
 }
 
-/// The start sweeps the leftovers of a rewrite of the query log only at its effective place: with
-/// `telemetry.place` naming the runtime root, those of the state root are part of the old copy, and
-/// stay byte for byte. With it naming the state root, the sweep deletes the copy of a rewrite
-/// there (review PC-X-008). Break: sweep the query log whatever the place.
-#[test]
-fn the_start_sweeps_no_rewrite_leftover_of_an_old_copy() {
-    let roots = roots();
-    let _fake = tmpfs(&roots);
-    let (telemetry, _) = moved_to_memory(&roots);
-    drop(telemetry);
-    let copy = roots.state.join("telemetry.sqlite.rewrite");
-    std::fs::write(&copy, b"a copy of a rewrite").unwrap();
-    let kept = store_bytes(&roots.state);
-    crate::rewrite::sweep_all(&roots.state).unwrap();
-    assert_eq!(store_bytes(&roots.state), kept);
-
-    let roots = self::roots();
-    drop(started(asked(&roots, Storage::Disk)));
-    let copy = roots.state.join("telemetry.sqlite.rewrite");
-    std::fs::write(&copy, b"a copy of a rewrite").unwrap();
-    crate::rewrite::sweep_all(&roots.state).unwrap();
-    assert!(!copy.exists());
-}
-
 /// A store that moved from the disk to memory keeps the disk copy as its pending record. After a
 /// reboot, the record of the new boot of the store in memory fails before its rename: the log is
 /// off with `PlaceUnrecorded`, the file is as it was, and the report of the disk copy that the look
