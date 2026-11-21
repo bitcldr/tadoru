@@ -442,6 +442,7 @@ name = "cache"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "criterion",
  "dns-proto",
  "metrics",
  "tadoru-core",
@@ -1888,8 +1889,10 @@ dependencies = [
  "blake3",
  "blocklist",
  "cache",
+ "criterion",
  "dns-proto",
  "metrics",
+ "metrics-exporter-prometheus",
  "resolver",
  "rustls",
  "serde_json",

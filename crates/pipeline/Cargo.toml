@@ -33,6 +33,11 @@ thiserror.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# The bench of the cached path (`benches/cached_path.rs`), which `harness = false` runs itself.
+criterion.workspace = true
+# The recorder of the metrics that the bench and the budget test install, so a counter costs what
+# it costs in a server.
+metrics-exporter-prometheus.workspace = true
 # The checksum of a cache snapshot, so a test seals a file of an older version.
 blake3.workspace = true
 # The name of an encrypted upstream in a test that builds one.
@@ -46,6 +51,11 @@ zone = { workspace = true, features = ["test-support"] }
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
 resolver = { workspace = true, features = ["test-routes", "test-signing", "test-flight"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+
+# `harness = false` because criterion runs the cases itself.
+[[bench]]
+name = "cached_path"
+harness = false
 
 [lints]
 workspace = true

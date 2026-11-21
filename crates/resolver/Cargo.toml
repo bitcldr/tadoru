@@ -90,3 +90,7 @@ workspace = true
 [[bench]]
 name = "signature"
 harness = false
+
+[[bench]]
+name = "assemble"
+harness = false

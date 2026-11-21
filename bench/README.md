@@ -12,12 +12,13 @@ is, and why.
 
 ## The files
 
-| File         | Holds                                                                  |
-| ------------ | ---------------------------------------------------------------------- |
-| `queries.py` | The three query files and the fixture zone, from a fixed seed          |
-| `run.sh`     | `serve` starts both instances, `load` measures and prints a record     |
-| `profile.sh` | A flame graph with the load beside it                                  |
-| `config/`    | Two templates: the server under test, and the upstream with the answers |
+| File             | Holds                                                                   |
+| ---------------- | ----------------------------------------------------------------------- |
+| `queries.py`     | The three query files and the fixture zone, from a fixed seed           |
+| `run.sh`         | `serve` starts both instances, `load` measures and prints a record      |
+| `profile.sh`     | A flame graph with the load beside it                                   |
+| `scrape-test.sh` | A test of how a record reads the dropped-rows counter                   |
+| `config/`        | Two templates: the server under test, and the upstream with the answers |
 
 `tadoru/tests/bench.rs` holds all of it to the code. Every fixture file validates through the
 configuration reader. One suffix runs through the forward, the zone and the generator. The record
@@ -62,6 +63,13 @@ The hit ratio is a property of the fixture rather than of the run order. A name 
 has to stay a miss carries a TTL of 0, and this server caches nothing with a zero TTL. So the ratio
 holds however many times the load cycles the file. The hot names keep the fixture TTL of an hour, and
 one prefill pass caches all of them.
+
+The line under the title of a block says how many query log rows the log dropped over the window,
+read from `dns_querylog_dropped_total` before and after it. A server that drops rows does less work
+per query than one that keeps them, so a rate with a count above zero is not a rate to compare with
+one of zero. The line says what a failed scrape, an absent series and a counter that went down (a
+restart in the window) leave unknown, and prints no window count in those cases. `scrape-test.sh`
+holds that logic: run it with `bash bench/scrape-test.sh`.
 
 `dnsperf` reports no latency percentiles. A record carries the average with its minimum and maximum,
 and the standard deviation, because those are what the tool gives.
