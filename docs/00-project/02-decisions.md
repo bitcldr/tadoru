@@ -12249,8 +12249,10 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
   3. `publish` needs each test job.
   4. `packaging.yml` goes. Four workflows stay: `ci.yml`, `nightly-fuzz.yml`, `extended-checks.yml` and `release.yml`.
   5. The job `image-source` of `ci.yml` builds `packaging/Dockerfile` from source, starts it and asks it one query.
-  6. `image-source` builds only where a change touches `packaging/`, `.dockerignore`, `console/` or `ci.yml`.
-  7. `ci passed` does not need `image-source`. A release uses `Release.Dockerfile`, not this file.
+  6. `image-source` builds only where a change touches `packaging/`, `.dockerignore`, `console/`, `ci.yml` or the
+     pins of its tools.
+  7. `ci passed` needs `image-source`. A broken source image, or a leftover of a test that its last step cannot
+     remove, blocks the release of that push. A release builds its own image from `Release.Dockerfile`.
   8. The manual build of both machines from source goes.
   9. The three root tests run nowhere until a later workflow takes them. An open task holds that work.
 - **What it changes of older rules:** the list of workflows of ADR-350 and ADR-358. Point 12 of ADR-358,
@@ -12258,7 +12260,8 @@ Decided 2026-11-20 by the maintainer, with `18-ops-polish/01-packaging-final.md`
 - **Rejected:**
   - Keep `packaging.yml` as a called workflow: 31 conditions split each job, and one mode no longer ran.
   - The root tests in `ci.yml`: each push then builds a release binary and installs the service. Each release waits for that.
-  - `image-source` under `ci passed`: a fault of the source image does not change the bytes of a release.
+  - `image-source` outside `ci passed`: the release reads the conclusion of the whole CI run too, so the job
+    blocks a release anyway. A broken `packaging/Dockerfile` is a real fault, and a block is the safe side.
 - **Consequences:**
   - The check names of the tests lose the prefix `test /`.
   - A tag made before this change still calls `packaging.yml` at its tag.
