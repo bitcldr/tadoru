@@ -53,18 +53,20 @@ labelled() {
 
 # Reads the label of the container or volume ($1) named $2 into `label`. The status is 0 where
 # Docker read it, 1 where the object is not there, and 2 where Docker failed, which it reports.
+# The label is the standard output alone: Docker can print a warning on its error output and
+# still answer.
 read_label() {
     if [ "$1" = container ]; then
-        said=$(docker container inspect --format "{{ index .Config.Labels \"$key\" }}" "$2" 2>&1)
+        set -- container "$2" "{{ index .Config.Labels \"$key\" }}"
     else
-        said=$(docker volume inspect --format "{{ index .Labels \"$key\" }}" "$2" 2>&1)
+        set -- volume "$2" "{{ index .Labels \"$key\" }}"
     fi
-    read=$?
     label=
-    if [ "$read" = 0 ]; then
+    if said=$(docker "$1" inspect --format "$3" "$2" 2>/dev/null); then
         label=$said
         return 0
     fi
+    said=$(docker "$1" inspect --format "$3" "$2" 2>&1 >/dev/null)
     case "$said" in
     *[Nn]"o such"*) return 1 ;;
     esac
@@ -106,8 +108,8 @@ list_tags() {
 # and `activity`. The status is 1 where systemctl failed, which it reports.
 unit_state() {
     said=$(systemctl show tadoru.service --property=LoadState --property=UnitFileState \
-        --property=ActiveState 2>&1) || {
-        error "systemctl cannot show tadoru.service: $said"
+        --property=ActiveState 2>/dev/null) || {
+        error "systemctl cannot show tadoru.service"
         return 1
     }
     load=$(printf '%s\n' "$said" | sed -n 's/^LoadState=//p')
