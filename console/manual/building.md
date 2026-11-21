@@ -26,8 +26,8 @@ pnpm install --frozen-lockfile
 
 ## Run the checks
 
-All five checks must pass before each commit. CI does not run them yet, because GitHub runs only
-the workflows in `.github/workflows/` at the root of the repository. For now, run them yourself.
+All five checks must pass before each commit. CI runs them too, in the job `console` of
+`.github/workflows/ci.yml`, on each pull request and each push to `main`.
 
 ```bash
 pnpm type-check

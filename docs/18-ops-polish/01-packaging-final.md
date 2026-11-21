@@ -57,15 +57,20 @@ emulation takes too long to run on each push.
   lint` and `ci passed` included. A pull request or a run by hand runs on hosted runners with a read-only
   token. The routing is not the security control: a pull request can change it. The control is the private
   repository, fork pull request workflows turned off, and one collaborator.
-- **R2.** `ci passed` needs every other job, `image-source` included, and fails unless each one succeeded. The
-  release reads that job and the conclusion of the CI run.
+- **R2.** `ci passed` needs every other job, `console`, `fuzz-replay` and `image-source` included. It fails
+  unless each one succeeded. A pull request skips `fuzz-replay` and `image-source` on purpose, and there alone
+  their skip passes (ADR-375). The release reads that job and the conclusion of the CI run.
 - **R3.** The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Each Rust job reads the
   channel from `rust-toolchain.toml`, sets `RUSTUP_TOOLCHAIN` itself, installs the channel with clippy and
   rustfmt, and checks that `rustc --version` names it.
-- **R4.** A pull request fuzzes each target for 10 seconds, a push to main for 60.
+- **R4.** A pull request runs no fuzz. A push to main builds each fuzz target and replays its seeds and its
+  regressions once (ADR-375). The search runs at night in `scheduled.yml`.
 - **R5.** On a hosted runner: `kernel.apparmor_restrict_unprivileged_userns=0` before `cargo test`, so the
   device tests run, with `TADORU_REQUIRE_DEVICE_TESTS` kept. A disk step removes the unused toolchains of the
-  image, and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`. The cache saves on a push alone.
+  image. `CARGO_PROFILE_DEV_DEBUG=limited` holds on both runners. Not `line-tables-only`, which drops the path
+  of a function that the panic test of `tadoru/tests/log_stuck.rs` reads. The cache saves on a push alone. A
+  pull request does not restore it: rust-cache hashes each `CARGO` and `RUST` variable into its key, and
+  `CARGO_BUILD_JOBS` is 6 on a push and 2 on a pull request. So a pull request builds with no cache.
 - **R6.** The group of `ci.yml` names the event, so a run by hand on main never cancels the push run.
 - **R7.** `workflow lint` runs jactionlint 1.8.2, the oldest release of the maintained fork of actionlint
   that knows `queue`. Its
@@ -76,10 +81,16 @@ emulation takes too long to run on each push.
   `packaging/`, `.dockerignore` or `console/`, or `.github/workflows/ci.yml`, `mise.toml`,
   `rust-toolchain.toml` or `Cargo.lock`. `crates/` is left out, because it changes on almost every push. A push
   compares the commit before it with its own commit, and a pull request compares its head with its base. A run
-  by hand, and a push with no earlier commit, build too. `ci passed` needs the job, so a broken source image
+  by hand, and a push with no earlier commit, build too. A pull request skips the job (ADR-375), so its
+  comparison of a head with its base runs nowhere now. `ci passed` needs the job, so a broken source image
   blocks the release of that push. On the self-hosted runner, `packaging/runner.sh` checks 20 GB of free disk
   before the build. It recovers what an earlier test left, and recovers again as the last step. A leftover that
   this last step cannot remove fails the job, and blocks the release too.
+- **R9.** `console` runs the lint, the type check, the format check, the tests and the build of the console,
+  with the Node and the pnpm of `mise.toml`. pnpm has an exact version there, and Node only its major, so the
+  two runners can run different releases of Node. mise 2026.11.9 comes from its release, checked against its
+  SHA-256, on both runners, and reads no configuration of mise above the checkout. A failed check blocks the
+  release of that push (ADR-375).
 
 Only a commit with a push CI run of its own can pass the gate. After several pushes in a row, a cancelled run
 can be re-run with "Re-run all jobs", and then that commit can be tagged. The re-run cancels a newer push run

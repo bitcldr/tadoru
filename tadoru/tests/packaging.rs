@@ -1401,6 +1401,21 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
             && last.contains("run: packaging/runner.sh recover"),
         "image-source does not recover last: {last}"
     );
+    assert!(
+        job.contains("\n    if: github.event_name != 'pull_request'\n"),
+        "image-source runs on a pull request"
+    );
+    gate_holds_every_job(&ci);
+}
+
+/// The jobs of ci.yml that a pull request skips on purpose (ADR-375).
+const PUSH_ONLY: [&str; 2] = ["fuzz-replay", "image-source"];
+
+/// `ci passed` needs every other job of ci.yml and names each once: in ALWAYS where it runs on
+/// every event, and in PUSH_ONLY where a pull request skips it. Its script fails on a job that did
+/// not succeed, and on a pull request alone it lets a job of PUSH_ONLY be skipped.
+fn gate_holds_every_job(ci: &str) {
+    let jobs = jobs(ci);
     let others: Vec<&str> = jobs
         .iter()
         .map(|(name, _)| name.as_str())
@@ -1419,28 +1434,204 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
         .and_then(|rest| rest.strip_suffix(']'))
         .expect("ci passed needs a list");
     assert_eq!(needs.split(", ").collect::<Vec<_>>(), others);
+    let named = |key: &str| -> Vec<String> {
+        let line = gate
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("{key}: ")))
+            .unwrap_or_else(|| panic!("ci passed has no {key}"));
+        line.split_whitespace()
+            .filter(|word| !matches!(*word, "${{" | "}}"))
+            .map(|word| {
+                word.strip_prefix("needs.")
+                    .and_then(|rest| rest.strip_suffix(".result"))
+                    .unwrap_or_else(|| panic!("{key} holds `{word}`"))
+                    .to_owned()
+            })
+            .collect()
+    };
+    let always = named("ALWAYS");
+    let push_only = named("PUSH_ONLY");
+    assert_eq!(push_only, PUSH_ONLY, "PUSH_ONLY of ci passed");
+    let mut both: Vec<&str> = always
+        .iter()
+        .chain(&push_only)
+        .map(String::as_str)
+        .collect();
+    both.sort_unstable();
+    let mut sorted = others.clone();
+    sorted.sort_unstable();
+    assert_eq!(both, sorted, "ci passed names each job it needs once");
+    // A job of ALWAYS runs on a pull request, and a job of PUSH_ONLY does not.
+    for (name, job) in &jobs {
+        let skips = job.contains("\n    if: github.event_name != 'pull_request'\n");
+        if push_only.contains(name) {
+            assert!(skips, "{name} runs on a pull request");
+        } else if name != "ci-passed" {
+            assert!(!job.contains("\n    if:"), "{name} can skip");
+        }
+    }
     let check = gate
         .split("\n      - ")
         .nth(1)
         .expect("ci passed has a step")
         .to_owned();
     let script = publish_job::script(&check);
-    for (results, passes) in [
-        ("success success success success", true),
-        ("success success success failure", false),
-        ("success success success skipped", false),
+    for (event, always, push_only, passes) in [
+        ("push", "success success success", "success success", true),
+        ("push", "success success success", "success skipped", false),
+        ("push", "success success success", "failure success", false),
+        ("push", "success failure success", "success success", false),
+        (
+            "workflow_dispatch",
+            "success success success",
+            "skipped success",
+            false,
+        ),
+        (
+            "pull_request",
+            "success success success",
+            "skipped skipped",
+            true,
+        ),
+        (
+            "pull_request",
+            "success success success",
+            "success skipped",
+            true,
+        ),
+        (
+            "pull_request",
+            "success success success",
+            "failure skipped",
+            false,
+        ),
+        (
+            "pull_request",
+            "success skipped success",
+            "skipped skipped",
+            false,
+        ),
+        (
+            "pull_request",
+            "success cancelled success",
+            "skipped skipped",
+            false,
+        ),
     ] {
         let ran = std::process::Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
-            .env("RESULTS", results)
+            .env("EVENT", event)
+            .env("ALWAYS", always)
+            .env("PUSH_ONLY", push_only)
             .output()
             .expect("bash starts");
         assert_eq!(
             ran.status.success(),
             passes,
-            "image-source and the others: {results}"
+            "{event}: {always} and {push_only}"
         );
     }
+}
+
+/// A pull request runs no fuzz, not even a build: each job of ci.yml that runs cargo-fuzz is a
+/// job of PUSH_ONLY. The console job runs the five checks of console/manual/building.md, with a
+/// mise that its digest checks before it runs, and `ci passed` needs it.
+#[test]
+fn a_pull_request_runs_no_fuzz_and_the_console_checks() {
+    let ci = workflow("ci.yml");
+    let jobs = jobs(&ci);
+    for (name, job) in &jobs {
+        let job = steps(job).join("\n");
+        if job.contains("fuzz run") || job.contains("fuzz build") || job.contains("cargo-fuzz") {
+            assert!(
+                PUSH_ONLY.contains(&name.as_str()),
+                "{name} fuzzes on a pull request"
+            );
+        }
+    }
+    let (_, console) = jobs
+        .iter()
+        .find(|(name, _)| name == "console")
+        .expect("ci.yml has a job console");
+    let lines: Vec<&str> = console.lines().map(str::trim).collect();
+    let at = |line: &str| {
+        lines
+            .iter()
+            .position(|found| *found == line)
+            .unwrap_or_else(|| panic!("the console job lacks `{line}`"))
+    };
+    let checked = at("echo \"$MISE_SHA256  $home/bin/mise\" | sha256sum --check --strict");
+    let first = at("\"$home/bin/mise\" --version");
+    assert!(checked < first, "mise runs before its check");
+    // As in the build of a release: no file of mise above the checkout counts.
+    assert!(
+        at("echo \"MISE_CEILING_PATHS=$(dirname \"$GITHUB_WORKSPACE\")\"") < first,
+        "mise reads the files above the checkout"
+    );
+    let install = at("run: mise exec -- pnpm install --frozen-lockfile");
+    for script in ["lint", "type-check", "format:check", "test:run", "build"] {
+        assert!(
+            install < at(&format!("run: mise exec -- pnpm {script}")),
+            "the console job runs {script} before its packages"
+        );
+    }
+}
+
+/// Each install of cargo-fuzz on the runner names an exact version, so a push or a night builds no
+/// newer release of crates.io on the runner of the releases.
+#[test]
+fn each_install_of_cargo_fuzz_names_its_version() {
+    for name in ["ci.yml", "scheduled.yml"] {
+        let text = workflow(name);
+        let installs: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("cargo install cargo-fuzz"))
+            .collect();
+        assert!(!installs.is_empty(), "{name} installs no cargo-fuzz");
+        for line in installs {
+            assert_eq!(
+                line, "run: cargo install cargo-fuzz --version 0.13.2 --locked",
+                "{name}"
+            );
+        }
+    }
+}
+
+/// Each job of ci.yml runs a pull request on a hosted runner, and only a push on the self-hosted
+/// runner: a pull request of Dependabot, or a run by hand, never reaches the runner that holds the
+/// token of a release. ci.yml starts on no event that runs with the secrets of the repository for
+/// the code of a pull request, and no job asks to write.
+#[test]
+fn a_pull_request_runs_each_job_of_ci_on_a_hosted_runner() {
+    let ci = workflow("ci.yml");
+    let routing = "    runs-on: ${{ github.event_name == 'push' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') || 'ubuntu-latest' }}";
+    let jobs = jobs(&ci);
+    assert!(jobs.len() >= 6, "ci.yml has {} jobs", jobs.len());
+    for (name, job) in &jobs {
+        let runs: Vec<&str> = job
+            .lines()
+            .filter(|line| line.trim_start().starts_with("runs-on:"))
+            .collect();
+        assert_eq!(runs, [routing], "{name} runs a pull request elsewhere");
+        assert!(
+            !job.contains("permissions:"),
+            "{name} asks for a permission"
+        );
+    }
+    let on: Vec<&str> = ci
+        .lines()
+        .skip_while(|line| *line != "on:")
+        .skip(1)
+        .take_while(|line| line.starts_with(' ') || line.is_empty())
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        on,
+        ["push:", "pull_request:", "workflow_dispatch:"],
+        "ci.yml starts on another event"
+    );
 }
 
 /// T-C2: the gate of `image-source` runs against a repository made here. A change under
