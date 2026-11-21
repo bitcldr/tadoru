@@ -1,9 +1,10 @@
 import { useMutation } from "@tanstack/react-query"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { type ReactNode, useId, useMemo, useState } from "react"
+import { createContext, type ReactNode, useContext, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { tokenRevoke } from "@/features/accounts/reads"
@@ -12,15 +13,15 @@ import { failed, saved } from "@/lib/feedback/toast"
 
 type ColumnId = "token" | "label" | "account" | "made" | "actions"
 
-// The class of the header and of the cells of each column. On a phone, the
-// header goes, and each row holds two cells: the token, with the other parts
-// on a second line under it, and "Revoke" at the end of the first line.
-const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
-  token: "min-w-0 max-md:flex-1 md:whitespace-nowrap",
-  label: "w-full min-w-0 break-words max-md:hidden",
-  account: "whitespace-nowrap max-md:hidden",
-  made: "whitespace-nowrap tabular-nums max-md:hidden",
-  actions: "text-right whitespace-nowrap",
+// The class of the cells of each column. On a phone, the header goes, and
+// each row holds two cells: the token, with the other parts on a second line
+// under it, and "Revoke" at the end of the first line.
+const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
+  token: { cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
+  label: { cell: "w-full min-w-0 break-words max-md:hidden" },
+  account: { cell: "whitespace-nowrap max-md:hidden" },
+  made: { cell: "whitespace-nowrap tabular-nums max-md:hidden" },
+  actions: { cell: "text-right whitespace-nowrap" },
 }
 
 const features = tableFeatures({})
@@ -34,6 +35,29 @@ type TokenTableProps = {
   // Your account shows the tokens of the user only, so it leaves out the
   // account. The Accounts page shows it.
   withAccount?: boolean
+}
+
+// What "Revoke" takes from the page. The page makes a new onRevoke at each render, and waiting
+// changes while a read or a change runs, so the buttons read them here, and the columns stay the
+// same. Each button then stays mounted while a read or a change runs.
+type RevokeParts = Pick<TokenTableProps, "onRevoke" | "waiting">
+const RevokePartsOf = createContext<RevokeParts | null>(null)
+
+function RevokeButton({ token, describedBy }: { token: TokenViewRow; describedBy: string }) {
+  const { t } = useTranslation()
+  const parts = useContext(RevokePartsOf)
+  if (parts === null) throw new Error("A Revoke of the tokens table needs its TokenTable.")
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={parts.waiting}
+      aria-describedby={describedBy}
+      onClick={() => parts.onRevoke(token)}
+    >
+      {t("tokens.revoke")}
+    </Button>
+  )
 }
 
 // The tokens of every account, newest first, in the order of the server. The
@@ -100,57 +124,24 @@ export function TokenTable({ rows, onRevoke, waiting, withAccount = true }: Toke
           helper.display({
             id: "actions" satisfies ColumnId,
             header: "",
-            cell: ({ row }) => (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={waiting}
-                aria-describedby={`${tokenId}-${row.original.id}`}
-                onClick={() => onRevoke(row.original)}
-              >
-                {t("tokens.revoke")}
-              </Button>
-            ),
+            cell: ({ row }) => <RevokeButton token={row.original} describedBy={`${tokenId}-${row.original.id}`} />,
           }),
         ])
         .filter((column) => withAccount || column.id !== ("account" satisfies ColumnId)),
-    [t, tokenId, onRevoke, waiting, withAccount],
+    [t, tokenId, withAccount],
   )
   // The server gives each token once, so its public id names the row.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.id })
   return (
-    <div className="rounded-lg border">
-      <table className="w-full text-sm max-md:block" aria-label={t("tokens.title")}>
-        <thead className="text-muted-foreground text-left max-md:hidden">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th key={header.id} scope="col" className="px-3 font-normal whitespace-nowrap">
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody className="max-md:block">
-          {table.getRowModel().rows.map((row) => (
-            <tr
-              key={row.id}
-              className="border-b align-middle last:border-b-0 max-md:flex max-md:items-start max-md:gap-x-3 max-md:px-3 max-md:py-2.5"
-            >
-              {row.getAllCells().map((cell) => (
-                <td
-                  key={cell.id}
-                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId]}`}
-                >
-                  <table.FlexRender cell={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <RevokePartsOf value={{ onRevoke, waiting }}>
+      <DataTable
+        table={table}
+        label={t("tokens.title")}
+        phone="stack"
+        columns={COLUMN_CLASS}
+        rowClass="align-middle max-md:items-start max-md:gap-x-3"
+      />
+    </RevokePartsOf>
   )
 }
 
