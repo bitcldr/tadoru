@@ -297,3 +297,289 @@ fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
     );
     assert!(readme.contains(&claim), "README.md does not say {claim:?}");
 }
+
+// ---- Links and anchors -------------------------------------------------------------------
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+/// The repository root, from this crate.
+fn repository() -> PathBuf {
+    manual()
+        .parent()
+        .expect("the repository root is above manual/")
+        .to_path_buf()
+}
+
+/// The pages of both manuals live in these directories of the repository.
+fn manual_roots() -> Vec<PathBuf> {
+    let root = repository();
+    vec![root.join("manual"), root.join("console").join("manual")]
+}
+
+/// The lines of a page that are prose: not inside a code fence.
+fn prose_lines(page: &str) -> Vec<(usize, &str)> {
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for (index, line) in page.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced {
+            out.push((index + 1, line));
+        }
+    }
+    out
+}
+
+/// The anchor that a heading gets on GitHub: the text in lower case, the marks of the
+/// Markdown and the punctuation dropped, each space a hyphen.
+fn slug(heading: &str) -> String {
+    let mut text = String::new();
+    let mut rest = heading;
+    // A link in a heading counts as its text.
+    while let Some(open) = rest.find("](") {
+        let close = rest[open..]
+            .find(')')
+            .map_or(rest.len(), |at| open + at + 1);
+        text.push_str(&rest[..open]);
+        rest = &rest[close..];
+    }
+    text.push_str(rest);
+    text.chars()
+        .filter(|c| !matches!(c, '`' | '*' | '['))
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every anchor of a page. A heading that repeats gets `-1`, `-2` and so on, as it does on
+/// GitHub. An `<a id="...">` that the page writes itself counts too, as in the generated
+/// API page.
+fn anchors(page: &str) -> HashSet<String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out = HashSet::new();
+    for (_, line) in prose_lines(page) {
+        let mut rest = line;
+        while let Some(at) = rest.find("<a id=\"") {
+            rest = &rest[at + 7..];
+            let end = rest.find('"').unwrap_or(rest.len());
+            out.insert(rest[..end].to_string());
+        }
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+            let base = slug(line[hashes..].trim().trim_end_matches('#').trim());
+            let count = seen.entry(base.clone()).or_insert(0);
+            out.insert(if *count == 0 {
+                base
+            } else {
+                format!("{base}-{count}")
+            });
+            *count += 1;
+        }
+    }
+    out
+}
+
+/// Every link target of a page with its line: the `](target)` of a link or an image, and a
+/// reference definition `[name]: target`. The text of inline code is left out, and a span
+/// of code can run over the lines of one paragraph, so its state lasts until a blank line
+/// or a fence.
+fn link_targets(page: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    // The length of the run of backticks that opened a span of code, while one is open.
+    let mut open: Option<usize> = None;
+    for (index, line) in page.lines().enumerate() {
+        let number = index + 1;
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            open = None;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        if line.trim().is_empty() {
+            open = None;
+            continue;
+        }
+        let mut plain = String::new();
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                let mut run = 1;
+                while chars.peek() == Some(&'`') {
+                    chars.next();
+                    run += 1;
+                }
+                match open {
+                    Some(length) if length == run => open = None,
+                    Some(_) => {}
+                    None => open = Some(run),
+                }
+            } else if open.is_none() {
+                plain.push(c);
+            }
+        }
+        let mut rest = plain.as_str();
+        while let Some(at) = rest.find("](") {
+            rest = &rest[at + 2..];
+            let end = rest.find(')').unwrap_or(rest.len());
+            let target = rest[..end].split_whitespace().next().unwrap_or("");
+            out.push((number, target.to_string()));
+            rest = &rest[end..];
+        }
+        let start = plain.trim_start();
+        if start.starts_with('[')
+            && let Some((_, target)) = start.split_once("]: ")
+        {
+            out.push((
+                number,
+                target.split_whitespace().next().unwrap_or("").to_string(),
+            ));
+        }
+    }
+    out
+}
+
+/// The file that a link names, if it is a file of this repository under `root` and every
+/// name of its path has the case that the directory holds. A file system that ignores case
+/// finds `Install.md`, and GitHub does not. The `..` of the link is resolved on the names,
+/// so `../manual/install.md` is compared with what the directory holds under `manual`.
+fn linked_file(dir: &Path, root: &Path, file: &str) -> Option<PathBuf> {
+    let found = std::fs::canonicalize(dir.join(file)).ok()?;
+    if !found.is_file() || !found.starts_with(root) {
+        return None;
+    }
+    let mut named = std::fs::canonicalize(dir).ok()?;
+    for part in file.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                named.pop();
+            }
+            name => named.push(name),
+        }
+    }
+    (named == found).then_some(found)
+}
+
+/// The kinds of fault that a link can have.
+#[derive(Debug, PartialEq, Eq)]
+enum Fault {
+    NoFile,
+    NoHeading,
+}
+
+/// Every broken relative link and anchor of the pages in `dir`, whose links may reach any
+/// file under `root`.
+fn broken_links(dir: &Path, root: &Path) -> Vec<(String, usize, Fault, String)> {
+    let root = std::fs::canonicalize(root).expect("the root is there");
+    let mut pages = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("the manual directory is there") {
+        let path = entry.expect("a directory entry").path();
+        if path.extension().is_some_and(|kind| kind == "md") {
+            pages.push(path);
+        }
+    }
+    pages.sort();
+    let mut problems = Vec::new();
+    for path in &pages {
+        let page = std::fs::read_to_string(path).expect("a page reads");
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        for (number, target) in link_targets(&page) {
+            let external = target.contains("://") || target.starts_with("mailto:");
+            if target.is_empty() || external {
+                continue;
+            }
+            let (file, anchor) = target.split_once('#').unwrap_or((&target, ""));
+            let destination = if file.is_empty() {
+                Some(path.clone())
+            } else {
+                linked_file(dir, &root, file)
+            };
+            let fault = match destination {
+                None => Some(Fault::NoFile),
+                Some(there)
+                    if !anchor.is_empty() && there.extension().is_some_and(|k| k == "md") =>
+                {
+                    let text = std::fs::read_to_string(&there).expect("a page reads");
+                    (!anchors(&text).contains(anchor)).then_some(Fault::NoHeading)
+                }
+                Some(_) => None,
+            };
+            if let Some(fault) = fault {
+                problems.push((name.clone(), number, fault, target));
+            }
+        }
+    }
+    problems
+}
+
+/// Every relative link and anchor of both manuals leads somewhere.
+#[test]
+fn every_link_and_anchor_of_the_manuals_leads_somewhere() {
+    for dir in manual_roots() {
+        let problems = broken_links(&dir, &repository());
+        assert!(problems.is_empty(), "{}: {problems:#?}", dir.display());
+    }
+}
+
+/// The check itself: a good page passes, and each kind of fault is found, by kind.
+#[test]
+fn the_link_check_fails_on_each_kind_of_broken_link() {
+    let root = tempfile::tempdir().expect("a root");
+    let repo = root.path().join("repo");
+    let dir = repo.join("manual");
+    std::fs::create_dir_all(&dir).expect("a manual directory");
+    std::fs::write(root.path().join("outside.md"), "# Outside\n").expect("a page outside");
+    std::fs::write(
+        dir.join("a.md"),
+        "# Top\n\n## A `Heading`: here\n\n## Twice\n\n## Twice\n\n<a id=\"by-hand\"></a>\n\n\
+         [ok](b.md#the-b-heading) [self](#a-heading-here) [dup](#twice-1) [hand](#by-hand) \
+         [web](https://example.org/x#y) `[code](nope.md)` ![image](b.md) [round](../manual/../manual/b.md)\n\n\
+         A span that\nruns `over [two](nope.md)\nlines` and then [fine](b.md).\n\n\
+         ```\n[fenced](nope.md)\n```\n\n[name]: b.md#the-b-heading\n",
+    )
+    .expect("page a");
+    std::fs::write(dir.join("b.md"), "## The B heading\n").expect("page b");
+    assert_eq!(broken_links(&dir, &repo), []);
+
+    std::fs::write(
+        dir.join("c.md"),
+        "[gone](missing.md)\n\n[no anchor](b.md#nope)\n\n[no self](#nope)\n\n\
+         ![image](missing.png)\n\n[name]: missing.md\n\n[case](B.md)\n\n\
+         [out](../outside.md)\n\n[beyond](../../etc/hosts)\n\n\
+         A span that\nruns `over\n\n[after the blank line](gone.md) `x`\n\n\
+         <a id=\"x\"></a> [wrapped `a\nb` link](gone2.md)\n",
+    )
+    .expect("page c");
+    let found: Vec<(usize, Fault, String)> = broken_links(&dir, &repo)
+        .into_iter()
+        .map(|(_, number, fault, target)| (number, fault, target))
+        .collect();
+    let file = |number: usize, target: &str| (number, Fault::NoFile, target.to_string());
+    assert_eq!(
+        found,
+        [
+            file(1, "missing.md"),
+            (3, Fault::NoHeading, "b.md#nope".to_string()),
+            (5, Fault::NoHeading, "#nope".to_string()),
+            file(7, "missing.png"),
+            file(9, "missing.md"),
+            file(11, "B.md"),
+            file(13, "../outside.md"),
+            file(15, "../../etc/hosts"),
+            file(20, "gone.md"),
+            file(23, "gone2.md"),
+        ]
+    );
+}
