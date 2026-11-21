@@ -63,6 +63,11 @@ pub struct Encryption {
     pub cipher: String,
     /// The argon2id salt for the key, in hexadecimal.
     pub salt: String,
+    /// How the keys and the MAC were made (ADR-372). Absent in an archive written before them,
+    /// and then left out when the manifest is written again, so the fingerprint of the mark of a
+    /// restore of such an archive stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Keys>,
 }
 
 /// The cipher the secrets are encrypted with.
@@ -578,6 +583,7 @@ pub fn write_reporting(
         Some(Encryption {
             cipher: String::from(CIPHER),
             salt: salt.expose().to_string(),
+            keys: None,
         })
     } else {
         None
@@ -614,6 +620,7 @@ pub fn write_reporting(
         encryption = Some(Encryption {
             cipher: String::from(CIPHER),
             salt,
+            keys: None,
         });
         encrypted_auth = true;
     }
@@ -3252,6 +3259,10 @@ mod side_file_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod mac_tests;
+
 // Its tests run the points of the copy, which only a build with debug assertions has.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -3263,6 +3274,12 @@ mod self_signed_tests;
 mod acme_tests;
 
 pub mod acme;
+// Its callers, the backup and the restore, come with the next commit (task 44b).
+#[allow(dead_code)]
+mod mac;
+pub use mac::{
+    Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
+};
 mod query_log;
 pub mod self_signed;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
@@ -3311,7 +3328,7 @@ mod tests {
             carry: Carry::Everything,
             state_root,
             telemetry: false,
-            passphrase: Some(tadoru_core::Secret::new("a long enough passphrase")),
+            passphrase: Some(tadoru_core::Secret::new(PASSPHRASE)),
             revision: 1,
             version: String::from("0.1.0"),
             witness: false,
@@ -3734,6 +3751,9 @@ mod tests {
     fn in_bytes(bytes: &[u8], marker: &[u8]) -> bool {
         bytes.windows(marker.len()).any(|window| window == marker)
     }
+
+    /// The passphrase of [`a_server`].
+    pub(super) const PASSPHRASE: &str = "a long enough passphrase";
 
     /// Write an archive again with a manifest of our own, for the damage test.
     pub(super) fn rewrite_with(from: &Path, to: &Path, manifest: &Manifest) {
