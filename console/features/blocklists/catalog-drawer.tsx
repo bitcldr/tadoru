@@ -9,7 +9,6 @@ import { Field, FieldContent, FieldError, FieldLabel, FieldLegend, FieldSet } fr
 import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useApi } from "@/contexts/api"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   type CatalogRow,
@@ -25,7 +24,7 @@ import {
 } from "@/features/blocklists/catalog"
 import { catalogQuery } from "@/features/blocklists/reads"
 import { SourceForm } from "@/features/blocklists/source-dialog"
-import { type Action, actionOf, actionWords, offersAction, placesOf } from "@/features/blocklists/sources"
+import { type Action, actionOf, actionWords, placesOf } from "@/features/blocklists/sources"
 import type { KnownList } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -51,7 +50,6 @@ type CatalogDrawerProps = {
 // docs/07-parity/03-blocklists.md, under "Add a known list".
 export function CatalogDrawer({ open, draft, taken, onClose, onAdd }: CatalogDrawerProps) {
   const { t } = useTranslation()
-  const api = useApi()
   const [view, setView] = useState<KnownView>("picker")
   const [search, setSearch] = useState("")
   const [picked, setPicked] = useState<string | null>(null)
@@ -98,7 +96,6 @@ export function CatalogDrawer({ open, draft, taken, onClose, onAdd }: CatalogDra
           added={false}
           base={undefined}
           taken={taken}
-          offered={api.kind === "ready" && offersAction(api.spec)}
           onAction={setAction}
           start={knownEntry(using)}
           places={placesOf(true)}

@@ -7,7 +7,6 @@ import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
 import { Field, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { useApi } from "@/contexts/api"
 import { BACK_WORDS } from "@/features/blocklists/catalog"
 import { Row } from "@/features/blocklists/form-row"
 import {
@@ -16,7 +15,6 @@ import {
   actionWords,
   gateHelp,
   GATES,
-  offersAction,
   type Place,
   placesOf,
   SOURCE_MEMBERS,
@@ -62,7 +60,6 @@ type SourceDialogProps = {
 export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
   const { t } = useTranslation()
   const { entry } = rest
-  const api = useApi()
   const [picked, setPicked] = useState<Action | null>(null)
   const [reviewing, setReviewing] = useState(false)
   const [wasOpen, setWasOpen] = useState(open)
@@ -84,21 +81,12 @@ export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
       description={reviewing ? undefined : t(actionWords(action).about)}
       onClose={onClose}
     >
-      <SourceForm
-        {...rest}
-        open={open}
-        offered={api.kind === "ready" && offersAction(api.spec)}
-        onAction={setPicked}
-        onReview={setReviewing}
-        onUploaded={onClose}
-      />
+      <SourceForm {...rest} open={open} onAction={setPicked} onReview={setReviewing} onUploaded={onClose} />
     </FormDrawer>
   )
 }
 
 type SourceFormProps = Omit<SourceDialogProps, "onClose"> & {
-  // The server knows `action`, so the form offers "What the list does".
-  offered: boolean
   onAction: (action: Action) => void
   // The values that a new source starts with, such as those of a known list.
   start?: Entry
@@ -118,7 +106,6 @@ export function SourceForm({
   added,
   base,
   taken,
-  offered,
   onDone,
   onAction,
   start,
@@ -242,11 +229,11 @@ export function SourceForm({
         />
       </Row>
     )
-  const actionField = offered ? (
+  const actionField = (
     <Row id={`${id}-action`} label={t("blocklists.dialog.action")} help={t("blocklists.dialog.help.action")}>
       {choice("action")}
     </Row>
-  ) : null
+  )
 
   // "A file from this computer" uploads the file after its own review, and
   // writes only the name, the file and the action (upload-form.tsx).

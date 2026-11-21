@@ -15,7 +15,6 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input as TextInput } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { useApi } from "@/contexts/api"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import { invalidRows } from "@/lib/drafts/access"
@@ -74,9 +73,8 @@ export function Setting(props: SettingProps) {
   const help = t(`${names}.help`)
   const limits = limitsText(field, t)
   const editable = writer && !field.readOnly
-  const api = useApi()
-  // "Add a public forwarder" of Forwarders, where the server has the catalog (offersPicker).
-  const picker = api.kind === "ready" && offersPicker("forwarders", field, writer, api.spec)
+  // "Add a public forwarder" of Forwarders (offersPicker).
+  const picker = offersPicker("forwarders", field, writer)
   const describedBy = `${id}-help`
   const waits = conflict !== undefined && conflict.pick === null
   const mark = waits ? "border-l-ochre" : changed ? "border-l-primary" : "border-l-transparent"

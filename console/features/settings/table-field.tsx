@@ -8,7 +8,6 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input as TextInput } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { useApi } from "@/contexts/api"
 import { afterUse, offersPicker, type PickerEvent, type PickerView, pickerView } from "@/features/settings/catalog"
 import { ForwarderPicker } from "@/features/settings/forwarder-picker"
 import { nextShown, type Shown, takesDone } from "@/lib/form-close"
@@ -208,7 +207,6 @@ function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) 
 function EntryForm({ open, table, entry, onDone }: Pick<EntryDialogProps, "open" | "table" | "entry" | "onDone">) {
   const id = useId()
   const { t } = useTranslation()
-  const api = useApi()
   // What the form opened with, so a close asks only after a change.
   const [opened] = useState<EntryInputs>(() => entryInputs(table, entry))
   const [inputs, setInputs] = useState<EntryInputs>(opened)
@@ -216,7 +214,7 @@ function EntryForm({ open, table, entry, onDone }: Pick<EntryDialogProps, "open"
   const set = (key: string, input: string | boolean) => setInputs((old) => ({ ...old, [key]: input }))
   const edited = entryEdited(table, opened, inputs)
   // The entry form only opens for a writer of a list that is not read-only.
-  const picker = api.kind === "ready" && offersPicker("forward", { table, key: "to" }, true, api.spec)
+  const picker = offersPicker("forward", { table, key: "to" }, true)
   const [view, setView] = useState<PickerView>("form")
   // Each return to the form from the picker, after which the button takes the focus.
   const [returns, setReturns] = useState(0)

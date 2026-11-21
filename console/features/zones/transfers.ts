@@ -6,7 +6,6 @@
 // common.json and no English. The design is in
 // docs/06-serve/04-zone-replication.md, under "The page of one zone" and
 // "Change the transfers of a zone".
-import { hasField } from "../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Applied, ServerSettings } from "../../lib/api/settings.ts"
@@ -24,35 +23,9 @@ import { KEPT_NOWHERE } from "./records-outcome.ts"
 // One row of the panel, in the order of the panel.
 export type TransfersRow = "transfer" | "notify" | "servedSerial" | "firstSerial"
 
-// The fields of the schema that each row needs. The schema decides each row,
-// not the read (ADR-013): a server that does not know a field gives no row
-// for it.
-const ROW_FIELDS: readonly { row: TransfersRow; fields: readonly (readonly [string, string])[] }[] = [
-  {
-    row: "transfer",
-    fields: [
-      ["ZoneRow", "replication"],
-      ["ReplicationRow", "transfer"],
-    ],
-  },
-  {
-    row: "notify",
-    fields: [
-      ["ZoneRow", "replication"],
-      ["ReplicationRow", "notify"],
-    ],
-  },
-  { row: "servedSerial", fields: [["ZoneRow", "served_serial"]] },
-  { row: "firstSerial", fields: [["ZoneRow", "first_serial"]] },
-]
-
-// The rows that the server can fill, in the order of the panel. The panel
-// shows where it has one row at least.
-export function transfersRows(spec: OpenApiDocument): TransfersRow[] {
-  return ROW_FIELDS.filter(({ fields }) => fields.every(([schema, field]) => hasField(spec, schema, field))).map(
-    ({ row }) => row,
-  )
-}
+// The rows of the panel, in their order. The panel shows where the read fills
+// one of them at least.
+export const TRANSFERS_ROWS: readonly TransfersRow[] = ["transfer", "notify", "servedSerial", "firstSerial"]
 
 // The choice of one setting of zone.toml. `dns` takes the value of [zones]
 // in the DNS settings. `nobody` names nobody, whatever [zones] says. `these`

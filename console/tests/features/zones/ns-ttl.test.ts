@@ -49,13 +49,12 @@ function problem(status: number, type: string, more: Partial<Problem> = {}): Pro
 const APPLIED: Applied = { revision: 45, command: "api:1" }
 
 test("nsTtlRow gives the row of a read that carries ns_ttl, with its value set or null", () => {
-  assert.deepEqual(nsTtlRow(fixture, zone({ ns_ttl: OWN })), OWN)
-  assert.deepEqual(nsTtlRow(fixture, zone({ ns_ttl: INHERITED })), INHERITED)
+  assert.deepEqual(nsTtlRow(zone({ ns_ttl: OWN })), OWN)
+  assert.deepEqual(nsTtlRow(zone({ ns_ttl: INHERITED })), INHERITED)
 })
 
-test("nsTtlRow gives no row for a stub, whose read has no ns_ttl, and none for a server whose schema lacks it", () => {
-  assert.equal(nsTtlRow(fixture, zone({ kind: "stub" })), null)
-  assert.equal(nsTtlRow(without(fixture, "ZoneRow", "ns_ttl"), zone({ ns_ttl: OWN })), null)
+test("nsTtlRow gives no row for a stub, whose read has no ns_ttl", () => {
+  assert.equal(nsTtlRow(zone({ kind: "stub" })), null)
 })
 
 test("nsTtlValue gives the seconds of the zone, 0 included, or Not set", () => {

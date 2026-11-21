@@ -8,7 +8,6 @@ import {
   GATES,
   groupsNaming,
   isUploaded,
-  offersAction,
   shownGroups,
   SOURCE_MEMBERS,
   type SourceKind,
@@ -263,15 +262,6 @@ test("actionWords gives the words of each action", () => {
     askRemoveDetail: "blocklists.askRemoveDetailAllow",
     askDeleteDetail: "blocklists.askDeleteDetailAllow",
   })
-})
-
-test("offersAction follows action in BlockingSource", () => {
-  const spec = readFixture()
-  assert.equal(offersAction(spec), true)
-  const older = readFixture()
-  const source = older.components?.schemas?.BlockingSource as { properties: Record<string, unknown> }
-  delete source.properties.action
-  assert.equal(offersAction(older), false)
 })
 
 test("an empty name or origin, a name that the draft holds and a gate that is not a whole number are errors", () => {

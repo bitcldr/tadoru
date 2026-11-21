@@ -5,9 +5,7 @@
 // the action of a source in docs/07-parity/03-blocklists.md, under "What the
 // list does".
 
-import { hasField } from "../../lib/api/capabilities.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
-import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
 
@@ -55,7 +53,7 @@ export type Place = Where | "upload"
 // The places that "Where the list is" offers. The form of a known list
 // offers only a web address, so "Done" is its one write (ADR-070.3). `upload`
 // says that the form of a new list offers "A file from this computer": the
-// user can write, and the server has the route (offersUpload of upload.ts).
+// user can write.
 export function placesOf(fromCatalog: boolean, upload = false): readonly Place[] {
   if (fromCatalog) return ["url"]
   return upload ? ["url", "path", "upload"] : ["url", "path"]
@@ -63,12 +61,6 @@ export function placesOf(fromCatalog: boolean, upload = false): readonly Place[]
 
 // What the list does: it blocks its names, or it allows them.
 export type Action = "block" | "allow"
-
-// The form offers "What the list does" only where the server knows the key.
-// An older server refuses a key that it does not know (ADR-007).
-export function offersAction(spec: OpenApiDocument): boolean {
-  return hasField(spec, "BlockingSource", "action")
-}
 
 // The action of an entry, or of the inputs of the form. A source with no
 // action, or with a word that the console does not know, blocks.

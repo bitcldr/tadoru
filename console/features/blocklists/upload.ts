@@ -8,8 +8,6 @@
 
 import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { ListUploaded, SourceReport } from "../../lib/api/blocklists.ts"
-import { hasRoute } from "../../lib/api/capabilities.ts"
-import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import type { FileText } from "../../lib/file-text.ts"
@@ -23,12 +21,6 @@ import { countParts, unreadParts } from "./view.ts"
 // The most that the server takes of a list file, 16 MiB (MAX_LIST_FILE_BYTES
 // of the server).
 export const UPLOAD_LIMIT = 16 * 1024 * 1024
-
-// "A file from this computer" shows only where the OpenAPI document has the
-// route of the upload, so an older server offers two places (ADR-007).
-export function offersUpload(spec: OpenApiDocument): boolean {
-  return hasRoute(spec, "put", "/api/blocking/sources/{id}/list")
-}
 
 // An upload that waits for its outcome.
 export type PendingUpload = PendingSend<UploadRequest>

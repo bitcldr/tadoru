@@ -31,8 +31,8 @@ import {
   transfersLimits,
   transfersLines,
   transfersNote,
+  TRANSFERS_ROWS,
   type TransfersRow,
-  transfersRows,
   type TransfersStep,
   transfersStep,
 } from "@/features/zones/transfers"
@@ -40,10 +40,10 @@ import { withoutFinalDot } from "@/lib/record-line"
 
 // The panel "Transfers and NOTIFY" of a primary zone: who can transfer the
 // zone, the servers that it notifies, and the two serials that the serial
-// witness keeps for its apex. It shows only the rows that the
-// schema gives, and no panel while the OpenAPI document cannot be read
-// (ADR-007, ADR-013). An `operator` or an `admin` gets "Edit", which opens
-// the drawer of transfers-form.tsx. A writer of a frozen zone gets the line
+// witness keeps for its apex. The limits of the drawer come from the OpenAPI
+// document, so there is no panel while it cannot be read (ADR-007). An
+// `operator` or an `admin` gets "Edit", which opens the drawer of
+// transfers-form.tsx. A writer of a frozen zone gets the line
 // "Thaw the zone first." in its place, and a viewer gets neither (ADR-007).
 // `tag` is the tag of the read of the zone, for the save. The design is in
 // docs/06-serve/04-zone-replication.md.
@@ -51,11 +51,19 @@ export function TransfersPanel({ zone, tag }: { zone: ZoneRow; tag: string | und
   const api = useApi()
   if (api.kind === "error") return null
   if (api.kind === "loading") return <Loading rows={2} className="h-10" />
-  const rows = transfersRows(api.spec)
-  const lines = transfersLines(rows, zone.replication)
-  const serials = serialLines(rows, zone)
+  const lines = transfersLines(TRANSFERS_ROWS, zone.replication)
+  const serials = serialLines(TRANSFERS_ROWS, zone)
   if (!showsPanel(lines, serials)) return null
-  return <Panel zone={zone} tag={tag} rows={rows} lines={lines} serials={serials} limits={transfersLimits(api.spec)} />
+  return (
+    <Panel
+      zone={zone}
+      tag={tag}
+      rows={TRANSFERS_ROWS}
+      lines={lines}
+      serials={serials}
+      limits={transfersLimits(api.spec)}
+    />
+  )
 }
 
 type PanelProps = {

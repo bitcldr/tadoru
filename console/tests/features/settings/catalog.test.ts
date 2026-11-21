@@ -79,29 +79,22 @@ function newer(profile: ForwarderProfile, change: Record<string, unknown>): Forw
 
 // offersPicker
 
-test("a writer on a server with the route gets the button on Forwarders and on Servers of a forward", () => {
-  const spec = readFixture()
-  assert.equal(offersPicker("forwarders", FORWARDERS, true, spec), true)
-  assert.equal(offersPicker("forward", { table: "forward", key: "to" }, true, spec), true)
+test("a writer gets the button on Forwarders and on Servers of a forward", () => {
+  assert.equal(offersPicker("forwarders", FORWARDERS, true), true)
+  assert.equal(offersPicker("forward", { table: "forward", key: "to" }, true), true)
 })
 
-test("a viewer, an older server, a read-only field and another field get no button", () => {
-  const spec = readFixture()
-  assert.equal(offersPicker("forwarders", FORWARDERS, false, spec), false)
-  assert.equal(offersPicker("forward", { table: "forward", key: "to" }, false, spec), false)
-  const paths = { ...spec.paths }
-  delete paths["/api/forwarders/catalog"]
-  const older = { ...spec, paths }
-  assert.equal(offersPicker("forwarders", FORWARDERS, true, older), false)
-  assert.equal(offersPicker("forward", { table: "forward", key: "to" }, true, older), false)
-  assert.equal(offersPicker("forwarders", { ...FORWARDERS, readOnly: true }, true, spec), false)
-  assert.equal(offersPicker("forwarders", field("ecs_network"), true, spec), false)
-  assert.equal(offersPicker("forwarders", { ...FORWARDERS, file: "node" }, true, spec), false)
-  assert.equal(offersPicker("forward", { table: "forward", key: "suffix" }, true, spec), false)
-  assert.equal(offersPicker("forward", { table: "zones.transfer.allow", key: "to" }, true, spec), false)
+test("a viewer, a read-only field and another field get no button", () => {
+  assert.equal(offersPicker("forwarders", FORWARDERS, false), false)
+  assert.equal(offersPicker("forward", { table: "forward", key: "to" }, false), false)
+  assert.equal(offersPicker("forwarders", { ...FORWARDERS, readOnly: true }, true), false)
+  assert.equal(offersPicker("forwarders", field("ecs_network"), true), false)
+  assert.equal(offersPicker("forwarders", { ...FORWARDERS, file: "node" }, true), false)
+  assert.equal(offersPicker("forward", { table: "forward", key: "suffix" }, true), false)
+  assert.equal(offersPicker("forward", { table: "zones.transfer.allow", key: "to" }, true), false)
   // The target and the place must agree.
-  assert.equal(offersPicker("forward", FORWARDERS, true, spec), false)
-  assert.equal(offersPicker("forwarders", { table: "forward", key: "to" }, true, spec), false)
+  assert.equal(offersPicker("forward", FORWARDERS, true), false)
+  assert.equal(offersPicker("forwarders", { table: "forward", key: "to" }, true), false)
 })
 
 // shownProfiles

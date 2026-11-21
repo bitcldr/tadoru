@@ -26,7 +26,6 @@ import {
   rowMenu,
   ruleParts,
   settingOffShown,
-  showsNextRead,
   stateInfoKey,
   stateOf,
   totalsOf,
@@ -35,7 +34,7 @@ import {
 import { nextSend } from "../../../lib/drafts/write.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
-import { laterWord, readFixture, ROOT, withZone } from "../../helpers.ts"
+import { laterWord, ROOT, withZone } from "../../helpers.ts"
 
 type Unread = NonNullable<SourceReport["serving"]>["counts"]["unread"]
 type Counts = NonNullable<SourceReport["serving"]>["counts"]
@@ -575,14 +574,6 @@ test("nextReadWait runs no timer where nothing can change", () => {
   assert.equal(nextReadWait(source({ next_at: NEXT }), AT_MS, NEXT_MS + 1, NEXT_MS + 1), null)
 })
 
-test("showsNextRead follows next_at in SourceReport", () => {
-  assert.equal(showsNextRead(readFixture()), true)
-  const older = readFixture()
-  const report = older.components?.schemas?.SourceReport as { properties: Record<string, unknown> }
-  delete report.properties.next_at
-  assert.equal(showsNextRead(older), false)
-})
-
 // Task 7a: the menu of a row (docs/07-parity/03-blocklists.md, "The row of an
 // uploaded list").
 const UPLOADED = { id: "ours", path: "blocklists/ours.txt" }
@@ -590,84 +581,31 @@ const OTHER_PATH = { id: "local", path: "lists/local.txt" }
 const AT_URL = { id: "pro", url: "https://cdn.example/pro.txt" }
 const MIDDLE = { up: true, down: true }
 
-// A copy of the fixture without one method of the routes of the list file.
-function without(method: "get" | "put" | "delete") {
-  const spec = readFixture()
-  const item = spec.paths?.["/api/blocking/sources/{id}/list"] as Record<string, unknown>
-  delete item[method]
-  return spec
-}
-
 test("rowMenu of an uploaded row has Download the file, Upload a new version and Delete, and no Remove", () => {
-  const spec = readFixture()
   for (const role of ["operator", "admin"] as const) {
-    assert.deepEqual(rowMenu(UPLOADED, MIDDLE, role, spec), [
-      "edit",
-      "moveUp",
-      "moveDown",
-      "download",
-      "uploadNew",
-      "delete",
-    ])
+    assert.deepEqual(rowMenu(UPLOADED, MIDDLE, role), ["edit", "moveUp", "moveDown", "download", "uploadNew", "delete"])
   }
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer", spec), ["download"])
+  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer"), ["download"])
 })
 
 test("rowMenu of a row with another path has Download the file and Remove", () => {
-  const spec = readFixture()
-  assert.deepEqual(rowMenu(OTHER_PATH, { up: false, down: true }, "operator", spec), [
+  assert.deepEqual(rowMenu(OTHER_PATH, { up: false, down: true }, "operator"), [
     "edit",
     "moveDown",
     "download",
     "remove",
   ])
-  assert.deepEqual(rowMenu(OTHER_PATH, MIDDLE, "viewer", spec), ["download"])
+  assert.deepEqual(rowMenu(OTHER_PATH, MIDDLE, "viewer"), ["download"])
 })
 
 test("rowMenu of a row at a web address has no item of the list file", () => {
-  const spec = readFixture()
-  assert.deepEqual(rowMenu(AT_URL, { up: true, down: false }, "operator", spec), ["edit", "moveUp", "remove"])
-  assert.deepEqual(rowMenu(AT_URL, MIDDLE, "viewer", spec), [])
+  assert.deepEqual(rowMenu(AT_URL, { up: true, down: false }, "operator"), ["edit", "moveUp", "remove"])
+  assert.deepEqual(rowMenu(AT_URL, MIDDLE, "viewer"), [])
 })
 
 test("rowMenu of a row that the draft added has no item of the list file, also at the place of an upload", () => {
-  assert.deepEqual(rowMenu(null, MIDDLE, "operator", readFixture()), ["edit", "moveUp", "moveDown", "remove"])
-  assert.deepEqual(rowMenu(null, MIDDLE, "viewer", readFixture()), [])
-})
-
-test("rowMenu gives no item of a route that the document does not have", () => {
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("get")), [
-    "edit",
-    "moveUp",
-    "moveDown",
-    "uploadNew",
-    "delete",
-  ])
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer", without("get")), [])
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("put")), [
-    "edit",
-    "moveUp",
-    "moveDown",
-    "download",
-    "delete",
-  ])
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("delete")), [
-    "edit",
-    "moveUp",
-    "moveDown",
-    "download",
-    "uploadNew",
-  ])
-})
-
-test("rowMenu with no document gives a writer Edit, the moves and Remove, and an uploaded row no Remove", () => {
-  assert.deepEqual(rowMenu(OTHER_PATH, MIDDLE, "operator", null), ["edit", "moveUp", "moveDown", "remove"])
-  assert.deepEqual(rowMenu(AT_URL, MIDDLE, "admin", null), ["edit", "moveUp", "moveDown", "remove"])
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", null), ["edit", "moveUp", "moveDown"])
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer", null), [])
-  // The page passes null while the document is not ready.
-  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(page, /api\.kind === "ready" \? api\.spec : null,/)
+  assert.deepEqual(rowMenu(null, MIDDLE, "operator"), ["edit", "moveUp", "moveDown", "remove"])
+  assert.deepEqual(rowMenu(null, MIDDLE, "viewer"), [])
 })
 
 test("downloadProblem names the list, and reads again after a 404 or a 409 no-list-file", () => {

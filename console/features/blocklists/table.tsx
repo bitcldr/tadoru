@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PhoneLabel } from "@/components/tables/phone-label"
-import { useApi } from "@/contexts/api"
 import type { SourceReport } from "@/lib/api/blocklists"
 import type { JoinedRow, Mark, SourceRefusal } from "@/features/blocklists/edits"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -18,7 +17,6 @@ import {
   rowLabels,
   type RowLine,
   rowLines,
-  showsNextRead,
   stateInfoKey,
   stateOf,
   type StateWord,
@@ -69,11 +67,10 @@ const ReceivedAt = createContext(0)
 // it, and "Details" with the counts of its body. A row with no report says
 // "Not read yet", or "State unknown" where the read of the state failed
 // (`stateKnown`). A changed row has a mark at its left edge with its word. On
-// a phone, the header goes and each row stacks its parts. The column "Next
-// read" shows where the server gives `next_at` (showsNextRead), and
-// `receivedAt` is when the answer of the reports came. `actions` gives the
-// buttons and the menu of a row, or null for a row with none. The row of `busy`
-// waits for its pass. The row that `refusal` names shows the words of the
+// a phone, the header goes and each row stacks its parts. `receivedAt` is
+// when the answer of the reports came. `actions` gives the buttons and the
+// menu of a row, or null for a row with none. The row of `busy` waits for its
+// pass. The row that `refusal` names shows the words of the
 // server under it, and takes the error mark (ADR-040.6).
 export function BlocklistTable({ receivedAt, ...rest }: TableProps & { receivedAt: number }) {
   return (
@@ -96,8 +93,6 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
   const lang = i18n.language
   // The id of the name of each source, which its "Details" points to.
   const nameId = useId()
-  const api = useApi()
-  const nextRead = api.kind === "ready" && showsNextRead(api.spec)
   const columns = useMemo(
     () =>
       helper.columns([
@@ -200,17 +195,13 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
             )
           },
         }),
-        ...(nextRead
-          ? [
-              helper.display({
-                id: "nextRead" satisfies ColumnId,
-                header: () => <CodeTip info={t("blocklists.nextReadInfo")}>{t("blocklists.nextRead")}</CodeTip>,
-                cell: ({ row }) => <NextRead source={row.original.report} />,
-              }),
-            ]
-          : []),
+        helper.display({
+          id: "nextRead" satisfies ColumnId,
+          header: () => <CodeTip info={t("blocklists.nextReadInfo")}>{t("blocklists.nextRead")}</CodeTip>,
+          cell: ({ row }) => <NextRead source={row.original.report} />,
+        }),
       ]),
-    [t, lang, nameId, stateKnown, nextRead],
+    [t, lang, nameId, stateKnown],
   )
   // The key of the console names each row, also a new one (ADR-040.3).
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.key })

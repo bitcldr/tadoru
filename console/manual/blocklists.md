@@ -94,7 +94,6 @@ The table has one row for each list:
   - The time comes from the clock of the server. If the clock of your computer is ahead of it, a
     time can already be behind your clock when the page reads it. The page then shows the time,
     not "Soon".
-  - An older server does not give the time, so the page shows no "Next read" column.
 
 ## The lines under a row
 
@@ -203,8 +202,7 @@ it, so you can make several changes and save them together.
     names, the question says that other lists can block those names after the save. A removed list stays in the
     table, struck out, with "Undo", until you save.
 - "Add a known list": opens a panel with the lists that this release of Tadoru knows.
-  [Add a known list](#add-a-known-list) says how to use it. An older server does not know these
-  lists, so the page shows no such button.
+  [Add a known list](#add-a-known-list) says how to use it.
 - "What the list does" in the panel has two choices. "Block these names" blocks each name of the
   list. "Allow these names" answers each name of the list as usual, for each group that uses the
   list, whatever another list or your own blocked names say. "Its allow rules cancel" comes right
@@ -269,8 +267,7 @@ lists, it says "The known lists did not load.", with the words of the server and
 
 "A file from this computer" puts a list file of your computer on the server. The server keeps the
 file as `blocklists/` and the name, such as `blocklists/ours.txt`, in its config root. The upload
-saves at once as a new revision, which History lists. It does not wait for "Save changes". An older
-server cannot take an upload, so the panel then offers two places only.
+saves at once as a new revision, which History lists. It does not wait for "Save changes".
 
 1. Click "Add a list", and pick "A file from this computer" under "Where the list is".
 2. Type a "Name": lower case letters, digits and hyphens, 40 at most. The name of a list that the

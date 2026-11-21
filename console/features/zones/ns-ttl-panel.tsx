@@ -45,8 +45,8 @@ const REVIEW_BUTTON_ID = "ns-ttl-review-button"
 
 // The panel "NS records" of a primary zone: the lifetime of a new NS set of
 // the zone, as `ns_ttl` of its zone.toml or "Not set", with the value in
-// force under it. A stub has no panel, and neither has a server whose
-// schema lacks the field (ADR-013). An `operator` or an `admin` gets "Edit",
+// force under it. A stub has no panel. The range of the field comes from the
+// OpenAPI document, so the panel waits for it. An `operator` or an `admin` gets "Edit",
 // as in the panel "Transfers and NOTIFY", and a writer of a frozen zone the
 // line "Thaw the zone first." The design is in docs/06-serve/01-zones.md,
 // under "The NS records of a zone".
@@ -54,7 +54,7 @@ export function NsTtlPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefin
   const api = useApi()
   if (api.kind === "error") return null
   if (api.kind === "loading") return <Loading rows={1} className="h-10" />
-  const row = nsTtlRow(api.spec, zone)
+  const row = nsTtlRow(zone)
   if (row === null) return null
   return <Panel zone={zone} row={row} tag={tag} limits={nsTtlLimits(api.spec)} />
 }
