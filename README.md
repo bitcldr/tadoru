@@ -27,8 +27,7 @@ Tadoru is early. A release is a Linux binary for amd64 and arm64, and an image, 
 
 The web console lives in the `console/` directory of this repository. [Tadoru Console](console/README.md) describes it.
 
-The web site is at [tadorudns.com](https://tadorudns.com). Its source is in
-[tadoru-site](https://github.com/Tadoru-DNS/tadoru-site).
+The web site is at [tadorudns.com](https://tadorudns.com).
 
 ## Features
 
