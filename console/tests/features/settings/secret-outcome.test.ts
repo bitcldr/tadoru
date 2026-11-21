@@ -1,4 +1,5 @@
-// Each row of the table of answers of a secret (docs/07-parity/01-new-settings.md, "The secret").
+// Each row of the table of answers of a secret (the design page "The New Settings" of the console,
+// "The secret").
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -6,7 +7,8 @@ import { type SecretChange, secretOutcome } from "../../../features/settings/sec
 import type { Result } from "../../../lib/api/client.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { SecretChanged } from "../../../lib/api/secrets.ts"
-import { laterWord, wordsTable } from "../../helpers.ts"
+import { NEW_SETTINGS_WORDS } from "../../fixtures/words/new-settings.ts"
+import { english, laterWord } from "../../helpers.ts"
 
 const phrase = (key: string, values: Record<string, string | number> = {}) => ({ key, values })
 const done = (answer: SecretChanged): Result<SecretChanged> => ({ ok: true, data: answer, etag: undefined })
@@ -113,11 +115,12 @@ test("an uncertain write keeps the drawer and its value, says to look at the sta
 })
 
 test("the words of an uncertain write and of an uncertain clear claim neither", () => {
-  const words = new Map(wordsTable("docs/07-parity/01-new-settings.md"))
+  const words = new Map(NEW_SETTINGS_WORDS.map(([key, text]) => [key, text]))
   for (const key of ["settings.secret.uncertain", "settings.secret.uncertainClear"]) {
-    const text = words.get(key)
+    const text = english(key)
     assert.equal(typeof text, "string", key)
-    assert.doesNotMatch(text ?? "", /\b(wrote|written|cleared|saved)\b/i, key)
+    assert.equal(text, words.get(key), key)
+    assert.doesNotMatch(String(text), /\b(wrote|written|cleared|saved)\b/i, key)
   }
 })
 

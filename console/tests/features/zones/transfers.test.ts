@@ -38,7 +38,8 @@ import {
   TRANSFERS_ROWS,
   transfersStep,
 } from "../../../features/zones/transfers.ts"
-import { english, readFixture, wordsTable } from "../../helpers.ts"
+import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
+import { english, readFixture } from "../../helpers.ts"
 
 const fixture = readFixture()
 
@@ -137,7 +138,7 @@ test("dnsView names a first read that failed, and keeps the old entries of a lat
 })
 
 test("each label and each word of a choice is a row of the words of the design", () => {
-  const keys = new Set(wordsTable("docs/06-serve/04-zone-replication.md").map(([key]) => key))
+  const keys = new Set(ZONE_TRANSFERS_WORDS.map(([key]) => key))
   const words = [
     ...Object.values(ROW_LABELS),
     ...Object.values(CHOICE_WORDS).flatMap((choices) => Object.values(choices)),
@@ -217,7 +218,7 @@ test("a zone at its files, an unsettled zone and a zone that serves as usual giv
 })
 
 test("each key that transfersNote gives is a row of the words of the design", () => {
-  const keys = new Set(wordsTable("docs/06-serve/04-zone-replication.md").map(([key]) => key))
+  const keys = new Set(ZONE_TRANSFERS_WORDS.map(([key]) => key))
   const notes = [zone({ serving: "off" }), zone({ serving: "stopped" }), zone({ anames: ANAMES })].map(transfersNote)
   for (const note of notes) {
     assert.ok(note !== null && keys.has(note.key), String(note?.key))
