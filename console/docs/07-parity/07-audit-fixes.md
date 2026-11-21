@@ -162,10 +162,23 @@ The Major findings:
     A test of the hook draws the tab panels of `components/ui/tabs.tsx`. Task 4b, the rendered focus return of
     the three pages after an add, an edit, a delete and an undo, stays open, and the test of the devices page
     here is a first part of it.
-- [ ] 7. The rules and blocklists pages use `useEntryDialog` and `useFocusTarget`, and `features/rules/rule-list.tsx`
+- [x] 7. The rules and blocklists pages use `useEntryDialog` and `useFocusTarget`, and `features/rules/rule-list.tsx`
       and `features/zones/use-thaw-focus.ts` use `useFocusTarget`. No `document.querySelector` with a raw key is
       left. Tests: the rendered focus tests of task 4b pass unchanged. After task 6. (UI-2,
       UI-9, `console.md`) [about 350]
+  - As built: the Rules page passes its focus targets down to `RuleRows`, whose box of the buttons of each row
+    gives its element. A new target scrolls the list to its row, and a layout effect focuses the menu button
+    or the "Undo" in the render that draws the row, so the wait of 30 frames is gone. A row that the list does
+    not hold, or a row with no control, ends as `missing`, and the page gives the focus to the open tab, as
+    before. `rowRef` and `control` of `useFocusTarget` stay the same from render to render, and `focusLater`
+    changes only with the place, so an effect can name them.
+  - As built: `useThawFocus` keeps the same return shape, with `thaw` and `editButton` as refs of
+    `useFocusTarget`, so the two panels of a zone do not change.
+  - As built: the tests are the rendered focus tests of the Rules and Blocklists pages (the "Undo" after a
+    removal, the menu after "Undo" and after a question with no removal), `tests/features/rules/rule-list.test.tsx`
+    (a row that shows, a row far down the list, and a row that is not there or has no control), and
+    `tests/features/zones/use-thaw-focus.test.tsx`. Two source tests of the Blocklists page now match the new
+    lines. Task 4b, the rendered focus return after an add, an edit and a delete, is still open.
 
 The Minor findings:
 

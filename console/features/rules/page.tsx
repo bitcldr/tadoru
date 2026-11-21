@@ -25,6 +25,8 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
+import { useEntryDialog } from "@/hooks/use-entry-dialog"
+import { type FocusTarget, MENU, useFocusTarget } from "@/hooks/use-focus-target"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { formatCount } from "@/lib/format"
 import { exportEntries } from "@/lib/api/rules"
@@ -56,6 +58,9 @@ const ADD: Record<RuleList, string> = { block: "rules.addBlock", allow: "rules.a
 
 type Place = { list: RuleList; key: string }
 
+// The drawers of the page: the dialog of a name and the dialog of a pattern.
+const DRAWERS = ["name", "pattern"] as const
+
 // An open form: its place, and the entry that it edits as it opened. The
 // drawer keeps it while it slides out, so its title does not change.
 type Opened = Place & { entry?: Entry }
@@ -83,9 +88,19 @@ export function Rules() {
   const [shownImport, setShownImport] = useState<Shown<RuleList>>(null)
   const nextImport = nextShown(shownImport, importOpen)
   if (nextImport !== shownImport) setShownImport(nextImport)
-  // The dialog of a name: its list, and the key of its row or "new".
-  const [dialog, setDialog] = useState<Opened | null>(null)
-  const [removing, setRemoving] = useState<Place | null>(null)
+  // The rows give their elements to the focus targets of the page (UI-9).
+  const focus = useFocusTarget()
+  // The dialog of a name or of a pattern, with its list and the key of its
+  // row or "new", and the question before a removal.
+  const forms = useEntryDialog<Opened, "name" | "pattern", Place>({
+    state,
+    focus,
+    drawers: DRAWERS,
+    drawerOf: (form) => (form.list === "regex" ? "pattern" : "name"),
+  })
+  const { open, editing, removing } = forms
+  const shownName = forms.shownIn("name")
+  const shownPattern = forms.shownIn("pattern")
   // The text of "Find a name". It stays when the tab changes.
   const [filter, setFilter] = useState("")
   // The row that a refusal names, which the page opens after the review. The
@@ -99,34 +114,15 @@ export function Rules() {
     setFilter("")
     setTarget((old) => ({ key, seq: (old?.seq ?? 0) + 1 }))
   }
-  const control = (key: string, kind: "undo" | "menu") =>
-    document.querySelector<HTMLElement>(`[data-row="${key}"] [data-focus="${kind}"]`)
-  const focusLater = (key: string, kind: "undo" | "menu") => requestAnimationFrame(() => control(key, kind)?.focus())
-  const asked = useRef<string | null>(null)
   const afterReview = useRef<string | null>(null)
 
-  // A name that went away, such as by a pick of the other list, closes its
-  // dialog.
-  const editing =
-    dialog === null || dialog.key === "new"
-      ? null
-      : (draftOf(state, dialog.list).list.find((item) => item.key === dialog.key) ?? null)
-  if (dialog !== null && dialog.key !== "new" && editing === null) setDialog(null)
-  // Each drawer keeps its last place while it slides out (nextShown).
-  const open = dialog !== null && (dialog.key === "new" || editing !== null) ? dialog : null
-  const [shownName, setShownName] = useState<Shown<Opened>>(null)
-  const [shownPattern, setShownPattern] = useState<Shown<Opened>>(null)
-  const nextName = nextShown(shownName, open?.list === "regex" ? null : open)
-  if (nextName !== shownName) setShownName(nextName)
-  const nextPattern = nextShown(shownPattern, open?.list === "regex" ? open : null)
-  if (nextPattern !== shownPattern) setShownPattern(nextPattern)
   // "Done" adds or edits only in the open form (ruleDone).
   function done(form: "name" | "pattern", entry: Entry) {
     const step = ruleDone(open, form)
     if (step === null) return
     if (step.kind === "add") edit.add(step.list, entry)
     else edit.edit(step.list, step.key, entry)
-    setDialog(null)
+    forms.closeForm()
   }
 
   function rowActions(list: RuleList, row: Row): React.ReactNode {
@@ -138,7 +134,7 @@ export function Rules() {
           data-focus="undo"
           onClick={() => {
             edit.undo(list, row.key)
-            focusLater(row.key, "menu")
+            focus.focusLater({ key: row.key, controls: [MENU] })
           }}
         >
           {t("rules.undo")}
@@ -150,14 +146,11 @@ export function Rules() {
       <EntryMenu
         label={t("rules.rowActions", { entry })}
         items={[
-          { label: t("rules.edit"), onClick: () => setDialog({ list, key: row.key, entry: row.entry }) },
+          { label: t("rules.edit"), onClick: () => forms.openForm({ list, key: row.key, entry: row.entry }) },
           {
             label: t("rules.remove"),
             destructive: true,
-            onClick: () => {
-              asked.current = row.key
-              setRemoving({ list, key: row.key })
-            },
+            onClick: () => forms.ask({ list, key: row.key }),
           },
         ]}
       />
@@ -180,9 +173,10 @@ export function Rules() {
         filter={filter}
         onFilter={setFilter}
         target={target}
+        focus={focus}
         onTargetDone={() => setTarget(null)}
         actions={writer ? rowActions : undefined}
-        onAdd={(list) => setDialog({ list, key: "new" })}
+        onAdd={(list) => forms.openForm({ list, key: "new" })}
         onPick={edit.pick}
       />
     )
@@ -269,7 +263,7 @@ export function Rules() {
           open={open?.list === "regex"}
           entry={shownPattern.item.entry}
           added={editing !== null && draftOf(state, "regex").added.includes(editing.key)}
-          onClose={() => setDialog(null)}
+          onClose={forms.closeForm}
           onDone={(entry) => done("pattern", entry)}
         />
       )}
@@ -281,7 +275,7 @@ export function Rules() {
           taken={takenNames(state, shownName.item.list, editing?.key ?? null)}
           removed={removedNames(state, shownName.item.list)}
           other={otherNames(state, shownName.item.list)}
-          onClose={() => setDialog(null)}
+          onClose={forms.closeForm}
           onDone={(entry) => done("name", entry)}
         />
       )}
@@ -301,17 +295,13 @@ export function Rules() {
       )}
       <Ask
         open={removing !== null}
-        onOpenChange={(open) => (open ? undefined : setRemoving(null))}
+        onOpenChange={(open) => (open ? undefined : forms.closeQuestion())}
         question={t("rules.askRemove", { entry: asking })}
         action={t("rules.remove")}
         onConfirm={() => {
           if (removing !== null) edit.remove(removing.list, removing.key)
         }}
-        finalFocus={() => {
-          const key = asked.current
-          asked.current = null
-          return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
-        }}
+        finalFocus={forms.askedFocus}
       />
     </div>
   )
@@ -358,6 +348,7 @@ type TabsProps = {
   filter: string
   onFilter: (text: string) => void
   target: RowTarget | null
+  focus: FocusTarget
   onTargetDone: () => void
   actions?: (list: RuleList, row: Row) => React.ReactNode
   onAdd: (list: RuleList) => void
@@ -369,7 +360,7 @@ type TabsProps = {
 // hidden list has no height to measure. A tab with a change, a conflict or
 // a refusal shows its mark (ADR-024.5).
 function RuleTabs(props: TabsProps) {
-  const { state, writer, filter, onFilter, target, onTargetDone, actions, onAdd, onPick } = props
+  const { state, writer, filter, onFilter, target, focus, onTargetDone, actions, onAdd, onPick } = props
   const { t, i18n } = useTranslation()
   const active = useAddressTab(ruleTab)
   const openTab = useOpenTab()
@@ -432,6 +423,7 @@ function RuleTabs(props: TabsProps) {
               state={state}
               filter={filter}
               target={target}
+              focus={focus}
               onTarget={(outcome) => {
                 // A row that did not come leaves the focus on its tab.
                 if (outcome === "missing")
@@ -453,11 +445,12 @@ type ListProps = {
   state: ListsState
   filter: string
   target: RowTarget | null
+  focus: FocusTarget
   onTarget: (outcome: TargetOutcome) => void
   actions?: (row: Row) => React.ReactNode
 }
 
-function ListOf({ list, label, state, filter, target, onTarget, actions }: ListProps) {
+function ListOf({ list, label, state, filter, target, focus, onTarget, actions }: ListProps) {
   const { t } = useTranslation()
   const all = useMemo(() => rowsOf(state, list), [state, list])
   const rows = useMemo(() => filterRows(all, list, filter), [all, list, filter])
@@ -486,6 +479,7 @@ function ListOf({ list, label, state, filter, target, onTarget, actions }: ListP
         // Only the list that holds the row takes the target. The tab of another
         // list can still show while the address changes.
         target={target !== null && rows.some((row) => row.key === target.key) ? target : null}
+        focus={focus}
         onTarget={onTarget}
         actions={actions}
       />

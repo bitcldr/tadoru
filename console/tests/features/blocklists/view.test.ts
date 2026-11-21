@@ -695,7 +695,7 @@ test("the review of Delete opens alone, and the focus goes to Add a list after t
   const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
   assert.match(page, /<Button ref=\{addButton\}/)
   assert.match(page, /if \(after \|\| key === null\) return addButton\.current \?\? true/)
-  assert.match(page, /return control\(key, "menu"\) \?\? addButton\.current \?\? true/)
+  assert.match(page, /return focus\.control\(key, \[MENU\]\) \?\? addButton\.current \?\? true/)
 })
 
 // UL-A-001: the key of a delete with an unknown outcome goes once a read shows that the delete

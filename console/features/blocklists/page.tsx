@@ -19,6 +19,8 @@ import { ConflictLine, ListsReview, RefusalLines } from "@/components/forms/list
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
+import { useEntryDialog } from "@/hooks/use-entry-dialog"
+import { MENU, useFocusTarget } from "@/hooks/use-focus-target"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { readListFile, type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
@@ -44,7 +46,7 @@ import { downloadBlob } from "@/lib/download"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { stopped } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
-import { nextShown, type Shown, takesDone } from "@/lib/form-close"
+import { takesDone } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -61,7 +63,10 @@ const settingOff = (read: Settings<BlockingSettings>) => settingOffShown(read.se
 // that it edits as it opened. `version` is "Upload a new version" of an
 // uploaded row. The drawer keeps it while it slides out, so its title does
 // not change.
-type Opened = { key: string; entry?: Entry; version?: true }
+type Opened = { list: "source"; key: string; entry?: Entry; version?: true }
+
+// The one drawer of the form of a source.
+const DRAWERS = ["source"] as const
 
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources of blocking.toml, each with its state. The design
@@ -83,9 +88,6 @@ export function Blocklists() {
   const readAgain = () => void query.refetch()
   const edit = useListsEdit(SOURCES, "source", BLOCKING_LISTS)
   const off = useQuery({ ...settingsQuery("blocking"), select: settingOff }).data === true
-  // The form of a source, or null.
-  const [dialog, setDialog] = useState<Opened | null>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
   // The row whose uploaded list the review of "Delete" names, or null.
   const [deleting, setDeleting] = useState<string | null>(null)
   // "Add a known list" is open.
@@ -105,16 +107,11 @@ export function Blocklists() {
     readAgain()
     edit.readAgain()
   }
-  // The control of a row that takes the focus after the render of a change:
-  // the "Undo" of a removed row, or the menu button of a row.
-  const control = (key: string, kind: "undo" | "menu") =>
-    document.querySelector<HTMLElement>(`[data-row="${key}"] [data-focus="${kind}"]`)
-  const focusLater = (key: string, kind: "undo" | "menu") => requestAnimationFrame(() => control(key, kind)?.focus())
-  // The row whose control takes the focus when the review or the remove
-  // question closes: the menu button of a row that a refusal of the check
-  // names, and the "Undo" or the menu button of the row of the question.
+  // The rows give their elements to the focus targets of the page (UI-9).
+  const focus = useFocusTarget()
+  // The row whose menu button takes the focus when the review closes on a
+  // refusal of the check that names it.
   const afterReview = useRef<string | null>(null)
-  const asked = useRef<string | null>(null)
   // "Add a list" takes the focus after a delete, because the row and its
   // menu button have gone.
   const addButton = useRef<HTMLButtonElement>(null)
@@ -126,6 +123,11 @@ export function Blocklists() {
   const writer = session !== null && canWrite(session.identity.role)
   const { state } = edit
   const draft = draftOf(state, "source")
+  // The form of a source, and the question before a removal, with the focus
+  // that goes back to the "Undo" or the menu button of its row.
+  const forms = useEntryDialog<Opened, "source">({ state, focus, drawers: DRAWERS, drawerOf: () => "source" })
+  const { open, removing } = forms
+  const shown = forms.shownIn("source")
   // "A file from this computer" of "Add a list" needs a writer. It waits for
   // the draft, "Refresh all" and a save (ADR-069.4), and the page keeps its
   // pending key (use-upload.ts).
@@ -151,26 +153,16 @@ export function Blocklists() {
   const sources = query.data ?? null
   const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
-  const removingRow = removing === null ? undefined : rows.find((row) => row.key === removing)
+  const removingRow = removing === null ? undefined : rows.find((row) => row.key === removing.key)
   // A refusal that names no row shows above the table (refusalAbove).
   const above = refusalAbove(state)
-  // The source that the form edits, or null. A source that went away, such
-  // as by a pick of the other list, closes its form.
-  const editing =
-    dialog === null || dialog.key === "new" ? null : (draft.list.find((item) => item.key === dialog.key) ?? null)
-  if (dialog !== null && dialog.key !== "new" && editing === null) setDialog(null)
-  const open = dialog !== null && (dialog.key === "new" || editing !== null) ? dialog : null
-  // The drawer keeps its last form while it slides out (nextShown).
-  const [shown, setShown] = useState<Shown<Opened>>(null)
-  const next = nextShown(shown, open)
-  if (next !== shown) setShown(next)
   // "Done" adds or edits only while the form is open (takesDone).
   function done(entry: Entry) {
     const form = takesDone(open !== null) ? open : null
     if (form === null) return
     if (form.key === "new") edit.add("source", entry)
     else edit.edit("source", form.key, entry)
-    setDialog(null)
+    forms.closeForm()
   }
 
   // "Download the file" saves the file of the running revision as <id>.txt,
@@ -187,14 +179,14 @@ export function Blocklists() {
   const actions = (row: JoinedRow) => {
     if (row.mark === "removed") {
       return (
-        <div data-row={row.key}>
+        <div ref={focus.rowRef(row.key)}>
           <Button
             variant="outline"
             size="sm"
             data-focus="undo"
             onClick={() => {
               edit.undo("source", row.key)
-              focusLater(row.key, "menu")
+              focus.focusLater({ key: row.key, controls: [MENU] })
             }}
           >
             {t("blocklists.undo")}
@@ -215,7 +207,7 @@ export function Blocklists() {
           )
     if (!writer && items.length === 0) return null
     return (
-      <div data-row={row.key} className="flex flex-wrap items-start gap-2 md:justify-end">
+      <div ref={focus.rowRef(row.key)} className="flex flex-wrap items-start gap-2 md:justify-end">
         {writer && report ? (
           <RowActions
             source={report}
@@ -227,11 +219,11 @@ export function Blocklists() {
           id={id}
           items={items}
           on={{
-            edit: () => setDialog({ key: row.key, entry: row.entry }),
+            edit: () => forms.openForm({ list: "source", key: row.key, entry: row.entry }),
             moveUp: () => edit.move("source", row.key, -1),
             moveDown: () => edit.move("source", row.key, 1),
             download: () => void download(id),
-            uploadNew: () => setDialog({ key: row.key, entry: row.entry, version: true }),
+            uploadNew: () => forms.openForm({ list: "source", key: row.key, entry: row.entry, version: true }),
             delete: () => {
               deleteRow.current = row.key
               // A delete of an earlier review that ended after its drawer
@@ -240,10 +232,7 @@ export function Blocklists() {
               deleted.current = false
               setDeleting(row.key)
             },
-            remove: () => {
-              asked.current = row.key
-              setRemoving(row.key)
-            },
+            remove: () => forms.ask({ list: "source", key: row.key }),
           }}
         />
       </div>
@@ -302,7 +291,7 @@ export function Blocklists() {
             </Button>
           ) : null}
           {writer && state.loaded ? (
-            <Button ref={addButton} size="sm" onClick={() => setDialog({ key: "new" })}>
+            <Button ref={addButton} size="sm" onClick={() => forms.openForm({ list: "source", key: "new" })}>
               {t("blocklists.add")}
             </Button>
           ) : null}
@@ -364,7 +353,7 @@ export function Blocklists() {
                 finalFocus={() => {
                   const key = afterReview.current
                   afterReview.current = null
-                  return key === null ? true : (control(key, "menu") ?? true)
+                  return key === null ? true : (focus.control(key, [MENU]) ?? true)
                 }}
                 onSave={() =>
                   edit.save((revision) => ({
@@ -384,7 +373,7 @@ export function Blocklists() {
           added={shown.item.key !== "new" && draft.added.includes(shown.item.key)}
           base={shown.item.key === "new" ? undefined : readEntry(state, shown.item.key)}
           taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
-          onClose={() => setDialog(null)}
+          onClose={forms.closeForm}
           onDone={done}
           version={shown.item.version === true}
           upload={shown.item.key === "new" ? uploadOf("add") : shown.item.version ? uploadOf("row") : undefined}
@@ -414,21 +403,17 @@ export function Blocklists() {
           deleteRow.current = null
           deleted.current = false
           if (after || key === null) return addButton.current ?? true
-          return control(key, "menu") ?? addButton.current ?? true
+          return focus.control(key, [MENU]) ?? addButton.current ?? true
         }}
       />
       <RemoveQuestion
         id={removing === null ? null : String(removingRow?.entry.id ?? "")}
-        action={removing === null ? "block" : removalAction(state, removing, removingRow?.report ?? null)}
-        onClose={() => setRemoving(null)}
-        finalFocus={() => {
-          const key = asked.current
-          asked.current = null
-          return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
-        }}
+        action={removing === null ? "block" : removalAction(state, removing.key, removingRow?.report ?? null)}
+        onClose={forms.closeQuestion}
+        finalFocus={forms.askedFocus}
         onRemove={() => {
           if (removing === null) return
-          edit.remove("source", removing)
+          edit.remove("source", removing.key)
         }}
       />
     </div>

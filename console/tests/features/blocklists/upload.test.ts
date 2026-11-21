@@ -587,6 +587,9 @@ test("Upload a new version opens the form of the upload with the fixed name of i
   assert.match(form, /const gone = !done && again\.kind === "gone" \? again\.line : null/)
   assert.match(form, /const summary = uploadReview\(request, reviewed\.file, read, i18n\.language, t\)/)
   const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
-  assert.match(page, /uploadNew: \(\) => setDialog\(\{ key: row\.key, entry: row\.entry, version: true \}\)/)
+  assert.match(
+    page,
+    /uploadNew: \(\) => forms\.openForm\(\{ list: "source", key: row\.key, entry: row\.entry, version: true \}\)/,
+  )
   assert.match(page, /shown\.item\.version \? uploadOf\("row"\)/)
 })

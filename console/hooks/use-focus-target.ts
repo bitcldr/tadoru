@@ -1,4 +1,4 @@
-import { type RefCallback, useLayoutEffect, useRef, useState } from "react"
+import { type RefCallback, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 // The marks of the controls of a row, as EntryMenu and the "Undo" of a
 // removed row set them. A selector here never holds the key of a row.
@@ -57,20 +57,28 @@ export function useFocusTarget(place = ""): FocusTarget {
     ;(found ?? aim.orElse?.())?.focus({ preventScroll: aim.preventScroll })
   })
 
-  return {
-    rowRef: (key) => (element) => {
-      if (element === null) return
-      rows.current.set(key, element)
-      return () => {
-        if (rows.current.get(key) === element) rows.current.delete(key)
-      }
-    },
-    control: (key, controls) => {
-      const row = rows.current.get(key)
-      return row === undefined ? null : first(row, controls)
-    },
-    focusLater: (next) => setAim((old) => ({ ...next, at: next.at ?? place, from: place, seq: (old?.seq ?? 0) + 1 })),
-  }
+  // rowRef and control stay the same from render to render, and focusLater
+  // changes only with the place, so an effect can name them in its deps.
+  const rowRef = useCallback(
+    (key: string): RefCallback<HTMLElement> =>
+      (element) => {
+        if (element === null) return
+        rows.current.set(key, element)
+        return () => {
+          if (rows.current.get(key) === element) rows.current.delete(key)
+        }
+      },
+    [],
+  )
+  const control = useCallback((key: string, controls?: readonly string[]) => {
+    const row = rows.current.get(key)
+    return row === undefined ? null : first(row, controls)
+  }, [])
+  const focusLater = useCallback(
+    (next: Aim) => setAim((old) => ({ ...next, at: next.at ?? place, from: place, seq: (old?.seq ?? 0) + 1 })),
+    [place],
+  )
+  return useMemo(() => ({ rowRef, control, focusLater }), [rowRef, control, focusLater])
 }
 
 function first(row: HTMLElement, controls: readonly string[] = []): HTMLElement | null {
