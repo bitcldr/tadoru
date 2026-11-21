@@ -184,6 +184,11 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 Motion answers what the user did: a menu opens, a row expands, a change is saved. Pages do not
 animate in. Every animation stops under `prefers-reduced-motion`.
 
+Two motions answer the poll and not the user, and the maintainer chose both on 2026-11-21
+(`docs/02-monitor/01-polling.md`). The ring of "Read now" drains over the time to the next read.
+The digits of a figure that a poll changes roll to their new digits in 240 ms, and the other
+digits stay still. Neither one runs under `prefers-reduced-motion`.
+
 ## Words
 
 - Sentence case everywhere. No labels in capital letters, and no small label above every heading.

@@ -115,7 +115,8 @@ query log.
 | The recent lines of the log of this server, newest first, from its last start.           |
 | [Last 15 minutes] [Last hour] [Last 24 hours] [Everything]                                |
 | Level                                                                                    |
-| [Info          v]  Info and the more serious levels.    Read at 10:02:11 [Pause] [Read now] |
+| [Info          v]  Info and the more serious levels.                                     |
+|                       (Read now) Next read in 12 s  Read at 10:02:11  [Pause]            |
 | The server keeps only the lines that its log writes. ...   Log level on This node         |
 | 3 new lines. Show the newest                                                             |
 | Time (i)  Level (i)  Line                                                                |

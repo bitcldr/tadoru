@@ -297,7 +297,8 @@ gives the current rule count from its own read. Three cards group the figures by
 Each card has the same five parts, in this order: the title, the labels, the figures, the notes
 and the link. The title is a heading at 600. A label is small gray text at 400, at the bottom of its
 row, so it sits right above its figure. The figure is large text at 600 in tabular figures, and
-it never breaks. A time shows its unit, "ms" or "s", smaller and gray beside
+it never breaks. When a poll changes a figure, its changed digits roll (`RollingNumber`, see "The
+rolling figures" in `01-polling.md`). A time shows its unit, "ms" or "s", smaller and gray beside
 the number (`durationParts` in `lib/format.ts`). A note is a small gray line under the figures: the
 share of Blocked, "Current count", and the notes of Response time. A thin
 line separates the link from the rest. The empty line and the states of the read take the place

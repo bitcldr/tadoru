@@ -503,12 +503,20 @@ release".
 The page reads the server again every 15 seconds while the browser tab shows it. When the tab is
 hidden, the page stops reading. When you show the tab again, the page reads at once.
 
-The poll bar shows the time of the last read, for example "Read at 21:40:12".
+The poll bar counts down to the next read, for example "Next read in 12 s". The ring around the
+arrows of the button at its left empties as the time goes. If a read takes more than a moment,
+the arrows turn, and the bar says "Reading". Beside the countdown, the bar shows the time of the
+last read, for example "Read at 21:40:12".
 
-- To stop the page from changing, click "Pause". The bar then says "Paused". The pause ends when
-  you click "Resume", choose another range, or reload the page.
+When a read gives a new number, only the digits that changed roll to their new digits: up when
+the number grew, down when it fell. A number that gets longer, or a time that changes its unit,
+changes at once. If your system asks for less motion, no digit rolls, and the new number shows at
+once. A screen reader reads the number alone.
+
+- To stop the page from changing, click "Pause". The bar then says "Paused", and the ring is
+  empty. The pause ends when you click "Resume", choose another range, or reload the page.
 - To start the reads again, click "Resume". The page reads at once.
-- To read at once, click "Read now".
+- To read at once, click the button with the arrows, "Read now".
 
 ## Errors
 
@@ -522,7 +530,7 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
   read again. While a read runs, "Try again" is gray and waits for it. The next read of the poll
   also tries again.
 - If a later read fails, the page keeps the last numbers. The poll bar then says "The last read
-  failed:" and names the problem.
+  failed:" and names the problem. It counts down to the next try, for example "Next try in 12 s".
 - The cards of queries can say "The server is busy. Try again soon.". The usual cause is a query
   log of the server that does not run. The server then has no counts to give.
 - If your session ends, the console opens the "Log in to Tadoru" page.

@@ -4,6 +4,7 @@ import { Trans, useTranslation } from "react-i18next"
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
+import { RollingNumber } from "@/components/polling/rolling-number"
 import type { Hour, LatencyBand } from "@/lib/api/stats"
 import { formatCount, formatShare } from "@/lib/format"
 import { bandParts, hourTime, type LatencyCard, overviewCards } from "@/features/overview/card-data"
@@ -67,16 +68,16 @@ export function Cards({ hours, latency, rules, range, retry }: CardsProps) {
             className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3 xl:grid-rows-subgrid xl:gap-y-1"
           >
             <Stat label={t("overview.cards.queries")} className="col-span-2 sm:col-span-1">
-              <Figure>{formatCount(cards.queries, lang)}</Figure>
+              <Figure value={formatCount(cards.queries, lang)} />
             </Stat>
             <Stat
               label={t("overview.cards.blocked")}
               note={t("overview.cards.share", { share: formatShare(cards.blocked, cards.queries, lang) })}
             >
-              <Figure>{formatCount(cards.blocked, lang)}</Figure>
+              <Figure value={formatCount(cards.blocked, lang)} />
             </Stat>
             <Stat label={t("overview.cards.cached")}>
-              <Figure>{formatShare(cards.cached, cards.queries, lang)}</Figure>
+              <Figure value={formatShare(cards.cached, cards.queries, lang)} />
             </Stat>
           </dl>
         ) : null}
@@ -113,7 +114,7 @@ export function Cards({ hours, latency, rules, range, retry }: CardsProps) {
         {typeof rules.data === "number" ? (
           <dl className="xl:grid xl:grid-rows-subgrid">
             <Stat label={t("overview.cards.rules")} note={t("overview.cards.currentRules")}>
-              <Figure>{formatCount(rules.data, lang)}</Figure>
+              <Figure value={formatCount(rules.data, lang)} />
             </Stat>
           </dl>
         ) : null}
@@ -184,9 +185,16 @@ function Stat({
 }
 
 // The main number of a card, in tabular figures. It never breaks, so a
-// count such as 1,234,567 stays whole.
-function Figure({ children }: { children: React.ReactNode }) {
-  return <span className="block text-2xl font-semibold whitespace-nowrap tabular-nums">{children}</span>
+// count such as 1,234,567 stays whole. The digits that a poll changes roll
+// (RollingNumber), and the tabular figures keep the width of each digit, so
+// nothing beside them moves. A unit after the number stays still.
+function Figure({ value, unit }: { value: string; unit?: React.ReactNode }) {
+  return (
+    <span className="block text-2xl font-semibold whitespace-nowrap tabular-nums">
+      <RollingNumber value={value} />
+      {unit}
+    </span>
+  )
 }
 
 // The body of the card "Response time": the three times of the range, with
@@ -264,9 +272,18 @@ function BehindNote() {
 // "≥", and the unit smaller and gray beside it, on the same baseline.
 function Band({ band, lang }: { band: LatencyBand; lang: string }) {
   const { value, unit } = bandParts(band, lang)
+  // A new unit is a new shape, such as 950 ms to 1.2 s, so the key mounts the
+  // figure again, and the value swaps with no roll.
   return (
-    <Figure>
-      {value} <span className="text-muted-foreground text-base font-normal">{unit}</span>
-    </Figure>
+    <Figure
+      key={unit}
+      value={value}
+      unit={
+        <>
+          {" "}
+          <span className="text-muted-foreground text-base font-normal">{unit}</span>
+        </>
+      }
+    />
   )
 }
