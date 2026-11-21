@@ -2303,6 +2303,7 @@ fn each_console_entry_is_in_or_out_of_the_image() {
         "manual",
         "openapi-ts.config.ts",
         "tests",
+        "vitest.config.ts",
         ".editorconfig",
         ".env.example",
         ".github",
