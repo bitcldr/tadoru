@@ -273,9 +273,10 @@ time, and `withRules` puts them on the field (ADR-031):
 
 ### The form
 
-- `features/settings/use-settings-form.ts` wires the rules for one file. `features/settings/` draws the
-  form: the header, the sections, the fields, the save bar, the review list and a field in
-  conflict.
+- `features/settings/use-settings-form.ts` wires the rules for one file. It keeps the state of the
+  form with `useReducer` over `formStep` of `features/settings/form-steps.ts`, the steps of a read,
+  an edit, a pick, "Discard", the check and the save. `features/settings/` draws the form: the
+  header, the sections, the fields, the save bar, the review list and a field in conflict.
 - The header names the file and says whether every node shares it. "Read again" is on its
   right, as on the History page. Where the row has no room for it, the button goes under the name
   of the file.

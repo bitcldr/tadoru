@@ -262,9 +262,17 @@ Suggestions:
     review and of the two callbacks that its read effect ran. Tests: `tests/lib/drafts/lists-steps.test.ts` holds
     each step, and each test fails against a break of its step. `tests/hooks/use-lists-edit.test.tsx` passes
     unchanged.
-- [ ] 19b. `features/settings/use-settings-form.ts`: `useReducer` over the step functions of `lib/drafts/` and
+- [x] 19b. `features/settings/use-settings-form.ts`: `useReducer` over the step functions of `lib/drafts/` and
       `features/settings/`, with one ref for the async readers, after task 4a. Tests: the tests of task 4a pass
       unchanged. (UI-11, `console.md`, decision 899) [about 400]
+  - As built: the steps are `formStep` of the new pure file `features/settings/form-steps.ts`. They call `takeRead`
+    and the rule of the addresses, so they stay in the feature (ADR-048). Each step takes the file, the fields and
+    the rules that it needs, so the reducer holds no value of the page. The hook sends each step to its one ref and
+    to `useReducer`, as in task 19a, and a new token of the run stops the check that runs. The hook lost its five
+    setters, the effects that copied `t` and the fields into the ref, and the ref of the action of the toast. A
+    toast of a save now takes the words of the language at the click, not at the answer. Tests:
+    `tests/features/settings/form-steps.test.ts` holds each step, and each test fails against a break of its step.
+    `tests/hooks/use-settings-form.test.tsx` passes unchanged.
 - [x] 20. The capability probes: a probe stays only where a build feature of the server can turn its route off, and
       the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pure rules hold
       their cases without the document, and the rendered tests are task 20d (decision 898). (UI-14, `console.md`)
