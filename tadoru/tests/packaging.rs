@@ -897,18 +897,33 @@ fn a_release_tests_amd64_in_full_and_arm64_under_emulation() {
     assert!(arm[found[5]].contains("[ \"$answer\" = \"127.0.0.1\" ] || {"));
 }
 
+/// The jobs outside release.yml that test on the self-hosted runner: `image-source` of ci.yml, and
+/// `root-tests` and `differential` of scheduled.yml.
+fn runner_jobs() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (file, job) in [
+        ("ci.yml", "image-source"),
+        ("scheduled.yml", "root-tests"),
+        ("scheduled.yml", "differential"),
+    ] {
+        let text = workflow(file);
+        found.push(
+            jobs(&text)
+                .into_iter()
+                .find(|(name, _)| name == job)
+                .unwrap_or_else(|| panic!("{file} has a job {job}")),
+        );
+    }
+    found
+}
+
 /// T-R11: each job that tests on the self-hosted runner recovers right after its checkout and
 /// again last, whatever happened. Each container and volume of a test carries the label of its
 /// job. No workflow points the guards at another root.
 #[test]
 fn each_test_job_recovers_first_and_last() {
-    let ci = workflow("ci.yml");
-    let source = jobs(&ci)
-        .into_iter()
-        .find(|(name, _)| name == "image-source")
-        .expect("ci.yml has a job image-source");
     let mut all = test_jobs();
-    all.push(source);
+    all.extend(runner_jobs());
     for (name, job) in &all {
         let steps = steps(job);
         assert!(steps[0].starts_with("uses: actions/checkout@"), "{name}");
@@ -974,13 +989,8 @@ fn each_test_job_recovers_first_and_last() {
 /// installer runs, and runs no installer before.
 #[test]
 fn each_prelude_recovers_then_refuses_then_checks_ports() {
-    let ci = workflow("ci.yml");
-    let source = jobs(&ci)
-        .into_iter()
-        .find(|(name, _)| name == "image-source")
-        .expect("ci.yml has a job image-source");
     let mut all = test_jobs();
-    all.push(source);
+    all.extend(runner_jobs());
     for (name, job) in &all {
         let prelude = steps(job)
             .into_iter()
@@ -1017,6 +1027,187 @@ fn each_prelude_recovers_then_refuses_then_checks_ports() {
         .position(|line| line.contains("install.sh\" --binary"))
         .expect("unit runs the installer");
     assert_eq!(first, claim + 1, "unit installs before its marker");
+}
+
+/// `root-tests` of scheduled.yml recovers before any other check. It builds the binary from source,
+/// checks again for an install that no test made, and installs it right after its marker. Only its
+/// service test makes the marker of a disposable host, through `runner.sh disposable`, which records
+/// it. The small tmpfs comes from `runner.sh tmpfs`, at its fixed mount point. Each test runs in
+/// the transient unit `tadoru-root-tests.scope`, which the recovery stops by its name. No step
+/// picks a process to kill by its command line. Last, a step that always runs recovers: it stops
+/// that unit, and removes the marker and the tmpfs. No job of a release makes that marker. Each of
+/// the three tests counts the tests that it names.
+#[test]
+fn the_root_tests_install_after_their_marker_and_drop_the_disposable_one() {
+    let (_, job) = runner_jobs()
+        .into_iter()
+        .find(|(name, _)| name == "root-tests")
+        .expect("scheduled.yml has a job root-tests");
+    let steps = steps(&job);
+    let lines: Vec<String> = steps
+        .iter()
+        .flat_map(|step| {
+            step.lines()
+                .map(|line| line.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let at = |text: &str| {
+        lines
+            .iter()
+            .position(|line| line == text)
+            .unwrap_or_else(|| panic!("root-tests lacks `{text}`"))
+    };
+    let prelude = steps
+        .iter()
+        .find(|step| step.starts_with("name: Check the runner"))
+        .expect("root-tests checks the runner");
+    let first = prelude
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "set -euo pipefail")
+        .nth(1);
+    assert_eq!(
+        first,
+        Some("packaging/runner.sh recover"),
+        "root-tests checks something before it recovers"
+    );
+    let build = lines
+        .iter()
+        .position(|line| line.ends_with("cargo build --release --bin tadoru"))
+        .expect("root-tests builds the binary");
+    let claim = at("packaging/runner.sh claim");
+    let install = at("sudo packaging/install.sh --binary target/release/tadoru");
+    assert!(
+        build < claim,
+        "root-tests installs a binary that it did not build"
+    );
+    assert_eq!(
+        lines[claim - 1],
+        "packaging/runner.sh foreign",
+        "root-tests claims an install without a check right before"
+    );
+    assert_eq!(install, claim + 1, "root-tests installs before its marker");
+    let made: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("runner.sh disposable"))
+        .collect();
+    assert_eq!(
+        made,
+        ["packaging/runner.sh disposable"],
+        "root-tests makes the marker of a disposable host once"
+    );
+    let service = steps
+        .iter()
+        .position(|step| {
+            step.starts_with("name: The packaged service keeps the query log in memory")
+        })
+        .expect("the service test");
+    assert!(
+        steps[service]
+            .lines()
+            .any(|line| line.trim() == "packaging/runner.sh disposable"),
+        "the service test does not make its marker"
+    );
+    let small = steps
+        .iter()
+        .find(|step| step.contains("TADORU_TEST_SMALL_TMPFS"))
+        .expect("the tmpfs tests");
+    assert!(small.contains("small=$(\"$GITHUB_WORKSPACE/packaging/runner.sh\" tmpfs 96)\n"));
+    for step in &steps {
+        assert!(!step.contains("mount -t"), "root-tests mounts by itself");
+        assert!(!step.contains("|| true\n") || !step.contains("umount"));
+    }
+    let unit = "systemd-run --scope --unit=tadoru-root-tests --collect";
+    for (text, user) in [
+        ("$TEST_BIN_service_memory", ""),
+        (
+            "$TEST_BIN_telemetry_memory",
+            "--uid=\"$(id -u)\" --gid=\"$(id -g)\" ",
+        ),
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step.contains(&format!("\"{text}\" --ignored")))
+            .unwrap_or_else(|| panic!("root-tests does not run {text}"));
+        let run = step
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| !line.starts_with("sudo "))
+            .take_while(|line| !line.starts_with("2>&1"))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(" \\ ", " ");
+        assert!(
+            run.contains(&format!(" {unit} {user}-- timeout ")),
+            "root-tests runs {text} outside its unit: {run}"
+        );
+    }
+    let last = steps.last().expect("a step");
+    assert!(
+        last.starts_with("name: Remove what the test made")
+            && last.contains("if: always()")
+            && last.contains("run: packaging/runner.sh recover"),
+        "root-tests does not recover last"
+    );
+    for step in &steps {
+        assert!(
+            !step.contains("pgrep") && !step.contains("kill"),
+            "root-tests picks a process to kill by itself"
+        );
+    }
+    assert!(
+        prelude.contains(" systemd-run\n"),
+        "root-tests does not check for systemd-run"
+    );
+    for (text, needs) in [
+        ("TADORU_TEST_SYSTEMD=127.0.0.1:53", "1 passed"),
+        (
+            "a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers",
+            "2 passed",
+        ),
+        ("dns_answers_while_the_store_in_memory_is_full", "2 passed"),
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step.contains(text))
+            .unwrap_or_else(|| panic!("root-tests does not run {text}"));
+        assert!(
+            step.contains(&format!("test result: ok\\. {needs}; 0 failed; 0 ignored;")),
+            "root-tests does not count {text}"
+        );
+    }
+    for name in ["release.yml", "ci.yml", "scheduled.yml"] {
+        let text = workflow(name);
+        assert!(
+            !text.contains("touch /etc/tadoru-disposable-test-host"),
+            "{name} makes the marker of a disposable host without its record"
+        );
+    }
+    let release = release_workflow();
+    assert!(
+        !release.contains("tadoru-disposable-test-host")
+            && !release.contains("runner.sh disposable"),
+        "a job of a release makes the marker of a disposable host"
+    );
+}
+
+/// The comparison with BIND puts the label of its job on its container, so the recovery of the
+/// next job removes a container that a killed run left. A run by hand gets a label of its own.
+#[test]
+fn the_comparison_with_bind_labels_its_container() {
+    let script =
+        std::fs::read_to_string(root().join("differential/run.sh")).expect("differential/run.sh");
+    assert!(script.contains("LABEL=${TEST_LABEL:-org.tadoru.test=local.$$.differential}\n"));
+    let runs: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("docker run ") || line.starts_with("docker create "))
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for line in runs {
+        assert!(line.contains(" --label \"$LABEL\" "), "{line}");
+    }
 }
 
 /// scheduled.yml runs on a clock or by hand, and only on the self-hosted runner, with a read of the
@@ -3584,9 +3775,9 @@ mod runner_script {
     use super::root;
 
     /// The tools that the script and the fakes call besides the fakes.
-    const TOOLS: [&str; 18] = [
-        "sh", "awk", "bash", "cat", "cut", "dirname", "env", "grep", "head", "ls", "mkdir", "mv",
-        "rm", "sed", "touch", "tr", "true", "wc",
+    const TOOLS: [&str; 21] = [
+        "sh", "awk", "bash", "cat", "chown", "cut", "dirname", "env", "grep", "head", "id", "ls",
+        "mkdir", "mv", "rm", "rmdir", "sed", "touch", "tr", "true", "wc",
     ];
 
     /// A fake docker. `ps` and `volume ls` list every object, and apply `--filter label=` only
@@ -3658,6 +3849,23 @@ esac
     const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "systemctl $*" >> "$FAKE/log"
 case " ${FAKE_FAIL:-} " in *" systemctl-$1 "*) exit 1 ;; esac
+# The unit of the root tests: the file `scope` holds its state, `active` or `failed`, and a stop
+# leaves it running where the file `scope-stays` is there.
+case " $* " in
+*" tadoru-root-tests.scope "*)
+  case "$1" in
+  show)
+    if [ -f "$FAKE/scope" ]; then
+      printf 'LoadState=loaded\nActiveState=%s\n' "$(cat "$FAKE/scope")"
+    else
+      printf 'LoadState=not-found\nActiveState=inactive\n'
+    fi ;;
+  stop) [ -f "$FAKE/scope-stays" ] || ! grep -qx active "$FAKE/scope" 2>/dev/null || rm -f "$FAKE/scope" ;;
+  reset-failed) rm -f "$FAKE/scope" ;;
+  *) exit 1 ;;
+  esac
+  exit 0 ;;
+esac
 unit="$TADORU_RUNNER_ROOT/etc/systemd/system/tadoru.service"
 known() { [ -f "$unit" ] || [ -f "$FAKE/active" ] || [ -f "$FAKE/failed" ]; }
 case "$1" in
@@ -3702,6 +3910,23 @@ exit 0
     const FAKE_SUDO: &str =
         "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ -f \"$FAKE/nosudo\" ] && exit 1\nexec env \"$@\"\n";
     const FAKE_PS: &str = "#!/bin/sh\ncat \"$FAKE/pid1\"\n";
+    /// A fake `mount -t TYPE -o OPTIONS SOURCE DIR` and `umount DIR`, which keep the table of
+    /// mounts in `proc/self/mounts` of the root. `FAKE_FAIL` names `mount` or `umount` to fail.
+    const FAKE_MOUNT: &str = r#"#!/bin/sh
+echo "mount $*" >> "$FAKE/log"
+case " ${FAKE_FAIL:-} " in *" mount "*) exit 32 ;; esac
+eval "dir=\${$#}"
+echo "$5 $dir tmpfs rw,$4 0 0" >> "$TADORU_RUNNER_ROOT/proc/self/mounts"
+"#;
+    const FAKE_UMOUNT: &str = r#"#!/bin/sh
+echo "umount $*" >> "$FAKE/log"
+case " ${FAKE_FAIL:-} " in *" umount "*) echo "umount: $1: target is busy." >&2; exit 32 ;; esac
+# A test that still runs in the unit of the root tests holds the tmpfs.
+if grep -qx active "$FAKE/scope" 2>/dev/null; then echo "umount: $1: target is busy." >&2; exit 32; fi
+table="$TADORU_RUNNER_ROOT/proc/self/mounts"
+awk -v at="$1" '$2 != at' "$table" > "$table.new"
+mv "$table.new" "$table"
+"#;
     const FAKE_DF: &str = "#!/bin/sh\ncase \" ${FAKE_FAIL:-} \" in *\" df \"*) exit 1 ;; esac\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"/dev/x 1 1 $FAKE_DF_KB 1% /\"\n";
 
     fn write(path: &Path, text: &str, mode: u32) {
@@ -3756,6 +3981,9 @@ exit 0
                 ("sudo", FAKE_SUDO),
                 ("ps", FAKE_PS),
                 ("df", FAKE_DF),
+                ("mount", FAKE_MOUNT),
+                ("umount", FAKE_UMOUNT),
+                ("sleep", "#!/bin/sh\n"),
             ] {
                 write(&bin.join(name), text, 0o755);
             }
@@ -3778,11 +4006,18 @@ exit 0
             std::fs::create_dir_all(runner.fake("docker/containers")).expect("containers");
             std::fs::create_dir_all(runner.fake("docker/volumes")).expect("volumes");
             std::fs::create_dir_all(runner.path("root/etc")).expect("the root");
+            std::fs::create_dir_all(runner.path("root/var/lib")).expect("the root");
             runner
         }
 
         pub(super) fn path(&self, name: &str) -> PathBuf {
             self.dir.path().join(name)
+        }
+
+        /// The owner of the root, which stands in for root.
+        fn owner(&self) -> u32 {
+            use std::os::unix::fs::MetadataExt;
+            self.dir.path().metadata().expect("the root").uid()
         }
 
         pub(super) fn fake(&self, name: &str) -> PathBuf {
@@ -3861,6 +4096,7 @@ exit 0
                 .env("HOME", self.path("home"))
                 .env("FAKE", self.path("fake"))
                 .env("TADORU_RUNNER_ROOT", self.path("root"))
+                .env("TADORU_RUNNER_OWNER", self.owner().to_string())
                 .env("TEST_LABEL", "org.tadoru.test=1.1.test");
             for (name, value) in &self.vars {
                 command.env(name, value);
@@ -4516,5 +4752,254 @@ exit 0
             "tools docker no-such-tool",
             "no-such-tool is missing on this runner",
         );
+    }
+
+    /// C-2, C-3: the marker of a disposable host and the small tmpfs of `root-tests`, left by a
+    /// job that was killed, go at the next recovery. The record comes before the marker, and the
+    /// tmpfs has a fixed mount point that belongs to the user of the job.
+    #[test]
+    fn a_killed_root_test_leaves_no_marker_and_no_tmpfs() {
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.passes("disposable");
+        assert!(runner.exists("etc/tadoru-disposable-test-host"));
+        assert!(runner.exists("var/lib/tadoru-root-tests/disposable-test-host"));
+        let small = runner.passes("tmpfs 96");
+        let at = runner.path("root/var/lib/tadoru-root-tests/small-tmpfs");
+        assert_eq!(small.trim(), at.to_str().expect("a path"));
+        let mounts = std::fs::read_to_string(runner.path("root/proc/self/mounts")).expect("mounts");
+        assert!(mounts.contains(&format!(" {} tmpfs rw,size=96m ", at.display())));
+        runner.refuses("tmpfs 96", "a tmpfs is mounted on");
+        runner.refuses("disposable", "is there, and no test made it");
+
+        // The job is killed here. The next job recovers both.
+        runner.passes("recover");
+        assert!(!runner.exists("etc/tadoru-disposable-test-host"));
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+        let mounts = std::fs::read_to_string(runner.path("root/proc/self/mounts")).expect("mounts");
+        assert!(mounts.is_empty(), "{mounts}");
+        runner.passes("recover");
+
+        // Killed between the record and the marker: the record goes.
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.file("var/lib/tadoru-root-tests/disposable-test-host");
+        runner.passes("recover");
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+
+        runner.refuses("tmpfs 9x", "'9x' is not a number of MB");
+    }
+
+    /// C-2: a marker of a disposable host with no record is not a test's. `disposable` refuses
+    /// it, and `recover` leaves it.
+    #[test]
+    fn a_marker_of_a_disposable_host_that_no_test_made_stays() {
+        let runner = Runner::new();
+        runner.file("etc/tadoru-disposable-test-host");
+        runner.refuses(
+            "disposable",
+            "/etc/tadoru-disposable-test-host is there, and no test made it",
+        );
+        runner.passes("recover");
+        assert!(runner.exists("etc/tadoru-disposable-test-host"));
+
+        // With the directory of the root tests there and no record, the marker stays too.
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        std::fs::create_dir_all(runner.path("root/var/lib/tadoru-root-tests")).expect("a dir");
+        runner.passes("recover");
+        assert!(runner.exists("etc/tadoru-disposable-test-host"));
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+    }
+
+    /// C-3: a tmpfs that does not unmount fails the recovery, and the marker still goes first. A
+    /// table of mounts that does not read, a file that no test made in the directory of the root
+    /// tests, and a job without sudo fail it too.
+    #[test]
+    fn a_tmpfs_that_stays_mounted_fails_the_recovery() {
+        let mut runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.passes("disposable");
+        runner.passes("tmpfs 96");
+        runner.set("FAKE_FAIL", "umount");
+        runner.refuses("recover", "stays mounted");
+        assert!(!runner.exists("etc/tadoru-disposable-test-host"));
+        assert!(runner.exists("var/lib/tadoru-root-tests/small-tmpfs"));
+        runner.vars.clear();
+        runner.passes("recover");
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+
+        // A file system that no test made, on the mount point: recovery leaves it mounted.
+        let runner = Runner::new();
+        let at = runner.path("root/var/lib/tadoru-root-tests/small-tmpfs");
+        std::fs::create_dir_all(&at).expect("a dir");
+        write(
+            &runner.path("root/proc/self/mounts"),
+            &format!("/dev/mapper/foreign-data {} ext4 rw 0 0\n", at.display()),
+            0o644,
+        );
+        runner.refuses("recover", "a file system that no test made is mounted on");
+        let mounts = std::fs::read_to_string(runner.path("root/proc/self/mounts")).expect("mounts");
+        assert!(mounts.contains("/dev/mapper/foreign-data"), "{mounts}");
+
+        let runner = Runner::new();
+        runner.file("var/lib/tadoru-root-tests/disposable-test-host");
+        runner.refuses("recover", "the table of mounts cannot be read");
+
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.file("var/lib/tadoru-root-tests/other");
+        runner.refuses("recover", "holds a file that no test made");
+        assert!(runner.exists("var/lib/tadoru-root-tests/other"));
+
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.passes("disposable");
+        write(&runner.fake("nosudo"), "", 0o644);
+        runner.refuses(
+            "recover",
+            "what the root tests left is there, and this job has no sudo to remove it",
+        );
+        assert!(runner.exists("etc/tadoru-disposable-test-host"));
+    }
+
+    /// CX-1, CX-2: a test that a cancel killed leaves its servers in the unit of the root tests,
+    /// and they keep the tmpfs busy. The recovery stops that unit by its name, and waits until it
+    /// is gone, before it unmounts the tmpfs. It stops no unit that is not loaded, and resets one
+    /// that failed, so the next test can use the name.
+    #[test]
+    fn the_recovery_stops_the_root_tests_before_it_unmounts_their_tmpfs() {
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.passes("disposable");
+        runner.passes("tmpfs 96");
+        write(&runner.fake("scope"), "active\n", 0o644);
+        runner.passes("recover");
+        let log = runner.log();
+        let stop = log
+            .find("systemctl stop tadoru-root-tests.scope")
+            .unwrap_or_else(|| panic!("the recovery does not stop the tests: {log}"));
+        let umount = log
+            .find("umount ")
+            .unwrap_or_else(|| panic!("the recovery does not unmount: {log}"));
+        assert!(stop < umount, "the recovery unmounts first: {log}");
+        assert!(!runner.fake("scope").exists());
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+
+        // A unit that does not stop fails the recovery, and the tmpfs stays for the next one. The
+        // marker goes all the same.
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.passes("disposable");
+        runner.passes("tmpfs 96");
+        write(&runner.fake("scope"), "active\n", 0o644);
+        write(&runner.fake("scope-stays"), "", 0o644);
+        runner.refuses(
+            "recover",
+            "the unit tadoru-root-tests.scope still runs. Stop it by hand",
+        );
+        assert!(!runner.log().contains("umount "), "{}", runner.log());
+        assert!(!runner.exists("etc/tadoru-disposable-test-host"));
+        assert!(runner.exists("var/lib/tadoru-root-tests/small-tmpfs"));
+        std::fs::remove_file(runner.fake("scope-stays")).expect("the file");
+        runner.passes("recover");
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+
+        // No unit: no stop. A failed unit: a reset.
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.passes("disposable");
+        runner.passes("recover");
+        assert!(!runner.log().contains("systemctl stop"), "{}", runner.log());
+        runner.passes("disposable");
+        write(&runner.fake("scope"), "failed\n", 0o644);
+        runner.passes("recover");
+        assert!(
+            runner
+                .log()
+                .contains("systemctl reset-failed tadoru-root-tests.scope"),
+            "{}",
+            runner.log()
+        );
+        assert!(!runner.fake("scope").exists());
+    }
+
+    /// CX-3: a symbolic link, or an object of another type, at a path of the root tests is not a
+    /// test's. `disposable`, `tmpfs` and the recovery refuse it, and leave it and what it points to
+    /// as they are. So does a directory /etc or /var/lib that does not belong to root. OX-11: the
+    /// size of the tmpfs is from 1 to 1024 MB, since 0 is a tmpfs with no limit.
+    #[test]
+    fn the_paths_of_the_root_tests_refuse_links_and_other_types() {
+        let elsewhere = |runner: &Runner| runner.path("elsewhere");
+        let link = |runner: &Runner, to: &Path, at: &str| {
+            let at = runner.path("root").join(at);
+            std::fs::create_dir_all(at.parent().expect("a directory")).expect("the directory");
+            std::os::unix::fs::symlink(to, at).expect("a link");
+        };
+
+        // A marker that is a link to nothing: the target is never made.
+        let runner = Runner::new();
+        link(
+            &runner,
+            &elsewhere(&runner),
+            "etc/tadoru-disposable-test-host",
+        );
+        runner.refuses(
+            "disposable",
+            "/etc/tadoru-disposable-test-host is a symbolic link, and no test made it",
+        );
+        assert!(!elsewhere(&runner).exists());
+
+        // The directory of the root tests as a link: nothing goes in it, nothing is mounted, and
+        // the recovery leaves it.
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        std::fs::create_dir_all(elsewhere(&runner)).expect("a dir");
+        link(&runner, &elsewhere(&runner), "var/lib/tadoru-root-tests");
+        for args in ["disposable", "tmpfs 96", "recover"] {
+            runner.refuses(args, "/var/lib/tadoru-root-tests is a symbolic link");
+        }
+        assert_eq!(
+            std::fs::read_dir(elsewhere(&runner))
+                .expect("the dir")
+                .count(),
+            0
+        );
+        assert!(!runner.log().contains("mount "), "{}", runner.log());
+        assert!(runner.path("root/var/lib/tadoru-root-tests").is_symlink());
+
+        // The mount point as a link.
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        std::fs::create_dir_all(elsewhere(&runner)).expect("a dir");
+        link(
+            &runner,
+            &elsewhere(&runner),
+            "var/lib/tadoru-root-tests/small-tmpfs",
+        );
+        runner.refuses("tmpfs 96", "small-tmpfs is a symbolic link");
+        runner.refuses("recover", "small-tmpfs is a symbolic link");
+        assert!(!runner.log().contains("mount "), "{}", runner.log());
+
+        // A record that is a directory does not stand for a test.
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        runner.file("etc/tadoru-disposable-test-host");
+        std::fs::create_dir_all(runner.path("root/var/lib/tadoru-root-tests/disposable-test-host"))
+            .expect("a dir");
+        runner.refuses("recover", "disposable-test-host is not a file");
+        assert!(runner.exists("etc/tadoru-disposable-test-host"));
+
+        // /etc of another owner than root.
+        let mut runner = Runner::new();
+        runner.set("TADORU_RUNNER_OWNER", &(runner.owner() + 1).to_string());
+        runner.refuses("disposable", "/etc does not belong to root");
+        assert!(!runner.exists("var/lib/tadoru-root-tests"));
+
+        let runner = Runner::new();
+        write(&runner.path("root/proc/self/mounts"), "", 0o644);
+        for size in ["0", "1025", "99999999999999999999"] {
+            runner.refuses(&format!("tmpfs {size}"), "is not from 1 to 1024 MB");
+        }
+        runner.passes("tmpfs 1024");
     }
 }
