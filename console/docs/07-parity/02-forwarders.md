@@ -546,6 +546,9 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
 
 ## Testing
 
+- `tests/features/settings/form.test.tsx`: the DNS page shows "Add a public forwarder" in the row of
+  Forwarders, with the OpenAPI document of the fixture, while it loads and after its read failed
+  (ADR-089).
 - `tests/lib/api/forwarders.test.ts`: the read sends `GET` to the route with
   `Accept: application/json`. A 200 gives the profiles, and a 429 or a 500 gives the problem.
 - `tests/lib/api/keys.test.ts`: a save of `server.toml` and of `node.toml` invalidates

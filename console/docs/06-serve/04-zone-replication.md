@@ -555,6 +555,9 @@ then adds the panel with the two serial rows alone.
 
 ## Testing
 
+- `tests/features/zones/zone-page.test.tsx`: the panel "Transfers and NOTIFY" shows with the
+  OpenAPI document of the fixture, shows a gray row while it loads, and does not show after its
+  read failed (ADR-089 point 3).
 - `tests/lib/drafts/values.test.ts`: `flatten` gives `zones.transfer.allow` from a `zones.transfer`
   with rules, an empty list for `null`, and no `zones.transfer` key.
 - `tests/lib/drafts/tables.test.ts`: the members of `zones.transfer.allow` match `TransferAllow` of

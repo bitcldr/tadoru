@@ -283,6 +283,10 @@ task.
 
 ## Testing
 
+- `tests/features/rules/page.test.tsx` renders the page under Vitest (ADR-088), with the OpenAPI
+  document of the fixture, while it loads and after its read failed. In each, the page shows
+  "Import from a file", and "Export" with "Export blocked names" and "Export allowed names"
+  (ADR-089).
 - `tests/features/rules/entries.test.ts`: the members against the fixture. A pattern with no groups and no types, and a mode that leaves the
   addresses out of the entry. The action allow leaves `mode`, `block_v4` and `block_v6` out of the
   entry. A switch to allow and back gives the read, and so does a group checked off and on.

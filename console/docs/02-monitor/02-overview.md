@@ -1204,6 +1204,11 @@ of help of each group of reasons (server 11.07 task 7):
 
 ## Testing
 
+- `tests/features/overview/page.test.tsx` renders the page under Vitest (ADR-088), with the OpenAPI
+  document of the fixture, while it loads and after its read failed. Each panel that a probe held
+  draws its data in each: the response times, the top blocked names, the active devices per hour,
+  and the parts of "How answered", the record types, the response codes and the transports
+  (ADR-089).
 - `tests/lib/format.test.ts`. `withQuery` and `tests/lib/api/query-string.test.ts` went once the
   generated client built every query and `withQuery` had no caller.
 - `tests/lib/api/health.test.ts`, `stats.test.ts`, `blocklists.test.ts` and `info.test.ts`: each

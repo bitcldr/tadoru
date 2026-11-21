@@ -588,6 +588,10 @@ the words table of that file now.
 
 ## Testing
 
+- `tests/features/blocklists/page.test.tsx` renders the page under Vitest (ADR-088), with the
+  OpenAPI document of the fixture, while it loads and after its read failed. In each, the page
+  shows "Add a known list", the column "Next read", the items of an uploaded list file, and "What
+  the list does" and "A file from this computer" in "Add a list" (ADR-089).
 - `tests/lib/api/blocklists.test.ts`: the path of a refresh with the id encoded, the forgery
   token, no body, and `done` with the report. The body `{ checksum }` of an accept. A 202 with a
   problem body gives `running`. An empty 202, a 202 that is not a problem document, and an empty

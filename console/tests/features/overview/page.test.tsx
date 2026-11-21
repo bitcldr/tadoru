@@ -1,0 +1,118 @@
+// The overview, features/overview/page.tsx, as the route / draws it (docs/02-monitor/02-overview.md).
+// No panel asks the OpenAPI document whether its route is there (ADR-089). So each panel that a
+// probe held draws its data with the document of the fixture, while the document loads, and after
+// its read failed, as on a server that the console cannot read the contract of.
+import assert from "node:assert/strict"
+
+import { screen, waitFor, within } from "@testing-library/react"
+import { test } from "vitest"
+
+import { Overview } from "@/features/overview/page"
+
+import { english, json } from "../../helpers.ts"
+import {
+  DOCUMENT_READS,
+  DOCUMENT_WORDS,
+  type DocumentRead,
+  documentAnswer,
+  documentSettled,
+  renderPage,
+  serve,
+} from "../../render-page.tsx"
+
+// Each assert compares a text or a number, never an element (06-typescript-style.md, "Tests").
+
+const words = (key: string) => String(english(key))
+const HOUR_MS = 3_600_000
+
+// The hour that the range ends in, which each read of the hours holds.
+const hourOf = () => ({
+  hour: Math.floor(Date.now() / HOUR_MS) * HOUR_MS,
+  queries: 12,
+  blocked: 2,
+  cached: 3,
+  failed: 0,
+  counting: true,
+  behind: false,
+  p50_us: 800,
+  p95_us: 14_200,
+  p99_us: 30_000,
+  devices: 3,
+  authoritative: 0,
+  forwarded: 6,
+  recursed: 0,
+  local: 1,
+  synthesized: 0,
+  stale: 0,
+  failures: 0,
+  qtypes: { A: 9, AAAA: 3 },
+  rcodes: { NOERROR: 10, NXDOMAIN: 2 },
+  transports: { udp: 10, tcp: 2, tls: 0, https: 0, quic: 0, h3: 0 },
+})
+
+const LATENCY = {
+  answers: 12,
+  queries: 12,
+  counting: true,
+  behind: false,
+  since: 0,
+  p50: { from_us: 500, to_us: 1000 },
+  p95: { from_us: 10_000, to_us: 20_000 },
+  p99: { from_us: 20_000, to_us: 50_000 },
+}
+
+const BLOCKED = { exact: true, names_missing: false, names_since: 0, names: [{ key: "ads.example.", blocked: 2 }] }
+
+// The server of the overview, with the document of the read. The routes of the seven panels
+// answer. The other reads of the page get a 404, which fails only their own panels.
+function playServer(document: DocumentRead) {
+  return serve((_request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer(document)
+    if (path === "/api/stats/hourly") return json([hourOf()])
+    if (path === "/api/stats/latency") return json(LATENCY)
+    if (path === "/api/stats/top-blocked") return json(BLOCKED)
+    return undefined
+  })
+}
+
+// The section of a panel, found by its title.
+const panel = (title: string) => {
+  const section = screen.getByRole("heading", { name: title }).closest("section")
+  if (section === null) throw new Error(`the panel ${title} is no section`)
+  return section
+}
+
+// The panel has its data: no gray bars, and the text of its data.
+async function drawn(title: string, check: (section: HTMLElement) => void) {
+  await screen.findByRole("heading", { name: title })
+  await waitFor(() => {
+    const section = panel(title)
+    assert.equal(within(section).queryByText(words("feedback.loading")) === null, true, `${title} still loads`)
+    check(section)
+  })
+}
+
+// A donut lists its parts beside the ring, in a list named by its title.
+const partsOf = (title: string) => within(panel(title)).getByRole("list", { name: title }).children.length
+
+for (const document of DOCUMENT_READS) {
+  test(`each panel that a probe held draws its data, ${DOCUMENT_WORDS[document]}`, async () => {
+    playServer(document)
+    const { queryClient } = renderPage(Overview, { route: "/", at: "/" })
+    await documentSettled(queryClient, document)
+    await drawn(words("overview.cards.responseTime"), (section) => {
+      assert.equal(within(section).queryByText(words("overview.cards.p50")) !== null, true)
+    })
+    await drawn(words("overview.top.blocked"), (section) => {
+      assert.equal(within(section).queryByText(/ads\.example/) !== null, true)
+    })
+    // The summary of the chart names the busiest hour, with its 3 devices.
+    const busiest = `${words("overview.devicesSummary").split("{{")[0]}3,`
+    await drawn(words("overview.devices"), (section) => {
+      assert.equal(within(section).queryByText((text) => text.startsWith(busiest)) !== null, true)
+    })
+    for (const title of ["overview.donut.answered", "overview.qtypes", "overview.rcodes", "overview.transports"]) {
+      await drawn(words(title), () => assert.ok(partsOf(words(title)) > 0, `${words(title)} has no part`))
+    }
+  })
+}

@@ -2,7 +2,9 @@
 // (docs/06-serve/01-zones.md). ZoneBody reads the records itself and gives the tag of the first
 // page that it shows to the save of the draft, so a save sends the version of the records that
 // the page shows in If-Match (ADR-038). The pure parts, recordsView and withShownRead, have their
-// own tests in reads.test.ts and records-save.test.ts.
+// own tests in reads.test.ts and records-save.test.ts. The panels "NS records" and "Transfers and
+// NOTIFY" take the limits of their drawers from the OpenAPI document, so they show gray rows while
+// it loads, show once it is in, and do not show where its read failed (ADR-089 point 3).
 import assert from "node:assert/strict"
 
 import { act, screen, waitFor } from "@testing-library/react"
@@ -13,14 +15,35 @@ import { ZonePage } from "@/features/zones/zone-page"
 import { keys } from "@/lib/api/keys"
 
 import { english, headersOf, json } from "../../helpers.ts"
-import { callsTo, documentAnswer, documentSettled, renderPage, serve } from "../../render-page.tsx"
+import {
+  callsTo,
+  DOCUMENT_READS,
+  DOCUMENT_WORDS,
+  type DocumentRead,
+  documentAnswer,
+  documentSettled,
+  renderPage,
+  serve,
+} from "../../render-page.tsx"
 
 // Each assert compares a text, never an element (06-typescript-style.md, "Tests").
 
 const words = (key: string, values: Record<string, string> = {}) =>
   Object.entries(values).reduce((text, [name, value]) => text.replace(`{{${name}}}`, value), String(english(key)))
 
-const ZONE = { id: "home", name: "home.arpa.", kind: "primary", state: "dynamic", enabled: true, serial: 7 }
+// A primary zone with the rows of its two panels: the NS records, and the serials of the panel of
+// the transfers.
+const ZONE = {
+  id: "home",
+  name: "home.arpa.",
+  kind: "primary",
+  state: "dynamic",
+  enabled: true,
+  serial: 7,
+  served_serial: 7,
+  first_serial: 1,
+  ns_ttl: { set: null, in_force: 3600 },
+}
 const WWW = "www.home.arpa. 300 IN A 192.0.2.1"
 const MAIL = "mail.home.arpa. 300 IN A 192.0.2.2"
 
@@ -29,11 +52,12 @@ const versionTag = (version: number) => `"v${version}"`
 
 // The zone home.arpa. as the server holds it. GET /api/zones/home gives the zone, and GET
 // /api/zones/home/records gives every record in one page, with the tag of the version of the
-// records. POST /api/zones/home/records saves the change.
-function playServer() {
+// records. POST /api/zones/home/records saves the change. The document is the fixture, unless a
+// test asks for another read.
+function playServer(document: DocumentRead = "loaded") {
   const server = { version: 1, records: [WWW, MAIL] }
   const { calls } = serve((request, path) => {
-    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/openapi.json") return documentAnswer(document)
     if (path === "/api/zones/home") return json(ZONE, 200, { etag: '"7.zone"' })
     if (path === "/api/zones/home/records" && request.method === "GET") {
       const records = server.records.map((record) => ({ record, off: false }))
@@ -76,3 +100,28 @@ test("a save right after a new first page of the records sends the tag of that p
   assert.equal(headersOf(sent).get("if-match"), versionTag(2))
   assert.deepEqual(JSON.parse(String(sent?.init.body)), { remove: [WWW] })
 })
+
+const PANELS = ["zones.nsTtl.title", "zones.transfers.title"]
+
+// The headings of the two panels, and their gray rows, for each read of the document.
+const SHOWN: Record<DocumentRead, { headings: number; grayRows: number }> = {
+  loaded: { headings: 1, grayRows: 0 },
+  loading: { headings: 0, grayRows: 2 },
+  failed: { headings: 0, grayRows: 0 },
+}
+
+for (const document of DOCUMENT_READS) {
+  const shown = SHOWN[document]
+  test(`the panels of the NS records and of the transfers ${shown.headings > 0 ? "show" : "do not show"}, ${DOCUMENT_WORDS[document]}`, async () => {
+    playServer(document)
+    const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+    await screen.findByRole("button", { name: words("zones.edit.actions", { record: "www A" }) })
+    await documentSettled(queryClient, document)
+    // Each panel shows one gray row while the document loads, and none once the page has its outcome.
+    await waitFor(() => assert.equal(screen.queryAllByText(words("feedback.loading")).length, shown.grayRows))
+    for (const title of PANELS) {
+      if (shown.headings > 0) await screen.findByRole("heading", { name: words(title) })
+      assert.equal(screen.queryAllByRole("heading", { name: words(title) }).length, shown.headings)
+    }
+  })
+}

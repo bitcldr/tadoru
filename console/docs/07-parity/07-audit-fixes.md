@@ -350,10 +350,25 @@ Suggestions:
       `rulesOf` of the settings forms. The rendered tests are task 20d, after the runner of task 3. No probe is
       left whose waiting line a test could hold. A route that the generated SDK loses fails `pnpm type-check`. The
       design files and the manual page of the blocklists drop the sentences about an older server.
-  - [ ] 20d. Tests, after task 3: the overview, the blocklists, the rules, the settings and the zones pages
+  - [x] 20d. Tests, after task 3: the overview, the blocklists, the rules, the settings and the zones pages
         render with the fixture document, and with a document whose read failed. Each panel, button and column that
         a probe held shows in both, except the two panels of a zone, which wait for the limits of the document
         (ADR-089 point 3). (decision 898) [tests only]
+    - As built: `DOCUMENT_READS` of `tests/render-page.tsx` gives three reads of the document: the fixture, a read
+      that never answers, and a read that failed. `documentSettled` waits until the cache holds the state of the
+      test, so no test reads a page in between. Each page renders through its route component: `Overview`,
+      `Blocklists`, `Rules`, `SettingsForm` of the DNS page and `ZonePage`. In each read, the overview draws the
+      data of the response times, the top blocked names, the active devices per hour and the parts of its four
+      donuts. The blocklists page shows "Add a known list", the column "Next read", "Download the file", "Upload a
+      new version" and "Delete" of an uploaded list file, and "What the list does" and "A file from this
+      computer" in "Add a list". The rules page shows "Import from a file", and "Export" with its two items. The
+      DNS page shows "Add a public forwarder" in the row of Forwarders. The panels "NS records" and "Transfers and
+      NOTIFY" show with the fixture, show gray rows while the document loads, and do not show after the failed
+      read. A break check brought a probe back for one part at a time, for 12 parts: four panels of the overview,
+      the five parts of the blocklists page, the two of the rules page and the picker. Each failed the tests of the
+      read that loads and of the failed read, and passed the test of the fixture. The zone tests fail where "NS
+      records" shows after the failed read or shows no gray row while the document loads, and where "Transfers and
+      NOTIFY" hides after the fixture.
 - [x] 21. `eslint.config.mjs`: the option `allowlist` of the rule `@tanstack/query/exhaustive-deps` skips the test
       parameters `send`, `now` and `deadline`, and the comments that turned the rule off for them go (decision
       891). `docs/05-cluster/` gets a task line that adds the node to each per-node key when the node selector

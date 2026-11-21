@@ -1453,6 +1453,12 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
 
 ## Testing
 
+- `tests/features/blocklists/page.test.tsx` and `tests/features/rules/page.test.tsx` render the two
+  pages under Vitest (ADR-088), with the OpenAPI document of the fixture, while it loads and after
+  its read failed. In each, the blocklists page shows "Add a known list", the column "Next read", the
+  items of an uploaded list file, and "What the list does" and "A file from this computer" in "Add
+  a list". The rules page shows "Import from a file", and "Export" with an item for each list of
+  names (ADR-089).
 - `tests/features/blocklists/parity-words.test.ts`: holds `common.json` to the tables of "Words on
   the screen" of this file. Each row names the task that adds its key, in the column "Task". The
   test holds a list `LANDED` of the tasks that landed, and each task adds its number to it. For each

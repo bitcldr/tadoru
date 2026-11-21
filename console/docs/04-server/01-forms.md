@@ -886,7 +886,9 @@ These are the words of the frame of the form. The words of each page, section an
 - `tests/features/settings/form.test.tsx` renders the DNS page under Vitest (ADR-088). A refusal
   of a field on another tab opens that tab and gives the field the focus. A merge opens the tab of
   its first conflict and gives the focus to its first choice, "Your value". After the focus, a
-  click on another tab stays on that tab.
+  click on another tab stays on that tab. With the OpenAPI document of the fixture, while it loads
+  and after its read failed, "Add a public forwarder" shows in the row of Forwarders, and only the
+  failed read gives the line `settings.noRules`.
 - By hand: two browser tabs. A change of another setting keeps the edits, and a change of the same
   setting shows both values. "Read again" with edits. The leave guard on a link, on "Log out"
   and on a reload. The form at 360 px and wide, in both themes, and with the keyboard only.
