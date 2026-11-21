@@ -253,3 +253,16 @@
     background-color: var(--accent);
   }
 }
+
+/* The ring of "Read now" in the poll bar drains from full to empty over one interval
+   (docs/02-monitor/01-polling.md). The arc has a path length of 1, so an offset of 1 empties
+   it. The bar sets the duration and a negative delay through the DOM, from the time left. Under
+   reduced motion, the arc does not show (motion-reduce:hidden). */
+@keyframes poll-ring {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 1;
+  }
+}

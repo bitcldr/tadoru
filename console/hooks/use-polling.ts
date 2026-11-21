@@ -2,6 +2,7 @@ import { type QueryKey, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 
 import { refetchActive } from "@/lib/polling/refetch"
+import { nextReadOf } from "@/lib/polling/countdown"
 import { createRunner, type Runner, type RunnerRead } from "@/lib/polling/runner"
 import { decide } from "@/lib/polling/scheduler"
 
@@ -11,6 +12,10 @@ export type PollRead = RunnerRead | { keys: readonly QueryKey[] }
 
 export type Polling = {
   lastReadAt: number | null
+  // The time of the next read, or null when none is planned (nextReadOf of
+  // lib/polling/countdown.ts). The poll bar counts down to it.
+  nextReadAt: number | null
+  intervalMs: number
   reading: boolean
   paused: boolean
   pause: () => void
@@ -84,5 +89,7 @@ export function usePolling(read: PollRead): Polling {
     if (isVisible()) run()
   }, [run])
 
-  return { lastReadAt, reading, paused, pause, resume, readNow: run }
+  const nextReadAt = nextReadOf({ visible, paused, reading, lastReadAt }, INTERVAL_MS)
+
+  return { lastReadAt, nextReadAt, intervalMs: INTERVAL_MS, reading, paused, pause, resume, readNow: run }
 }
