@@ -24,8 +24,10 @@ release. A release holds three files of its own. GitHub adds two archives of the
 | `tadoru-<version>-linux-arm64.tar.gz` | The same for 64-bit ARM, such as a Raspberry Pi with a 64-bit system              |
 | `SHA256SUMS`                          | The SHA-256 of each archive                                                       |
 
-The image of the release is `ghcr.io/bitcldr/tadoru:<version>`. One tag serves both machines, and
-the image holds the same binary as the archive.
+The binary of a release holds the web console. You turn the console on with a setting, and
+[Console and remote API](console.md) says how. The image of the release is
+`ghcr.io/bitcldr/tadoru:<version>`. One tag serves both machines, and the image holds the same
+binary as the archive, console included.
 
 The binary needs Linux with the GNU C library 2.31 or later. Debian 11, the 64-bit Raspberry Pi
 OS 11 and Ubuntu 20.04 have it, and so does each later release of them. A system with another C
@@ -99,14 +101,30 @@ what the project published. The check of `SHA256SUMS` above is the step that suc
 
 ## What you need to build
 
-Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of the repository.
-`rustup` installs that version and `cargo` uses it, so you do not pick one. Nothing else: the
-binary is static apart from the system C library, and SQLite is built in.
+There are two builds. The build of the server alone has no web console in it. The build with the
+console has it, as the binary of a release does.
+
+| Build                  | Command                                         | What it needs                                        |
+| ---------------------- | ----------------------------------------------- | ---------------------------------------------------- |
+| The server alone       | `cargo build --release`, or `just build-server` | Rust. `just` only for the second form                |
+| The server and console | `just build-all`                                | Rust, `just`, `mise`, Node and pnpm, and the network |
+
+`just build-server` runs `cargo build --release`, so the plain command gives the same build. For
+the server alone, Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of
+the repository. `rustup` installs that version and `cargo` uses it, so you do not pick one. The
+binary is static apart from the system C library, and SQLite is built in. For the console, you
+also need `just` and `mise`, and Node and pnpm at the versions of `mise.toml`, and the network, because the
+build downloads the packages of the console. [Build and test from source](building.md) says how to
+get the tools. A server built without the console refuses a revision
+that sets `console_listen`.
+
+The repository is private for now, so the clone needs a login, such as `gh auth login` or a token
+of GitHub:
 
 ```bash
 git clone https://github.com/bitcldr/tadoru.git
 cd tadoru
-cargo build --release
+just build-server
 ```
 
 The binary lands in `target/release/tadoru`. This manual calls it `tadoru`. From a
@@ -174,18 +192,24 @@ in `data/config/node.toml` to answer the rest of your network. What you give up 
 network namespace: the container sees every interface of the host. A bridge network with
 `-p 53:5300` does not answer yet.
 
-To answer on port 53, name port 53 in `listen`. The binary in the image carries the capability
+To answer on port 53, name port 53 in `listen`. Name the address of this machine on your network,
+such as `192.168.1.2` in the example below, so that other machines can ask. Replace it with your
+own. Keep `127.0.0.1:53` as well, so that this machine can ask too. The binary in the image carries the capability
 that lets an unprivileged process bind it, so the process stays uid 65532. The capability on its
 own changes no port.
 
 ```bash
-sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' data/config/node.toml
-docker rm -f tadoru
+sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53", "192.168.1.2:53"]/' data/config/node.toml
+docker stop tadoru
+docker rm tadoru
 docker run -d --name tadoru --restart unless-stopped \
   --network host --cap-add NET_BIND_SERVICE -v ./data:/data tadoru:local
 ```
 
-The `docker rm -f` is there because the name is taken by the container you already started. That
+The `docker stop` and `docker rm` are there because the name is taken by the container you already
+started. Stop it first, and do not force the removal: a stop lets the server finish its writes,
+which can take a few seconds. Docker kills a container that has not stopped after 10 seconds, so
+use `docker stop -t 60 tadoru` where you want it to wait longer. That
 capability is the right to bind a privileged port, and it is the only privilege the server takes.
 It never runs as root. Docker allows it by default, and `--cap-add` keeps it allowed where a
 setup drops the rest.
@@ -240,6 +264,9 @@ sudo cat data/state/setup-token
 
 `packaging/install.sh` creates the service account, both roots, and the unit. It does not start
 the service, because the first start writes files and mints a token you have to read.
+
+This build has no web console, as "What you need to build" says. To get the console, build with
+`just build-all` in place of `cargo build --release`. The binary of a release has it already.
 
 ```bash
 cargo build --release
@@ -426,6 +453,94 @@ commands, and each later tick goes on with the rest. Each command then waits tha
 stamp.
 [A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says more.
 
+## Upgrade
+
+An upgrade replaces the binary and keeps the files you wrote. The steps are the same for the three
+ways, apart from how the new binary arrives.
+
+1. Take a backup first, with the command of your way below. [Backup and restore](backup.md) says
+   what it holds. A new build can change the schema of a database, and an older build does not
+   open it again. Do this before you replace the binary.
+2. Put the new binary in place and start it, as below.
+3. Watch the log. A first start of a new build can bring each database up to its schema. Wait for
+   the `migrated` line after each `migrating` line, and do not stop the server in between ("The
+   first start" above says how long that can take).
+4. Check with the health command of your way below.
+
+**A container.** The directory `data/` keeps your files. Take the backup inside the container,
+into `data/`, and then pull the new version, stop and remove the container, and start a new one on
+the same directory. The passphrase file is a file that you wrote, with one line of text in it ([The
+passphrase](backup.md#the-passphrase) says what it is for). The container runs as user 65532, so
+the file must belong to that user, with mode 0600. Do not go on if the backup fails, or if
+`before.tar.gz` is not in `data/`: the old container must stay as it is. Use the version of the
+new release in place of `0.2.1`:
+
+```bash
+sudo install -m 0600 -o 65532 -g 65532 ./passphrase data/passphrase
+docker exec tadoru /usr/bin/tadoru backup --data-dir /data --output /data/before.tar.gz \
+  --passphrase-file /data/passphrase
+sudo rm -f data/passphrase
+ls -l data/before.tar.gz
+```
+
+Move `data/before.tar.gz` to a safe place that is not in `data/`, and then go on:
+
+```bash
+docker pull ghcr.io/bitcldr/tadoru:0.2.1
+docker stop tadoru
+docker rm tadoru
+docker run -d --name tadoru --restart unless-stopped \
+  --network host --cap-add NET_BIND_SERVICE -v ./data:/data ghcr.io/bitcldr/tadoru:0.2.1
+docker exec tadoru /usr/bin/tadoru health
+```
+
+For an image that you built from a checkout, run `git pull` and the `docker build` again, with the
+same name for the image, and then stop, remove and start the container. Use the same `docker run`
+command as before, and keep each flag that you added, such as the tmpfs.
+
+**The systemd unit.** Take the backup as the service account, in a private directory, and then
+run `install.sh` again with the new binary, and restart the service. The script replaces the binary
+and the unit, and keeps the account and both roots. The passphrase file is a file that you wrote,
+with one line of text in it. It goes into a directory that only the `tadoru` account reads, and you
+remove it after the backup, whether the backup worked or not. Do not go on if the backup fails.
+
+```bash
+sudo install -d -m 0700 -o tadoru /tmp/tadoru-upgrade
+sudo install -m 0600 -o tadoru ./passphrase /tmp/tadoru-upgrade/passphrase
+sudo -u tadoru tadoru backup --output /tmp/tadoru-upgrade/before.tar.gz \
+  --passphrase-file /tmp/tadoru-upgrade/passphrase
+sudo rm -f /tmp/tadoru-upgrade/passphrase
+ls -l /tmp/tadoru-upgrade/before.tar.gz
+```
+
+Move the archive to a safe place, and remove the directory. Then go on:
+
+```bash
+sudo mv /tmp/tadoru-upgrade/before.tar.gz ~/before.tar.gz
+sudo rmdir /tmp/tadoru-upgrade
+sudo ./packaging/install.sh --binary target/release/tadoru
+sudo systemctl restart tadoru
+sudo tadoru health
+```
+
+For a release, unpack the new archive in a directory of its own, as in "A release", and run its
+`install.sh`.
+
+**A checkout.** Take the backup, then stop the server with Ctrl-C, run `git pull`, build again, and
+start the server on the same `./data`. Run the health command in a second terminal:
+
+```bash
+tadoru backup --data-dir ./data --output ./before.tar.gz --passphrase-file ./passphrase
+tadoru --data-dir ./data --runtime-dir ./data/run
+tadoru health --data-dir ./data --runtime-dir ./data/run
+```
+
+**A downgrade.** An older build does not run on the files of a newer one. Do not start the old
+binary on the same files. [Going back to an older build](backup.md#going-back-to-an-older-build)
+says what to do: it takes the older binary and a restore of an archive that the older build made.
+Each change after that archive is lost. So keep the backup of step 1 until the new build has run
+well for a while.
+
 ## Who the server resolves for
 
 The server resolves names for the machine it runs on and for the private ranges. Every other
@@ -511,49 +626,77 @@ other. `tadoru health` says what the server thinks of the clock, and
 
 A new install holds no name and forwards to nobody, so every name answers NXDOMAIN. Give it
 one name of its own. Write two files under the config root, and the running server picks them
-up:
+up.
+
+The directory of the config root, and its owner, depend on the way you took. Build the two
+files in a directory of your own first, with a mode that the config root accepts. Then put the
+directory in place with the commands of your way:
 
 ```bash
-mkdir -p ./data/config/zones/home-arpa
-printf 'name = "home.arpa"\nkind = "primary"\n' > ./data/config/zones/home-arpa/zone.toml
-cat > ./data/config/zones/home-arpa/records.zone <<'EOF'
+umask 027
+mkdir -p home-arpa
+printf 'name = "home.arpa"\nkind = "primary"\n' > home-arpa/zone.toml
+cat > home-arpa/records.zone <<'EOF'
 $TTL 300
 @   IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
 @   IN NS  ns.home.arpa.
 ns  IN A   127.0.0.1
 nas IN A   192.168.1.10
 EOF
-chmod 750 ./data/config/zones/home-arpa
-chmod 640 ./data/config/zones/home-arpa/*
 ```
 
-The two `chmod` commands give the files the modes the rest of the config root has. Your shell
-makes a new file readable by everybody. The server narrows a config file's mode only where it
-rewrites that file.
-
-Between each write and its `chmod` the file is readable by everybody, and a broad mode is not a
-refusal. To close that window, run `umask 027` in the shell before the block above. Then the
-shell creates the directory 750 and each file 640, and the two `chmod` commands change nothing.
+From a checkout, the config root is yours:
 
 ```bash
-# The name the zone holds, answered by this server.
-dig @127.0.0.1 -p 5300 nas.home.arpa A
-
-# The same over TCP.
-dig +tcp @127.0.0.1 -p 5300 nas.home.arpa A
-
-# A name the zone does not hold: NXDOMAIN, with the zone's SOA.
-dig @127.0.0.1 -p 5300 nothing.home.arpa A
+mkdir -p ./data/config/zones
+mv home-arpa ./data/config/zones/
 ```
 
-Both writes together are one change. A zone needs both files, so the server can see the
-directory between the two commands and refuse that revision. The second write fixes it, and
-the log line from the first one is not a fault in your zone.
+For a container, user 65532 owns `data/`, so move the directory as root and hand it over:
+
+```bash
+sudo mkdir -p data/config/zones
+sudo mv home-arpa data/config/zones/
+sudo chown -R 65532:65532 data/config/zones/home-arpa
+```
+
+For the systemd unit, the config root is `/etc/tadoru`, and the `tadoru` account owns it:
+
+```bash
+sudo mkdir -p /etc/tadoru/zones
+sudo mv home-arpa /etc/tadoru/zones/
+sudo chown -R tadoru:tadoru /etc/tadoru/zones/home-arpa
+```
+
+The `umask 027` gives the directory mode 750 and each file mode 640, the modes that the rest of
+the config root has. Without it, your shell makes a file that everybody can read, and a broad mode
+is not a refusal. The server narrows a config file's mode only where it rewrites that file. A
+zone needs both files, and the directory arrives as a whole, so the server does not see one file
+alone.
+
+Now ask. Say where the server listens: use `127.0.0.1` and `5300` until you name another address
+in `listen`. The container example above listens on port 53, so a container started with it
+answers on `127.0.0.1` and `53`.
+
+```bash
+SERVER=127.0.0.1
+PORT=5300
+
+# The name the zone holds, answered by this server.
+dig @$SERVER -p $PORT nas.home.arpa A
+
+# The same over TCP.
+dig +tcp @$SERVER -p $PORT nas.home.arpa A
+
+# A name the zone does not hold: NXDOMAIN, with the zone's SOA.
+dig @$SERVER -p $PORT nothing.home.arpa A
+```
 
 [Local Zones](zones.md) has the record format and what a refusal means. Every other name stays
 NXDOMAIN until you name an upstream, because the forwarder list starts empty.
 [Configuration](configuration.md) shows how, and then
-`dig @127.0.0.1 -p 5300 example.com A` reaches that upstream.
+`dig @$SERVER -p $PORT example.com A` reaches that upstream. "Make your network use it" below
+puts this server to work for the whole network.
 
 ## Where every file lands
 
@@ -692,3 +835,79 @@ which of those to alert on.
 The metrics report what is happening now. The hourly aggregates in
 [The query log](query-log.md) report what happened, on disk, by range. Neither replaces the
 other: the metrics have no history, and the aggregates have no immediacy.
+
+## Make your network use it
+
+Until now only you asked the server. This step makes the other machines of your house ask it.
+That is what turns on blocking and your local names for everyone. It has five parts: the address, the listen address,
+the forwarders, the router, and a check.
+
+**1. Give the machine a fixed address.** The router will name this address to every device, so it
+must not change. Either set a static address on the machine, or tell the router to hand out the
+same address to it every time (a "reservation" or "static lease"). The rest of this section uses
+`192.168.1.2`. Use your own.
+
+**2. Listen on that address, at port 53.** Port 53 is the port that every DNS client uses, and a
+router or a phone cannot ask another one. Name the address of the machine in `listen` in
+`node.toml`, as the container example above does. Keep the loopback entry, so this machine can
+ask too:
+
+```toml
+listen = ["127.0.0.1:53", "192.168.1.2:53"]
+```
+
+A new address in `listen` takes effect at once. Port 53 needs the right to bind it, which the
+unit and the container grant, and "The first start" says how a checkout gets it. "Who the server
+resolves for" above says which clients the server answers. The default list holds the private
+ranges, so a machine of your house is answered. If your network uses another range, add it to
+`allow_recursion`.
+
+**3. Name the forwarders.** A forwarder is a resolver that this server asks for every name that it
+does not hold itself. With an empty list, every other name answers NXDOMAIN, and your devices lose
+the internet. Name one or two resolvers, in `server.toml`:
+
+```toml
+forwarders = ["1.1.1.1", "9.9.9.9"]
+```
+
+[Configuration](configuration.md) says how this list works, and what `resolution = "recurse"` does
+in its place.
+
+**4. Point the router at the server.** Open the settings of your router, and find where it sets
+the DNS server that it gives to the devices. It is often in the page of the DHCP server or of the
+LAN, and it may be named "DNS server", "DHCP DNS" or "LAN DNS". Put the address of this machine
+there. Leave the second entry empty, or use another Tadoru. A second resolver of another kind
+answers some of the questions, and those skip your blocking and your local names. A device takes
+the new setting when it renews its lease, which can take hours. To take it at once, turn the
+network of the device off and on. If your network also hands out an IPv6 DNS server, set that one
+in the router too. A device that has an IPv6 address of the router may ask that one instead.
+
+A router that cannot change this setting is a limit of the router. Then set the DNS server on each
+device by hand, in its network settings. Do one device first, to check.
+
+**5. Check from another machine.** Use a machine that is not the server. Ask the server directly,
+by its address. Neither command names a port, because the port is 53:
+
+```bash
+dig @192.168.1.2 nas.home.arpa A
+dig @192.168.1.2 example.com A
+```
+
+The first command answers with the address in your zone, and the second with the address of
+`example.com`. Then check that the machine uses the server on its own. Ask with no `@`, and read the
+line `SERVER:` of the answer:
+
+```bash
+dig example.com A
+```
+
+If the `SERVER:` line names the address of this machine, the router is set. If it names the router,
+the device has not renewed its lease yet. The query log of the server shows the query, and
+[The query log](query-log.md) says how to read it.
+
+If a command times out, a firewall on the server blocks port 53, or `listen` does not name the
+address. Open UDP and TCP on port 53 for your network, and no more. If the first command answers
+and the second is REFUSED, the address of the machine is not in `allow_recursion`. If the second
+is NXDOMAIN, the forwarders are empty. If it is SERVFAIL, they cannot be reached. [Troubleshooting](troubleshooting.md) has an entry
+for each message. The entry [Nothing resolves](troubleshooting.md#nothing-resolves) is the place
+to start.

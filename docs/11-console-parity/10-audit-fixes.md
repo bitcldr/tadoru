@@ -319,7 +319,7 @@ Group D, the split of `config`:
 
 Group E, the manual Majors that the audit puts first:
 
-- [ ] 23. `manual/install.md`: a last section "Make your network use it" (the address on the network at port 53,
+- [x] 23. `manual/install.md`: a last section "Make your network use it" (the address on the network at port 53,
       `forwarders`, the DNS option of the router, a check from another machine); the container example listens on an
       address of the network; "What you need to build" names the build with the console and the one without it; the
       release table says that the binary holds the console; the clone step says that it needs a login while the
