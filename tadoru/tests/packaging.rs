@@ -1072,10 +1072,18 @@ fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
             job.contains("\n    runs-on: [self-hosted, Linux, X64]\n"),
             "{name} runs elsewhere"
         );
-        assert!(
-            !job.contains("permissions:"),
-            "{name} asks for a permission"
-        );
+        // The rotation reads the day of its run from the API of the runs, and nothing more. No
+        // job writes.
+        let reads_its_run = "\n    permissions:\n      actions: read\n      contents: read\n";
+        let asks = job.matches("permissions:").count();
+        if name == "fuzz-rotation" {
+            assert!(
+                asks == 1 && job.contains(reads_its_run),
+                "{name} asks for more than a read of its run"
+            );
+        } else {
+            assert_eq!(asks, 0, "{name} asks for a permission");
+        }
         let body = steps(&job).join("\n");
         if name.contains("fuzz") {
             assert!(
