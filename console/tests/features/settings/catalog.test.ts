@@ -1,7 +1,6 @@
 // The rules of "Add a public forwarder" (docs/07-parity/02-forwarders.md, "The button", "The
 // picker" and "The picker of a forward by name").
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import {
@@ -25,7 +24,7 @@ import {
 } from "../../../features/settings/catalog.ts"
 import type { ForwarderProfile } from "../../../lib/api/forwarders.ts"
 import { type Field, FIELDS } from "../../../lib/drafts/fields.ts"
-import { english, readFixture, ROOT } from "../../helpers.ts"
+import { english, readFixture } from "../../helpers.ts"
 
 const QUAD9: ForwarderProfile = {
   id: "quad9-secure",
@@ -527,18 +526,3 @@ test("Use this forwarder with no service, or a service with no transport, says P
   assert.deepEqual(outcomeOfUse("forwarders", { list: "1.1.1.1" }, bare, null, "replace"), { kind: "missing" })
   assert.equal(english("settings.catalog.pickService"), "Pick a service.")
 })
-
-// A hard rule of the picker, scanned in its source with no comments (06-typescript-style.md,
-// "Tests"): it has no form element, so Enter in "Find a service" sends nothing, and each link that
-// opens a new tab has rel="noopener noreferrer".
-test("the picker of the public forwarders has no form element, and each new tab has noopener", () => {
-  const source = stripComments(readFileSync(`${ROOT}/features/settings/forwarder-picker.tsx`, "utf8"))
-  assert.doesNotMatch(source, /<form\b/)
-  const tabs = source.match(/target="_blank"/g)?.length ?? 0
-  assert.ok(tabs > 0, "the picker has no link to a new tab")
-  assert.equal(source.match(/target="_blank"\s+rel="noopener noreferrer"/g)?.length, tabs)
-})
-
-function stripComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
-}

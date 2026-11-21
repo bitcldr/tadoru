@@ -393,22 +393,28 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 ## Testing
 
 - `tests/lib/navigation.test.ts`: the groups and paths match the sidebar of the page map, and each
-  path ends in `/`. Accounts is in the list for `admin` and not for another role. Each path of the
-  navigation has a route of the dashboard in `app/router.tsx`.
+  path ends in `/`. Accounts is in the list for `admin` and not for another role.
   `visibleNavigation` removes a group with no item left. `canOpen` reads a path without its last
   slash.
 - `tests/lib/tagline.test.ts`: the tagline and the node name of the top bar match their rows of
   the words table, and the tagline marks the word in Japanese.
-- `tests/lib/help.test.ts`: the help link opens `HELP_URL` in a new tab with
-  `rel="noopener noreferrer"`, and its words match the words table.
-- `tests/lib/version.test.ts`: `versionPhrase` with and without a build, its words match the words
-  table, and the version line is the last line of the footer of the sidebar, apart from the help
-  link. It is small gray type at weight 400, and it reads the info query.
-- `tests/components/sidebar.test.ts`: the sidebar folds to icons (`collapsible="icon"`) and is
-  not `inert`. Each page, and the link "Help", gives its name as a tooltip, the group labels take
-  no pointer on the rail, and the version line hides there. The button of the top bar toggles the sidebar, has its name from i18next and
-  carries `aria-expanded`. The frame reads the cookie that the primitive writes, and Ctrl+B does
-  not clash with the shortcut of the search box.
+- `tests/app/router.test.tsx`, rendered: each path and each child path of the navigation, and
+  Your account, has a route in the frame of the dashboard of `app/router.tsx`, and the route of a
+  zone sends an old address to the path of its zone.
+- `tests/lib/help.test.ts`: the words of the help link match the words table.
+- `tests/lib/version.test.ts`: `versionPhrase` with and without a build, and its words match the
+  words table.
+- `tests/components/sidebar.test.ts`: the name of the button of the top bar, the read of the
+  cookie, and that Ctrl+B does not open the search box.
+- `tests/components/shell/sidebar.test.tsx`, rendered in the frame of the dashboard: the button of
+  the top bar folds the sidebar to icons and back, with `aria-expanded`, and Ctrl+B and Cmd+B do too.
+  The fold goes to the cookie, and a new frame reads it back. No part of the rail is `inert`, and a
+  tall rail scrolls. The group labels take no pointer on the rail, and keep their name for a screen
+  reader. The current page has `aria-current`. On the rail, each page and the link "Help" give
+  their name as a tooltip, and an open sidebar shows none. The help link opens `HELP_URL` in a new
+  tab with `rel="noopener noreferrer"`. The version line is the last line of the footer, under the
+  user menu, in small gray type at weight 400 that the rail hides. It shows nothing without an
+  answer, and it shares one read of `GET /api/info` with the name of the node.
 - `tests/lib/sidebar-state.test.ts`: `sidebarOpenFromCookie` reads the open and the folded state,
   and keeps the sidebar open with no cookie or an unknown value.
 - `tests/lib/query-rows.test.ts`: `recordTypeInfoKey` gives the key of a type by its name, in
@@ -416,11 +422,13 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - `tests/components/phone-label.test.ts`: each table that hides its header row on a phone, or
   leaves it out (`phone ? null`), imports `PhoneLabel` and uses it, and no file keeps a copy of
   its own. The query log keeps its own labels in its phone row for now.
-- `tests/components/code-tip.test.ts`: `CodeTip` opens from a button of `type="button"` on a
-  resting pointer too, shows a code without a description as plain text, and names its popup by
-  the code with the description as its text. The type cells of the cache and of the records of a
-  zone use it, the phone label "TTL" of a record carries `zones.ttlInfo`, and each description of
-  TTL and DNSSEC is only the `info` of a tip.
+- `tests/components/feedback/code-tip.test.tsx`, rendered: `CodeTip` is a button of
+  `type="button"` that opens on a click, Enter and a resting pointer, and names its popup by the
+  code with the description as its text. A code without a description is plain text. A phone label
+  with info opens its tip, `RecordType` describes a type that the console knows, also after its
+  class, and `LabeledRecord` labels its parts and opens the tips of its TTL and its type. The type
+  cells of the cache and of the records of a zone come with tasks 5d and 5f of
+  `07-parity/07-audit-fixes.md`.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
   The sidebar opens as a sheet on a narrow screen. On a wide screen it folds to icons, each icon

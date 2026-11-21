@@ -1,22 +1,21 @@
-// Holds the help link of the sidebar to its address, and its words to the
-// table "Words on the screen" of docs/01-foundation/01-shell.md.
+// Holds the words of the help link of the sidebar to the table of words of the design page "The
+// Shell" of the console.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { english, wordsTable } from "../helpers.ts"
+import { english } from "../helpers.ts"
 
-const FEATURE = "docs/01-foundation/01-shell.md"
-
-test("the help link opens HELP_URL in a new tab, with no opener and no referrer", () => {
-  const source = readFileSync(new URL("../../components/shell/help-link.tsx", import.meta.url), "utf8")
-  assert.match(source, /href=\{HELP_URL\}/)
-  assert.match(source, /target="_blank"/)
-  assert.match(source, /rel="noopener noreferrer"/)
-})
+// Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
+// common.json and its English text. The tests read no page of the design (decision 918), so the
+// rows are copied here. A change of the table changes the design page, this copy and common.json
+// together.
+const SHELL_WORDS: readonly (readonly [string, string])[] = [
+  ["shell.help", "Help"],
+  ["shell.newTab", "(opens in a new tab)"],
+]
 
 test("the words of the help link are the lines of the words table of the shell", () => {
-  const rows = new Map(wordsTable(FEATURE))
+  const rows = new Map(SHELL_WORDS)
   for (const key of ["shell.help", "shell.newTab"]) {
     const text = english(key)
     assert.equal(typeof text, "string", key)

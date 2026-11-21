@@ -2851,7 +2851,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - The two groups of the first row of Options share one edge in each column, row by row.
   - Task 8i follows this rule for the other forms with a switch.
 
-## ADR-088: Vitest with happy-dom and Testing Library runs the tests of components and hooks, and the test runner of Node keeps the pure files (supersedes the test runner of ADR-001 and of point 10 of ADR-045, for components and hooks)
+## ADR-088: Vitest with happy-dom and Testing Library runs the tests of components and hooks, and the test runner of Node keeps the pure files (supersedes the test runner of ADR-001 and of point 10 of ADR-045, for components and hooks, point 7 amended by ADR-090)
 
 - **Context:** ADR-001 chose the test runner of Node, and ADR-045 kept it. Node loads a `.ts`
   file with type stripping, but it cannot load JSX, the `@/` alias or a CSS import. So no test
@@ -2944,3 +2944,26 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   `features/overview/waiting-panel.tsx`, the `offers*` gates, `showsNextRead` and their words go.
   The reads of the top blocked names and of the response times start with the page. A route that
   a later build feature turns off brings its probe back in the same commit.
+
+## ADR-090: A scan that holds one rule of the design system over every file stays (amends point 7 of ADR-088)
+
+- **Context:** ADR-088 point 7 keeps a source scan only where it holds a hard rule, and retires
+  each test that matches the text of a component once a test that runs the code holds the same
+  behavior. Task 5b of `07-parity/07-audit-fixes.md` found scans of another kind: each holds one
+  rule of `03-design-system.md` over every file of the console, such as "no text has the weight
+  500". A rendered test of one page holds the rule on that page alone, and a new page escapes it.
+  The maintainer decided on 2026-11-21 (decision 917).
+- **Decision:**
+  1. A scan that holds one rule of the design system over every file stays, beside the scans of
+     the hard rules. It names the rule, and it fails with the file that breaks it.
+  2. "Tests" of `06-typescript-style.md` lists each such scan by the name of its test. A new scan
+     of this kind needs a rule of `03-design-system.md` that it holds, and a line in that list.
+  3. A scan that holds one component or one page is no such scan. It goes as point 7 of ADR-088
+     says.
+- **Options rejected:**
+  - A rendered test of each page for each rule. It holds only the pages that the test names, and
+    each new page needs a new test.
+  - A lint rule for each scan. Each rule would need its own plugin code, and the scans already
+    work as tests.
+- **Consequences:** The list in `06-typescript-style.md` is the one record of these scans, so a
+  review of a new scan reads it there.

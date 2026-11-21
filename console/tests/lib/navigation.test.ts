@@ -166,41 +166,6 @@ test("isCurrentPage does not mark another page or a page with the same start", (
   assert.equal(isCurrentPage("/cache/", "/cache-old/"), false)
 })
 
-// The paths of the pages of the dashboard in the route table of app/router.tsx, such as
-// "/settings/dns/" and "/zones/$id/". Each route of the dashboard spreads inFrame before its path, and
-// the table names the path without its slashes, as in path: "settings/dns".
-function dashboardPaths(): Set<string> {
-  const table = readFileSync(new URL("../../app/router.tsx", import.meta.url), "utf8")
-  const names = [...table.matchAll(/\.\.\.inFrame,\s*path: "([^"]*)"/g)].map(([, name = ""]) =>
-    name.replace(/^\/|\/$/g, ""),
-  )
-  // Each route of the dashboard: a createRoute with inFrame or with the dashboard as its parent. A
-  // route written another way would drop out of the scan, so the count must match.
-  const routes = table.split("createRoute(").slice(1)
-  const inDashboard = routes.filter((route) => /^\{\s*(\.\.\.inFrame|getParentRoute: \(\) => dashboard\b)/.test(route))
-  assert.equal(names.length, inDashboard.length, "a route of the dashboard does not spread inFrame before its path")
-  return new Set(names.map((name) => (name === "" ? "/" : `/${name}/`)))
-}
-
-test("every path of navigation has a route in the dashboard", () => {
-  const paths = dashboardPaths()
-  assert.ok(paths.has("/settings/dns/"), "the scan found no route")
-  for (const { path } of flatten(navigation)) assert.ok(paths.has(path), path)
-})
-
-test("every child path of navigation has a route in the dashboard", () => {
-  const paths = dashboardPaths()
-  for (const group of navigation) {
-    for (const item of group.items) {
-      for (const child of "children" in item ? item.children : []) assert.ok(paths.has(child), child)
-    }
-  }
-})
-
-test("Your account has a route in the dashboard", () => {
-  assert.ok(dashboardPaths().has("/account/"))
-})
-
 test("canOpen lets an administrator open every page", () => {
   for (const { path } of flatten(navigation)) assert.equal(canOpen("admin", path), true, path)
 })
@@ -291,18 +256,6 @@ test("zoneRedirect sends an old address of a zone to the path of its zone, once"
   })
   assert.equal(zoneRedirect({ id: "zone" }, {}), null)
   assert.equal(zoneRedirect({ id: "home-arpa" }, { id: "other" }), null)
-})
-
-// The route table is a .tsx file, which Node does not load. So this test reads it: the route of a
-// zone throws the redirect of zoneRedirect before it loads, and nothing else.
-test("the route of a zone throws the redirect that zoneRedirect gives", () => {
-  const table = readFileSync(new URL("../../app/router.tsx", import.meta.url), "utf8")
-  const route = /const zone = createRoute\(\{([\s\S]*?)\n\}\)/.exec(table)?.[1] ?? ""
-  assert.match(route, /path: "zones\/\$id"/)
-  assert.match(
-    route,
-    /beforeLoad: \(\{ params, search \}\) => \{\s*const target = zoneRedirect\(params, search\)\s*if \(target\) throw redirect\(target\)\s*\}/,
-  )
 })
 
 test("every child path of navigation ends in a slash and lies under its item", () => {

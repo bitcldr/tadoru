@@ -124,29 +124,6 @@ function headerKeys(source: string): Set<string> {
   return new Set(keys)
 }
 
-// The closed line of a card of Search lists has no header at any width. So each value of it that
-// does not name itself has a label, with the words of the open card. "List hagezi-pro" and "Rule
-// ads.example.com" name themselves. The action, the effect and the place of a rule take a label.
-const CARD_FILE = "features/search-lists/matches.tsx"
-const CARD_LABELS = ["search.matches.action", "search.matches.effect", "search.matches.where"]
-
-test(`${CARD_FILE} labels each value of the closed line of a card`, () => {
-  const source = sourceOf(`${ROOT}/${CARD_FILE}`)
-  const line = source.slice(source.indexOf("<button"), source.indexOf("</button>"))
-  assert.ok(line.length > 0, "the card has no button")
-  const used = [...line.matchAll(/<ValueLabel text=\{t\("([^"]+)"\)/g)].map((match) => match[1] ?? "")
-  const fact = [...line.matchAll(/<ValueLabel text=\{t\((\w+)\)/g)].map((match) => match[1] ?? "")
-  assert.deepEqual([...new Set(used)].sort(), ["search.matches.action", "search.matches.effect"])
-  // The place takes its label from cardLine, which the tests of the feature hold to "Where".
-  assert.deepEqual(fact, ["factLabel"])
-  for (const key of CARD_LABELS) {
-    assert.ok(
-      source.includes(`<dt className="text-muted-foreground">{t("${key}")}</dt>`),
-      `${key} is no label of the open card`,
-    )
-  }
-})
-
 test("each table that hides its header on a phone is in the table of labels", () => {
   const tables = files
     .filter((path) => hidden(sourceOf(path)))

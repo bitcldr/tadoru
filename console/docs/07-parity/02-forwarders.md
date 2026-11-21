@@ -587,6 +587,10 @@ Its keys of `common.json` are under `settings.catalog.` alone, beside the two he
   closes in both cases.
 - `tests/features/settings/words.test.ts`: a new test holds `common.json` to the table above,
   with the two rows of the help.
+- `tests/features/settings/forwarder-picker.test.tsx`, rendered (task 5b of
+  `07-parity/07-audit-fixes.md`): Enter in "Find a service" sends nothing, picks nothing and keeps
+  the drawer open. The picker has no form element, also with a picked service, and each link that
+  opens a new tab has `rel="noopener noreferrer"`.
 - By hand, against a scratch server with 11.05 task 20:
   - Pick a service and each of its transports, with "Replace" and with "Add". Open the review,
     and see the change of "Forwarders" and the result of the dry run. Save, open the picker

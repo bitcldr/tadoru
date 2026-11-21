@@ -239,6 +239,8 @@ do not.
   of its property. So a new setting or a changed description fails the test until the table follows.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
+  `tests/app/tailwind-sources.test.ts` reads `app/globals.css` and `.dockerignore`, so each entry
+  that the image copies is a source of Tailwind or has its reason not to be.
 - `pnpm test:run` sets `TZ=UTC`. A test that reads a time of day still sets its zone itself with
   `withZone` of `tests/helpers.ts`. A person can then run the file alone, and the test still
   passes.
@@ -250,8 +252,7 @@ do not.
   `tests/features/blocklists/`, `tests/features/devices/`, `tests/features/settings/`, `tests/features/history/`,
   `tests/features/accounts/` and `tests/features/session/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.
-- A test can scan the source for a hard rule. Eight tests do, and they stay. A ninth scan stays
-  until task 5 of `07-parity/07-audit-fixes.md` replaces it:
+- A test can scan the source for a hard rule. Eight tests do, and they stay:
   - `tests/lib/api/client.test.ts` finds `fetch(`, `XMLHttpRequest`, `sendBeacon`, `EventSource`
     and `WebSocket` outside `lib/api/`.
   - `tests/lib/api/gen.test.ts` finds an import of `lib/api/gen/` outside `lib/api/`.
@@ -265,10 +266,25 @@ do not.
   - `tests/components/next-import.test.ts` finds an import of `next` or of a path under `next/`.
   - "the new token goes to no storage and no log" in `tests/features/accounts/words.test.ts` finds
     any storage or log call in the code of a new token.
-  - The ninth, in `tests/features/settings/catalog.test.ts`, finds a form element in the picker of
-    the public forwarders, where Enter must send nothing, and a link to a new tab there without
-    `rel="noopener noreferrer"`. It holds behavior, so task 5 replaces it with a rendered test: each
-    link with `target="_blank"` has that `rel`, and Enter in the picker sends nothing.
+
+  A test can also scan the source for one rule of the design system over every file (ADR-090).
+  These scans stay. Eight tests in six files:
+  - "no source file and no style sheet gives text the weight 500" and "the console sets no
+    weight on a part of components/ui, except a title" in `tests/components/font-weight.test.ts`.
+  - "no page or component draws a native select" in `tests/components/choice-box.test.ts`.
+  - "every heading and every title of a dialog has the weight 600" in
+    `tests/components/labels.test.ts`.
+  - "each tint of a state color in the code has its row, and no state or gray text has an alpha"
+    and "no opacity class fades text" in `tests/app/contrast.test.ts`.
+  - "each virtual table holds its own scroll box" in `tests/components/virtual-scroll-box.test.ts`.
+  - "each file that renders ColumnLayout has a container" in `tests/lib/columns.test.ts`.
+
+  `tests/components/phone-label.test.ts` stays whole, and its tests of one table each stay with
+  it: "each table that hides its header on a phone is in the table of labels", "each DataTable
+  names its phone layout as a word", "no file keeps its own label of a phone cell", and one test
+  for each table of its list, "`<file>` labels its cells with PhoneLabel and the keys of its
+  headers". The tests that only run a scan on a sample, such as "the check finds each way to write
+  the weight 500", read no file of the console.
 
   A scan finds a name, so it cannot find `fetch` that a variable holds under another name. A
   review checks that.

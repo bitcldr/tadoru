@@ -1608,8 +1608,10 @@ The tests of the DNS client:
 - `tests/lib/navigation.test.ts`: the item DNS client for an operator and an administrator alone,
   against the sidebar table.
 - `tests/lib/zone-rights.test.ts`: the tests of the two rules, which move.
-- `tests/components/help-tip.test.ts` (task 8a): the tests of the info button, which move from
-  the test of `features/settings/field.tsx`. The settings test holds that the field uses it.
+- `tests/components/forms/help-tip.test.tsx` (task 8a, rendered since task 5b of
+  `07-parity/07-audit-fixes.md`): the button takes its name from the page, a resting pointer opens
+  nothing, a click, Enter or Space opens the help in a popup named by the label, Escape gives the
+  focus back, the popup is 24rem wide and scrolls inside, and on a phone it opens above the button.
 - `tests/features/dns-client/ask.test.ts` (task 8b): `changedOptions` is 0 for `NEW_FIELDS`. It
   counts each switch away from its default, and a class of CH. It counts a payload size or a
   time that is a whole number other than the default. It does not count an empty field, 1232,
@@ -1675,12 +1677,13 @@ The tests of the DNS client:
   the middle of each switch is on the middle of the first line of its label, "Class" starts and
   ends on the lines of "Name", and no field moves when EDNS goes off. At 360 px the label of the
   switch of TCP wraps, and the switch stays on its first line.
-- `tests/components/switch-field.test.ts` (task 8i), a scan of the source: `SwitchField` puts the
-  switch in a box of `h-5` beside a label of `leading-5`, with the help in `FieldContent` and
-  named only where it shows. The source form, the group form and the pattern form draw each switch
-  with it and no bare `Switch`. "Its allow rules cancel" and "Answer" stand right under their
-  action with nothing but a comment between, are disabled for allow, and name the help of the
-  action. The two addresses are disabled for allow and name it too. `Row` takes `data-disabled`.
+- `tests/components/forms/switch-field.test.tsx` and `switch-field-forms.test.tsx` (task 8i,
+  rendered since task 5b of `07-parity/07-audit-fixes.md`): `SwitchField` puts the switch in a box
+  of `h-5` beside a label of `leading-5`, with the help under the label. The source form, the group
+  form and the pattern form draw each switch named by its label. "Its allow rules cancel" and
+  "Answer" stand under their action, are disabled for allow, and name the help of the action. The
+  two addresses are disabled for allow and name it too. The field of a disabled row has
+  `data-disabled`.
 - `tests/features/dns-client/ask.test.ts` (task 8e): `FORM_ORDER` starts with Name, Server,
   Transport and Type, so an error of Server comes before one of Transport, and one of Transport
   before one of Type.

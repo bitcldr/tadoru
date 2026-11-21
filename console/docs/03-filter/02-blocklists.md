@@ -665,8 +665,9 @@ the words table of that file now.
   `entryOfProblem` gives for `source[1].url` the key of the second sent entry, also when the draft
   holds a removed row before it. `placeOfProblem` gives the name of the file of a full path, then
   the setting, each with its label, and no line for a field that is absent or empty.
-- `tests/components/labels.test.ts`: the file and the setting in the review keep their labels.
-  The Blocklists page and the Rules page draw `RefusalLines` for the refusal of `refusalAbove`,
+- `tests/components/forms/refusal-lines.test.tsx`: the file and the setting of a refusal keep
+  their labels, also in the review, where a refusal that names no line shows above the list.
+  `tests/components/labels.test.ts`: the Blocklists page and the Rules page draw `RefusalLines` for the refusal of `refusalAbove`,
   and the Blocklists page keeps the link to the Devices page under it.
 - `tests/lib/drafts/list-changes.test.ts` also holds the keys: a read again with a list that
   equals the base by value keeps the keys, and a list that differs takes new keys.

@@ -113,19 +113,3 @@ test("the check of the parts finds a weight in a multi-line tag", () => {
   assert.deepEqual(uiParts(source), ["Label"])
   assert.match(/<Label\b((?:[^>{]|\{[^}]*\})*)>/.exec(source)?.[1] ?? "", WEIGHT)
 })
-
-// A problem title is a heading only while its detail shows under it. With
-// no detail, it is one line of body text (03-design-system.md, "Type").
-test("a problem title has the weight 600 only while its detail shows", () => {
-  const states = readFileSync(`${ROOT}/components/feedback/states.tsx`, "utf8")
-  const failure =
-    /<p className=\{detail \? "text-crimson font-semibold" : "text-crimson"\}>\{title\}<\/p>\s*\{detail \?/g
-  assert.equal(states.match(failure)?.length, 2, "Failure and ProblemLines do not tie the weight to the detail")
-  assert.doesNotMatch(states, /className="text-crimson font-semibold">/)
-  const review = readFileSync(`${ROOT}/features/zones/records-review.tsx`, "utf8")
-  assert.match(review, /const shown = detail && detail\.toLowerCase\(\) !== title\.toLowerCase\(\) \? detail : null/)
-  assert.match(
-    review,
-    /<p className=\{shown \? "text-crimson font-semibold" : "text-crimson"\}>\{title\}<\/p>\s*\{shown \? <p className="text-muted-foreground break-words">\{shown\}<\/p> : null\}/,
-  )
-})

@@ -380,11 +380,14 @@ screen reader only.
   the rules. A place with no key, such as a zone, matches by its label alone.
 - `tests/lib/places/match.test.ts` also holds the words of the footer: `enterKey` gives "Open
   the page", "Open the tab", "Open the setting" or "Open the zone" by the kind of the result.
-- `tests/components/search-box-look.test.ts` holds the classes of the look to the source: the
-  frame and its shadow, the field of the input, the border of the result with the highlight, the
-  icon of each kind, and the footer with its words. It also holds the rule of `app/globals.css`
-  that turns off the blur of the dim, outside the layers, and the parts where a press keeps the
-  focus in the input.
+- `tests/components/shell/search-box.test.tsx`, rendered: the frame and its shadow with no blur,
+  the field of the input, the groups of the results, the icon of each kind, the border of the
+  result with the highlight, the trail with its commas for a screen reader, and the footer with
+  its words. A press on the frame, the panel, the list, the footer, the note or the line of no
+  result keeps the focus in the input. The note says that the zones read, and after a failed read
+  the line of no result names no zone.
+- `tests/components/search-box-blur.test.ts` holds the rule of `app/globals.css` that turns off
+  the blur of the dim, outside the layers.
 - By hand, at 1366 px and 360 px, in both themes: the box with the query "zones", the keyboard
   path (Arrow Down, Enter, Escape), the focus back after Escape, and the mark of a setting with
   and without reduced motion. Also: the focus on the switch of `hedge`, the focus in the input

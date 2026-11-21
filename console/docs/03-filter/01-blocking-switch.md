@@ -214,7 +214,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - [x] Fix the findings of the review of phase 03: the mark of a failed later read, the focus after
       a change, a clock that is not old, an off with 0 seconds left, and one `canWrite`.
 - [x] Give the off state a shield with a cross, so that under 640 px the state is not told by its
-      color alone. `tests/components/labels.test.ts` holds it.
+      color alone. `tests/components/blocking-setting.test.tsx` holds it.
 
 ## Testing
 

@@ -217,7 +217,67 @@ The Major findings:
     - As built: three lines that the scans held have no test now: a saved upload stops the check of its name
       while the drawer closes, the review of a new version names its change against the newest read, and a
       new version of a list that the read lost is never sent.
-  - [ ] 5b. The rest. [about 600]
+  - [x] 5b. The core: `tests/components/`, `tests/lib/` and `tests/app/`, and the scan of the picker of the
+        public forwarders that ADR-088 names. The rest of task 5 is split by folder in 5c to 5g. [about 600]
+    - As built: rendered tests replace the scans of the blocking setting and its icons, `HelpTip`, `CodeTip`
+      with the label of a phone cell, `RecordType` and `LabeledRecord`, `ChoiceBox`, the search box, the
+      sidebar with its version line and its help link, `SwitchField` and the three forms that use it, the
+      text boxes of hex and of APL, `RefusalLines` and the refusal above the review of a list, the weight
+      of a problem title, `ColumnLayout`,
+      `FileField`, the route table of `app/router.tsx` and the picker of the public forwarders. Each test
+      failed against a break of the line that it holds. The pure halves of the old files stay as
+      `node:test` tests.
+    - As built: the scans that hold one rule of the design system over every file stay (ADR-090,
+      decision 917), and "Tests" of `06-typescript-style.md` lists them by the names of their tests:
+      eight tests in six files, and `phone-label.test.ts` whole. A rendered test of one page cannot
+      hold a rule over all pages. `app/tailwind-sources.test.ts` holds two sources together, the style
+      sheet and the files of the image, so it stays too. The first test of `phone-label.test.ts` held
+      the labels of the closed line of a card of Search lists, which is one page, so a rendered test,
+      `tests/features/search-lists/matches.test.tsx`, replaces it. The blur of the dim behind the
+      search box is a rule of `app/globals.css`, which happy-dom does not apply, so
+      `search-box-blur.test.ts` reads the style sheet.
+    - As built: five lines that the scans held have no test now. The forms of task 8i import no bare
+      `Switch`: a bare switch with a label passes the rendered test. The switch gives the focus to the
+      button of the setting after a change, and the close of the popover gives it there too, so no test
+      tells the two apart. The redirect of an old address of a zone replaces its entry in the history:
+      the test of `zoneRedirect` holds the `replace`, and the rendered test holds only the path. On a
+      phone, the help of a field never flips below its button (`collisionAvoidance`): happy-dom has no
+      layout, so the test holds only the side of the popup. The popup of a donut legend is 24rem
+      wide, as the help is: that line waits for 5d.
+    - As built: the test that a resting pointer opens no help moves the fake time by 10 seconds after
+      a hover of user-event. That hover waits on timers of its own and never ends under fake timers
+      that stand still, so the fake timers also move with the clock (`shouldAdvanceTime`).
+    - As built: the reads of the words tables of `docs/` in `components/sidebar.test.ts` and in
+      `lib/{version,help,file-text,places/words}.test.ts` move into literal tables in those tests
+      (decision 918). Each table names its design page.
+    - As built: in `labels.test.ts`, the scans of `LabeledRecord`, of the refusal in the review and of
+      the icons of the blocking switch go, and rendered tests hold them. Its other scans of one page
+      wait for 5d, 5f and 5g, which name them.
+    - As built: `code-tip.test.ts` and the last test of `font-weight.test.ts` go whole. Their lines of
+      the cache and of the zones have no test until 5d and 5f: the tip of a type in the cache, the type
+      and the phone label of TTL of the records of a zone, that a description of TTL is only the info of
+      a tip, and the weight of the title of a refusal in the review of the records.
+  - Each of 5c to 5f also moves the read of a words table of `docs/` out of the test files that it
+    rewrites, into a literal table or a shared fixture of `tests/fixtures/words/` (decision 918).
+  - [ ] 5c. Settings: `tests/features/settings/field.test.ts`, `review.test.ts`, `find.test.ts`,
+        `secret-row.test.ts`, and the scan of the keys of the labels of values in `words.test.ts`.
+        [about 600]
+  - [ ] 5d. Overview and cache: `tests/features/overview/device-series.test.ts`, `donuts.test.ts`,
+        `donut.test.ts`, `health-status.test.ts`, `names-reach.test.ts`, `series.test.ts` and
+        `words.test.ts`, `tests/features/cache/dnssec-tip.test.ts`, `layout.test.ts`, `times.test.ts`,
+        `view.test.ts` and `words.test.ts`, and the lines of the cards and of the records of the cache in
+        `tests/components/labels.test.ts`, and the lines of the cache that 5b left with no test.
+        [about 600]
+  - [ ] 5e. Query log and DNS client: `tests/features/query-log/heads.test.ts`,
+        `tests/features/dns-client/form.test.ts` and `words.test.ts`. [about 600]
+  - [ ] 5f. History, zones and accounts: the scans of the keys in `tests/features/history/words.test.ts`,
+        `tests/features/zones/words.test.ts` and `tests/features/accounts/words.test.ts` (the scan of the
+        new token stays, as a hard rule), the lines of the zones and of the new token in
+        `tests/components/labels.test.ts`, and the lines of the zones that 5b left with no test.
+        [about 600]
+  - [ ] 5g. The list pages: the scan of `tests/components/labels.test.ts` that the Blocklists and Rules
+        pages draw `RefusalLines` for a refusal that names no row, and that the Blocklists page keeps
+        the link to the Devices page under a refusal of `clients.toml`. [about 100]
 - [x] 6. Core: `ConflictLine` in `components/forms/list-parts.tsx` with the words `lists.keepMine` and
       `lists.takeTheirs`, used by the three pages. The pairs `keepMine` and `takeTheirs` of `devices`, `rules` and
       `blocklists` go, with the words test. Each `pickFirst` stays, because its words differ. Then `useFocusTarget`
@@ -493,7 +553,7 @@ opened again shows its loading state until its new read lands (decision 882).
 
 Notes for Zeus:
 
-- 26 task lines, and two sub-lines of task 5. No task needs a server change, so none adds a row to `server-requests.md`.
+- 26 task lines, and seven sub-lines of task 5. No task needs a server change, so none adds a row to `server-requests.md`.
 - Risk, by the server rubric: no console task crosses a high-risk boundary. Task 2 is a console ADR, whose
   choice the maintainer made (decision 881). Tasks 3 to 16 and 18 to 21 are medium: one Athena review each, and the four sides of the
   console workflow. Tasks 1 and 17 are low. Task 16 is a move, reviewed with `git diff --color-moved`.
