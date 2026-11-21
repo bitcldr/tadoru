@@ -158,12 +158,24 @@ The Major findings:
     sends, so no rendered test reaches that line, and it has no test now.
   - As built: an edit of a device gave the focus to the page, not to the menu of its row, so its rendered test
     comes with the fix of task 4c.
-- [ ] 4c. Devices page: the cells of the devices table stay the same from render to render, so the menu button
-      that opened a form is still there when the form closes, and an open menu of a row stays open while the
-      page renders again. `finalFocus` of the form of a device gives the focus to the menu of its row, or to
-      the table where the edit hides the row. Tests: rendered, an edit of a device gives the focus back to the
-      menu of its row, and an open menu of a row stays open across a render. (UI-1, UI-9, `console.md`,
-      decision 909) [about 40]
+- [x] 4c. Devices page: the cells of the devices table and of the groups table stay the same from render to
+      render, so the menu button that opened a form is still there when the form closes, and an open menu of a
+      row stays open while the page renders again. `finalFocus` of the form of a device gives the focus to the
+      menu of its row, to the table where the edit hides the row, and to the open tab where no row is left.
+      Tests: rendered, an edit of a device gives the focus back to the menu of its row, to the table and to the
+      open tab, and an open menu of a device and of a group stays open across a render. (UI-1, UI-9,
+      `console.md`, decision 909) [about 100]
+  - As built: the cells of `DeviceTable` read the actions of a row through a context, and the cells of
+    `GroupTable` read the actions and the link of the count of devices through another. So the columns change
+    only with the language and with whether the rows have actions. A `useCallback` on the actions was left out,
+    because the actions change with each edit of the draft, so the cells would still mount again on the edit
+    itself. The test of an open menu fails when the columns follow the actions again. The test of the edit of
+    a device fails only when both halves go, because each one alone brings the focus back: with stable cells,
+    the drawer gives the focus back to the button that opened its menu, and the named menu finds a cell that
+    mounted again. Where the row is hidden, `finalFocus` gives the drawer no element: the drawer would move the focus
+    to the first control inside the box of the table, so the box takes it after the render through the target
+    of a move to another page, which falls back to the open tab. The tests of the table and of the open tab
+    fail when `finalFocus` gives back no focus of its own.
 - [ ] 5. Tests: the other source-text tests go, each replaced by a test that runs the code. The scans of hard rules
       stay. (UI-1, `console.md`)
   - [x] 5a. `tests/features/blocklists/`, `tests/features/devices/` and `tests/features/rules/`. [about 600]

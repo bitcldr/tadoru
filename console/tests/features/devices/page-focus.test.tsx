@@ -1,6 +1,7 @@
-// The focus of the devices page of features/devices/page.tsx, rendered: after the add of a device,
-// the edit of a group, a removal and its question, after "Undo", and after a move to another page,
-// the focus lands where docs/03-filter/03-devices.md says. The page finds its rows through useFocusTarget (UI-9), and
+// The focus of the devices page of features/devices/page.tsx, rendered: after an add, an edit, a
+// removal and its question, after "Undo", and after a move to another page, the focus lands where
+// docs/03-filter/03-devices.md says. An open menu of a row of the devices table and of the groups
+// table stays open while the page renders again. The page finds its rows through useFocusTarget (UI-9), and
 // the conflict line is the ConflictLine of the core (UI-2). The address of the router is a store
 // that moves in a later task, as a navigation does. The server is a stub of fetch.
 import assert from "node:assert/strict"
@@ -172,6 +173,72 @@ test("a new device opens the page that holds it, and its menu takes the focus", 
   // The new device is the 61st, at the end of the list, so it shows on the second page.
   await waitFor(() => assert.equal(focused(), "Actions of printer"))
   assert.equal(screen.queryByRole("button", { name: "Actions of device-1" }) === null, true, "the first page is gone")
+})
+
+test("an edit of a device gives the focus back to the menu of its row", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await user.click(await screen.findByRole("button", { name: "Actions of device-2" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }))
+  await fillName(user, "laptop")
+  await waitFor(() => assert.equal(focused(), "Actions of laptop"))
+})
+
+test("an open menu of a row stays open while the page renders again", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await user.click(await screen.findByRole("button", { name: "Actions of device-1" }))
+  await screen.findByRole("menuitem", { name: "Edit" })
+  // A new address with the same view renders the page again, as a move of the router does.
+  await act(async () => {
+    address.move({})
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.equal(screen.queryByRole("menuitem", { name: "Edit" }) !== null, true, "the menu is still open")
+  await user.click(screen.getByRole("menuitem", { name: "Edit" }))
+  await screen.findByRole("dialog", { name: "Edit device-1" })
+})
+
+// The search of the tab "Devices", then the edit of device-2 to the name laptop, which the
+// search does not keep. `hidden` is a row that the search hides.
+async function renameHidden(user: ReturnType<typeof userEvent.setup>, search: string, hidden: string) {
+  await user.type(screen.getByRole("searchbox", { name: "Find a device by its name, an address or its group" }), search)
+  await waitFor(() => assert.equal(screen.queryByRole("button", { name: `Actions of ${hidden}` }) === null, true))
+  await user.click(await screen.findByRole("button", { name: "Actions of device-2" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }))
+  await fillName(user, "laptop")
+}
+
+test("an edit that the search now hides gives the focus to the table", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await screen.findByRole("button", { name: "Actions of device-2" })
+  await renameHidden(user, "device-", "Every other device")
+  await screen.findByRole("button", { name: "Actions of device-1" })
+  await waitFor(() => assert.equal(document.activeElement?.getAttribute("role"), "region"))
+  assert.equal(focused(), "Devices")
+})
+
+test("an edit that leaves the search no row gives the focus to the open tab", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await screen.findByRole("button", { name: "Actions of device-2" })
+  await renameHidden(user, "device-2", "device-1")
+  await waitFor(() => assert.equal(document.activeElement?.getAttribute("role"), "tabpanel"))
+  assert.equal(screen.queryByRole("region", { name: "Devices" }) === null, true, "no table is left")
+})
+
+test("an open menu of a group stays open while the page renders again", async () => {
+  const user = userEvent.setup()
+  mount(2)
+  await openGroups(user)
+  await user.click(screen.getByRole("button", { name: "Actions of kids" }))
+  await screen.findByRole("menuitem", { name: "Edit" })
+  await act(async () => {
+    address.move({ tab: "groups" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.equal(screen.queryByRole("menuitem", { name: "Edit" }) !== null, true, "the menu is still open")
 })
 
 test("an edit of a group gives the focus back to the menu of its row", async () => {

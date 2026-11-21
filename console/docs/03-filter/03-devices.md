@@ -167,6 +167,9 @@ long list of devices does not push the groups out of sight (decision 487).
 - A new device goes to the end of the list. When its form closes after "Done", the page opens the
   page of the new device, drops the search and the group where they hide it, and moves the focus to
   its menu (`placeOfKey`).
+- When the form of an edit closes after "Done", the focus goes back to the menu button of its row.
+  Where the search or the group now hides the row, the box of the table takes the focus, and where
+  no row is left, the open tab does.
 - A search that keeps no row says so: "No device matches kids.", "No device is in the group kids."
   or "No device of the group kids matches tv." (`noMatchPhrase`), with "Clear the search", which
   clears the text and the group and gives the focus to the field. A device with a change or a
@@ -718,8 +721,10 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
 - `tests/features/devices/page-focus.test.tsx`, rendered: the "Undo" of a removed device and of a
   removed group takes the focus, and after "Undo" the menu of its row. A question that closes with no
   removal gives the focus back to the menu. A new device opens the page that holds it, and its menu
-  takes the focus. An edit of a group gives the focus back to the menu of its row. After "Next", the
-  table takes the focus once the address has moved.
+  takes the focus. An edit of a device or of a group gives the focus back to the menu of its row. An
+  edit that the search now hides gives the focus to the table, and one that leaves no row to the
+  open tab. An open menu of a device and of a group stays open while the page renders again. After
+  "Next", the table takes the focus once the address has moved.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and the page of a viewer.
 - By hand, against a scratch server with `pnpm serve:csp`: add a device and a group in one save,
