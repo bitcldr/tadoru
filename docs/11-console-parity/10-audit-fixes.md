@@ -302,11 +302,11 @@ Group C, the telemetry crate:
 
 Group D, the split of `config`:
 
-- [ ] 20. Docs: the plan of the whole split of `config` (decision 861): the `command` module and `ConfigManager` as
+- [x] 20. Docs: the plan of the whole split of `config` (decision 861): the `command` module and `ConfigManager` as
       well as the leaf crate and the zone store, with each crate of the target and what it owns, the sole writer
       kept, the methods that move, the seams that become traits (task 46), the order of the move commits, and the
-      rows of `05-storage-layout.md`. Its Codex plan pass and its ADR. (ARCH-2, ARCH-5, `rust-architecture.md`)
-      [about 400]
+      rows of `05-storage-layout.md`. Its Codex plan pass and its ADR. The ADR is ADR-379, and the plan is the
+      sub-tasks of task 22 below. (ARCH-2, ARCH-5, `rust-architecture.md`) [about 400]
 - [ ] 21. A new leaf crate, `config`, `acme` and `blocklist-sources`: `url`, `atomic` and `trust_store` move, and so
       do the ACME outcome types and `acme_id`, as the plan of task 20 says. `acme` drops `config`. The crate map and
       the reason of each edge in `01-architecture.md`. Tests: a boundary test that `acme` does not depend on
@@ -316,6 +316,82 @@ Group D, the split of `config`:
       for its `use` lines and manifests. The plan writes them here as sub-tasks 22a, 22b and so on, in its order.
       The last one gives `config` the `description` of what it does then, and the rows of `05-storage-layout.md`.
       (ARCH-2, `rust-architecture.md`) [moves, plus about 300 each]
+
+      Task 21 runs in five commits beside the first sub-tasks. 21a moves the rule of how a URL shows
+      (`tadoru_core::redact`) and the ACME record words (`tadoru_core::acme`) into core. 21b makes the crate
+      `file-io` with `atomic`, `moment`, `unread_at` and `FileError`, after 22c makes `FileError`. 21c makes the
+      crate `cert-files` with `trust_store`. 21d puts `acme` and `blocklist-sources` on the new paths, drops `config`
+      from `acme` and adds its boundary test, after task 47 lands. 21e puts `api` and the binary on the new paths
+      and drops the public re-exports. Each move keeps its old path by a re-export until its follow-up (ADR-379 point
+      9). The order: 21a, 22b to 22d, 21b to 21e, then 22a and 22e on.
+
+  - [ ] 22a. `cert-files` and `config`: `pkcs12` moves, with the fuzz targets `pkcs12_read` and `pkcs12_inside`,
+        their seeds, regressions and seed writer, the rows of `ci.yml` and `nightly-fuzz.yml`, and
+        `08-fuzzing.md`. Move-only, after the lanes of PKCS #12 land.
+  - [ ] 22b. `config`: `JournalMark`, `ZoneMarks` and `exactly` move from `generation.rs` into `journal.rs`, and
+        the marking logic of the journals (`Lineage`, `marks` and their tests) moves out of `journal.rs` into
+        `generation/marks.rs`, where it stays (decision 907). `Marks` stays in `generation.rs`. Tests: the stored
+        TOML of a record with marks against a hand-written fixture, before and after; an id of 15 or 17 octets and a
+        checksum of 31 or 33 do not read.
+  - [ ] 22c. `config`: one `FileError`, with the text and the `logged()` of `ConfigError`, for `learned_stubs`
+        and the file of the zone clock, and `ConfigError::of_file` (decision 907). It moves to `file-io` in 21b.
+        The three trigger constants of a checkpoint move into `journal::prune`. `ZONE_CLOCK_HELD` moves in 22e, into
+        a `telemetry.rs` of `zone-store`, which the test of the page of metrics reads. Tests: each text of a
+        refusal stays the same, by a literal.
+  - [ ] 22d. `config`: the `cfg(test)` hooks of the journal, and the probe of the zone clock that a test of the
+        witness reads, move behind `debug_assertions` and the feature `test-support`, each with its twin. Task 52
+        groups them into one module later. Tests: `hook_gates.rs`; a hook broken once makes a test that uses it
+        fail; a twin makes a release build with the feature fail where a gate loses `debug_assertions`.
+  - [ ] 22e. A new crate `zone-store`: `journal`, `learned_stubs` and `zone_clock` move, and `config` re-exports
+        them and turns on `zone-store/test-support` in its dev-dependencies. Move-only. Tests: each of
+        `zone-store`, `config`, `api` and `tadoru` alone, with each hook broken once.
+  - [ ] 22f. `api` and the binary name `zone_store`. The crate map and the rule of `zone` in
+        `01-architecture.md` (the file of a journal is `zone-store`'s, its bytes `zone::journal`'s), the rows of
+        `05-storage-layout.md` with a row of `aging.clock`, `manual/crates.md`, the boundary test of `zone-store`,
+        and `tadoru/tests/writers.rs` (ADR-379 point 4), with fixtures that it refuses.
+  - [ ] 22g. `config`: task 33 first, then `command/` is filed by the kind of write, in four move-only commits:
+        `prune/`, `stopped/`, `zone_files/`, and `journal/` with `witness/lists`.
+  - [ ] 22h. `config`: the fields of the journals go into `ZoneBook` and those of the witness into `WitnessBook`,
+        both in the state `W` of a new `Gate<W>`, whose guard gives the `Turn` that every write of a book takes
+        (ADR-379 point 5). Every lock stays its own, the books keep the place and the order where they drop today,
+        and `Applying` keeps its `Drop`. A change of structure with a full review: a normalized diff of every method
+        body, the order of the struct literal, and where each closure field drops. Tests: the cases of `Gate`
+        that point 5 lists, two that compile and four that must fail. A test compiles each of the four from a file
+        with the `rustc` of `rust-toolchain.toml` against the built crate, and checks that the output holds its
+        code: E0451, E0616, E0597 and E0505. The same cases are `compile_fail` doctests too, as extra cover. And a
+        unit test that the turn of one manager changes its own books and not those of another.
+  - [ ] 22i. `config`, `api` and the binary: the handles `zones()`, `witness()` and `stopped()`, in four commits.
+        The public methods of `ConfigManager` are 50 or fewer, by a test that counts them.
+  - [ ] 22j. Docs: the measure of 22m, by making the fields of both books private in a scratch tree and counting
+        the errors per file, written here as the sub-tasks of 22m.
+  - [ ] 22k. `config` and docs: the `description` of `config`, its line in the crate map, `manual/crates.md` and
+        the rows of `05-storage-layout.md` as they stand. E1 to E3 hold.
+  - [ ] 22l. Stage L3: the crate `settings`, with the four setting fuzz targets, after task 16 and the move of the
+        setting values of telemetry to core. Its own plan pass first. E4 holds.
+  - [ ] 22m. Stage L1: the state of each book private to its module, by the sub-tasks of 22j. E5 holds.
+  - [ ] 22n. Stage L2: the writers of the journal kind and of the witness move into `zone-store` as
+        `writer/journal` and `writer/witness`. They take the snapshot of `settings`, the marks of the running
+        generation and `&ControlStore`, and return what `config` publishes. `Gate`, `GateGuard`, `Turn` and the
+        state of the books move with them, and `Applying` with its `Drop` stays in `config`. E6 and E7 hold.
+
+      ARCH-2 is done only when E1 to E7 hold (ADR-379 point 8, decision 902). Each is a check that a reader runs:
+
+      - E1: `cargo tree -p zone-store -e normal` names no `config`, and `crates/zone-store/tests/boundary.rs` holds it.
+      - E2: `tadoru/tests/writers.rs` passes, and the table of who writes each file in `05-storage-layout.md` names
+        `zone-store` in the rows of the journal, `stub.zone` and `aging.clock`.
+      - E3: `ConfigManager` has at most 50 public methods, by the test of 22i.
+      - E4: `cargo tree -p settings -e normal` names no `config`, `state`, `zone-store` or `rusqlite`, and the four
+        setting fuzz targets build from `crates/settings/fuzz`.
+      - E5: the fields of `ZoneBook` and `WitnessBook` are private to their modules, and the test of 22h passes:
+        each of its four cases fails to compile with its own error code, and the two others compile.
+      - E6: `test ! -e crates/config/src/command/journal && test ! -e crates/config/src/command/witness` passes,
+        and `crates/zone-store/src/writer/journal.rs` and `writer/witness.rs` exist. `zone-store` compiles them:
+        `crates/zone-store/tests/boundary.rs` names `zone_store::writer::journal::ZoneWriter` and
+        `zone_store::writer::witness::WitnessWriter`, the two entry points that `config` calls, so it builds only
+        where both modules are in the crate. `grep -rn "impl ConfigManager" crates/zone-store/src` exits with 1, which is no
+        match. An exit of 2 is an error of the check, not a pass.
+      - E7: `cargo tree -p zone-store -e normal,build --prefix none` names neither `config` nor `notify`. It reads
+        the resolved graph, so no build that is already in place can hide an edge.
 
 Group E, the manual Majors that the audit puts first:
 
@@ -552,8 +628,9 @@ Notes for Zeus:
 - The Majors and their tasks: SEC-1 3-6; PERF-1 9; PERF-2 10; PERF-3 11-12; PERF-4 9; PERF-5 13; PERF-6 7-8; PERF-7
   14, 17-19; ARCH-1 14-16; ARCH-2 20, 22; ARCH-3 29-33; ARCH-4 27-28; ARCH-5 21; ARCH-6 17; ARCH-7 35-37; ARCH-8 38;
   DOC-1, DOC-4, DOC-5 and DOC-7 23; DOC-2 and DOC-3 24; DOC-6 26. Phase 11 closes when these are done. A large Major,
-  such as ARCH-2, ARCH-3 or PERF-7, counts as done when its failure scenario no longer holds and the rest has open
-  task lines in a later phase (decision 873).
+  such as ARCH-3 or PERF-7, counts as done when its failure scenario no longer holds and the rest has open task
+  lines in a later phase (decision 873). ARCH-2 is the exception: it counts as done only by its exit criteria E1 to E7
+  under task 22, and its stages L1 to L3 stay in this phase (ADR-379 point 8, decision 902).
 - No line waits for a decision: the maintainer took them all in decisions 852 to 887.
 - Quiet windows: the moves of tasks 15, 22, 28, 30, 31 and 33, task 26 on `manual/troubleshooting.md`, and the clean-up
   of task 53 each need a window with no other lane on their files. The open lanes of `roster.md` that hold telemetry

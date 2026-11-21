@@ -12502,3 +12502,122 @@ Decided 2026-11-20 by the maintainer (decisions 855 and 889), for task 44 of `11
   - The output of Argon2id, the two outputs of HKDF and the key that seals are wiped when they drop, and so is the
     copy of the key that XChaCha20-Poly1305 holds, with the `zeroize` feature of `chacha20poly1305` (AM-Y-002). The
     key of the MAC lives on in a `ring::hmac::Key`, whose state ring gives no way to wipe, until that value drops.
+
+## ADR-379: The crate `config` splits by aggregate, in stages: two leaf crates, a store of the files of the zones, a crate of the settings, and a manager whose state is held by aggregate (amends the crate map of `01-architecture.md`, and the owner of the file of a journal in ADR-070; supersedes decision 873 for ARCH-2)
+
+Decided 2026-11-21 by the maintainer (decisions 861, 862, 897, 902, 907, 908, 913 and 914), for task 20 of
+`11-console-parity/10-audit-fixes.md`. The reviews are the plan pass CS-P-001 to CS-P-008 and the reviews of this
+text, CS-A-001 to CS-A-009, CS-X-001 to CS-X-004, CS-Y-001 to CS-Y-005, CS-Z-001 and CS-Z-002. The order of the work
+is the sub-tasks of task 22 of that file, 22a to 22n, and ARCH-2 closes by its exit criteria E1 to E7 there.
+
+- **Context:**
+  - `config` is about 215k lines in 218 files: 86k of production code and 129k of tests. Its module `command` is
+    about 133k of them. `ConfigManager` has 41 fields and 100 public methods in 50 `impl` blocks.
+  - The audit of 2026-11-20 (ARCH-2) found that the crate holds every durable write that is not a row of SQLite.
+    Inside the crate, the rule of the sole writer is the only rule that sorts the code. The files of the state root
+    are split between `config` and `state` with no rule that a reader can state.
+  - It also found (ARCH-5) that `acme` builds all of `config`, `state` and `zone` for four helpers: how a URL shows,
+    a write that no reader sees half of, the line where a TOML file stopped reading, and the words of a command of an
+    ACME record.
+- **Decision:**
+  1. The state root has one rule for the files that `config` and `state` write today. The rule says which crate
+     holds the code of each file. The writer of each file does not change.
+     - `state` holds every SQLite store but one. The telemetry store moves to `query-log` with tasks 15 and 16
+       (decision 901). `sqlite-base` holds the code that opens a SQLite file, and owns no store.
+     - `zone-store` holds the file of the journal of each zone: its open, its append and sync, its side files
+       (`.torn`, `.new`, `.replaced`, `.prune`), its rename into place and its prune. `zone::journal` keeps the format
+       of its bytes. `zone-store` also holds `stub.zone` with its temporary file, and `aging.clock` with `.damaged`
+       and `.new`.
+     - `config` holds the config root, `generations/`, `projected.toml`, `pending-lists.toml` and `overwritten/`.
+       It also reads `pending.jnl`, which no code writes today: the remake, the update path and the prune read
+       whether one is there.
+     - `state::backup` names some of these files, and that stays as it is. A backup copies `generations/`, and a
+       restore puts it back. No archive holds `aging.clock`, `overwritten/`, `projected.toml` or
+       `pending-lists.toml`, and an archive that holds one of those names is refused. A restore keeps
+       `aging.clock`, `overwritten/` and `projected.toml` as they are, and deletes `pending-lists.toml` and its
+       `.new`. Then the binary adopts the restored generation through the config manager, whose revision projects
+       the config root and writes `projected.toml`.
+     - `signed.zone` and `secondary.zone` have no writer yet. The phase that writes one names its crate.
+  2. Two leaf crates depend on no crate of the workspace. `file-io` holds the write that no reader sees half of, the
+     place where a TOML file stopped reading, a TOML date as a moment, and the error of a file of the server that does
+     not read or write. `cert-files` holds the bounded read of the trust store of the machine and the reader of PKCS
+     #12. It judges no certificate.
+  3. `tadoru-core` gains two pure modules. `redact` says how text that can hold a credential, such as a URL, shows
+     in an error or a log line. `acme` holds the outcome and the id of a command of an ACME record, which `config`
+     and `acme` both speak. `acme` then depends on `tadoru-core`, `file-io` and `outbound`, and never on `config`.
+  4. `zone-store` never depends on `config`, and `state` never depends on `zone-store`. Until stage L2,
+     `zone-store` holds no lock of the applier, no command and no write of the ledger. Only `config` calls the
+     writes of a journal: under the gate, or with the server stopped under the lock of the state root. Only the
+     refresh task of the binary writes `stub.zone`, and only the zone clock writes `aging.clock`. The test `tadoru/tests/writers.rs` holds those
+     callers: outside `config` and `zone-store`, a file can name only the listed reads of the journal. It says which
+     crate can name each write, and no more. From L2 the writers of the journal kind and of the witness are in
+     `zone-store`. Only `config` calls them, inside the gate, with the capability of point 5. They read the ledger and
+     never write it: `config` records each outcome. `writers.rs` then also lists those writers, and the one crate
+     that can call them.
+  5. `ConfigManager` stays the one serializer: one gate orders every write (ADR-005), and a generation commits in
+     its order (ADR-013). Its state is held by aggregate: the generation path on `ConfigManager`, the journals of the
+     zones in a `ZoneBook`, and the serial witness in a `WitnessBook`. No lock is added, removed or merged, and the
+     lock of each field stays its own. A write of a book needs the held gate, by these types:
+     - `Gate<W>` is the gate: the mutex that says whether the applier is open, and beside it `W`, the fields of the
+       books that a writer changes. `Gate::lock` gives a `GateGuard<'g, W>`. Only the guard gives a `Turn<'_, W>`,
+       which borrows the guard, and only a turn gives `&W`. A write is a method of the state that the turn gives,
+       and it takes no book as an argument. So a turn writes the books of the gate that gave it, and of no other:
+       the guard of one manager cannot write the books of another.
+     - The readers that take no lock today, such as the view of the zones and the serials of the witness, are not
+       in `W`. They stay on the manager and take no turn.
+     - `Applying`, the type of `config` that a writer holds, wraps the guard with `&ConfigManager`. Its `Drop`
+       drains the times of the records and publishes the view, or loses both after a panic, as it does today. The
+       guard inside it releases the mutex only after that `Drop` returns, because a field drops after the `Drop`
+       of its struct.
+     - The field of the gate takes the place on `ConfigManager` of the first field of the books, and `W` keeps the
+       fields of the books in their order. So the books drop where they drop today. The mutex of the gate, the
+       clock gate and the frame of the ledger then drop in other places, and none of the three has a `Drop`.
+     - At L2, `Gate`, `GateGuard`, `Turn` and `W` move into `zone-store`. `Applying` and its `Drop` stay in
+       `config`, so `zone-store` never names `config`. The mutex and every lock stay the same.
+
+     `Gate` is generic, so its cases run with a stand-in for `W`. The commit of 22h adds them. Stable rustdoc does
+     not check the error code of a `compile_fail` doctest, so a test of `config` compiles each case that must fail
+     from a file of its own, with the pinned `rustc` against the built crate, and reads the code in the output. The
+     cases are also doctests, as extra cover. The cases, each with the code that it must fail with:
+     - It compiles: a gate, its guard, a turn, a write through the turn, and a second lock after the guard drops.
+     - It compiles: two gates, where a turn of each changes its own state and not the other's. This one is also a
+       unit test of the books of two managers.
+     - E0451: a `Turn` made with a struct literal outside its module.
+     - E0616: the state `W` of a gate read as a field, with no turn.
+     - E0597: a turn kept past the end of its guard.
+     - E0505: the guard dropped while its turn is used.
+  6. The public methods of `ConfigManager` are filed by aggregate too. Those of the order and of the generations stay
+     on `ConfigManager`. Those of the zones, of the witness and of the server stopped go behind three handles.
+  7. The module `command` is filed by the kind of write: a generation, a transaction of a journal, both in one turn,
+     the server stopped, the witness, and the prunes.
+  8. The split comes in stages, and ARCH-2 stays open until its exit criteria E1 to E7 of task 22 hold. First the
+     leaf crates, `zone-store` with the files, the refile, the books and the handles. Then the crate `settings` (stage
+     L3), which holds what the configuration files say and the snapshot, and writes nothing. Then the state of each
+     book private to its module (L1). Then the writers of the journal kind and of the witness move into `zone-store`
+     (L2). `zone-store` then takes the snapshot of `settings` and plain values, returns values, and calls nothing in
+     `config`. All three stay in phase 11 (decision 902). So ARCH-2 does not count as done under decision 873, by a
+     failure scenario that no longer holds with the rest as open lines. It counts as done only by E1 to E7.
+  9. A commit that only moves items (decision 862) keeps the old path by a re-export, until a follow-up commit
+     moves the callers. The grouping of the fields into books is a change of structure, not a move. It has a full
+     review.
+- **Why not the alternatives:**
+  - One leaf crate: with it, `acme` builds the RustCrypto set of PKCS #12 and the trust store of the platform for
+    one write helper.
+  - The store of the times of records in `zone-store`: it is a SQLite store, and point 1 keeps the SQLite stores of
+    the zones in `state`. Its writer stays in `config`.
+  - Narrow input types of `zone-store` for L2: the update path runs the checks across files, which read `Node` and
+    `Server`. With types of its own, `zone-store` copies those rules or calls back into `config`.
+  - The zone writer into `zone-store` before L1: its code reads the fields of the generation path in many places, so
+    the move needs the state of each book private first.
+  - A `&mut ZoneBook` from the gate: the mutex of the gate holds only whether the applier is open, so a mutable
+    borrow of a book needs the book inside that mutex. That moves the locks of the readers that take none today.
+  - A token that only proves that some gate is held: the guard of one manager can then write the books of another
+    (CS-Y-001).
+- **Consequences:**
+  - `acme` builds without the storage stack, and `config` builds without the crates of PKCS #12.
+  - A reader can say which crate holds the code of each file that `config` and `state` write.
+  - ADR-070 is amended in one clause: the command applier writes the journal through `zone-store`, which owns the
+    file, while `zone::journal` keeps the format of its bytes.
+  - The tests that drive the whole applier through `ConfigManager` stay in `config`, in every stage.
+  - Phase 11 closes only after the last stage, which waits for task 16 and for quiet windows on the hottest files of
+    the phase.

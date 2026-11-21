@@ -118,6 +118,8 @@ engine of a later phase stays with that phase, and the list at the end of this f
 10. `10-audit-fixes.md` - the fixes of the audit of 2026-11-20 that fall to the server and its manual
     (decision 851). The reports are in `docs/99-reference/audit-2026-11-20/`. The tasks run first, beside
     the last open tasks of the phase, and the phase closes only when each Major finding is fixed.
+    ARCH-2 is in scope in full: its stages L1 to L3 (sub-tasks 22l to 22n) stay in this phase, and it closes by
+    its exit criteria E1 to E7, not by decision 873 (ADR-379, decision 902).
 
 ## Functions that stay with a later phase
 

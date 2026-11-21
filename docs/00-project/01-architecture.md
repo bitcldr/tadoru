@@ -22,6 +22,10 @@ tadoru/
 │   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ/DoH3, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry, serials, record times. Concrete types, one per concern.
+│   ├── zone-store/   # Planned (ADR-379). The files of the zones in the state root: the journal and its marks, the learned stubs, the zone clock. Never depends on config.
+│   ├── settings/     # Planned (ADR-379, stage L3). What the configuration files say, and the snapshot that the server runs. Writes nothing.
+│   ├── file-io/      # Planned (ADR-379). A write that no reader sees half of, the place where a TOML file stopped reading, a TOML date. No crate of the workspace.
+│   ├── cert-files/   # Planned (ADR-379). The bounded read of the trust store and the reader of PKCS #12. Judges no certificate. No crate of the workspace.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
 │   ├── http3-quic/   # The server side of h3 over quinn, with bounds on what h3 holds, and a runtime that follows each QUIC connection. No crate of the project.
@@ -119,6 +123,17 @@ Dependency rules that prevent cycles (from external review):
   can deny a range (ADR-342). It took `dns_proto::IpNet` ranges before (ADR-073). It depends on
   `tadoru-core` for `Transport` and `AccessList`, and `core` is the pure crate under the
   pipeline, so this adds no edge the pipeline does not already have.
+- The state root has one rule (ADR-379) for the files that `config` and `state` write today: which crate holds the
+  code of each. `state` holds every SQLite store but the telemetry store, which tasks 15 and 16 of
+  `11-console-parity/10-audit-fixes.md` move to `query-log`. `sqlite-base` holds the code that opens a SQLite file,
+  and owns no store. `zone-store` holds the file of the journal of a zone, its side files, `stub.zone` and
+  `aging.clock`, while `zone::journal` keeps the format of the bytes of a journal. `config` holds the config root,
+  the generations, `projected.toml`, `pending-lists.toml` and `overwritten/`. A backup copies the generations, and
+  `state::backup` names the other files of `config` and `aging.clock` to refuse them in an archive and to keep or
+  delete them at a restore. The split of `config` that
+  makes this true comes in stages, and until a stage lands, its files are still in `config`. `zone-store` never
+  depends on `config`, and `state` never depends on `zone-store`. `file-io` and `cert-files` depend on no crate of
+  the workspace. `settings` never depends on `config`, `state` or `zone-store`.
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
