@@ -57,8 +57,8 @@ emulation takes too long to run on each push.
   lint` and `ci passed` included. A pull request or a run by hand runs on hosted runners with a read-only
   token. The routing is not the security control: a pull request can change it. The control is the private
   repository, fork pull request workflows turned off, and one collaborator.
-- **R2.** `ci passed` needs every other job except `image-source`, and fails unless each one succeeded. The
-  release reads that job alone.
+- **R2.** `ci passed` needs every other job, `image-source` included, and fails unless each one succeeded. The
+  release reads that job and the conclusion of the CI run.
 - **R3.** The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Each Rust job reads the
   channel from `rust-toolchain.toml`, sets `RUSTUP_TOOLCHAIN` itself, installs the channel with clippy and
   rustfmt, and checks that `rustc --version` names it.
@@ -73,10 +73,13 @@ emulation takes too long to run on each push.
   `packaging/release/` and on `packaging/runner.sh`.
 - **R8.** `image-source` builds `packaging/Dockerfile` from source, starts the image, and asks it its health
   and one query. Its version line must name the commit. It builds only where the event changes a file under
-  `packaging/`, `.dockerignore`, `console/` or `.github/workflows/ci.yml`. A run by hand, and a push with no
-  earlier commit, build too. A release takes no part of this image, so `ci passed` does not need the job. On
-  the self-hosted runner, `packaging/runner.sh` recovers what an earlier test left before the build, and again
-  as the last step.
+  `packaging/`, `.dockerignore` or `console/`, or `.github/workflows/ci.yml`, `mise.toml`,
+  `rust-toolchain.toml` or `Cargo.lock`. `crates/` is left out, because it changes on almost every push. A push
+  compares the commit before it with its own commit, and a pull request compares its head with its base. A run
+  by hand, and a push with no earlier commit, build too. `ci passed` needs the job, so a broken source image
+  blocks the release of that push. On the self-hosted runner, `packaging/runner.sh` checks 20 GB of free disk
+  before the build. It recovers what an earlier test left, and recovers again as the last step. A leftover that
+  this last step cannot remove fails the job, and blocks the release too.
 
 Only a commit with a push CI run of its own can pass the gate. After several pushes in a row, a cancelled run
 can be re-run with "Re-run all jobs", and then that commit can be tagged. The re-run cancels a newer push run

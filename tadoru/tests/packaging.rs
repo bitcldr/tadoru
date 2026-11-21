@@ -1057,7 +1057,7 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
 
 /// T-C1: `image-source` of `ci.yml` builds `packaging/Dockerfile` with the commit time and the
 /// short hash, checks that the version names that hash, and recovers on the self-hosted runner.
-/// `ci passed` needs every other job, and not this one.
+/// `ci passed` needs every other job, this one included, and fails where this one failed.
 #[test]
 fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
     let ci = workflow("ci.yml");
@@ -1087,7 +1087,7 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
     let others: Vec<&str> = jobs
         .iter()
         .map(|(name, _)| name.as_str())
-        .filter(|name| !["image-source", "ci-passed"].contains(name))
+        .filter(|name| *name != "ci-passed")
         .collect();
     let gate = format!(
         "  ci-passed:\n{}",
@@ -1102,11 +1102,34 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
         .and_then(|rest| rest.strip_suffix(']'))
         .expect("ci passed needs a list");
     assert_eq!(needs.split(", ").collect::<Vec<_>>(), others);
+    let check = gate
+        .split("\n      - ")
+        .nth(1)
+        .expect("ci passed has a step")
+        .to_owned();
+    let script = publish_job::script(&check);
+    for (results, passes) in [
+        ("success success success success", true),
+        ("success success success failure", false),
+        ("success success success skipped", false),
+    ] {
+        let ran = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
+            .env("RESULTS", results)
+            .output()
+            .expect("bash starts");
+        assert_eq!(
+            ran.status.success(),
+            passes,
+            "image-source and the others: {results}"
+        );
+    }
 }
 
 /// T-C2: the gate of `image-source` runs against a repository made here. A change under
-/// `console/` builds, a change under `crates/` alone does not, and a push with no earlier commit
-/// builds.
+/// `console/` or of `Cargo.lock` builds, a change under `crates/` alone does not, and a push with
+/// no earlier commit builds. A push back to an older commit, and a push to a commit of another
+/// line, build where they take a change away. A pull request compares its head with its base.
 #[cfg(unix)]
 #[test]
 fn the_path_gate_of_image_source() {
@@ -1154,18 +1177,30 @@ fn the_path_gate_of_image_source() {
     let base = commit("README.md");
     let console = commit("console/src/main.ts");
     let crates = commit("crates/zone/src/lib.rs");
+    let lock = commit("Cargo.lock");
+    git(&["checkout", "-q", "-b", "other", &base]);
+    let other = commit("crates/state/src/lib.rs");
     let zero = "0".repeat(40);
-    for (before, after, build) in [
-        (base.as_str(), console.as_str(), "true"),
-        (console.as_str(), crates.as_str(), "false"),
-        (zero.as_str(), crates.as_str(), "true"),
-        ("", crates.as_str(), "true"),
+    for (event, before, after, build) in [
+        ("push", base.as_str(), console.as_str(), "true"),
+        ("push", console.as_str(), crates.as_str(), "false"),
+        ("push", crates.as_str(), lock.as_str(), "true"),
+        ("push", zero.as_str(), crates.as_str(), "true"),
+        ("push", "", crates.as_str(), "true"),
+        // Backward: the push takes the change of the console away.
+        ("push", crates.as_str(), base.as_str(), "true"),
+        // Divergent: the push moves to a line without the change of the console.
+        ("push", crates.as_str(), other.as_str(), "true"),
+        ("pull_request", base.as_str(), other.as_str(), "false"),
+        ("pull_request", other.as_str(), crates.as_str(), "true"),
+        ("pull_request", console.as_str(), crates.as_str(), "false"),
     ] {
         let output = dir.path().join("output");
         let _ = std::fs::remove_file(&output);
         let ran = Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &gate])
             .current_dir(dir.path())
+            .env("EVENT", event)
             .env("BEFORE", before)
             .env("AFTER", after)
             .env("GITHUB_OUTPUT", &output)
@@ -1174,7 +1209,11 @@ fn the_path_gate_of_image_source() {
             .expect("bash starts");
         assert!(ran.success());
         let said = std::fs::read_to_string(&output).expect("an output");
-        assert_eq!(said, format!("build={build}\n"), "{before}..{after}");
+        assert_eq!(
+            said,
+            format!("build={build}\n"),
+            "{event} {before}..{after}"
+        );
     }
 }
 

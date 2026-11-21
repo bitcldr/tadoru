@@ -248,7 +248,7 @@ a new target or a new fuzz crate needs its name in both. A newer push cancels an
 branch, on `main` too.
 `release.yml` tests the payload of each release: its image, its systemd unit and its binary on glibc 2.31
 (ADR-372). The job `image-source` of `ci.yml` builds the image of `packaging/Dockerfile` from source where a change
-touches its files, and `ci passed` does not need it.
+touches its files. `ci passed` needs it, so a broken source image blocks the release of that push.
 `nightly-fuzz.yml` keeps the long fuzz runs separate and runs by hand.
 
 `extended-checks.yml` accepts the manual suites `bench`, `differential`, `blocklists` and `all`.
