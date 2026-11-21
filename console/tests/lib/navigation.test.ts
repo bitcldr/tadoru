@@ -23,23 +23,27 @@ const ROLES: Role[] = ["admin", "operator", "viewer"]
 
 type Row = { group: string; page: string; path: string }
 
-// Reads the table under "## The sidebar" of the page map, which is the
-// source of truth for the sidebar.
-function pageMapRows(): Row[] {
-  const text = readFileSync(new URL("../../docs/00-project/05-page-map.md", import.meta.url), "utf8")
-  const section = text.split("## The sidebar")[1]?.split("\n## ")[0] ?? ""
-  return section
-    .split("\n")
-    .filter((line) => line.startsWith("|"))
-    .slice(2)
-    .map((line) => {
-      const [group, page, path] = line
-        .split("|")
-        .slice(1, 4)
-        .map((cell) => cell.trim().replaceAll("`", ""))
-      return { group: group ?? "", page: page ?? "", path: path ?? "" }
-    })
-}
+// A copy of the table under "The sidebar" of the design page "Page Map" of the console. The design
+// leaves this repository (decision 918), so the test reads no page of it. A change of the table
+// changes the design page, this copy and navigation together. The table is the source of truth for
+// the sidebar: its groups, its pages and their paths, in order.
+const PAGE_MAP_ROWS: readonly Row[] = [
+  { group: "Monitor", page: "Overview", path: "/" },
+  { group: "Monitor", page: "Query log", path: "/queries/" },
+  { group: "Monitor", page: "Cache", path: "/cache/" },
+  { group: "Monitor", page: "Server log", path: "/logs/" },
+  { group: "Filter", page: "Blocklists", path: "/blocklists/" },
+  { group: "Filter", page: "Rules", path: "/rules/" },
+  { group: "Filter", page: "Devices", path: "/devices/" },
+  { group: "Serve", page: "Zones", path: "/zones/" },
+  { group: "Tools", page: "Search lists", path: "/tools/search-lists/" },
+  { group: "Tools", page: "DNS client", path: "/tools/dns-client/" },
+  { group: "Settings", page: "DNS", path: "/settings/dns/" },
+  { group: "Settings", page: "This node", path: "/settings/node/" },
+  { group: "Settings", page: "Blocking", path: "/settings/blocking/" },
+  { group: "Settings", page: "Accounts", path: "/settings/accounts/" },
+  { group: "Settings", page: "History", path: "/settings/history/" },
+]
 
 function messages(): Record<string, Record<string, string>> {
   return JSON.parse(readFileSync(new URL("../../i18n/locales/en/common.json", import.meta.url), "utf8"))
@@ -62,7 +66,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 }
 
 test("navigation holds the groups, pages and paths of the page map, in order", () => {
-  const rows = pageMapRows()
+  const rows = PAGE_MAP_ROWS
   assert.equal(rows.length, 15)
   assert.deepEqual(flatten(navigation), rows)
 })
@@ -86,7 +90,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   assert.ok(paths("admin").includes("/settings/accounts/"))
   assert.deepEqual(
     paths("admin"),
-    pageMapRows().map((row) => row.path),
+    PAGE_MAP_ROWS.map((row) => row.path),
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
@@ -95,8 +99,8 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   assert.equal(paths("viewer").length, 12)
 })
 
-// The route of the DNS client takes an operator and an administrator alone
-// (docs/07-parity/04-tools.md).
+// The route of the DNS client takes an operator and an administrator alone (the design page "The
+// Tools" of the console).
 test("visibleNavigation and canOpen give the DNS client to an operator and an administrator only", () => {
   const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
   assert.equal(DNS_CLIENT_PATH, "/tools/dns-client/")
@@ -109,8 +113,8 @@ test("visibleNavigation and canOpen give the DNS client to an operator and an ad
   assert.equal(canOpen("admin", DNS_CLIENT_PATH), true)
 })
 
-// A line of the log can name an account, the address of a device and the path of a file
-// (docs/07-parity/05-server-log.md).
+// A line of the log can name an account, the address of a device and the path of a file (the
+// design page "Server Log" of the console).
 test("visibleNavigation and canOpen give the Server log to an operator and an administrator only", () => {
   const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
   assert.ok(paths("admin").includes("/logs/"))

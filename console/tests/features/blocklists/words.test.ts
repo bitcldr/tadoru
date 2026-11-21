@@ -1,7 +1,6 @@
-// Holds the words of the blocklists page to the table "Words on the screen"
-// of docs/03-filter/02-blocklists.md. Each key of the table has its text in
-// common.json, and each key that the helpers of features/blocklists/ can give has
-// a text.
+// Holds the words of the blocklists page to WORDS, the table "Words on the screen" of its design.
+// Each key of the table has its text in common.json, and each key that the helpers of
+// features/blocklists/ can give has a text.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -23,12 +22,198 @@ import {
   unreadParts,
 } from "../../../features/blocklists/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { english } from "../../helpers.ts"
 
-const FEATURE = "docs/03-filter/02-blocklists.md"
+// A copy of the table "Words on the screen" of the design page "The Blocklists" of the console. The
+// design leaves this repository (decision 918), so the test reads no page of it. A change of the
+// table changes the design page, this copy and common.json together.
+const WORDS: readonly (readonly [string, string])[] = [
+  ["blocklists.title", "Blocklists"],
+  ["blocklists.totalLists", "{{count, number}} lists"],
+  ["blocklists.totalRules", "{{count, number}} rules"],
+  ["blocklists.totalSize", "{{size}} in memory"],
+  ["blocklists.readAgain", "Read again"],
+  ["blocklists.list", "List"],
+  ["blocklists.state", "State"],
+  ["blocklists.rules", "Rules"],
+  ["blocklists.size", "Size"],
+  ["blocklists.lastRead", "Last read"],
+  ["blocklists.stateOf.ok", "Serving"],
+  ["blocklists.stateOf.refused", "Refused"],
+  ["blocklists.stateOf.empty", "No rules"],
+  ["blocklists.stateOf.other", "{{state}}"],
+  ["blocklists.attempt.read", "Read"],
+  ["blocklists.attempt.unchanged", "Unchanged"],
+  ["blocklists.attempt.recompiled", "Recompiled"],
+  ["blocklists.attempt.refused", "Refused"],
+  ["blocklists.attempt.unreachable", "Unreachable"],
+  ["blocklists.attempt.failed", "Failed"],
+  ["blocklists.attempt.other", "{{state}}"],
+  ["blocklists.attempt.none", "Not read yet"],
+  ["blocklists.sameAs", "Same list as {{id}}"],
+  ["blocklists.notStored", "The server did not save this list to disk. A restart loses it."],
+  ["blocklists.everyHours", "Read every {{count, number}} hours"],
+  ["blocklists.everyMinutes", "Read every {{count, number}} minutes"],
+  ["blocklists.details", "Details"],
+  ["blocklists.fetchedAt", "The copy of {{time}}"],
+  ["blocklists.counts.lines", "{{count, number}} lines"],
+  ["blocklists.counts.candidates", "{{count, number}} lines meant as rules"],
+  ["blocklists.counts.duplicates", "{{count, number}} duplicates"],
+  ["blocklists.counts.ignored", "{{count, number}} comments and blank lines"],
+  ["blocklists.counts.unsupported", "{{count, number}} rules in a syntax that the server cannot read"],
+  ["blocklists.counts.invalid", "{{count, number}} lines with no usable name"],
+  ["blocklists.counts.cancelled", "{{count, number}} rules that a badfilter line took out"],
+  ["blocklists.counts.cancelsUnmatched", "{{count, number}} badfilter lines that matched no rule"],
+  ["blocklists.unread.modifier", "{{count, number}} rules with a modifier"],
+  ["blocklists.unread.regex", "{{count, number}} regular expressions"],
+  ["blocklists.unread.wildcard", "{{count, number}} rules with a wildcard"],
+  ["blocklists.unread.leadingDot", "{{count, number}} rules that start with a dot"],
+  ["blocklists.unread.cosmetic", "{{count, number}} rules for the elements of a page"],
+  ["blocklists.unread.url", "{{count, number}} rules for a URL"],
+  ["blocklists.unread.other", "{{count, number}} rules of another shape"],
+  ["blocklists.notRunning", "This server keeps no blocklists."],
+  ["blocklists.refresh", "Refresh"],
+  ["blocklists.refreshAll", "Refresh all"],
+  ["blocklists.refreshing", "Refreshing {{current, number}} of {{total, number}}"],
+  ["blocklists.accept", "Accept this copy"],
+  ["blocklists.noChecksum", "The server did not read all of this copy, so it cannot be accepted."],
+  ["blocklists.askAccept", "Serve the refused copy of {{id}}?"],
+  ["blocklists.askAcceptDetail", "{{problem}} The server skips four of its checks for this one copy."],
+  ["blocklists.askAcceptDetailNone", "The server skips four of its checks for this one copy."],
+  ["blocklists.askAcceptButton", "Serve this copy"],
+  ["blocklists.serves", "{{id}} serves {{count, number}} rules"],
+  ["blocklists.servesNone", "{{id}} serves no rules"],
+  ["blocklists.keepsOld", "{{id}} still serves its last good copy"],
+  ["blocklists.running", "The read of {{id}} goes on. Read again in a minute."],
+  ["blocklists.refreshed", "{{count, number}} lists refreshed"],
+  ["blocklists.refreshingAll", "Refreshing all lists"],
+  ["blocklists.refreshPartly", "{{done, number}} of {{count, number}} lists refreshed"],
+  ["blocklists.notKept", "Changed or removed during the run, so nothing was kept: {{ids}}."],
+  ["blocklists.runGoesOn", "The run goes on. The page reads the lists again until it ends."],
+  ["blocklists.runLate", "The run still goes on. Read again in a minute."],
+  [
+    "blocklists.refreshFault",
+    "{{done, number}} of {{count, number}} lists refreshed. A fault ended the run. Read the log of the server.",
+  ],
+  [
+    "blocklists.refreshFaultUnread",
+    "A fault ended the run. The lists before it keep what they read. Read the log of the server.",
+  ],
+  ["blocklists.refreshBusy", "No list was refreshed. Try again in a moment."],
+  ["blocklists.refreshNone", "No list was refreshed."],
+  ["blocklists.saveWaits", 'The save waits until "Refresh all" ends.'],
+  ["blocklists.empty", "No blocklists yet."],
+  ["blocklists.emptyViewer", "An operator can add a list."],
+  ["blocklists.add", "Add a list"],
+  ["blocklists.edit", "Edit"],
+  ["blocklists.moveUp", "Move up"],
+  ["blocklists.moveDown", "Move down"],
+  ["blocklists.remove", "Remove"],
+  ["blocklists.undo", "Undo"],
+  ["blocklists.rowActions", "Actions of {{id}}"],
+  ["blocklists.notReadYet", "Not read yet"],
+  ["blocklists.stateUnknown", "State unknown"],
+  ["blocklists.conflict", "Another change of blocking.toml came first, in revision {{revision}}."],
+  ["lists.keepMine", "Keep your list"],
+  ["lists.takeTheirs", "Take the list of revision {{revision}}"],
+  ["blocklists.pickFirst", "Pick a list first: keep your list, or take the list of the newer revision."],
+  ["blocklists.toDevices", "Open the Devices page"],
+  ["blocklists.reviewAbout", '"Save changes" sends the new list of blocklists to the server.'],
+  ["blocklists.askRemove", "Remove {{id}}?"],
+  ["blocklists.askRemoveDetail", "After the save, the server stops blocking the names of this list."],
+  [
+    "blocklists.askRemoveGroups_one",
+    "The group {{groups}} names this list. The server refuses the save until it stops naming it.",
+  ],
+  [
+    "blocklists.askRemoveGroups",
+    "The groups {{groups}} name this list. The server refuses the save until they stop naming it.",
+  ],
+  ["blocklists.mark.new", "new"],
+  ["blocklists.mark.changed", "changed"],
+  ["blocklists.mark.moved", "moved"],
+  ["blocklists.mark.removed", "removed"],
+  ["blocklists.dialog.newTitle", "Add a list"],
+  ["blocklists.dialog.editTitle", "Change {{id}}"],
+  ["blocklists.dialog.id", "Name"],
+  ["blocklists.dialog.where", "Where the list is"],
+  ["blocklists.dialog.url", "A web address"],
+  ["blocklists.dialog.path", "A file in the config root"],
+  ["blocklists.dialog.urlLabel", "Web address"],
+  ["blocklists.dialog.pathLabel", "File"],
+  ["blocklists.dialog.format", "Read as"],
+  ["blocklists.dialog.formatOf.auto", "Find the format of each line"],
+  ["blocklists.dialog.formatOf.abp", "Adblock Plus"],
+  ["blocklists.dialog.exceptions", "Its allow rules cancel"],
+  ["blocklists.dialog.exceptionsOf.source", "Blocks of this list only"],
+  ["blocklists.dialog.exceptionsOf.global", "Blocks of every list"],
+  ["blocklists.dialog.subtree", "Block the names under each name"],
+  ["blocklists.dialog.refresh", "Read every"],
+  ["blocklists.dialog.checks", "Checks of a new copy"],
+  ["blocklists.dialog.idTaken", "Another list has this name."],
+  ["blocklists.dialog.gate.max_source_bytes", "Largest copy, in bytes"],
+  ["blocklists.dialog.gate.max_invalid_percent", "Most unreadable lines, in percent"],
+  ["blocklists.dialog.gate.min_rules", "Fewest rules"],
+  ["blocklists.dialog.gate.min_share_percent", "Least share of the old copy, in percent"],
+  ["blocklists.dialog.gate.max_compiled_bytes", "Largest compiled set, in bytes"],
+  ["blocklists.dialog.gate.max_count_drift_percent", "Most rules short of the declared count, in percent"],
+  [
+    "blocklists.dialog.help.id",
+    "Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.",
+  ],
+  [
+    "blocklists.dialog.help.path",
+    "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already.",
+  ],
+  ["blocklists.dialog.help.subtree", "A rule for example.com also blocks ads.example.com."],
+  [
+    "blocklists.stateInfo.refused",
+    'The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails "Fewest rules", which asks for 100 by default.',
+  ],
+  [
+    "blocklists.attemptInfo.refused",
+    "A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names.",
+  ],
+  [
+    "blocklists.dialog.help.url",
+    "The address of the list. It must start with https://, so that nobody on the way can change the list. For example, https://example.com/lists/ads.txt.",
+  ],
+  [
+    "blocklists.dialog.help.format",
+    'How the server reads the lines of the list. "Find the format of each line" reads plain names, hosts lines such as 0.0.0.0 ads.example.com, and Adblock Plus rules such as ||ads.example.com^. "Adblock Plus" reads only Adblock Plus rules and counts the other lines, so a list that changed its format shows in the counts of "Details". Most lists work with the first choice.',
+  ],
+  [
+    "blocklists.dialog.help.exceptions",
+    'An allow rule of a list is a line such as @@||good.example.com^. With "Blocks of this list only", it cancels only the blocks of this list. With "Blocks of every list", it cancels the blocks of all lists, so pick it only for a list that you trust. For example, an ads list can then allow a name that a malware list blocks.',
+  ],
+  [
+    "blocklists.dialog.help.refresh_hours",
+    'Hours between two reads of this list, from 1 to 8760. A number here wins over the time that the list names itself. Empty takes "Read the lists every" of the Blocking settings, 24 hours by default, and then a list that names a shorter time of its own is read more often. For example, 6 reads the list four times a day.',
+  ],
+  [
+    "blocklists.dialog.help.max_source_bytes",
+    'The most bytes that one copy of this list can hold. The server refuses a larger copy, and the list keeps its old copy. Empty takes "Largest copy" of the Blocking settings, 64 MiB by default. For example, 134217728 is 128 MiB, the highest value.',
+  ],
+  [
+    "blocklists.dialog.help.max_invalid_percent",
+    'How much of a copy can be lines that are not names. Empty takes "Most unreadable lines" of the Blocking settings, 20 percent by default, and 100 turns the check off. For example, an error page of a proxy in place of the list is many such lines, so the server refuses it.',
+  ],
+  [
+    "blocklists.dialog.help.min_share_percent",
+    'How much of the rules of the old copy a new copy must still hold. Empty takes "Least share of the old copy" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.',
+  ],
+  [
+    "blocklists.dialog.help.max_compiled_bytes",
+    'The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes "Largest compiled set" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.',
+  ],
+  [
+    "blocklists.dialog.help.max_count_drift_percent",
+    'How far a copy can fall short of the count of rules that its own header gives. Empty takes "Most rules short of the count" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.',
+  ],
+]
 
 test("each key of the table has the text of the table", () => {
-  const rows = wordsTable(FEATURE)
+  const rows = WORDS
   assert.ok(rows.length >= 55, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -36,7 +221,7 @@ test("each key of the table has the text of the table", () => {
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = wordsTable(FEATURE).map(([key]) => key)
+  const keys = WORDS.map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -45,7 +230,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
 // A text with a count has a form for one, such as "1 list", in the key that
 // ends in "_one". The form for one says the same with no plural.
 test("each text with a count has a form for one", () => {
-  for (const [key, text] of wordsTable(FEATURE)) {
+  for (const [key, text] of WORDS) {
     if (!text.includes("{{count")) continue
     const one = english(`${key}_one`)
     assert.equal(typeof one, "string", `${key}_one`)
@@ -77,7 +262,7 @@ test("each action of the page has its text", () => {
   }
 })
 
-// An error says what to do (docs/00-project/03-design-system.md, "Words").
+// An error says what to do (the design page "Design System" of the console, "Words").
 test("each failed toast of Refresh all says what to do", () => {
   const texts: Record<string, string> = {
     "blocklists.refreshFault":
