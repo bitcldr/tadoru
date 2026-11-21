@@ -258,8 +258,8 @@ pub fn next<'a>(due: &[Due<'a>], busy: bool, at: Instant) -> Option<Due<'a>> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::super::JournalMark;
     use super::*;
-    use crate::generation::JournalMark;
     use zone::ZoneId;
     use zone::journal::{JournalId, Replacement};
 
