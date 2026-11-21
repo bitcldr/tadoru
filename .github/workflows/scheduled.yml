@@ -423,7 +423,7 @@ jobs:
               snapshot_decode
           - crate: state
             targets: >-
-              bands_decode
+              bands_decode archive_head
           - crate: outbound
             targets: >-
               proxy_head proxy_reply
@@ -633,7 +633,7 @@ jobs:
         crates/server:doh_request crates/server:proxy_header crates/server:plain_route
         crates/blocklist:read_line crates/blocklist:artifact_decode crates/blocklist:list_compile
         crates/cache:snapshot_decode
-        crates/state:bands_decode
+        crates/state:bands_decode crates/state:archive_head
         crates/outbound:proxy_head crates/outbound:proxy_reply
         crates/zone:zone_read crates/zone:zone_update crates/zone:journal_read crates/zone:zone_rewrite
         crates/zone:stub_learn crates/zone:replay_fold crates/zone:zone_edit crates/zone:edit_line

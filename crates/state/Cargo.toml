@@ -24,7 +24,7 @@ blake3.workspace = true
 chacha20poly1305 = { workspace = true, features = ["zeroize"] }
 argon2.workspace = true
 # HKDF splits the output of argon2 into the key that seals and the key of the MAC over the
-# manifest, an HMAC-SHA256 that it checks in constant time (ADR-375).
+# manifest, an HMAC-SHA256 that it checks in constant time (ADR-380).
 ring.workspace = true
 # The output of argon2 and the keys that HKDF makes from it are wiped when they drop.
 zeroize.workspace = true

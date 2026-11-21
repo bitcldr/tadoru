@@ -63,7 +63,7 @@ pub struct Encryption {
     pub cipher: String,
     /// The argon2id salt for the key, in hexadecimal.
     pub salt: String,
-    /// How the keys and the MAC were made (ADR-372). Absent in an archive written before them,
+    /// How the keys and the MAC were made (ADR-380). Absent in an archive written before them,
     /// and then left out when the manifest is written again, so the fingerprint of the mark of a
     /// restore of such an archive stays as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +262,8 @@ const DATABASES: &[(&str, bool)] = &[
 
 #[cfg(test)]
 thread_local! {
+    /// How many files this thread read for their checksum, for the tests that count the reads.
+    static CHECKSUM_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// What a test runs in `write` after the copy of the databases, on its own thread.
     static AFTER_DATABASES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -509,8 +511,15 @@ pub fn write_reporting(
     let mut encrypted_auth = false;
     let mut self_signed_left_out = Vec::new();
     let mut acme_unserved = None;
-    let mut encryption = if !secret_roots.is_empty() {
-        let Some(passphrase) = what.passphrase.as_ref() else {
+    // With a passphrase, one run of Argon2id makes the key that seals and the key of the MAC, also
+    // where nothing is sealed, so an archive with a passphrase always has its MAC (ADR-380).
+    let sealing = what
+        .passphrase
+        .as_ref()
+        .map(mac::Sealing::fresh)
+        .transpose()?;
+    if !secret_roots.is_empty() {
+        let Some((_, sealing)) = sealing.as_ref() else {
             return Err(StoreError::failed(
                 "encrypting the secrets",
                 &Message(String::from(
@@ -520,8 +529,7 @@ pub fn write_reporting(
                 )),
             ));
         };
-        let salt = tadoru_core::Secret::generate(16);
-        let key = derive(passphrase, salt.expose())?;
+        let key = &sealing.seal;
         // `pki/` is copied on its own, through descriptors, with the ACME store in tries
         // ([`acme::copy`]) and the store of the certificate that the node makes under its lock
         // ([`self_signed::copy`]), so this walk by the path never enters it (review BL-X-003).
@@ -543,7 +551,7 @@ pub fn write_reporting(
             }
             // The path is the associated data, so a ciphertext cannot be moved to
             // another name inside the archive and still open. Found by review.
-            seal(&full, &sealed, &key, &relative)?;
+            seal(&full, &sealed, key, &relative)?;
             files.push((relative, sealed));
         }
         if secret_roots.contains(&pki) {
@@ -559,7 +567,7 @@ pub fn write_reporting(
                             StoreError::failed("making a place for an encrypted secret", &error)
                         })?;
                     }
-                    seal_bytes(plain, &sealed, &key, relative)?;
+                    seal_bytes(plain, &sealed, key, relative)?;
                     files.push((relative.to_path_buf(), sealed));
                     Ok(())
                 })?;
@@ -580,48 +588,36 @@ pub fn write_reporting(
                 );
             }
         }
-        Some(Encryption {
-            cipher: String::from(CIPHER),
-            salt: salt.expose().to_string(),
-            keys: None,
-        })
-    } else {
-        None
-    };
+    }
 
     // What proves an identity, encrypted when there is a passphrase to encrypt it
     // with. The storage layout marks `auth.sqlite` as a secret, and what it holds is
     // verifiers and token hashes rather than keys, so an archive without a passphrase
     // still carries it: a backup nobody can take is a backup nobody has. Found by
     // review, which was right that the layout and this file disagreed.
-    if let Some(passphrase) = what.passphrase.as_ref()
+    if let Some((_, sealing)) = sealing.as_ref()
         && let Some((_, staged_auth)) = files
             .iter()
             .find(|(relative, _)| relative == Path::new(crate::auth::FILE))
             .cloned()
     {
-        let salt = encryption
-            .as_ref()
-            .map(|encryption| encryption.salt.clone())
-            .unwrap_or_else(|| tadoru_core::Secret::generate(16).expose().to_string());
-        let key = derive(passphrase, &salt)?;
         let sealed = staging.path().join("sealed").join(crate::auth::FILE);
         if let Some(parent) = sealed.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 StoreError::failed("making a place for the credentials", &error)
             })?;
         }
-        seal(&staged_auth, &sealed, &key, Path::new(crate::auth::FILE))?;
+        seal(
+            &staged_auth,
+            &sealed,
+            &sealing.seal,
+            Path::new(crate::auth::FILE),
+        )?;
         for entry in &mut files {
             if entry.0 == Path::new(crate::auth::FILE) {
                 entry.1 = sealed.clone();
             }
         }
-        encryption = Some(Encryption {
-            cipher: String::from(CIPHER),
-            salt,
-            keys: None,
-        });
         encrypted_auth = true;
     }
 
@@ -647,7 +643,7 @@ pub fn write_reporting(
         version: what.version.clone(),
         revision: what.revision,
         created: now_seconds(),
-        encryption,
+        encryption: sealing.as_ref().map(|(encryption, _)| encryption.clone()),
         entries,
     };
 
@@ -703,6 +699,19 @@ pub fn write_reporting(
     writing
         .append_data(&mut header, MANIFEST, &text[..])
         .map_err(|error| StoreError::failed("writing the manifest", &error))?;
+    // The MAC of those bytes, right after them (ADR-380).
+    if let Some(signed) = sealing
+        .as_ref()
+        .and_then(|(_, sealing)| sealing.sign(&text))
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(signed.len() as u64);
+        header.set_mode(0o600);
+        header.set_cksum();
+        writing
+            .append_data(&mut header, MANIFEST_MAC, signed.as_bytes())
+            .map_err(|error| StoreError::failed("writing the MAC of the manifest", &error))?;
+    }
 
     for (relative, full) in &files {
         let inside = inside(relative);
@@ -850,55 +859,15 @@ const SLACK_PER_ENTRY: u64 = 4096;
 
 /// Read the manifest without unpacking anything else.
 pub fn manifest_of(archive: &Path) -> Result<Manifest, StoreError> {
-    manifest_and_length(archive).map(|(manifest, _)| manifest)
+    head_of(archive).map(|head| head.manifest)
 }
 
-/// The same, and how many bytes the manifest took inside the archive.
-///
-/// The length is measured rather than worked out from the value, because the bytes in the archive
-/// are what the unpacking bound has to allow. Writing the value out again gives a different
-/// number: whitespace, key order and a float written another way are all free in JSON. Review
-/// found the bound reading a re-serialized length.
-fn manifest_and_length(archive: &Path) -> Result<(Manifest, u64), StoreError> {
+/// The head of the archive at `archive`: its manifest, the bytes that hold it, and its MAC
+/// ([`Head::read`]).
+fn head_of(archive: &Path) -> Result<Head, StoreError> {
     let file = std::fs::File::open(archive)
         .map_err(|error| StoreError::failed("opening the archive", &error))?;
-    let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let entries = reading
-        .entries()
-        .map_err(|error| StoreError::failed("reading the archive", &error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| StoreError::failed("reading the archive", &error))?;
-        let path = entry
-            .path()
-            .map_err(|error| StoreError::failed("reading a name in the archive", &error))?
-            .to_path_buf();
-        if path == Path::new(MANIFEST) {
-            // One byte more than the limit, so a manifest that fills it is refused rather than
-            // read short and then rejected as broken JSON.
-            let mut text = Vec::new();
-            entry
-                .take(MAX_MANIFEST_BYTES + 1)
-                .read_to_end(&mut text)
-                .map_err(|error| StoreError::failed("reading the manifest", &error))?;
-            if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_MANIFEST_BYTES {
-                return Err(StoreError::failed(
-                    "reading the manifest",
-                    &Message(format!(
-                        "it is longer than {MAX_MANIFEST_BYTES} bytes, which is more entries \
-                         than a state root has"
-                    )),
-                ));
-            }
-            let read = u64::try_from(text.len()).unwrap_or(u64::MAX);
-            return serde_json::from_slice(&text)
-                .map(|manifest| (manifest, read))
-                .map_err(|error| StoreError::failed("reading the manifest", &error));
-        }
-    }
-    Err(StoreError::failed(
-        "reading the manifest",
-        &Message(format!("{} holds no manifest", archive.display())),
-    ))
+    Head::read(flate2::read::GzDecoder::new(file))
 }
 
 /// What a staged restore holds, before anything is put in place.
@@ -909,6 +878,8 @@ pub struct Staged {
     pub manifest: Manifest,
     /// The secrets that were left sealed, because no passphrase was given.
     pub sealed: Vec<PathBuf>,
+    /// What the restore checked of the archive: its MAC, or nothing, and why (ADR-380).
+    pub checked: Checked,
     /// The entries that the restore leaves in the archive by its own choice: the query log, where
     /// [`plan_query_log`] leaves it out (task 18c).
     held_back: Vec<PathBuf>,
@@ -1005,25 +976,81 @@ impl Staged {
 ///
 /// Nothing is put in place here. A damaged archive is refused with the name of the
 /// file whose checksum failed, and the caller has changed nothing.
+///
+/// With a passphrase, an archive with no MAC is refused ([`stage_with`]).
 pub fn stage(
     archive: &Path,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
 ) -> Result<Staged, StoreError> {
-    let (manifest, manifest_bytes) = manifest_and_length(archive)?;
+    stage_with(archive, version, passphrase, WithoutMac::Refuse)
+}
+
+/// [`stage`], where `without_mac` says what a passphrase does with an archive that has no MAC.
+///
+/// The MAC is checked, and an archive with no MAC refused, before the staging directory is made
+/// and before any entry is read past the head (ADR-380, AM-P-003). [`WithoutMac::Accept`] never
+/// passes a MAC that is there and does not match.
+pub fn stage_with(
+    archive: &Path,
+    version: &str,
+    passphrase: Option<&tadoru_core::Secret>,
+    without_mac: WithoutMac,
+) -> Result<Staged, StoreError> {
+    let head = head_of(archive)?;
+    let manifest_bytes = u64::try_from(head.text.len()).unwrap_or(u64::MAX);
 
     // A backup from a newer server is refused, the same way a newer schema is: an
     // older build reading a newer file misreads it without saying so.
-    if newer(&manifest.version, version) {
+    if newer(&head.manifest.version, version) {
         return Err(StoreError::failed(
             "reading the archive",
             &Message(format!(
                 "this archive was written by version {} and this is version {}. An \
                  older build must not restore a newer backup",
-                manifest.version, version
+                head.manifest.version, version
             )),
         ));
     }
+
+    // The keys, once, and the MAC, before anything else is read. A refused setting runs no
+    // derivation (AM-P-005).
+    let encryption = head.manifest.encryption.as_ref();
+    let (sealing, checked) = match (passphrase, encryption, head.mac.as_ref()) {
+        (Some(passphrase), Some(encryption), Some(mac)) => {
+            let keys = encryption.keys.as_ref().ok_or_else(|| {
+                StoreError::failed(
+                    "checking the archive",
+                    &Message(String::from("its MAC has no keys")),
+                )
+            })?;
+            let sealing = mac::Sealing::of(passphrase, encryption, keys)?;
+            sealing.verify(&head.text, mac)?;
+            (Some(sealing), Checked::Mac)
+        }
+        (Some(_), _, _) if without_mac == WithoutMac::Refuse => {
+            return Err(StoreError::failed(
+                "checking the archive",
+                &Message(String::from(
+                    "this archive carries no MAC, so nothing proves that its files are as they \
+                     were written: it was written without a passphrase, an older version wrote \
+                     it, or somebody removed the MAC. Restore it with --without-mac only where \
+                     you know where it came from",
+                )),
+            ));
+        }
+        (Some(passphrase), Some(encryption), None)
+            if head.manifest.entries.iter().any(|entry| entry.encrypted) =>
+        {
+            (
+                Some(mac::Sealing::before_keys(passphrase, encryption)?),
+                Checked::NoMac,
+            )
+        }
+        (None, _, Some(_)) => (None, Checked::NoPassphrase),
+        _ => (None, Checked::NoMac),
+    };
+    let Head { manifest, mac, .. } = head;
 
     // Owner-only from its make, whatever the umask: no other user enters the staged tree, whatever
     // modes the archive gives the directories in it, so nothing comes into it between the checks
@@ -1054,10 +1081,12 @@ pub fn stage(
         .iter()
         .try_fold(0u64, |sum, entry| sum.checked_add(entry.bytes))
         .and_then(|sum| {
+            // The MAC is one more entry the manifest does not list.
+            let unlisted = 1 + u64::from(mac.is_some());
             let per_entry = u64::try_from(manifest.entries.len()).ok()? * SLACK_PER_ENTRY;
             sum.checked_add(per_entry)?
                 .checked_add(manifest_bytes)?
-                .checked_add(SLACK_PER_ENTRY)
+                .checked_add(unlisted * SLACK_PER_ENTRY)
         })
         .ok_or_else(|| {
             StoreError::failed(
@@ -1068,7 +1097,7 @@ pub fn stage(
             )
         })?;
     let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file).take(allowed));
-    reading.unpack(directory.path()).map_err(|error| {
+    let unpacking = |error: std::io::Error| {
         StoreError::failed(
             "unpacking the archive",
             &Message(format!(
@@ -1076,7 +1105,43 @@ pub fn stage(
                  its own manifest says it holds"
             )),
         )
-    })?;
+    };
+    // Entry by entry, so a kind that no backup writes is refused before `tar` writes it. The
+    // bound above counts the bytes that the archive stores, and a sparse entry stores a few and
+    // unpacks to as many as its header says (AM-X-001). A backup writes plain files alone, so a
+    // link of either kind is refused here too: a hard link in place of one of two equal listed
+    // files passes their sizes and checksums, a link that a later entry overwrites leaves no
+    // trace for the walk below, and a symbolic link can point out of the staging directory
+    // (AM-Y-001).
+    for entry in reading.entries().map_err(unpacking)? {
+        let mut entry = entry.map_err(unpacking)?;
+        let kind = entry.header().entry_type();
+        let what = match kind {
+            _ if kind.is_file() || kind.is_dir() => None,
+            _ if kind.is_symlink() => Some(String::from("a link")),
+            _ if kind.is_hard_link() => Some(String::from("a hard link")),
+            _ => Some(format!("an entry of the kind {kind:?}")),
+        };
+        if let Some(what) = what {
+            // Named inside the state root, as the walk below names a path, and never by where a
+            // link points.
+            let name = entry.path().map_or_else(
+                |_| String::from("an entry"),
+                |path| match path.strip_prefix("state") {
+                    Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
+                    _ => path.display().to_string(),
+                },
+            );
+            return Err(StoreError::failed(
+                "checking the archive",
+                &Message(format!(
+                    "{name} is {what}, which no backup writes, so this archive is not one to \
+                     unpack"
+                )),
+            ));
+        }
+        entry.unpack_in(directory.path()).map_err(unpacking)?;
+    }
 
     // Every path in the manifest, checked before it is joined onto anything. A
     // manifest is a file somebody can write, and `../../etc/thing` joined onto the
@@ -1122,7 +1187,7 @@ pub fn stage(
     // manifest does not list is unpacked all the same, so the refusals of the reserved names and of
     // the side files of a database read the staged state root too, before any staged database
     // opens (R-RT5-001, reviews PB-P-008 and PB-P-009).
-    unpacked_entries(directory.path())?;
+    unpacked_entries(directory.path(), &manifest, mac.is_some())?;
 
     let mut sealed = Vec::new();
     for entry in &manifest.entries {
@@ -1146,6 +1211,21 @@ pub fn stage(
                 )),
             ));
         }
+        // The length first, so a file of another size is refused before it is read whole.
+        let length = staged
+            .metadata()
+            .map_err(|error| StoreError::failed("checking the archive", &error))?
+            .len();
+        if length != entry.bytes {
+            return Err(StoreError::failed(
+                "checking the archive",
+                &Message(format!(
+                    "{} is {length} bytes, and the manifest says {}",
+                    entry.path.display(),
+                    entry.bytes
+                )),
+            ));
+        }
         let found = checksum(&staged)?;
         if found != entry.blake3 {
             return Err(StoreError::failed(
@@ -1158,14 +1238,11 @@ pub fn stage(
         }
 
         if entry.encrypted {
-            match (passphrase, manifest.encryption.as_ref()) {
-                (Some(passphrase), Some(encryption)) => {
-                    let key = derive(passphrase, &encryption.salt)?;
-                    open_sealed(&staged, &key, &entry.path)?;
-                }
+            match &sealing {
+                Some(sealing) => open_sealed(&staged, &sealing.seal, &entry.path)?,
                 // No passphrase, so the configuration is restored and the secrets
                 // are not. Said plainly rather than discovered later.
-                _ => sealed.push(entry.path.clone()),
+                None => sealed.push(entry.path.clone()),
             }
         }
     }
@@ -1174,6 +1251,7 @@ pub fn stage(
         directory,
         manifest,
         sealed,
+        checked,
         held_back: Vec::new(),
     })
 }
@@ -2421,6 +2499,9 @@ const RECORD_TIMES_REFUSAL: &str = "is the store of the times of records of a no
 /// Why an archive that holds a side file of a database is refused, after the name.
 const SIDE_FILE_REFUSAL: &str = "is a side file of a database, which no backup writes";
 
+/// The refusal of an entry of an archive that its manifest does not list (AM-P-002).
+const UNLISTED_REFUSAL: &str = "is in the archive and not in its manifest, which no backup writes";
+
 /// Why an archive with a name outside ASCII where a database can open is refused, after the name.
 const OUTSIDE_ASCII_REFUSAL: &str =
     "holds a part outside ASCII outside generations/, where no backup writes one";
@@ -2525,16 +2606,20 @@ const LOGS: &str = "logs";
 /// staged database opens (R-RT5-001, reviews PB-P-008, PB-P-009, PB-A-001, PB-A-003, PB-X-001 and
 /// PB-X-002):
 ///
-/// - at the top of `staging`, any name but `manifest.json`, a regular file, and `state`, a
-///   directory that is no link. The restore makes the scratch stores of the serial witness beside
-///   `state`, so a planted directory there would hold a side file of one;
+/// - at the top of `staging`, any name but `manifest.json`, a regular file, `manifest.mac`, a
+///   regular file where `mac` says that the head held one, and `state`, a directory that is no
+///   link. The restore makes the scratch stores of the serial witness beside `state`, so a planted
+///   directory there would hold a side file of one;
 /// - in `state`, walked through directory handles that follow no link: a first part under a name
 ///   that [`reserved`] gives; outside `generations/`, a name outside ASCII or the name of a side
-///   file of a database; and any link, which would take the checks and the opens of a file that the
-///   manifest lists to another place, under any spelling on a volume that ignores case.
+///   file of a database; any link, which would take the checks and the opens of a file that the
+///   manifest lists to another place, under any spelling on a volume that ignores case; and any
+///   entry that `manifest` does not list, or a directory that holds none that it lists. A check of
+///   the staged files reads them by the directory, so such an entry would change what it checks
+///   with no change to the MAC (ADR-380, AM-P-002).
 ///
 /// Each refusal names the path inside the archive, never where a link points.
-fn unpacked_entries(staging: &Path) -> Result<(), StoreError> {
+fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<(), StoreError> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     let refused = |name: &Path, why: &str| {
         StoreError::failed(
@@ -2576,6 +2661,7 @@ fn unpacked_entries(staging: &Path) -> Result<(), StoreError> {
         let kind = kind_of(&top, entry.file_name(), &shown)?;
         match (bytes, kind) {
             (b"manifest.json", FileType::RegularFile) => {}
+            (b"manifest.mac", FileType::RegularFile) if mac => {}
             (b"state", FileType::Directory) => {
                 state = Some(
                     rustix::fs::openat(&top, entry.file_name(), flags, Mode::empty())
@@ -2595,6 +2681,19 @@ fn unpacked_entries(staging: &Path) -> Result<(), StoreError> {
     let Some(state) = state else {
         return Ok(());
     };
+    let listed: std::collections::BTreeSet<&Path> = manifest
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_path())
+        .collect();
+    let holding: std::collections::BTreeSet<&Path> = listed
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    // The first entry that the manifest does not list, refused after the walk, so a refusal of
+    // its own above, such as a side file in an unlisted directory, keeps its words.
+    let mut unlisted = None;
 
     let mut directories = vec![(state, PathBuf::new())];
     while let Some((directory, relative)) = directories.pop() {
@@ -2624,23 +2723,32 @@ fn unpacked_entries(staging: &Path) -> Result<(), StoreError> {
                 }
             }
             match kind {
-                FileType::Directory => {
-                    let opened =
-                        rustix::fs::openat(&directory, entry.file_name(), flags, Mode::empty())
-                            .map_err(|error| unread(&inside, error))?;
-                    directories.push((opened, inside));
-                }
                 // No backup writes a link, and a link under any spelling can stand for a directory
                 // or a file that the manifest names, on a volume that ignores case too (review
                 // PB-Y-001).
                 FileType::Symlink => {
                     return Err(refused(&inside, "is a link, which no backup writes"));
                 }
-                _ => {}
+                FileType::Directory => {
+                    if !holding.contains(inside.as_path()) {
+                        unlisted.get_or_insert_with(|| inside.clone());
+                    }
+                    let opened =
+                        rustix::fs::openat(&directory, entry.file_name(), flags, Mode::empty())
+                            .map_err(|error| unread(&inside, error))?;
+                    directories.push((opened, inside));
+                }
+                FileType::RegularFile if listed.contains(inside.as_path()) => {}
+                _ => {
+                    unlisted.get_or_insert(inside);
+                }
             }
         }
     }
-    Ok(())
+    match unlisted {
+        Some(inside) => Err(refused(&inside, UNLISTED_REFUSAL)),
+        None => Ok(()),
+    }
 }
 
 /// The side files of each database that a restore puts in place, as they stand in the state root
@@ -2797,6 +2905,8 @@ pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
 
 /// The checksum of a file, as hexadecimal.
 fn checksum(path: &Path) -> Result<String, StoreError> {
+    #[cfg(test)]
+    CHECKSUM_READS.with(|reads| reads.set(reads.get() + 1));
     let mut file = std::fs::File::open(path)
         .map_err(|error| StoreError::failed("reading a file to check it", &error))?;
     let mut hasher = blake3::Hasher::new();
@@ -2875,19 +2985,6 @@ fn walk(directory: &Path, against: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Sto
     }
     found.sort();
     Ok(found)
-}
-
-/// A key from a passphrase, by argon2id with the salt from the manifest.
-fn derive(passphrase: &tadoru_core::Secret, salt: &str) -> Result<[u8; 32], StoreError> {
-    use argon2::{Algorithm, Argon2, Params, Version};
-
-    let mut key = [0u8; 32];
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::DEFAULT)
-        .hash_password_into(passphrase.expose().as_bytes(), salt.as_bytes(), &mut key)
-        .map_err(|error| {
-            StoreError::failed("deriving the archive key", &Message(error.to_string()))
-        })?;
-    Ok(key)
 }
 
 /// Encrypt one file in place, into `to`.
@@ -3274,8 +3371,6 @@ mod self_signed_tests;
 mod acme_tests;
 
 pub mod acme;
-// Its callers, the backup and the restore, come with the next commit (task 44b).
-#[allow(dead_code)]
 mod mac;
 pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
@@ -3755,6 +3850,34 @@ mod tests {
     /// The passphrase of [`a_server`].
     pub(super) const PASSPHRASE: &str = "a long enough passphrase";
 
+    /// The MAC entry of `text`, the bytes of `manifest`, signed with [`PASSPHRASE`] as a backup
+    /// signs it, where the manifest names keys: the crafted archive of a test that knows the
+    /// passphrase, so each check after the MAC is still reached (ADR-380).
+    pub(super) fn signed(
+        writing: &mut tar::Builder<impl std::io::Write>,
+        manifest: &Manifest,
+        text: &[u8],
+    ) {
+        let Some(encryption) = manifest.encryption.as_ref() else {
+            return;
+        };
+        let Some(keys) = encryption.keys.as_ref() else {
+            return;
+        };
+        let passphrase = tadoru_core::Secret::new(PASSPHRASE);
+        let mac = mac::Sealing::of(&passphrase, encryption, keys)
+            .unwrap()
+            .sign(text)
+            .unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(mac.len() as u64);
+        header.set_mode(0o600);
+        header.set_cksum();
+        writing
+            .append_data(&mut header, MANIFEST_MAC, mac.as_bytes())
+            .unwrap();
+    }
+
     /// Write an archive again with a manifest of our own, for the damage test.
     pub(super) fn rewrite_with(from: &Path, to: &Path, manifest: &Manifest) {
         rewrite(from, to, manifest, &[]);
@@ -3784,13 +3907,14 @@ mod tests {
         writing
             .append_data(&mut header, MANIFEST, &text[..])
             .unwrap();
+        signed(&mut writing, manifest, &text);
 
         // Whatever the original archive held, under the names it held them under. The
         // manifest is the only thing a crafted archive changes, unless a swap says
         // otherwise.
         let mut held = Vec::new();
         for (relative, full) in walk(staged.path(), staged.path()).unwrap() {
-            if relative == Path::new(MANIFEST) {
+            if relative == Path::new(MANIFEST) || relative == Path::new(MANIFEST_MAC) {
                 continue;
             }
             let content = swap
@@ -4209,6 +4333,10 @@ mod tests {
         let checksum = manifest.entries[first].blake3.clone();
         manifest.entries[first].blake3 = manifest.entries[second].blake3.clone();
         manifest.entries[second].blake3 = checksum;
+        // The sizes too, which a restore checks before the checksums (AM-X-001).
+        let bytes = manifest.entries[first].bytes;
+        manifest.entries[first].bytes = manifest.entries[second].bytes;
+        manifest.entries[second].bytes = bytes;
 
         let inside_first = inside(&manifest.entries[first].path);
         let inside_second = inside(&manifest.entries[second].path);
@@ -4994,9 +5122,32 @@ mod tests {
         gzip.finish().unwrap();
     }
 
+    /// [`with_unlisted`] of the file `path` of the state root with `bytes` in it, which the
+    /// manifest lists too, signed: an entry that a restore takes (AM-P-002).
+    pub(super) fn with_listed(from: &Path, to: &Path, path: &str, bytes: &[u8]) {
+        let mut manifest = manifest_of(from).unwrap();
+        manifest.entries.push(Entry {
+            path: PathBuf::from(path),
+            bytes: bytes.len() as u64,
+            blake3: blake3::hash(bytes).to_hex().to_string(),
+            encrypted: false,
+        });
+        let listed = to.with_extension("listed");
+        rewrite_with(from, &listed, &manifest);
+        with_unlisted(&listed, to, |writing| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o640);
+            header.set_cksum();
+            writing
+                .append_data(&mut header, Path::new("state").join(path), bytes)
+                .unwrap();
+        });
+    }
+
     /// An entry under a name of the times of records that the manifest does not list is refused
     /// too: a regular file in another case, a directory, and a hard link to a listed file. The
-    /// control: an unlisted file of that name below `generations/`, as a zone can name one, stages.
+    /// control: a listed file of that name below `generations/`, as a zone can name one, stages.
     /// Break: check the paths of the manifest alone (R-RT5-001).
     #[test]
     fn an_unlisted_entry_of_the_times_of_records_is_refused() {
@@ -5050,15 +5201,18 @@ mod tests {
             let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
                 .expect_err(case)
                 .to_string();
-            assert!(
-                error.contains("times of records of a node"),
-                "{case}: {error}"
-            );
+            // A hard link is refused as a link before it is unpacked (AM-Y-001).
+            let words = match case {
+                "a hard link" => "record_times.sqlite is a hard link, which no backup writes",
+                _ => "times of records of a node",
+            };
+            assert!(error.contains(words), "{case}: {error}");
         }
-        with_unlisted(
+        with_listed(
             &archive,
             &crafted,
-            file("state/generations/1/record_times.sqlite"),
+            "generations/1/record_times.sqlite",
+            b"x",
         );
         stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
     }
