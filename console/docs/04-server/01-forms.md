@@ -883,6 +883,10 @@ These are the words of the frame of the form. The words of each page, section an
   with at most 16 words, no longer than its help.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above.
   `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.
+- `tests/features/settings/form.test.tsx` renders the DNS page under Vitest (ADR-088). A refusal
+  of a field on another tab opens that tab and gives the field the focus. A merge opens the tab of
+  its first conflict and gives the focus to its first choice, "Your value". After the focus, a
+  click on another tab stays on that tab.
 - By hand: two browser tabs. A change of another setting keeps the edits, and a change of the same
   setting shows both values. "Read again" with edits. The leave guard on a link, on "Log out"
   and on a reload. The form at 360 px and wide, in both themes, and with the keyboard only.

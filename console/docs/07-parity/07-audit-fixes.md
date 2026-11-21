@@ -104,10 +104,19 @@ The Major findings:
       `hooks/use-lists-edit.ts` (add, edit, delete, a kept delete, a conflict and the save sequence). The source tests
       that pin the variable names of `use-lists-edit` go. Tests: each first test fails against a deliberate break of
       its unit. (UI-1, `console.md`) [about 600]
-- [ ] 3a. Tests: the focus effect of `features/settings/form.tsx` (task 8) runs under the runner. A refusal of a
+- [x] 3a. Tests: the focus effect of `features/settings/form.tsx` (task 8) runs under the runner. A refusal of a
       field on another tab opens that tab and focuses the field. A merge focuses the first choice of its first
       conflict. After the focus, a click on another tab stays there. A break check moves `served.current = now`
       above the branch of `openTab`, and the test fails. After task 3. (UI-1, UI-10, `console.md`) [about 150]
+  - As built: `tests/features/settings/form.test.tsx` renders the DNS page through `SettingsForm`, as its route
+    does, with a stub of the server behind the API client. The new helper `tests/render-page.tsx` puts a page in a
+    router with an address in memory, inside the providers of the root and the contexts of the dashboard frame,
+    with the session of an admin in the store. Each test starts once the read of the OpenAPI document is in
+    (`documentSettled`), and acts as a user: an edit on "Cache and DNSSEC", then a save from "Resolving" that the
+    server refuses for that field, or "Read again" on a newer revision that changed two edited settings. The third
+    test clicks "Resolving" after the focus and makes an edit there. Then it waits until the router has no move
+    left, and reads "Resolving" in the address and in the tabs. With `served.current = now` above the branch of
+    `openTab`, all three tests fail. With no `served.current = now`, the third test fails.
 - [ ] 3b. `package.json`: `react-is` as a direct dependency at the version of React (19.3.x). The test packages of
       task 3 bring `react-is` 17.0.2, and the lock file moved the peer of `recharts` from 16.13.1 to it. Tests: the
       build passes, and the chart pages of the Overview show their charts in both themes. After task 3.
