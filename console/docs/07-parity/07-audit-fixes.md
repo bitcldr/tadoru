@@ -250,9 +250,21 @@ The manual and the README of the console:
 
 Suggestions:
 
-- [ ] 19. `features/settings/use-settings-form.ts` and `hooks/use-lists-edit.ts`: `useReducer` over the step
-      functions of `lib/drafts/`, with one ref for the async readers, after tasks 3 and 4a. Tests: the tests of tasks
-      3 and 4a pass unchanged. (UI-11, `console.md`) [about 300]
+- [x] 19a. `hooks/use-lists-edit.ts`: `useReducer` over the step functions of `lib/drafts/lists-draft.ts`, with one
+      ref for the async readers, after task 3. Tests: the tests of task 3 pass unchanged. (UI-11, `console.md`,
+      decision 899) [about 360]
+  - As built: the steps are `listsStep` of the new pure file `lib/drafts/lists-steps.ts`. They hold the draft, the
+    keys that it made, the check that the review shows, and whether the review is open. The hook sends each step
+    to its one ref and to `useReducer`. A step is pure, so the ref and React hold the same state, and a read, a
+    check or a save that answers before the next render reads the ref. No random key reaches the state of a step:
+    the hook makes the start of a check or a save, and the step takes it. The keys of the entries come from a count
+    in the state, so the same step gives the same keys. The hook lost the refs of the shown check, of the open
+    review and of the two callbacks that its read effect ran. Tests: `tests/lib/drafts/lists-steps.test.ts` holds
+    each step, and each test fails against a break of its step. `tests/hooks/use-lists-edit.test.tsx` passes
+    unchanged.
+- [ ] 19b. `features/settings/use-settings-form.ts`: `useReducer` over the step functions of `lib/drafts/` and
+      `features/settings/`, with one ref for the async readers, after task 4a. Tests: the tests of task 4a pass
+      unchanged. (UI-11, `console.md`, decision 899) [about 400]
 - [x] 20. The capability probes: a probe stays only where a build feature of the server can turn its route off, and
       the other probes, their waiting lines and the `offers*` gates go (decision 883). Tests: the pure rules hold
       their cases without the document, and the rendered tests are task 20d (decision 898). (UI-14, `console.md`)

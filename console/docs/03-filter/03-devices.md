@@ -185,7 +185,8 @@ long list of devices does not push the groups out of sight (decision 487).
   of a group on `all`, and the policy of the built-in group `default`.
 - Each entry has a key of the console, set at the read or at the add, and never sent (ADR-040.3).
   The marks, the "Undo" of a removal and the review follow that key.
-- `useListsEdit` of `hooks/use-lists-edit.ts` runs the draft. It takes the file as a parameter,
+- `useListsEdit` of `hooks/use-lists-edit.ts` runs the draft, with `useReducer` over `listsStep` of
+  `lib/drafts/lists-steps.ts`. It takes the file as a parameter,
   `ListsFile` of `lib/drafts/lists-save.ts`. The parameter holds the name of the file, the query
   with the tag, the change and the check. It also holds the place of the lists in the read:
   `settings` for `blocking.toml`, and `settings.file` for `clients.toml`. `CLIENTS_LISTS` reads

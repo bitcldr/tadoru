@@ -1,80 +1,53 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useReducer, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnsaved } from "@/contexts/unsaved"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
-import { type Check, checkSignal } from "@/lib/drafts/check"
+import { checkSignal } from "@/lib/drafts/check"
 import type { Entry } from "@/lib/drafts/list-changes"
-import { keyMaker } from "@/lib/drafts/list-changes"
-import {
-  addEntry,
-  afterCheckClosed,
-  afterListsSave,
-  changeCount,
-  checkAfterRead,
-  discardLists,
-  editEntry,
-  initialLists,
-  type ListSpec,
-  type ListsState,
-  listsCheckOf,
-  moveEntry,
-  pickList,
-  removeEntry,
-  startListsCheck,
-  startListsSave,
-  undoRemove,
-  withListsRead,
-} from "@/lib/drafts/lists-draft"
+import { changeCount, checkAfterRead, type ListSpec, startListsCheck, startListsSave } from "@/lib/drafts/lists-draft"
 import { dropListsRead, type Landing, landsRead, listsOfRead } from "@/lib/drafts/lists-read"
 import { type ListsFile, listsCheck, listsSave } from "@/lib/drafts/lists-save"
+import { initialEdit, type ListsAction, type ListsStep, listsStep, nextLists, saveDone } from "@/lib/drafts/lists-steps"
 import type { SaveOutcome } from "@/lib/drafts/save"
 import { panelOf } from "@/lib/polling/panel"
 
 // The draft of lists of tables of a file and its save (ADR-040, ADR-062), such
 // as the sources or the names of the Rules page in blocking.toml, or the
-// devices and the groups of clients.toml. `specs` and `file` are the same for
-// the whole life of the page. The rules are the pure functions of
-// lib/drafts/lists-draft.ts. This hook keeps their state, watches the query
-// of the file, and runs their effects: the toasts, the save and the dry run
-// as mutations. A saved save marks the file and what depends on it stale
-// (listsSave), so the page reads them again. A read that started before a
-// save or a pick drops its answer, so an old read never swaps the tag and the
-// base under a shown answer (ADR-036.9).
+// devices and the groups of clients.toml. `specs`, `keys` and `file` are the
+// same for the whole life of the page. The steps are listsStep of
+// lib/drafts/lists-steps.ts, over the pure functions of
+// lib/drafts/lists-draft.ts. This hook keeps their state with useReducer,
+// watches the query of the file, and runs their effects: the toasts, the save
+// and the dry run as mutations. A saved save marks the file and what depends
+// on it stale (listsSave), so the page reads them again. A read that started
+// before a save or a pick drops its answer, so an old read never swaps the tag
+// and the base under a shown answer (ADR-036.9).
 export function useListsEdit(specs: readonly ListSpec[], keys: string, file: ListsFile) {
   const { t } = useTranslation()
   const alive = useUnmountSignal()
-  const [state, setState] = useState<ListsState>(() => initialLists(specs, file.file))
+  const [edit, dispatch] = useReducer(nextLists, keys, (prefix) => initialEdit(specs, file.file, prefix))
+  // The state for a read, a check or a save that answers before the next
+  // render. Each step goes to this ref and to React. The step is pure, so
+  // both hold the same state.
+  const latest = useRef(edit)
+  const step = useCallback((action: ListsAction): ListsStep => {
+    const done = listsStep(latest.current, action)
+    latest.current = done.edit
+    dispatch(action)
+    return done
+  }, [])
+  const { draft: state, check } = edit
   const saver = useMutation(listsSave(file))
   const { mutateAsync: sendSave } = saver
   const { mutateAsync: sendCheck } = useMutation(listsCheck(file))
   const saving = saver.isPending
-  // The dry run of the open review, and the key of the entry that a refusal
-  // names. Null where the review is closed or the server has no dry run.
-  const [check, setCheckState] = useState<{ check: Check; key: string | null } | null>(null)
+  // Stops the request of the check that runs.
   const checking = useRef<AbortController | null>(null)
-  const shownCheck = useRef(check)
-  const setCheck = (value: { check: Check; key: string | null } | null) => {
-    shownCheck.current = value
-    setCheckState(value)
-  }
-  // The review is open, so a read that lands runs the check again.
-  const reviewing = useRef(false)
   const client = useQueryClient()
 
-  // The keys of the draft, for the whole life of the page.
-  const next = useRef(keyMaker(keys)).current
-  // The state when a read or a save answers, before the next render.
-  const latest = useRef(state)
-  const put = useCallback((value: ListsState) => {
-    latest.current = value
-    setState(value)
-  }, [])
-
-  const again = useRef<() => void>(() => undefined)
-  const end = useRef<() => void>(() => undefined)
   const query = useQuery(file.query())
   const reading = query.isFetching
   const { refetch } = query
@@ -87,6 +60,31 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
   const fresh = query.isFetchedAfterMount
   const panel = panelOf(fresh ? { data: read, error: query.error } : { data: undefined, error: null })
 
+  // The dry run, as the review opens (ADR-036). A closed review stops it and
+  // drops its answer.
+  const runCheck = useCallback(async (): Promise<void> => {
+    checking.current?.abort()
+    const start = startListsCheck(latest.current.draft)
+    step({ kind: "check", start })
+    if (start === null) return
+    const controller = new AbortController()
+    checking.current = controller
+    const result = await sendCheck({
+      body: start.body,
+      guard: { ifMatch: start.etag, idempotencyKey: start.key, signal: checkSignal([alive(), controller.signal]) },
+    })
+    if (controller.signal.aborted) return
+    step({ kind: "checked", start, result })
+  }, [alive, sendCheck, step])
+
+  // The run of the check ends with the save, and the page keeps the words
+  // of the save.
+  const endCheck = useCallback((): void => {
+    checking.current?.abort()
+    checking.current = null
+    step({ kind: "end" })
+  }, [step])
+
   // Each new answer of this page lands on the draft once, by landsRead: the
   // first read, "Read again", the read after a save, and a change that marks
   // the key stale. An answer that the cache held at a save or a pick never
@@ -96,73 +94,39 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
     const result = { data: read, dataUpdatedAt: updatedAt, isFetchedAfterMount: fresh }
     if (read === undefined || !landsRead({ ...landing.current, saving }, result)) return
     landing.current = { ...landing.current, landed: updatedAt }
-    const now = latest.current
-    const after = withListsRead(now, listsOfRead(now.specs, file.lists(read.settings)), read.etag, next)
-    put(after.state)
-    notify(after.notices, t)
-    if (checkAfterRead(reviewing.current, after.state)) again.current()
-    else if (reviewing.current) end.current()
-  }, [read, updatedAt, fresh, saving, next, put, t, file])
+    const lists = listsOfRead(latest.current.draft.specs, file.lists(read.settings))
+    const done = step({ kind: "read", lists, etag: read.etag })
+    notify(done.notices, t)
+    const { reviewing, draft } = done.edit
+    if (checkAfterRead(reviewing, draft)) void runCheck()
+    else if (reviewing) endCheck()
+  }, [read, updatedAt, fresh, saving, step, runCheck, endCheck, t, file])
   const count = changeCount(state)
   useUnsaved(count)
 
-  const change = (step: (current: ListsState) => ListsState) => put(step(latest.current))
+  // An edit of the user gives the page nothing back.
+  const change = (action: ListsAction): void => void step(action)
 
-  // The dry run, as the review opens (ADR-036). A closed review stops it and
-  // drops its answer.
-  async function runCheck(): Promise<void> {
-    checking.current?.abort()
-    reviewing.current = true
-    const start = startListsCheck(latest.current)
-    if (start === null) {
-      setCheck(null)
-      return
-    }
-    put(start.state)
-    const controller = new AbortController()
-    checking.current = controller
-    setCheck({ check: { kind: "checking" }, key: null })
-    const result = await sendCheck({
-      body: start.body,
-      guard: { ifMatch: start.etag, idempotencyKey: start.key, signal: checkSignal([alive(), controller.signal]) },
-    })
-    if (controller.signal.aborted) return
-    const answer = listsCheckOf(start, result)
-    setCheck(answer.check === null ? null : { check: answer.check, key: answer.key })
-  }
-  useEffect(() => {
-    again.current = () => void runCheck()
-    end.current = endCheck
-  })
   // The review closed. A refusal of the check that names an entry goes to
   // the row of that entry (ADR-040.6). It gives the key of that row, or null.
   function closeCheck(): string | null {
     checking.current?.abort()
     checking.current = null
-    reviewing.current = false
-    const shown = shownCheck.current
-    put(afterCheckClosed(latest.current, shown))
-    setCheck(null)
+    const shown = latest.current.check
+    step({ kind: "close" })
     return shown?.check.kind === "refused" ? shown.key : null
-  }
-  // The run of the check ends with the save, and the page keeps the words
-  // of the save.
-  function endCheck(): void {
-    checking.current?.abort()
-    checking.current = null
-    setCheck(null)
   }
 
   // Gives true where the review can close: the save worked, or it failed
   // with a toast. A save that cannot start ends the run of the check.
   async function save(show: (revision: number) => ToastAction): Promise<boolean> {
-    const start = saving ? null : startListsSave(latest.current)
+    const start = saving ? null : startListsSave(latest.current.draft)
     if (start === null) {
       endCheck()
       return false
     }
     landing.current = { ...landing.current, droppedAt: dropListsRead(client, file.file) }
-    put(start.state)
+    step({ kind: "save", start })
     endCheck()
     let done = false
     // The outcome goes into the draft before the mutation marks the file
@@ -170,11 +134,9 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
     // gives aborted, and changes nothing.
     const settle = (outcome: SaveOutcome) => {
       if (outcome.kind === "aborted") return
-      const after = afterListsSave(start.state, start, outcome)
-      put(after.state)
+      const after = step({ kind: "settle", start, outcome })
       notify(after.notices, t, show)
-      done = after.state.refusal === null && !after.state.unknown && !after.state.stale
-      if (done) reviewing.current = false
+      done = saveDone(after.edit.draft)
     }
     await sendSave({ body: start.body, etag: start.etag, key: start.key, signal: alive(), settle })
     return done
@@ -192,15 +154,15 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
     runCheck,
     closeCheck,
 
-    add: (list: string, entry: Entry) => change((current) => addEntry(current, list, entry, next)),
-    edit: (list: string, key: string, entry: Entry) => change((current) => editEntry(current, list, key, entry)),
-    remove: (list: string, key: string) => change((current) => removeEntry(current, list, key)),
-    undo: (list: string, key: string) => change((current) => undoRemove(current, list, key)),
-    move: (list: string, key: string, step: -1 | 1) => change((current) => moveEntry(current, list, key, step)),
+    add: (list: string, entry: Entry) => change({ kind: "add", list, entry }),
+    edit: (list: string, key: string, entry: Entry) => change({ kind: "edit", list, key, entry }),
+    remove: (list: string, key: string) => change({ kind: "remove", list, key }),
+    undo: (list: string, key: string) => change({ kind: "undo", list, key }),
+    move: (list: string, key: string, by: -1 | 1) => change({ kind: "move", list, key, step: by }),
     pick: (list: string, choice: "mine" | "theirs") => {
       landing.current = { ...landing.current, droppedAt: dropListsRead(client, file.file) }
-      change((current) => pickList(current, list, choice, next))
+      change({ kind: "pick", list, choice })
     },
-    discard: () => change(discardLists),
+    discard: () => change({ kind: "discard" }),
   }
 }
